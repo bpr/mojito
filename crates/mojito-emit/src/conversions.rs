@@ -81,6 +81,27 @@ pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
             }))
 }
 
+/// Whether `node` evaluates to a fresh owned temporary, as the lowering's
+/// `Node::is_fresh_temporary` decides of the ops the emitter builds: a
+/// call's result, an operator's, a conditional expression's, or an MLIR
+/// op's.
+pub const fn fresh_temporary(node: &CheckedExpr) -> bool {
+    matches!(
+        node.op,
+        CheckedOp::Call { .. }
+            | CheckedOp::Invoke { .. }
+            | CheckedOp::MethodCall { .. }
+            | CheckedOp::Infix(..)
+            | CheckedOp::Reflected(..)
+            | CheckedOp::Prefix(..)
+            | CheckedOp::IfExpr { .. }
+            | CheckedOp::Mlir {
+                result: Some(_),
+                ..
+            }
+    )
+}
+
 impl Emitter<'_> {
     /// The value of the `@implicit` conversion `conversion`, node `id`,
     /// of `source`, as the lowering's `construct_value` and
@@ -227,7 +248,9 @@ impl Emitter<'_> {
     /// `materialize_borrow_source` and `read_borrow_slot` pass it: stored in
     /// its owner's slot ([`Self::materialized_slot`]), then the slot's
     /// reference, as mutable as `wanted` and the slot allow, when the
-    /// operand is passed by address, else the slot read whole.
+    /// operand is passed by address, else the slot read whole. A `ref`
+    /// binding of the temporary builds the same ops, `reference_handle`'s
+    /// materialized-owner arm, with a mutable reference.
     pub fn materialized_operand(
         &mut self,
         ctx: &mut Context,
@@ -698,27 +721,6 @@ impl Emitter<'_> {
         self.value_tys.insert(read, ty);
         Ok(read)
     }
-}
-
-/// Whether `node` evaluates to a fresh owned temporary, as the lowering's
-/// `Node::is_fresh_temporary` decides of the ops the emitter builds: a
-/// call's result, an operator's, a conditional expression's, or an MLIR
-/// op's.
-const fn fresh_temporary(node: &CheckedExpr) -> bool {
-    matches!(
-        node.op,
-        CheckedOp::Call { .. }
-            | CheckedOp::Invoke { .. }
-            | CheckedOp::MethodCall { .. }
-            | CheckedOp::Infix(..)
-            | CheckedOp::Reflected(..)
-            | CheckedOp::Prefix(..)
-            | CheckedOp::IfExpr { .. }
-            | CheckedOp::Mlir {
-                result: Some(_),
-                ..
-            }
-    )
 }
 
 /// How [`Emitter::read_source`] passes a conversion's by-address source.

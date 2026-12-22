@@ -573,8 +573,11 @@ impl<'a> Emitter<'a> {
     /// The value of implicit operation `op`, node `node`, over `operand`,
     /// as the lowering's `implicit_value` builds it: a copy of a place's
     /// value is the place's read, which copies, and one of a constant, a
-    /// callable constant, or a parameter read is the value itself; a
-    /// literal's materialization at its target; a scalar's truthiness
+    /// callable constant, a parameter read, or a temporary the check
+    /// materialized is the value itself; a temporary's materialization
+    /// read as a value is its operand's value, the consumers that want its
+    /// slot taking it through the table's `materialized_temporary`;
+    /// a literal's materialization at its target; a scalar's truthiness
     /// test; and an `@implicit` conversion ([`Self::conversion`]). Any
     /// other is refused.
     fn implicit_value(
@@ -589,6 +592,10 @@ impl<'a> Emitter<'a> {
                 self.operand(ctx, operand, Uses { copy: true, ..uses })
             }
             ImplicitOp::Copy if self.is_constant_value(operand) => self.operand(ctx, operand, uses),
+            ImplicitOp::Copy if self.tables.materialized_temporary(operand.node).is_some() => {
+                self.operand(ctx, operand, uses)
+            }
+            ImplicitOp::MaterializeTemporary(_) => self.operand(ctx, operand, uses),
             ImplicitOp::Materialize { target } => {
                 let value = self.value(ctx, operand)?;
                 self.materialize(ctx, value, target, &node.location())
@@ -858,10 +865,10 @@ impl<'a> Emitter<'a> {
     /// member of a place is the `lit.ref.load` of the field's place,
     /// typed as the place, then its copy, which names the type's
     /// `__copyinit__`, when `uses` copies it; one below a call's reference
-    /// result reads the place below the result's hidden slot
-    /// ([`Self::lvalue`]), its copy, typed as the node, originating in no
-    /// slot. A member of a call's owned result or of a temporary is
-    /// refused by [`Self::place`].
+    /// result, or below an owned expression temporary, as the lowering's
+    /// `load_temporary_field` reads it, reads the place below the result's
+    /// hidden slot or the temporary's storage ([`Self::lvalue`]), its
+    /// copy, typed as the node, originating in no slot.
     fn member_read(
         &mut self,
         ctx: &mut Context,
@@ -885,7 +892,8 @@ impl<'a> Emitter<'a> {
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0));
         }
-        let projected = self.reaches_reference_result(expression);
+        let projected =
+            self.reaches_reference_result(expression) || self.rooted_at_temporary(expression);
         let place = self.lvalue(ctx, expression)?;
         let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");

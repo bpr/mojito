@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds an expression temporary held in
+  storage of its own: a field chain over a call's owned result or a
+  conditional expression (`make().x`), projected in its call-result,
+  result, or `$mat_r` slot, and a `ref` binding of a temporary the check
+  materialized (`ref x = make_list()`), bound to its owner's slot. Over
+  the corpus 6,172 bodies now emit as they lower, none differing (R3409).
+
 - The emitter (`mojito-emit`) now builds a call operand, conversion
   source, or copy source whose place a reference reaches: a place
   through a `ref` or sequence-pattern binding, or below a `mut` or `ref`

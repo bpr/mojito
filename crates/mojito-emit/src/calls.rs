@@ -645,6 +645,53 @@ impl Emitter<'_> {
             && self.runtime_aliases.contains(&place.root)
     }
 
+    /// The call-result slot of `value`, call operand `expression`, when
+    /// its producer returns it through memory and it carries loans, as the
+    /// lowering's `loaned_call_result` binds it: the slot holds those
+    /// loans, as upstream's `__call_result_tmp__` is the storage every
+    /// borrower of the result sits on, so the consuming call uses the
+    /// result where it was written. A materialized temporary, and a slot's
+    /// forward, have none.
+    pub fn loaned_call_result(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+    ) -> Result<Option<VarId>, EmitError> {
+        let Some(node) = self.tables.expression(expression.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if !self.indirect_result(expression)
+            || self
+                .tables
+                .materialized_temporary(expression.node)
+                .is_some()
+            || forwards_value(ctx, value)
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone())
+            .filter(owns_droppable_storage)
+        else {
+            return Ok(None);
+        };
+        let loans = self.aggregate_borrows(expression)?;
+        if loans.is_empty() {
+            return Ok(None);
+        }
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+        self.establish_loans(ctx, slot, &loans, &node.location())?;
+        self.aggregate_loans.insert(slot, loans);
+        Ok(Some(slot))
+    }
+
     /// The scalar zero a nullary construction of a built-in scalar `name`,
     /// node `node`, is, as the lowering's `default_scalar_construction`
     /// builds it: `UInt`'s the literal `0` materialized: `None` for any
@@ -1337,53 +1384,6 @@ impl Emitter<'_> {
         };
         self.pending_anchors.push(slot);
         Ok(Some(Anchor::Read(read)))
-    }
-
-    /// The call-result slot of `value`, call operand `expression`, when
-    /// its producer returns it through memory and it carries loans, as the
-    /// lowering's `loaned_call_result` binds it: the slot holds those
-    /// loans, as upstream's `__call_result_tmp__` is the storage every
-    /// borrower of the result sits on, so the consuming call uses the
-    /// result where it was written. A materialized temporary, and a slot's
-    /// forward, have none.
-    fn loaned_call_result(
-        &mut self,
-        ctx: &mut Context,
-        expression: &HirExpr,
-        value: Value,
-    ) -> Result<Option<VarId>, EmitError> {
-        let Some(node) = self.tables.expression(expression.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        if !self.indirect_result(expression)
-            || self
-                .tables
-                .materialized_temporary(expression.node)
-                .is_some()
-            || forwards_value(ctx, value)
-        {
-            return Ok(None);
-        }
-        let Some(ty) = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone())
-            .filter(owns_droppable_storage)
-        else {
-            return Ok(None);
-        };
-        let loans = self.aggregate_borrows(expression)?;
-        if loans.is_empty() {
-            return Ok(None);
-        }
-        let Some(reg) = self.value_regs.get(&value).copied() else {
-            return self.refuse("expr.unnumbered");
-        };
-        let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
-        self.establish_loans(ctx, slot, &loans, &node.location())?;
-        self.aggregate_loans.insert(slot, loans);
-        Ok(Some(slot))
     }
 
     /// The storage of `value`, by-address `read` operand `expression` that

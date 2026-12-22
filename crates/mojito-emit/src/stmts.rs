@@ -24,7 +24,8 @@ use pliron::value::Value;
 
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation, MlirOpKind,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation,
+    MaterializedTemporary, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -660,8 +661,10 @@ impl Emitter<'_> {
     /// place lending the capability the value is borrowed with; its store
     /// into the slot; and the setup loan on the whole place the binding
     /// holds, which a copy of it carries. A bare reference result binds
-    /// the call's handle itself ([`Emitter::reference_binding`]). A
-    /// temporary, a `rebind`, and a forwarded handle are refused.
+    /// the call's handle itself ([`Emitter::reference_binding`]), and a
+    /// temporary the check materialized binds its owner's slot
+    /// ([`Self::materialized_binding`]). A `rebind` and a forwarded handle
+    /// are refused.
     fn ref_declaration(
         &mut self,
         ctx: &mut Context,
@@ -671,6 +674,9 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         if let Some(binding) = node.binding {
             self.owner_slots.insert(binding, reference);
+        }
+        if let Some(temporary) = self.tables.materialized_temporary(value.node) {
+            return self.materialized_binding(ctx, node, (value, reference), temporary);
         }
         let (bound, borrow) = self.used(value, "ref")?;
         let Some(core) = self.tables.expression(bound.node) else {
@@ -713,6 +719,60 @@ impl Emitter<'_> {
             self.invalidate(ctx, &invalidations, &core.location(), None)?;
             place
         };
+        self.bind_place(ctx, node, reference, (place, mutable))
+    }
+
+    /// The `ref` declaration of checked statement `node`, binding slot
+    /// `reference` to `value`, a temporary the check materialized as
+    /// `temporary`, as the lowering's materialized branch binds it: the
+    /// temporary stored once in its owner's slot and the dead
+    /// `mojito.ref_make` of that slot, mutable whatever the binding's
+    /// capability, which `reference_handle`'s materialized-owner arm
+    /// builds where the lowering evaluates the value
+    /// ([`Emitter::materialized_operand`]), as upstream borrows an
+    /// anonymous `lit.var.decl`; the interior invalidations of the
+    /// value's evaluation; then the slot's whole place bound as
+    /// [`Self::bind_place`] binds it, lending the capability the value is
+    /// borrowed with. A temporary whose call returns interior references
+    /// is refused.
+    fn materialized_binding(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        (value, reference): (&HirExpr, VarId),
+        temporary: MaterializedTemporary,
+    ) -> Result<(), EmitError> {
+        let Some(core) = self.tables.expression(self.core(value).node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if core
+            .op
+            .callee()
+            .is_some_and(|callee| callee.interior_reference.is_some())
+        {
+            return self.refuse("ref.interior_loans");
+        }
+        self.materialized_operand(ctx, value, temporary, Some(Mutability::Mutable))?;
+        let (_, borrow) = self.used(value, "ref")?;
+        let place = self.place(value)?;
+        let invalidations = core.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &core.location(), None)?;
+        self.bind_place(ctx, node, reference, (place, borrow.unwrap_or(true)))
+    }
+
+    /// Bind slot `reference`, `ref` declaration `node`'s, to `place`, as
+    /// the lowering's place branch binds it: the `mojito.ref_make` of the
+    /// place, typed as the declaration's reference, else as a reference to
+    /// the place lending `mutable`'s capability; its store into the slot;
+    /// and the setup loan on the whole place the binding holds, which a
+    /// copy of it carries.
+    fn bind_place(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        reference: VarId,
+        (place, mutable): (MirPlace, bool),
+    ) -> Result<(), EmitError> {
         if let Some(ty) = node
             .binding_ty
             .as_ref()

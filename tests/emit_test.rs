@@ -18,7 +18,9 @@
 //! view's, or a pointer's call result carries, and the anchor a
 //! loan-carrying temporary argument takes; and a call's reference result,
 //! read, written, stored through, returned, discarded, bound by a `ref`
-//! declaration, projected, and passed or retained as an operand.
+//! declaration, projected, and passed or retained as an operand; and an
+//! expression temporary projected in its storage or bound by a `ref`
+//! declaration.
 
 use std::path::Path;
 
@@ -1448,6 +1450,165 @@ def main():
     print(copy_ref(p), copy_param(p), copy_result(p), copy_result_int(q))
 ";
 
+/// Probe programs: a field chain over an owned expression temporary,
+/// read out of its call-result slot (`field`, `str_field`, `nested_call`,
+/// `arg_field`), a `$mat_r` slot (`reg`, `nested`), or a conditional
+/// expression's (`ife`) or its own result slot (`ifs`, `ifs2`); and a `ref`
+/// binding of a temporary the check materialized (`m`, `rl`, `rp`, `pcr`,
+/// `rv`).
+const TEMPORARIES: &str = "\
+@fieldwise_init
+struct P(Copyable):
+    var x: Int
+
+
+@fieldwise_init
+struct S(Copyable, Movable):
+    var s: String
+    var n: Int
+
+
+@fieldwise_init
+struct Q(Copyable):
+    var x: Int
+    var s: String
+
+
+@fieldwise_init
+struct R(ImplicitlyCopyable, RegisterPassable):
+    var x: Int
+
+    def __deinit__(deinit self):
+        print(\"del\", self.x)
+
+
+@fieldwise_init
+struct W(ImplicitlyCopyable, RegisterPassable):
+    var r: R
+
+    def __deinit__(deinit self):
+        print(\"wdel\", self.r.x)
+
+
+@fieldwise_init
+struct Color(Copyable, ImplicitlyCopyable):
+    var v: Int
+    comptime RED = Color(1)
+
+
+@fieldwise_init
+struct Pair(Copyable):
+    var a: Int
+    var b: Int
+
+
+def make() -> P:
+    return P(1)
+
+
+def mk_s() -> S:
+    return S(String(\"a\"), 2)
+
+
+def make_list() -> List[Int]:
+    var xs = List[Int]()
+    return xs^
+
+
+def mk(a: Int) -> Pair:
+    return Pair(a, a + 1)
+
+
+def field() -> Int:
+    var c = make().x
+    return c
+
+
+def str_field() -> String:
+    var t = mk_s().s
+    return t
+
+
+def reg() -> Int:
+    var y = R(9).x
+    return y
+
+
+def nested() -> Int:
+    var y = W(R(10)).r.x
+    return y
+
+
+def ife(c: Bool) -> Int:
+    var z = (R(3) if c else R(4)).x
+    return z
+
+
+def ifs(c: Bool) -> Int:
+    var z = (Q(1, String(\"a\")) if c else Q(2, String(\"b\"))).x
+    return z
+
+
+def ifs2(c: Bool) -> String:
+    var z = (Q(1, String(\"a\")) if c else Q(2, String(\"b\"))).s
+    return z
+
+
+def nested_call() -> Int:
+    var t = mk(mk(1).b).a
+    return t
+
+
+def arg_field(a: Int) -> Int:
+    return mk(mk(a).a).b
+
+
+def m():
+    ref b = True
+    var c = b
+
+
+def rl():
+    ref x = make_list()
+    var y = len(x)
+
+
+def rp():
+    ref p = make()
+    var y = p.x
+
+
+def pcr() -> Int:
+    ref c = Color.RED
+    var v = c.v
+    return v
+
+
+def rv(l: List[Int]) -> Int:
+    ref sp = Span(l)
+    var n = len(sp)
+    return n
+
+
+def main():
+    _ = field()
+    _ = str_field()
+    _ = reg()
+    _ = nested()
+    _ = ife(True)
+    _ = ifs(True)
+    _ = ifs2(False)
+    _ = nested_call()
+    _ = arg_field(2)
+    m()
+    rl()
+    rp()
+    _ = pcr()
+    var l = List[Int]()
+    l.append(1)
+    _ = rv(l)
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -1808,6 +1969,49 @@ fn emits_operands_a_reference_reaches() {
 }
 
 #[test]
+fn emits_temporaries() {
+    emits_as_lowered(
+        TEMPORARIES,
+        &[
+            "field",
+            "str_field",
+            "reg",
+            "nested",
+            "ife",
+            "ifs",
+            "ifs2",
+            "nested_call",
+            "arg_field",
+            "m",
+            "rl",
+            "rp",
+            "pcr",
+            "rv",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/construction_unread_struct_parameter_instances.mojo"),
+        &["mk", "keep"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/fieldwise_constructor_instances.mojo"),
+        &["mkf"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/inlined_constructor_unread_struct_parameter.mojo"),
+        &["mkg"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/explicit_initializer_call.mojo"),
+        &["make", "spread"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/struct_value_member_runtime_read.mojo"),
+        &["pick"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -1885,11 +2089,6 @@ fn refuses_what_it_does_not_build() {
 #[test]
 fn refuses_places_and_call_bound_statements() {
     refuses(
-        "def m():\n    ref b = True\n    var c = b\n\ndef main():\n    m()\n",
-        "m",
-        "ref.materialized",
-    );
-    refuses(
         "def st(mut l: List[Bool]):\n    l[0] = True\n\n\
          def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
         "st",
@@ -1919,12 +2118,9 @@ fn refuses_places_and_call_bound_statements() {
         "comptime.value",
     );
     refuses(
-        "@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n\n\
-         def make() -> P:\n    return P(1)\n\n\
-         def field() -> Int:\n    var c = make().x\n    return c\n\n\
-         def main():\n    _ = field()\n",
-        "field",
-        "place.Call",
+        include_str!("../assets/ok/getattr_param_member.mojo"),
+        "via",
+        "expr.implicit.Copy",
     );
     refuses(
         include_str!("../assets/ok/destructure_sequence_targets.mojo"),

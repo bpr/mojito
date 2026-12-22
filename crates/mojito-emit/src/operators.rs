@@ -173,7 +173,7 @@ impl Emitter<'_> {
     /// condition, or by the parameter value `comptime` the check recorded;
     /// a register-passable result yielded by the arms as the op's value,
     /// numbered after them; any other moved by each arm into a result
-    /// slot, then forwarded out of it.
+    /// slot ([`Self::conditional_into_slot`]), then forwarded out of it.
     pub fn conditional(
         &mut self,
         ctx: &mut Context,
@@ -202,17 +202,7 @@ impl Emitter<'_> {
             self.value_tys.insert(value, ty);
             return Ok(value);
         }
-        let slot = self.synthetic_slot(ctx, &ty)?;
-        let op = test.op(ctx, Vec::new());
-        for (index, arm) in [then, orelse].into_iter().enumerate() {
-            self.in_region(ctx, (op, index), |this, ctx| {
-                this.move_into_slot(ctx, arm, slot)?;
-                this.flush_anchors(ctx)?;
-                test.yield_values(this, ctx, Vec::new());
-                Ok::<_, EmitError>(())
-            })?;
-        }
-        self.define(ctx, op, &[]);
+        let slot = self.slot_arms(ctx, (test, &ty), (then, orelse))?;
         let result = self.fresh(&node.location(), None);
         let access = Access::Use(VarUseAttr {
             mode: PayloadUseMode::import(UseMode::Forward),
@@ -224,6 +214,26 @@ impl Emitter<'_> {
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
         Ok(value)
+    }
+
+    /// The result slot of conditional expression `then if cond else
+    /// orelse`, node `node`, whose result is not register-passable, as the
+    /// lowering's `conditional_into_slot` builds it and upstream moves an
+    /// arm into its destination buffer: tested as [`Self::conditional`]
+    /// tests it, each arm moving its value into a fresh result slot, which
+    /// a consumer projecting the result reads in place.
+    pub fn conditional_into_slot(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        (cond, comptime): (&HirExpr, Option<&ParamExpr>),
+        (then, orelse): (&HirExpr, &HirExpr),
+    ) -> Result<VarId, EmitError> {
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let test = self.arm_test(ctx, cond, comptime)?;
+        self.slot_arms(ctx, (test, &ty), (then, orelse))
     }
 
     /// `a and b` or `a or b`, node `node`, of a `Bool` result, as the
@@ -314,6 +324,28 @@ impl Emitter<'_> {
             }
             None => Ok(ArmTest::Run(self.condition(ctx, cond)?)),
         }
+    }
+
+    /// The result slot, typed `ty`, that each of `then` and `orelse`
+    /// moves its value into under the op `test` selects an arm with.
+    fn slot_arms(
+        &mut self,
+        ctx: &mut Context,
+        (test, ty): (ArmTest, &Ty),
+        (then, orelse): (&HirExpr, &HirExpr),
+    ) -> Result<VarId, EmitError> {
+        let slot = self.synthetic_slot(ctx, ty)?;
+        let op = test.op(ctx, Vec::new());
+        for (index, arm) in [(0, then), (1, orelse)] {
+            self.in_region(ctx, (op, index), |this, ctx| {
+                this.move_into_slot(ctx, arm, slot)?;
+                this.flush_anchors(ctx)?;
+                test.yield_values(this, ctx, Vec::new());
+                Ok::<_, EmitError>(())
+            })?;
+        }
+        self.define(ctx, op, &[]);
+        Ok(slot)
     }
 
     /// The value of `arm` moved into result slot `slot`, as the

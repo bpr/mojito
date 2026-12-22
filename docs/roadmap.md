@@ -1260,33 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3409 A member of a call's owned result, and a `ref` binding of a
-  temporary, are not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses a temporary the lowering
-  holds in a hidden slot of its own: a call's result returned by value
-  and read through a field, a temporary a `ref` binding borrows, and a
-  parameter constant the check materialized.
-  - Slice W4.6b″ of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `load_temporary_field`, `temporary_field_place`,
-    `temporary_root_place`, `reference_handle`'s materialized-owner arm,
-    and the materialized arm of a `ref` declaration in
-    `crates/mojito-mir/src/mir`, as upstream holds such a temporary in an
-    anonymous `lit.var.decl` and projects or borrows it there.
-  - Probe: `var c = make().c` (`tests/emit_test.rs`'s `field`,
-    `temporary_field_read_drop_order`'s `main`), refused as `place.Call`
-    (10 corpus bodies in the R3405 census).
-  - Probe: `ref b = True` and `ref x = make_list()`
-    (`ref_binding_temporary_source`'s `main`), refused as
-    `ref.materialized` (2).
-  - Probe: a copy of a materialized parameter constant
-    (`struct_value_member_runtime_read`'s `pick`), refused as
-    `expr.implicit.Copy`.
-  - Done when the probes' ops export to the lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
 Track: `waist-w4b`.
@@ -1333,6 +1306,14 @@ ops. The `waist` track's intro holds the stage's rules.
     `call.indirect` through `__trait_dispatch.__call__`, refused as
     `call.indirect`; and `variant_init_with`'s factory call through a bound
     (`bound_call_from_indirect`).
+  - Probe: the bodies around an expression temporary R3409 builds, which
+    stop at these calls: `temporary_field_read_drop_order`'s and
+    `ref_binding_temporary_source`'s `main` (`call.variadic`),
+    `ref_binding_owned_subscript_result`'s `main`
+    (`access.accessor_call`), `initializer_value`'s `run`
+    (`call.indirect`), `guard_statement`'s `temporary_field_guard`
+    (`operator.dunder`), and `getattr_param_member`'s `via`, a copy of a
+    `__getattr_param__` call (`expr.implicit.Copy`).
   - Also a method's `result_adapter`, naming its copy at the build as
     `name_constructors` names it after the lowering.
   - Probe: a method call statement (`l.append(1)`, `eval.MethodCall`, 705
@@ -1372,8 +1353,10 @@ ops. The `waist` track's intro holds the stage's rules.
     straight from the checked nodes as the ops the import makes of it (`lit`,
     `hlcf`, `kgen`, `pop`, and the `mojito` gap ops).
   - Probe: a keyword argument (`f(1, b=3)`, `call.keywords`, 416 corpus
-    bodies) and an omitted default (`f(1)`, `call.omitted`, 43), which
-    the fill writes into the call.
+    bodies, among them
+    `construction_unread_struct_parameter_instances`' `dup`) and an
+    omitted default (`f(1)`, `call.omitted`, 43), which the fill writes
+    into the call.
   - Probe: an `@implicit` conversion through a constructor with a
     defaulted parameter (`raise s` over `s: String`, `Error`'s `depth`;
     `error_heap_message_drop`'s `f`, `conversion.omitted`, 1).
@@ -1667,9 +1650,10 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
   - A `for ref` target stores a handle, so `ref y = x` of one takes the
     forwarded-handle branch (`ref.forwarded_handle`).
   - A loop's iterable is bound to `$iter<N>` under a
-    `MaterializeTemporary` ahead of `hir.get_iter`, refused first as
-    `expr.implicit.MaterializeTemporary` (81 corpus bodies in the R3405
-    census).
+    `MaterializeTemporary` ahead of `hir.get_iter`. Of the 81 corpus
+    bodies the R3405 census refused there, the R3409 census refuses 69
+    first as `hir.get_iter`, 9 as `expr.MethodCall`, 2 as
+    `operator.dunder`, and 1 as `call.variadic`.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3282 (method calls), R3396 (places).

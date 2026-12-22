@@ -6,26 +6,31 @@
 //!
 //! A place's root is a slot, a field step each `mojito.ref_struct_ger`
 //! below it. A place below a call's reference result is rooted at the
-//! hidden slot holding the result's handle, built only where the place is
-//! built as an lvalue ([`Emitter::lvalue`]). A subscript, a variant's
-//! payload, a temporary, and a `rebind` are refused by label.
+//! hidden slot holding the result's handle, and one below an owned
+//! expression temporary at the storage holding the temporary, as upstream
+//! projects an anonymous `lit.var.decl`; both are built only where the
+//! place is built as an lvalue ([`Emitter::lvalue`]). A temporary the
+//! check materialized is its owner's slot once that slot is stored. A
+//! subscript, a variant's payload, and a `rebind` are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp};
+use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::import::place_reference;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::PlaceAttr;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::slots::MATERIALIZED_SLOT;
 use mojito_ir::{MirLoan, MirPlace, Proj};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::Ty;
 
+use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
 
@@ -80,12 +85,29 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether the place `expression` designates is a field chain over an
+    /// owned expression temporary ([`Self::temporary_root_place`]), which
+    /// only [`Self::lvalue`] builds.
+    pub fn rooted_at_temporary(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "place") else {
+            return false;
+        };
+        match self.tables.expression(used.node).map(|node| &node.op) {
+            Some(CheckedOp::Member { .. }) => used.children.first().is_some_and(|object| {
+                self.temporary_root(object) || self.rooted_at_temporary(object)
+            }),
+            _ => false,
+        }
+    }
+
     /// The node `expression` computes under the uses over it, the
     /// lowering's node handle for it, and the capability the outermost
     /// borrow over it lends it with, if one does: a call's reference
-    /// result is its read ([`ImplicitOp::ReadReference`]). A temporary, a
-    /// `rebind`, and any other implicit operation are refused, each under
-    /// `prefix`.
+    /// result is its read ([`ImplicitOp::ReadReference`]), and a temporary
+    /// the check materialized whose owner's slot holds it is its
+    /// [`ImplicitOp::MaterializeTemporary`]. Any other materialized
+    /// temporary, a `rebind`, and any other implicit operation are
+    /// refused, each under `prefix`.
     pub fn used<'e>(
         &self,
         expression: &'e HirExpr,
@@ -109,6 +131,11 @@ impl Emitter<'_> {
                 | ImplicitOp::Retain
                 | ImplicitOp::LoadNoCopy
                 | ImplicitOp::Consume { .. } => {}
+                ImplicitOp::MaterializeTemporary(temporary)
+                    if self.owner_slots.contains_key(&temporary.owner) =>
+                {
+                    return Ok((expression, borrow));
+                }
                 ImplicitOp::MaterializeTemporary(_) => {
                     return self.refuse(&format!("{prefix}.materialized"));
                 }
@@ -191,8 +218,9 @@ impl Emitter<'_> {
     }
 
     /// The place `expression` designates, the ops reaching a call's
-    /// reference result built into `ctx` when given, else refused as
-    /// `place.reference_result`.
+    /// reference result or an owned expression temporary built into `ctx`
+    /// when given, else refused as `place.reference_result` or by the
+    /// temporary's label.
     fn place_in(
         &mut self,
         ctx: Option<&mut Context>,
@@ -211,6 +239,15 @@ impl Emitter<'_> {
                 Some(ctx) => self.reference_result_place(ctx, used, (false, borrow == Some(true))),
                 None => self.refuse("place.reference_result"),
             },
+            CheckedOp::Implicit {
+                op: ImplicitOp::MaterializeTemporary(temporary),
+                ..
+            } => {
+                let Some(slot) = self.owner_slots.get(&temporary.owner).copied() else {
+                    return self.refuse("place.materialized");
+                };
+                Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))
+            }
             CheckedOp::Member { field, .. } => {
                 let Some(object) = used.children.first() else {
                     return self.refuse("place.Member");
@@ -218,7 +255,12 @@ impl Emitter<'_> {
                 if field == MLIR_VALUE_FIELD && self.pointer_valued(object) {
                     return self.refuse("place.pointer_value");
                 }
-                let mut place = self.place_in(ctx, object)?;
+                let mut place = match ctx {
+                    Some(ctx) if self.temporary_root(object) => {
+                        self.temporary_root_place(ctx, object)?
+                    }
+                    ctx => self.place_in(ctx, object)?,
+                };
                 let Some(ty) = used
                     .place
                     .as_ref()
@@ -233,6 +275,88 @@ impl Emitter<'_> {
             }
             op => self.refuse(&format!("place.{}", op_label(op))),
         }
+    }
+
+    /// Whether `object`, a member's object, is an owned expression
+    /// temporary whose storage the member projects, as the lowering's
+    /// `temporary_root_place` decides: a fresh temporary
+    /// ([`fresh_temporary`]) or a parameter constant, under the uses over
+    /// it, that is no reference result and no temporary the check
+    /// materialized.
+    fn temporary_root(&self, object: &HirExpr) -> bool {
+        if self.tables.materialized_temporary(object.node).is_some() {
+            return false;
+        }
+        let Ok((used, _)) = self.used(object, "place") else {
+            return false;
+        };
+        self.tables.expression(used.node).is_some_and(|node| {
+            (fresh_temporary(node) || matches!(node.op, CheckedOp::ParamConstant { .. }))
+                && node
+                    .op
+                    .selected_call()
+                    .is_none_or(|contract| contract.reference_result.is_none())
+        })
+    }
+
+    /// The root place of `object`, an owned expression temporary
+    /// ([`Self::temporary_root`]), its value built into the storage
+    /// holding it, as the lowering's `temporary_root_place` and `expr_c`
+    /// hold it: a conditional expression whose result is not
+    /// register-passable, and that no borrow is over, in its own result
+    /// slot ([`Self::conditional_into_slot`]); a result its call returns
+    /// through memory in its call-result slot ([`Self::result_storage`],
+    /// [`Self::loaned_call_result`]); any other value in a hidden
+    /// `$mat_r<N>` slot of its own, as upstream holds an expression
+    /// temporary in an anonymous `lit.var.decl`.
+    fn temporary_root_place(
+        &mut self,
+        ctx: &mut Context,
+        object: &HirExpr,
+    ) -> Result<MirPlace, EmitError> {
+        let (used, borrow) = self.used(object, "place")?;
+        let Some(node) = self.tables.expression(used.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let slot = match (&node.op, used.children.as_slice()) {
+            (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse])
+                if borrow.is_none() && node.op.result() != Some(ResultConvention::Direct) =>
+            {
+                self.conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))?
+            }
+            _ => {
+                let value = self.value(ctx, used)?;
+                match self.result_storage(ctx, used, value)? {
+                    Some(slot) => slot,
+                    None => match self.loaned_call_result(ctx, used, value)? {
+                        Some(slot) => slot,
+                        None => self.temporary_slot(ctx, used, value)?,
+                    },
+                }
+            }
+        };
+        Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))
+    }
+
+    /// The hidden `$mat_r<N>` slot `value`, temporary `expression`'s
+    /// value, is bound to, not in place, as the lowering's
+    /// `temporary_storage` binds a register value, typed as the value,
+    /// else as the node.
+    fn temporary_slot(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+    ) -> Result<VarId, EmitError> {
+        let ty = self.value_tys.get(&value).cloned().or_else(|| {
+            self.tables
+                .expression(expression.node)
+                .and_then(|node| node.ty.clone())
+        });
+        let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
+            return self.refuse("expr.untyped");
+        };
+        self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))
     }
 
     /// The place name node `node` roots, as the lowering's
