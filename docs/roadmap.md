@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3410**.
+Next free ID: **R3418**.
 
 ## Ordered Work
 
@@ -1229,8 +1229,8 @@ entry names its slice there.
   (`docs/non-goals.md`).
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
-- This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b`, and
-  `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
+- This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
+  `waist-w4b`, and `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
   in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
@@ -1260,6 +1260,161 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into four tracks so each loop run lands in a day.
 
+### Move The Waist: Lower The Checked Program To `lit`, Part 2a: Method Calls
+
+Track: `waist-w4b-methods`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, the method calls R3282
+left: since R3282 (2026-12-21) the emitter builds a call of the method the
+check resolved, its operator dunders included, as the `kgen.call`
+`call_resolved_methods` makes of the lowering's `call.method`. The labels
+and counts below are the R3282 census's, over 14,741 corpus bodies. The
+`waist` track's intro holds the stage's rules.
+
+- [ ] **R3410 Static, elided-receiver, and consuming method calls, and a
+  materialized or rebound receiver, are not emitted**
+
+  The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
+  called on its type, one whose receiver the check elided, and one that
+  takes its receiver owned.
+  - Counterparts: `static_method_call`, `lower_elided_receiver_call`,
+    `lower_receiver_value`'s `copy_consuming_receiver`, `consumed_copy`,
+    and `consume_receiver`, and `lower_method_receiver`'s `^` arms.
+  - Also a receiver the check materialized (`MaterializeTemporary`),
+    one under a `rebind`, and a field of an expression temporary.
+  - Labels: `method.static` (92), `method.consuming` (57),
+    `receiver.materialized` (17), `receiver.rebind` (10),
+    `method.elided` (3), `receiver.temporary_field` (1).
+  - Probe: `E.s(True)` in `tests/emit_test.rs`'s `MEMBERS` `main`, and
+    `finish`'s `s^.done()` over a `deinit self` method.
+  - Probe: `always_inline_nodebug_destructor`'s `Holder.renew`,
+    `comptime_alias_ref_receiver`'s `f`, `conditional_type_converts_to_arm`'s
+    `take`, and `template_method_variadic_struct`'s `Bag.twice`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3411 A call's transfer of its arguments' loans into a destination
+  is not emitted**
+
+  The emitter (`crates/mojito-emit/src/calls.rs`) refuses a direct or
+  method call whose check recorded transfers (`call_transfers`), such as a
+  loan-carrying argument appended into a local collection.
+  - Counterpart of `install_call_transfers` (`lower_expr/ctrl.rs`), which
+    every call lowering runs after its call over the receiver's and the
+    arguments' places.
+  - Label: `call.transfers` (45 bodies, reached once method calls emit).
+  - Probe: `element_store_from_same_list`'s `Shelf.add`,
+    `immutable_origin_struct_argument_exclusivity`'s `Bag.push`, and
+    `bundled_instance_loan_carrying_argument`'s `run`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3410.
+  - Model: Fable, Planned.
+
+- [ ] **R3412 Calls through a trait bound, unresolved method calls, and
+  initializer witnesses are not emitted**
+
+  The emitter refuses a method the check reaches through a bound, a
+  dispatch symbol no bound declares, and a construction through a
+  witness.
+  - Build `kgen.call_param` over `#kgen.get_witness`
+    (`method_call_witness`, with `witness_signature`) and the
+    `mojito.call_method` gap (a dispatch symbol no bound declares,
+    `bound_call_contract`'s `def(...)` `__call__`, or an unresolved call),
+    each with `refined_bound`, its result adapter, and `recv_writes`.
+  - Also `call.witness` (`initializer_witness_call`),
+    `operator.contains` (`contains_call`), `index_of`, the
+    `__mlir_index__` of `method.mlir_conversion`, and the direct result
+    adapter (`as_call`'s `read_reference_result`, its copy's constructor
+    named at the build as `name_constructors` names it).
+  - Labels: `method.witness` (452), `call.witness` (53),
+    `method.mlir_conversion` (2), `method.dispatch`, and
+    `method.result_adapter`.
+  - Probe: `through`'s `t.m()` in `tests/emit_test.rs`,
+    `copyable_iterator_reference_aggregate`'s `take`,
+    `destructure_sequence_targets`' `pair_sum`,
+    `bound_operator_requirement_call`'s `add2`, and
+    `getattr_param_member`'s `via` (with the `Copy` fold over a call).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3411.
+  - Model: Fable, Planned.
+
+- [ ] **R3413 Calls of a function value are not emitted**
+
+  The emitter refuses an invocation whose callee is a value rather than
+  a function the check selected.
+  - Counterparts: `invoke_expr`, `call_through_value`, `field_invocation`,
+    `emit_indirect_invocation`, `bound_call_from_indirect`
+    (`kgen.call_indirect`, or `__call__` on a callable bound),
+    `address_bound_callee`, and `callable_receiver_place`. A lambda callee
+    stays refused for R3284.
+  - Labels: `call.indirect` (135), `expr.Invoke` (128), `eval.Invoke`
+    (23).
+  - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
+    `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
+    `twice`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3412.
+  - Model: Fable, Planned.
+
+- [ ] **R3414 A subscript read through its accessor is not emitted**
+
+  The emitter refuses `s[1]` over a `__getitem__` that returns a value.
+  - Counterparts: `index_expr`, `multi_index_expr`,
+    `type_keyed_accessor_read`, and `subscript_calls.rs`'s
+    `call_subscript_accessors` (a compile-time index passed no operand,
+    its late registers numbered after the adapters'), each on the method
+    call's receiver (`methods.rs`).
+  - Label: `access.accessor_call` (70).
+  - Probe: the `s[1]` refusal in `tests/emit_test.rs`,
+    `match_sequence_fixed_length`'s `main` and `pair_sum`, and the `main`s
+    of `match_sequence_custom_sized`, `match_sequence_as_register_element`,
+    and `match_sequence_scalar_subject`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3412 (an accessor through a bound).
+  - Model: Fable, Planned.
+
+- [ ] **R3415 The reference an accessor or a method returns is not
+  emitted**
+
+  The emitter refuses a call returning a reference by its `ref` result
+  convention when the callee is an accessor or a method, and a receiver
+  that is such a reference.
+  - Build the bare-handle read (`peel_reference_handle_to`, `ref.read`,
+    `value.copy`), the view receiver's loan rewrite, the pointer `shared`
+    flag, and the setup root-receiver loan of
+    `materialize_call_reference_place`; each use of the reference is
+    `references.rs`'s once the call is.
+  - Also a method's borrowed `ref` arguments' loans
+    (`bind.method_ref_arguments`, no corpus site).
+  - Labels: `reference.accessor` (277), `receiver.reference` (56),
+    `reference.method` (38).
+  - Probe: `ref e = t[0]` in `tests/emit_test.rs`,
+    `ref_binding_owned_subscript_result`'s `main`, `guard_statement`'s
+    `tuple_guard`, and `delegated_ref_return_projection`'s
+    `KeyIter.__next__`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3414.
+  - Model: Fable, Planned.
+
+- [ ] **R3416 Truthiness `__bool__` calls, value-result `and`/`or`, chained
+  comparisons, and the variadic frame are not emitted**
+
+  The emitter refuses each of these, which the lowering builds of method
+  calls or of a variadic parameter's slot.
+  - Counterparts: `truthiness_test` and `truthiness_operand`,
+    `hold_tested_operand` and `convert_tested`, `compare_chain` with
+    `chain_link_operand` and `load_chain_middle`, and `body_parameter_ty`
+    moved below MIR (`mojito_ir`) for the variadic frame (a `*args` slot
+    typed `variadic_collector_type`, a `**kwargs` slot `StringDict[T]`).
+  - Labels: `frame.variadic` (337), `truthy.bool_call` (20),
+    `operator.compare_chain` (7), `andor.value_result` (4).
+  - Probe: the `if s:` and `a < b < 3` refusals in `tests/emit_test.rs`,
+    and a body taking `*args` that only passes it on.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3415.
+  - Model: Fable, Planned.
+
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
 Track: `waist-w4b`.
@@ -1270,82 +1425,6 @@ omitted arguments, converting raises, and nested functions are emitted,
 loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3282 Method, trait, and variadic calls lower to MIR, and their ops
-  are imported from it**
-
-  Slice W4.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `method_calls.rs`, `bound_calls.rs`, `variadics.rs`, and
-    `lower_expr/expr_method.rs` in `crates/mojito-mir/src/mir`, built straight
-    from the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
-    `kgen`, `pop`, and the `mojito` gap ops).
-  - Own `call_resolved_methods`, and a variadic frame
-    (`frame.variadic` in the emitter).
-  - Probe: the wrapper of a trait default a struct inherits, whose body
-    forwards to the trait's member (`U.name` of `tests/emit_test.rs`'s
-    `MEMBERS`, refused as `expr.MethodCall`).
-  - Probe: an operator a struct's dunder answers (`a + b` and `-1`,
-    `ordinary_method_call` and `reflected_operator_call`), refused as
-    `operator.dunder` (1,405 corpus bodies in the R3279 census); a
-    membership test (`contains_call`, `operator.contains`); and a chained
-    comparison (`compare_chain`, `operator.compare_chain`, 7).
-  - Probe: a truthiness test's `__bool__` call (`if s:` over a
-    `String`, `truthiness_test`), refused as `truthy.bool_call` (17), and
-    an `and`/`or` whose result is its left operand's own value, held for
-    its `__bool__` and converted in its arm (`hold_tested_operand`,
-    `convert_tested`), refused as `andor.value_result` (4).
-  - Probe: a subscript read through its accessor (`s[1]` over a
-    `__getitem__` returning a value; `index_expr` and `multi_index_expr`
-    with a call contract, `type_keyed_accessor_read`), refused as
-    `access.accessor_call` (30 bodies in the R3280 census).
-  - Probe: the element reads of a sequence pattern's `$seq` binding,
-    whose operand R3408 builds: `destructure_sequence_targets`' and
-    `match_sequence_fixed_length`'s `pair_sum` (`expr.MethodCall`,
-    `access.accessor_call`) and the `main`s of the four
-    `match_sequence_*` fixtures (`access.accessor_call`); and
-    `copyable_iterator_reference_aggregate`'s `main` (`call.variadic`).
-  - Probe: a call of a function value (`var f = P.st; f(True)`), a
-    `call.indirect` through `__trait_dispatch.__call__`, refused as
-    `call.indirect`; and `variant_init_with`'s factory call through a bound
-    (`bound_call_from_indirect`).
-  - Probe: the bodies around an expression temporary R3409 builds, which
-    stop at these calls: `temporary_field_read_drop_order`'s and
-    `ref_binding_temporary_source`'s `main` (`call.variadic`),
-    `ref_binding_owned_subscript_result`'s `main`
-    (`access.accessor_call`), `initializer_value`'s `run`
-    (`call.indirect`), `guard_statement`'s `temporary_field_guard`
-    (`operator.dunder`), and `getattr_param_member`'s `via`, a copy of a
-    `__getattr_param__` call (`expr.implicit.Copy`).
-  - Also a method's `result_adapter`, naming its copy at the build as
-    `name_constructors` names it after the lowering.
-  - Probe: a method call statement (`l.append(1)`, `eval.MethodCall`, 705
-    corpus bodies) and a call of a value
-    (`eval.Invoke`, 19; `call.indirect`, 115).
-  - Probe: a construction through an initializer witness
-    (`initializer_witness_call` of `T()` and `T(copy=x)`, `call.witness`,
-    42), and a member of a method call's result (`place.MethodCall`).
-  - Probe: a variadic callee and a spread argument (`print(1)`,
-    `call.variadic`, 2,643) and `__RuntimeTuple(...)`
-    (`call.runtime_tuple`), whose collectors `variadics.rs` builds; and
-    an `@implicit` conversion through a variadic constructor (`raise 3`
-    through `Error`'s `Writable` pack initializer,
-    `typed_raise_converts_to_context_error`'s `raise_int`,
-    `conversion.variadic`, 2).
-  - Probe: the loans a method call's result carries into a binding or an
-    argument (`takes(s.rstrip())`, `assign_interior_view_to_other_local`
-    and `os_dir_operations`, 10, refused first as `expr.MethodCall`), the
-    method arm of `aggregate_borrows` (`bind.aggregate_borrow`).
-  - Probe: a reference an accessor or a method returns (`p[]`, `l[i]`,
-    `t[0]`, `ref e = t[0]`), refused as `reference.accessor` (222) and
-    `reference.method` (31); each use of it is built
-    (`crates/mojito-emit/src/references.rs`) once the call is. Only an
-    accessor reaches the bare-handle read (`reference_handle`'s
-    `peel_reference_handle_to`, then `ref.read` and `value.copy`), the
-    view receiver's loan rewrite, the pointer `shared` flag, and the
-    setup root-receiver loan of `materialize_call_reference_place`.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3405 (W4.6b), R3407 (W4.6a′).
-  - Model: Fable, Planned.
 
 - [ ] **R3283 Omitted arguments lower to MIR, and their ops are imported
   from it**
@@ -1362,11 +1441,34 @@ intro holds the stage's rules.
   - Probe: an `@implicit` conversion through a constructor with a
     defaulted parameter (`raise s` over `s: String`, `Error`'s `depth`;
     `error_heap_message_drop`'s `f`, `conversion.omitted`, 1).
-  - Probe: a display construction (`[1, 2, 3]` as `List`'s
-    `__list_literal__` initializer over its `VariadicList`,
-    `call.display`, 219).
+  - Also a method call with keywords or an omitted default
+    (`call.keywords`, 483, and `call.omitted`, 56, after R3282).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3282 (W4.7).
+  - Depends on R3416 (W4.7f).
+  - Model: Fable, Planned.
+
+- [ ] **R3417 A variadic callee's collectors are not emitted**
+
+  The emitter refuses a call whose callee takes `*args` or `**kwargs`, or
+  whose arguments spread a pack, and a display construction.
+  - Counterpart of `call_defaults.rs`'s `build_collector`,
+    `place_collector`, `concatenated_collector`, `unpacked_pack_value`,
+    `convert_forwarded_pack`, and `build_keyword_collector`, built at the
+    call from the checked arguments rather than matched from MIR
+    preludes, in the shapes of `variadics.rs`'s `build_variadic_list`,
+    `build_variadic_pack`, and `build_concatenated_pack`.
+  - Also `__RuntimeTuple` (`call.runtime_tuple`, no corpus site) and an
+    `@implicit` conversion through a variadic constructor
+    (`conversion.variadic`, 2).
+  - Labels: `call.variadic` (3,030), `call.display` (225).
+  - Probe: `print(1)` in `tests/emit_test.rs`, a display construction
+    (`[1, 2, 3]` as `List`'s `__list_literal__` initializer over its
+    `VariadicList`), and `typed_raise_converts_to_context_error`'s
+    `raise_int`.
+  - If it runs long, split the homogeneous `VariadicList` from the
+    heterogeneous `VariadicPack` and file the second as its own entry.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3283.
   - Model: Fable, Planned.
 
 - [ ] **R3406 A converting raise is not emitted**
@@ -1384,7 +1486,8 @@ intro holds the stage's rules.
   - Probe: `try_typed_except_clauses`'s `converts_to_error`
     (`try.reraise_conversion`, 1).
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3283.
+  - Depends on R3417 (`Error`'s `Writable` pack initializer is a pack
+    collector).
   - Model: Fable, Not Planned.
 
 - [ ] **R3284 Nested functions and their captures lower to MIR, and their
@@ -1435,10 +1538,12 @@ intro holds the stage's rules.
     `MaterializeTemporary` ahead of `hir.get_iter`. Of the 81 corpus
     bodies the R3405 census refused there, the R3409 census refuses 69
     first as `hir.get_iter`, 9 as `expr.MethodCall`, 2 as
-    `operator.dunder`, and 1 as `call.variadic`.
+    `operator.dunder`, and 1 as `call.variadic`; the R3282 census refuses
+    88 bodies first as `hir.get_iter`.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3282 (method calls), R3396 (places).
+  - Depends on R3396 (places), R3412 (a bound `__next__` and its result
+    adapter), R3415 (a `__next__` returning a reference).
   - Model: Fable, Planned.
 
 - [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
@@ -1553,8 +1658,8 @@ intro holds the stage's rules.
   `place.Variant`, and `loan.interior`, each a reference into storage
   upstream's emitter builds as `lit` ops.
   - Counterpart of `lower_expr/address_op.rs` with
-    `write_uninit_lvalue`'s store, `lower_expr/variant_op.rs` but
-    `variant_init_with` (R3282), `expr_access.rs`'s
+    `write_uninit_lvalue`'s store, `lower_expr/variant_op.rs` with its
+    `init_with` factory call, `expr_access.rs`'s
     `variant_payload_read`, `storage_element_read`, `copy_boundary`, and
     intrinsic `Index` (`mojito.storage_get`), `reference_handle`'s
     `FieldRef`, and the walrus (`walrus_read`, `lower_walrus_store`,
@@ -1586,7 +1691,14 @@ intro holds the stage's rules.
     `__VariantStorage`'s bodies.
   - Done when the probes and the library's variant bodies export to the
     lowering's text.
-  - Depends on R3401.
+  - Probe: the loans a method's view result carries into an argument
+    (`takes(s.rstrip())`, `loan.interior`, 28 bodies in the R3282 census,
+    among them `assign_interior_view_to_other_local`'s `main` and
+    `os_dir_operations`' `_touch`).
+  - The corpus `init_with` probe's `main` also needs R3284 for its lambda,
+    so pin a crafted probe without one.
+  - Depends on R3401, R3283 (the `init_with=` keyword), R3413
+    (`bound_call_from_indirect`).
   - Model: Fable, Planned.
 
 - [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR

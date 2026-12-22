@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds method calls and the operator
+  dunders a struct declares (`e.flip(True)`, `mk().get()`, `a + b`, a
+  reflected `1 + m`): the receiver read, passed by its reference, or held
+  as a temporary, and the loans a method's view result carries. Over the
+  corpus 7,916 bodies now emit as they lower, none differing (R3282).
+
 - The emitter (`mojito-emit`) now builds an expression temporary held in
   storage of its own: a field chain over a call's owned result or a
   conditional expression (`make().x`), projected in its call-result,

@@ -8,6 +8,7 @@ use super::call_results::{CValue, OperandBinding};
 use super::*;
 use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_ir::StoredHandle;
+use mojito_ir::call_bindings::{reads_receiver_by_value, receiver_by_address};
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::ARG_LOAN_SLOT;
 use mojito_types::types::TyKind;
@@ -1976,7 +1977,12 @@ impl<'a> Flatten<'a> {
             if loans.is_empty() {
                 return (value, None);
             }
-            return self.anchor_borrowing_temporary(expression, value, loans, "$view_recv_r");
+            return self.anchor_borrowing_temporary(
+                expression,
+                value,
+                loans,
+                mojito_ir::slots::VIEW_RECEIVER_SLOT,
+            );
         }
         // A constructed view temporary (`StringSpan(text).split(",")`) borrows
         // caller storage through its `ref [origin]` argument; the method body
@@ -1993,7 +1999,12 @@ impl<'a> Flatten<'a> {
             if loans.is_empty() {
                 return (value, None);
             }
-            return self.anchor_borrowing_temporary(expression, value, loans, "$view_recv_r");
+            return self.anchor_borrowing_temporary(
+                expression,
+                value,
+                loans,
+                mojito_ir::slots::VIEW_RECEIVER_SLOT,
+            );
         }
         // A value binder of the enclosing declaration (`dt.is_integral()` in
         // a `DType`-keyed body), an enclosing `comptime for` variable under
@@ -2378,7 +2389,9 @@ impl<'a> Flatten<'a> {
         // A written-back subscript receiver is a place whose getter runs at
         // setup, after the arguments, as upstream loads a `SubscriptDLValue`
         // where the call uses it.
-        if reads_receiver_by_value(call) || receiver.subscript_write_back().is_some() {
+        if reads_receiver_by_value(call.call_contract().as_ref())
+            || receiver.subscript_write_back().is_some()
+        {
             self.open_call_setup();
             return self.lower_setup_operand(receiver, None, false, lower);
         }
@@ -2400,7 +2413,7 @@ impl<'a> Flatten<'a> {
         let lower = |this: &mut Self| {
             this.lower_receiver_value(call, receiver.uncopied(), receiver.copies_place())
         };
-        if reads_receiver_by_value(call) {
+        if reads_receiver_by_value(call.call_contract().as_ref()) {
             return self.lower_setup_operand(receiver, None, false, lower);
         }
         self.outside_call_setup(lower)
@@ -3365,43 +3378,4 @@ fn rooted_in_temporary(expression: Node<'_>) -> bool {
         }
     }
     node.is_fresh_temporary() && node.reference_result().is_none()
-}
-
-/// How the method call (or subscript accessor) bound by `contract`
-/// receives its receiver, which is register-passable as
-/// `register_passable_read` records, by address: a declared `mut` or
-/// `ref` receiver (`receiver_requires_place`, whatever its effective
-/// access) as a mutable
-/// reference, which [`Flatten::place_handle_ty`] narrows to the place's own
-/// mutability, a `read` one the check did not prove register-passable as an
-/// immutable one, as upstream's `lit.call` takes a `!lit.ref` of the
-/// receiver's storage. An owned receiver and an elided one are `None`.
-pub(super) const fn receiver_by_address(
-    contract: &mojito_checked::checked::CheckedCallContract,
-    register_passable_read: bool,
-) -> Option<mojito_types::origin::Mutability> {
-    use mojito_ast::ast::ArgConvention;
-    use mojito_types::origin::Mutability;
-    if contract.receiver_elided {
-        return None;
-    }
-    if contract.receiver_requires_place {
-        return Some(Mutability::Mutable);
-    }
-    match contract.receiver_convention {
-        None | Some(ArgConvention::Imm) if !register_passable_read => Some(Mutability::Immutable),
-        _ => None,
-    }
-}
-
-/// Whether method call `call` reads or owns its receiver by value, so the
-/// receiver is read at the call's setup; a `mut`/`ref`/`deinit` receiver
-/// binds its place where written.
-fn reads_receiver_by_value(call: Node<'_>) -> bool {
-    call.call_contract().is_none_or(|contract| {
-        matches!(
-            contract.receiver_convention,
-            None | Some(mojito_ast::ast::ArgConvention::Imm | mojito_ast::ast::ArgConvention::Var)
-        )
-    })
 }

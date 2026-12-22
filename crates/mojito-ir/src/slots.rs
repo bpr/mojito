@@ -46,6 +46,14 @@ pub const ARG_LOAN_SLOT: &str = "$arg_loan_r";
 /// `anonymous` materialization of a register-passable value.
 pub const MATERIALIZED_SLOT: &str = "$mat_r";
 
+/// The prefix of a borrowing method receiver's anchor slot
+/// (`$view_recv_r<N>`).
+///
+/// A method call's receiver that is a call result or a constructed view
+/// carrying loans is stored there, named after the register holding it,
+/// holding its loans, so the storage it borrows outlives the chained call.
+pub const VIEW_RECEIVER_SLOT: &str = "$view_recv_r";
+
 /// The prefix of a view conversion's result slot (`$conv_view_r<N>`).
 ///
 /// The slot carries the loan of the place the view constructor borrows

@@ -11,18 +11,141 @@
 //! [`by_address_receiver`]), how a function's parameters bind
 //! ([`parameter_bindings_of`]), and which operands upstream's
 //! `LowerArgConventions` loads or spills at a call
-//! ([`loaded_call_operands`], [`spilled_call_operands`]).
+//! ([`loaded_call_operands`], [`spilled_call_operands`]). A checked
+//! call's operands bind as its contract says ([`OperandBinding`]), its
+//! receiver read at the call's setup ([`reads_receiver_by_value`]) and
+//! passed by address ([`receiver_by_address`]) as the MIR lowering and the
+//! emitter both pass it.
 
 use crate::slots::returns_out_self;
 use crate::type_facts::reference_record;
 use crate::value::Reg;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, Signature, addressed_receiver};
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{HashMap, HashSet};
+
+/// How a call operand binds the parameter its call's selected callee
+/// declares for it.
+///
+/// Upstream's call emission reads each argument's convention off the
+/// callee's signature. An operand no binding names (a
+/// `mut`, `ref`, or `out` parameter's, or one no recorded signature covers)
+/// is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperandBinding {
+    /// A `read` parameter or receiver borrows the operand: a temporary is
+    /// read in its storage, which the caller destroys once the call
+    /// returns. `by_address` when the callee's declared parameter takes
+    /// the operand's storage
+    /// ([`mojito_checked::checked::CheckedArgumentConvention::by_address`]),
+    /// so a retained place is passed as its address.
+    Read { by_address: bool },
+    /// A `var`/`deinit` parameter or receiver, or an owning collector, takes
+    /// the operand's storage: a `^` transfer of a whole local hands its slot
+    /// over without the move initializer.
+    Owned,
+}
+
+impl OperandBinding {
+    /// The binding of a parameter of effective convention `convention`,
+    /// `by_address` as the check judged its declared parameter.
+    #[must_use]
+    pub const fn of(convention: Option<ArgConvention>, by_address: bool) -> Option<Self> {
+        match convention {
+            None | Some(ArgConvention::Imm) => Some(Self::Read { by_address }),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => Some(Self::Owned),
+            Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => None,
+        }
+    }
+
+    /// The binding of the run-time argument `source` of the call
+    /// `contract` selected ([`CheckedCallContract::arguments`]).
+    #[must_use]
+    pub fn of_argument(
+        contract: &CheckedCallContract,
+        source: CheckedCallArgumentSource,
+    ) -> Option<Self> {
+        contract
+            .arguments
+            .iter()
+            .find(|argument| argument.source == source)
+            .and_then(|argument| Self::of(argument.convention, argument.by_address))
+    }
+
+    /// The binding of method call `contract`'s receiver: its declared
+    /// convention's, a `ref self` taking none whatever its effective
+    /// access. A receiver's address is formed where the receiver is
+    /// lowered, never from this binding.
+    #[must_use]
+    pub const fn of_receiver(contract: &CheckedCallContract) -> Option<Self> {
+        if contract.receiver_requires_place {
+            return None;
+        }
+        Self::of(contract.receiver_convention, false)
+    }
+}
+
+/// How the method call (or subscript accessor) bound by `contract`
+/// receives its receiver by address.
+///
+/// The receiver is register-passable as `register_passable_read`
+/// records. A declared `mut` or
+/// `ref` receiver (`receiver_requires_place`, whatever its effective
+/// access) as a mutable reference, which the place's own mutability
+/// narrows, a `read` one the check did not prove register-passable as an
+/// immutable one, as upstream's `lit.call` takes a `!lit.ref` of the
+/// receiver's storage. An owned receiver and an elided one are `None`.
+#[must_use]
+pub const fn receiver_by_address(
+    contract: &CheckedCallContract,
+    register_passable_read: bool,
+) -> Option<Mutability> {
+    if contract.receiver_elided {
+        return None;
+    }
+    if contract.receiver_requires_place {
+        return Some(Mutability::Mutable);
+    }
+    match contract.receiver_convention {
+        None | Some(ArgConvention::Imm) if !register_passable_read => Some(Mutability::Immutable),
+        _ => None,
+    }
+}
+
+/// Whether the method call bound by `contract` reads or owns its receiver
+/// by value.
+///
+/// Such a receiver is read at the call's setup, after its arguments are
+/// evaluated, as Mojo's call setup reads it; a `mut`/`ref`/`deinit`
+/// receiver binds its place where written. A call with no contract reads
+/// its receiver by value.
+#[must_use]
+pub fn reads_receiver_by_value(contract: Option<&CheckedCallContract>) -> bool {
+    contract.is_none_or(|contract| {
+        matches!(
+            contract.receiver_convention,
+            None | Some(ArgConvention::Imm | ArgConvention::Var)
+        )
+    })
+}
+
+/// Whether a call of `declaration` that does not write through its
+/// receiver (`receiver_writes`) passes that receiver as an immutable
+/// reference.
+///
+/// A `ref self` method's does, as upstream's call of such a method
+/// on a place reached through an immutable reference passes a `!lit.ref`
+/// that is not `mut`, the reference being the only record of the access
+/// the call makes.
+#[must_use]
+pub fn lends_receiver_immutably(declaration: &FunctionDeclaration, receiver_writes: bool) -> bool {
+    !receiver_writes && declaration.receiver_convention == Some(ArgConvention::Ref)
+}
 
 /// Whether a `call` of `declaration` passes its receiver as operand 0.
 ///

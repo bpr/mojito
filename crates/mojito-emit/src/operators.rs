@@ -12,8 +12,9 @@
 //! is an `hlcf.if` on its condition, or an `hlcf.comptime.if` on the
 //! parameter value the check recorded for it: a register-passable result
 //! is the op's value, and any other is moved by each arm into a result
-//! slot, then forwarded out of it. An operator a struct's dunder answers,
-//! a chained comparison, and a `__bool__` test are calls, and refused.
+//! slot, then forwarded out of it. An operator a dunder answers is a
+//! method call ([`crate::methods`]); a chained comparison and a `__bool__`
+//! test are calls, and refused.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -48,7 +49,7 @@ impl Emitter<'_> {
     /// lowering's `prefix_op` builds it: `not` of a truthiness test, the
     /// test then `pop.not`; `+` over a literal, the literal; otherwise the
     /// operand, then the operator's op, typed as the node. A dunder's call
-    /// is refused.
+    /// is a method call ([`Self::operator_call`]).
     pub fn prefix(
         &mut self,
         ctx: &mut Context,
@@ -56,9 +57,6 @@ impl Emitter<'_> {
         op: PrefixOp,
         operand: &HirExpr,
     ) -> Result<Value, EmitError> {
-        if op != PrefixOp::Not && contracted(node) {
-            return self.refuse("operator.dunder");
-        }
         if node.effects.raises.is_some() {
             return self.refuse("operator.raises");
         }
@@ -81,8 +79,9 @@ impl Emitter<'_> {
     /// both operands, a place operand read at the operator's setup after
     /// the others; a pointer's offset materialized at `Int`; then the
     /// operator's op, typed as the node. `and` and `or` short-circuit
-    /// ([`Self::short_circuit`]). A dunder's call, a membership test, and
-    /// a raising operator are refused.
+    /// ([`Self::short_circuit`]). A dunder's call is a method call
+    /// ([`Self::operator_call`]); a membership test and a raising operator
+    /// are refused.
     pub fn infix(
         &mut self,
         ctx: &mut Context,
@@ -95,9 +94,6 @@ impl Emitter<'_> {
         }
         if matches!(op, InfixOp::In | InfixOp::NotIn) {
             return self.refuse("operator.contains");
-        }
-        if contracted(node) {
-            return self.refuse("operator.dunder");
         }
         if node.effects.raises.is_some() {
             return self.refuse("operator.raises");
@@ -554,7 +550,7 @@ impl ArmTest {
 
 /// Whether operator node `node` is its dunder's call, as the check
 /// contracted it.
-fn contracted(node: &CheckedExpr) -> bool {
+pub fn contracted(node: &CheckedExpr) -> bool {
     node.op
         .callee()
         .is_some_and(|callee| callee.contract.is_some())

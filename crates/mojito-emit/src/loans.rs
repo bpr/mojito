@@ -118,6 +118,7 @@ impl Emitter<'_> {
                 ..
             } => Ok(Vec::new()),
             CheckedOp::Call { .. } => self.call_loans(used, node),
+            CheckedOp::MethodCall { .. } => self.method_loans(used, node),
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =
@@ -193,6 +194,114 @@ impl Emitter<'_> {
             loans.extend(self.aggregate_borrows(argument)?);
         }
         Ok(loans)
+    }
+
+    /// The loans the result of method call `node`, which `expression`
+    /// evaluates, carries, as the method arm of the lowering's
+    /// `aggregate_borrows` finds them: a value of its receiver's own type,
+    /// the loans its receiver's value holds; an origin-bearing pointer's,
+    /// the places its origin names; a view's, its receiver's and each
+    /// place argument's it lends ([`Self::lent_to_view`]); any other,
+    /// none. A call binding `ref` arguments the check recorded is refused.
+    fn method_loans(
+        &mut self,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        let CheckedOp::MethodCall { object, args, .. } = &node.op else {
+            return self.refuse("bind.aggregate_borrow");
+        };
+        let Some(object) = child(expression, *object) else {
+            return self.refuse("bind.aggregate_borrow");
+        };
+        if borrowed_ref_arguments(&node.op).is_some() {
+            return self.refuse("bind.method_ref_arguments");
+        }
+        let callee = node.op.callee();
+        if callee.is_some_and(|callee| callee.receiver_value_result) {
+            return self.aggregate_borrows(object);
+        }
+        if let Some(contract) = node.op.selected_call()
+            && let Some(reference) = contract.result_ty.pointer_lit_ref()
+            && let Some(mutable) = reference.mutability.known()
+            && let Some(loans) = pointer_origin_loans(
+                (&mut self.owner_slots, &self.slot_tys),
+                &reference.origin,
+                mutable,
+            )
+        {
+            return Ok(loans);
+        }
+        let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
+            return Ok(Vec::new());
+        };
+        let mut loans = self.lent_to_view(object, &named)?;
+        for argument in ids_children(expression, args.iter().copied()) {
+            let source = self
+                .converted(argument)
+                .map_or(argument, |(_, source)| source);
+            if self.lends_to_view(source) {
+                loans.extend(self.lent_to_view(source, &[])?);
+            }
+        }
+        Ok(loans)
+    }
+
+    /// The loans `source`, the receiver of a view result or a place
+    /// argument it lends, gives the view, as the lowering's
+    /// `lent_to_view` finds them: its own loans, then, for a place, a loan
+    /// of the place, unless it is a local `ref` binding's slot or a whole
+    /// loan of it is already among them. An element of a subscripted
+    /// container, and a view naming an owned interior (`named`), are
+    /// refused.
+    fn lent_to_view(
+        &mut self,
+        source: &HirExpr,
+        named: &[String],
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        let mut loans = self.aggregate_borrows(source)?;
+        if self.crosses_subscript(source) {
+            return self.refuse("bind.aggregate_borrow");
+        }
+        if !self.names_place(source) {
+            return Ok(loans);
+        }
+        let place = self.place(source)?;
+        if (self.runtime_aliases.contains(&place.root)
+            && (place.root as usize) >= self.cfg.n_params)
+            || loans.iter().any(|loan| {
+                loan.place.root == place.root && loan.place.is_whole_root() && place.is_whole_root()
+            })
+        {
+            return Ok(loans);
+        }
+        if !named.is_empty() {
+            return self.refuse("loan.interior");
+        }
+        let (_, borrow) = self.used(source, "bind")?;
+        loans.push(MirLoan {
+            place,
+            mutable: borrow == Some(true),
+            interior: None,
+            shared: false,
+            setup: false,
+        });
+        Ok(loans)
+    }
+
+    /// Whether the place chain `expression` computes crosses a subscript.
+    fn crosses_subscript(&self, expression: &HirExpr) -> bool {
+        let Ok((computed, _)) = self.lent(expression) else {
+            return false;
+        };
+        match self.tables.expression(computed.node).map(|node| &node.op) {
+            Some(CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }) => true,
+            Some(CheckedOp::Member { .. }) => computed
+                .children
+                .first()
+                .is_some_and(|object| self.crosses_subscript(object)),
+            _ => false,
+        }
     }
 
     /// The node `expression` computes under the uses, temporaries,

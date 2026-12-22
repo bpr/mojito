@@ -1350,7 +1350,10 @@ impl<'a> Flatten<'a> {
                 } else {
                     let receiver = if reflected { operand } else { left_operand };
                     contract.and_then(|contract| {
-                        crate::mir::calls::receiver_by_address(contract, receiver.reads_by_value())
+                        mojito_ir::call_bindings::receiver_by_address(
+                            contract,
+                            receiver.reads_by_value(),
+                        )
                     })
                 };
                 let argument_by_address = if argument_lent {

@@ -299,8 +299,7 @@ fn as_call(
     else {
         return Vec::new();
     };
-    if !*recv_writes && declaration.receiver_convention == Some(mojito_ast::ast::ArgConvention::Ref)
-    {
+    if mojito_ir::call_bindings::lends_receiver_immutably(declaration, *recv_writes) {
         lend_immutably(function, *recv);
     }
     let (result, postlude) = result_adapter

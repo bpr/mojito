@@ -31,6 +31,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
+use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_common::token::SourceSpan;
 
 use mojito_checked::checked::{
@@ -65,6 +66,7 @@ use mojito_types::types::{
 };
 
 use crate::emitter::{EmitError, Emitter};
+use crate::operators::contracted;
 
 /// How a consumer takes an operand's value: whether the check copies it
 /// (an implicit copy over it), and whether the consumer owns it, as a
@@ -672,6 +674,18 @@ impl<'a> Emitter<'a> {
                 ..
             } => self.external_call(ctx, expression, node, (symbol, operands)),
             CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
+            CheckedOp::MethodCall { .. } => self.method_call(ctx, expression, node),
+            CheckedOp::Prefix(op, ..) if *op != PrefixOp::Not && contracted(node) => {
+                self.operator_call(ctx, expression, node)
+            }
+            CheckedOp::Infix(op, ..)
+                if !matches!(
+                    op,
+                    InfixOp::And | InfixOp::Or | InfixOp::In | InfixOp::NotIn
+                ) && contracted(node) =>
+            {
+                self.operator_call(ctx, expression, node)
+            }
             CheckedOp::Transfer { verdict, .. } => match expression.children.first() {
                 Some(operand) => self.transfer(ctx, node, operand, *verdict, uses),
                 None => self.refuse("expr.Transfer"),
@@ -684,7 +698,7 @@ impl<'a> Emitter<'a> {
                 [left, right] => self.infix(ctx, node, *op, (left, right)),
                 _ => self.refuse("expr.Infix"),
             },
-            CheckedOp::Reflected(..) => self.refuse("operator.dunder"),
+            CheckedOp::Reflected(..) => self.operator_call(ctx, expression, node),
             CheckedOp::Compare { .. } => self.refuse("operator.compare_chain"),
             CheckedOp::IfExpr { comptime, .. } => match expression.children.as_slice() {
                 [cond, then, orelse] => {

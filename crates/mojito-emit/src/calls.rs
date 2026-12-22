@@ -8,7 +8,7 @@
 //! none.
 //!
 //! An operand is built as upstream's call emission builds it for the
-//! parameter it binds ([`Binding`]): a `mut` or `ref` argument is its
+//! parameter it binds ([`OperandBinding`]): a `mut` or `ref` argument is its
 //! place's mutable `!lit.ref`; a `read` of a place is read where the place
 //! lies at the call's setup, after the other operands, or passed as the
 //! place's immutable `!lit.ref` when the check judged it by address; a
@@ -41,7 +41,6 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallee, CheckedConstruction, CheckedExpr, CheckedNodeId,
     CheckedOp, ImplicitOp, ResultConvention, TransferVerdict, VariantOp,
@@ -64,6 +63,7 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarU
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::borrowed_ref_arguments;
@@ -108,6 +108,36 @@ impl CallSetup {
             last.unlink(ctx);
             self.forwards.push(*last);
         }
+    }
+
+    /// Move the ops `emitter` appended to its block after `after` (from the
+    /// block's head when `None`) to the setup ahead of every other, as the
+    /// lowering's `close_call_setup` ranks a call's receiver first: every
+    /// one of them but a slot's declaration when the receiver is read at
+    /// the setup (`read`), else its last when it forwards a slot's value
+    /// out of it.
+    pub fn defer_first(
+        &mut self,
+        emitter: &Emitter<'_>,
+        ctx: &Context,
+        after: Option<Ptr<Operation>>,
+        read: bool,
+    ) {
+        let mut receiver = Self::default();
+        if read {
+            receiver.defer_after(emitter, ctx, after);
+        } else if let Some(last) = emitter
+            .block()
+            .deref(ctx)
+            .get_tail()
+            .filter(|last| Some(*last) != after && forwards_slot(ctx, *last))
+        {
+            last.unlink(ctx);
+            receiver.forwards.push(last);
+        }
+        receiver.reads.append(&mut self.reads);
+        receiver.forwards.append(&mut self.forwards);
+        *self = receiver;
     }
 
     /// Move every op `emitter` appended to its block after `after` (from the
@@ -758,7 +788,7 @@ impl Emitter<'_> {
         let place = self.place(source)?;
         let by_address = matches!(
             binding(node, CheckedCallArgumentSource::Keyword(0)),
-            Some(Binding::Read { by_address: true })
+            Some(OperandBinding::Read { by_address: true })
         );
         let location = value_node.location();
         let binds_root = self.ref_bindings.contains(&place.root);
@@ -846,7 +876,7 @@ impl Emitter<'_> {
     /// it: its captured accesses, its raise
     /// conversion, its loan transfers, a reference result, and a spread
     /// argument.
-    fn refuse_call_shapes(
+    pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
         callee: Option<&CheckedCallee>,
@@ -872,7 +902,7 @@ impl Emitter<'_> {
         {
             return self.refuse("call.reference_result");
         }
-        if let CheckedOp::Call { args, .. } = &node.op
+        if let CheckedOp::Call { args, .. } | CheckedOp::MethodCall { args, .. } = &node.op
             && args.iter().any(|argument| {
                 self.tables
                     .expression(self.tables.held(*argument))
@@ -896,14 +926,36 @@ impl Emitter<'_> {
         args: &[CheckedNodeId],
     ) -> Result<Vec<Value>, EmitError> {
         let mut setup = CallSetup::default();
+        let operands = self.call_operands_into(ctx, (expression, node), args, &mut setup)?;
+        self.close_setup(ctx, node, setup);
+        Ok(operands)
+    }
+
+    /// The operands of call `node`, which `expression` evaluates, its
+    /// arguments `args`, built in source order into `setup`, each as the
+    /// parameter it binds takes it ([`Self::call_operand`]).
+    pub fn call_operands_into(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        args: &[CheckedNodeId],
+        setup: &mut CallSetup,
+    ) -> Result<Vec<Value>, EmitError> {
         let mut operands = Vec::new();
         for (position, argument) in args.iter().enumerate() {
             let Some(operand) = child(expression, *argument) else {
                 return self.refuse("call.operand");
             };
             let binding = binding(node, CheckedCallArgumentSource::Positional(position));
-            operands.push(self.call_operand(ctx, &mut setup, operand, binding)?);
+            operands.push(self.call_operand(ctx, setup, operand, binding)?);
         }
+        Ok(operands)
+    }
+
+    /// Close call `node`'s setup `setup`, its reads, then its forwards,
+    /// after its last operand; a reference result its consumer's setup
+    /// awaits begins its read after them.
+    pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, setup: CallSetup) {
         let tail = self.block().deref(ctx).get_tail();
         if let Some(awaited) = self.awaited_setup.as_mut()
             && awaited.call == node.id
@@ -912,7 +964,6 @@ impl Emitter<'_> {
             awaited.start = tail.map_or(AwaitedStart::Head, AwaitedStart::After);
         }
         setup.close(self, ctx);
-        Ok(operands)
     }
 
     /// The operand `operand` binding `binding`, as the lowering's
@@ -925,7 +976,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         setup: &mut CallSetup,
         operand: &HirExpr,
-        binding: Option<Binding>,
+        binding: Option<OperandBinding>,
     ) -> Result<Value, EmitError> {
         let awaited = self.setup_reference(operand, binding);
         let Some(call) = awaited else {
@@ -954,9 +1005,9 @@ impl Emitter<'_> {
     fn setup_reference(
         &self,
         operand: &HirExpr,
-        binding: Option<Binding>,
+        binding: Option<OperandBinding>,
     ) -> Option<CheckedNodeId> {
-        if matches!(binding, Some(Binding::Read { by_address: true }))
+        if matches!(binding, Some(OperandBinding::Read { by_address: true }))
             || self.retains(operand)
             || self.tables.materialized_temporary(operand.node).is_some()
         {
@@ -983,7 +1034,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         setup: &mut CallSetup,
         operand: &HirExpr,
-        binding: Option<Binding>,
+        binding: Option<OperandBinding>,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(operand.node) else {
             return self.refuse("expr.unchecked");
@@ -992,14 +1043,14 @@ impl Emitter<'_> {
         if let Some(temporary) = self.tables.materialized_temporary(operand.node)
             && !self.converts(operand)
         {
-            if reads_by_value(node) && binding == Some(Binding::Read { by_address: false }) {
+            if reads_by_value(node) && binding == Some(OperandBinding::Read { by_address: false }) {
                 let value = self.handled(operand);
                 return self.value(ctx, value);
             }
             let wanted = if self.retains(operand) {
                 Some(Mutability::Mutable)
             } else {
-                (binding == Some(Binding::Read { by_address: true }))
+                (binding == Some(OperandBinding::Read { by_address: true }))
                     .then_some(Mutability::Immutable)
             };
             return self.materialized_operand(ctx, operand, temporary, wanted);
@@ -1020,9 +1071,9 @@ impl Emitter<'_> {
                 let Some(read) = operand.children.first() else {
                     return self.refuse("expr.implicit.Read");
                 };
-                let by_address =
-                    *by_address || matches!(binding, Some(Binding::Read { by_address: true }));
-                if self.converts(read) {
+                let by_address = *by_address
+                    || matches!(binding, Some(OperandBinding::Read { by_address: true }));
+                if self.converts(read) || self.unplaced_constant(read) {
                     return self.temporary_operand(
                         ctx,
                         setup,
@@ -1041,7 +1092,7 @@ impl Emitter<'_> {
                     return self.refuse("expr.implicit.Read");
                 };
                 let by_address = !reads_by_value(node)
-                    || matches!(binding, Some(Binding::Read { by_address: true }));
+                    || matches!(binding, Some(OperandBinding::Read { by_address: true }));
                 self.temporary_operand(ctx, setup, (operand, read), binding, by_address)
             }
             CheckedOp::Implicit {
@@ -1064,7 +1115,7 @@ impl Emitter<'_> {
                 let before = self.block().deref(ctx).iter(ctx).count();
                 let value = self.value(ctx, operand)?;
                 setup.defer(self, ctx, before, true);
-                if matches!(binding, Some(Binding::Read { by_address: true })) {
+                if matches!(binding, Some(OperandBinding::Read { by_address: true })) {
                     return self.refuse("arg.setup_by_address");
                 }
                 Ok(value)
@@ -1218,8 +1269,24 @@ impl Emitter<'_> {
         Ok(value)
     }
 
+    /// Whether `expression` is a parameter constant with no slot of its
+    /// own, a value an in-place read cannot read where it lies, as the
+    /// lowering's `lower_borrowed_name_read` declines it.
+    fn unplaced_constant(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .materialized_temporary(expression.node)
+            .is_none()
+            && self
+                .tables
+                .expression(expression.node)
+                .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }))
+    }
+
     /// The temporary operand `operand`, whose value `value` evaluates, as
-    /// the lowering's `temporary_operand` builds it: its value, held in a
+    /// the lowering's `temporary_operand` builds it, read whole at the
+    /// setup when it converts a place the setup reads, as the lowering's
+    /// `defer_to_setup` reads an operand by its unconverted source: its
+    /// value, held in a
     /// call-result slot when it needs storage
     /// ([`Self::result_storage`]), else anchored with the loans it carries
     /// ([`Self::anchor`]), which a `read` parameter reads, by its
@@ -1231,7 +1298,31 @@ impl Emitter<'_> {
         ctx: &mut Context,
         setup: &mut CallSetup,
         (operand, value): (&HirExpr, &HirExpr),
-        binding: Option<Binding>,
+        binding: Option<OperandBinding>,
+        by_address: bool,
+    ) -> Result<Value, EmitError> {
+        let source_read = self
+            .converted(value)
+            .is_some_and(|(_, source)| self.call_setup_read(source));
+        if !source_read {
+            return self.temporary_operand_at(ctx, setup, (operand, value), binding, by_address);
+        }
+        let tail = self.block().deref(ctx).get_tail();
+        let mut own = CallSetup::default();
+        let built = self.temporary_operand_at(ctx, &mut own, (operand, value), binding, by_address);
+        own.close(self, ctx);
+        setup.defer_after(self, ctx, tail);
+        built
+    }
+
+    /// [`Self::temporary_operand`] built where it lies, its forward
+    /// deferred to `setup`.
+    fn temporary_operand_at(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        (operand, value): (&HirExpr, &HirExpr),
+        binding: Option<OperandBinding>,
         by_address: bool,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(operand.node) else {
@@ -1240,13 +1331,13 @@ impl Emitter<'_> {
         let location = node.location();
         let before = self.block().deref(ctx).iter(ctx).count();
         let uses = Uses {
-            owned: binding == Some(Binding::Owned),
+            owned: binding == Some(OperandBinding::Owned),
             ..Uses::default()
         };
         let built = self.operand(ctx, value, uses)?;
         let reads = match binding {
-            Some(Binding::Owned) => false,
-            Some(Binding::Read { .. }) => self.binds_temporary(value),
+            Some(OperandBinding::Owned) => false,
+            Some(OperandBinding::Read { .. }) => self.binds_temporary(value),
             None => false,
         };
         let stored = match self.result_storage(ctx, value, built)? {
@@ -1465,7 +1556,7 @@ impl Emitter<'_> {
     /// evaluates, makes, as the lowering's `emit_call_invalidations`
     /// emits them: each argument's, unless its core is a call that has
     /// made its own, then the call's.
-    fn call_invalidations(
+    pub fn call_invalidations(
         &mut self,
         ctx: &mut Context,
         expression: &HirExpr,
@@ -1483,7 +1574,7 @@ impl Emitter<'_> {
 
     /// The interior invalidations of argument `operand`'s core, at the
     /// argument, unless the core is a call that has made its own.
-    fn invalidate_argument(
+    pub fn invalidate_argument(
         &mut self,
         ctx: &mut Context,
         operand: &HirExpr,
@@ -1511,7 +1602,7 @@ impl Emitter<'_> {
     /// at its setup, as the lowering's `setup_read` decides: a name of a
     /// local or a field chain over one, read as a value, which no
     /// reference reaches.
-    fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
+    pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(operand, "arg") else {
             return false;
         };
@@ -1656,38 +1747,15 @@ enum Anchor {
     Read(Value),
 }
 
-/// How a call operand binds the parameter its call's callee declares for
-/// it, as upstream's call emission reads each argument's convention off
-/// the callee's signature: a `read` parameter borrows it, by its storage's
-/// address when the check judged the declared parameter `by_address`; a
-/// `var` or `deinit` one takes it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Binding {
-    Read { by_address: bool },
-    Owned,
-}
-
-impl Binding {
-    /// The binding of a parameter of effective convention `convention`;
-    /// none for a `mut`, `ref`, or `out` one.
-    const fn of(convention: Option<ArgConvention>, by_address: bool) -> Option<Self> {
-        match convention {
-            None | Some(ArgConvention::Imm) => Some(Self::Read { by_address }),
-            Some(ArgConvention::Var | ArgConvention::Deinit) => Some(Self::Owned),
-            Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => None,
-        }
-    }
-}
-
 /// How call `node` binds its run-time argument `source`, by the
 /// effective convention its selected callee declares for it.
-fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Binding> {
+fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<OperandBinding> {
     if let Some(contract) = node.op.selected_call() {
         return contract
             .arguments
             .iter()
             .find(|argument| argument.source == source)
-            .and_then(|argument| Binding::of(argument.convention, argument.by_address));
+            .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address));
     }
     node.op
         .callee()?
@@ -1695,7 +1763,7 @@ fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Bind
         .as_ref()?
         .iter()
         .find(|argument| argument.source == source)
-        .and_then(|argument| Binding::of(argument.convention, argument.by_address))
+        .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address))
 }
 
 /// Whether `value` is defined by an op of `T`.

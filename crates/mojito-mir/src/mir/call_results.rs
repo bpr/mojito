@@ -6,8 +6,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::ArgConvention;
-use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedOp};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedOp};
 use mojito_ir::move_lattice::owns_droppable_storage;
 
 /// A lowered expression's value, as upstream's `CValue` is an rvalue or an
@@ -19,61 +18,7 @@ pub(super) enum CValue {
     Slot(VarId),
 }
 
-/// How a call operand binds the parameter its call's selected callee
-/// declares for it, as upstream's call emission reads each argument's
-/// convention off the callee's signature. An operand no binding names (a
-/// `mut`, `ref`, or `out` parameter's, or one no recorded signature covers)
-/// is taken.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OperandBinding {
-    /// A `read` parameter or receiver borrows the operand: a temporary is
-    /// read in its storage, which the caller destroys once the call
-    /// returns. `by_address` when the callee's declared parameter takes
-    /// the operand's storage
-    /// ([`mojito_checked::checked::CheckedArgumentConvention::by_address`]),
-    /// so a retained place is passed as its address.
-    Read { by_address: bool },
-    /// A `var`/`deinit` parameter or receiver, or an owning collector, takes
-    /// the operand's storage: a `^` transfer of a whole local hands its slot
-    /// over without the move initializer.
-    Owned,
-}
-
-impl OperandBinding {
-    /// The binding of a parameter of effective convention `convention`,
-    /// `by_address` as the check judged its declared parameter.
-    pub(super) const fn of(convention: Option<ArgConvention>, by_address: bool) -> Option<Self> {
-        match convention {
-            None | Some(ArgConvention::Imm) => Some(Self::Read { by_address }),
-            Some(ArgConvention::Var | ArgConvention::Deinit) => Some(Self::Owned),
-            Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => None,
-        }
-    }
-
-    /// The binding of the run-time argument `source` of the call
-    /// `contract` selected ([`CheckedCallContract::arguments`]).
-    pub(super) fn of_argument(
-        contract: &CheckedCallContract,
-        source: CheckedCallArgumentSource,
-    ) -> Option<Self> {
-        contract
-            .arguments
-            .iter()
-            .find(|argument| argument.source == source)
-            .and_then(|argument| Self::of(argument.convention, argument.by_address))
-    }
-
-    /// The binding of method call `contract`'s receiver: its declared
-    /// convention's, a `ref self` taking none whatever its effective
-    /// access. A receiver's address is formed where the receiver is
-    /// lowered, never from this binding.
-    pub(super) const fn of_receiver(contract: &CheckedCallContract) -> Option<Self> {
-        if contract.receiver_requires_place {
-            return None;
-        }
-        Self::of(contract.receiver_convention, false)
-    }
-}
+pub(super) use mojito_ir::call_bindings::OperandBinding;
 
 impl<'a> Flatten<'a> {
     /// Lower `e` for a consumer that brings no destination of its own: an

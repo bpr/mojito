@@ -61,6 +61,7 @@ use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::{Uses, op_label};
+use crate::operators::contracted;
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -916,14 +917,21 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(expression.node) else {
             return self.refuse("expr.unchecked");
         };
-        if !matches!(
+        let operator_call = matches!(
             node.op,
-            CheckedOp::Call { .. }
-                | CheckedOp::Mlir {
-                    op: MlirOpKind::ExternalCall { .. },
-                    ..
-                }
-        ) {
+            CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..)
+        ) && contracted(node);
+        if !operator_call
+            && !matches!(
+                node.op,
+                CheckedOp::Call { .. }
+                    | CheckedOp::MethodCall { .. }
+                    | CheckedOp::Mlir {
+                        op: MlirOpKind::ExternalCall { .. },
+                        ..
+                    }
+            )
+        {
             return self.refuse(&format!("eval.{}", op_label(&node.op)));
         }
         if node

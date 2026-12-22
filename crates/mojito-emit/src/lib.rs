@@ -37,9 +37,15 @@
 //! call-result slot when it returns through memory, its loan-carrying
 //! temporary arguments anchored for the call, and its error region when
 //! it raises, an expression statement's call, a `copy=` construction, and
-//! an `external_call`; the loans a value carries into its storage
+//! an `external_call`; the method calls ([`methods`]): a call of the method
+//! the check resolved, its operator dunders included, a reflected one with
+//! its right operand as the receiver, built as the `kgen.call` the
+//! lowering's `call_resolved_methods` makes of its `call.method`, the
+//! receiver a place's read, its reference where the method takes it by
+//! address, or a temporary held in its call-result or `$view_recv_r<N>`
+//! slot; the loans a value carries into its storage
 //! ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
-//! and any other call's; and the `@implicit` conversions
+//! a method's, and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
 //! call, a view's result held with its loan, and the hidden slot a
 //! temporary takes where its reference is wanted. Each value is
@@ -54,6 +60,7 @@ mod conversions;
 mod emitter;
 mod exprs;
 mod loans;
+mod methods;
 mod operators;
 mod places;
 mod references;

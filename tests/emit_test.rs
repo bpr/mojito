@@ -20,7 +20,9 @@
 //! read, written, stored through, returned, discarded, bound by a `ref`
 //! declaration, projected, and passed or retained as an operand; and an
 //! expression temporary projected in its storage or bound by a `ref`
-//! declaration.
+//! declaration; and method calls and operator dunders, their receivers
+//! read, lent, or passed by address, and the loans a view a method returns
+//! carries.
 
 use std::path::Path;
 
@@ -603,6 +605,177 @@ def main():
     _ = tern_s(True, String(\"a\"), String(\"b\"))
     _ = tern_ct[True](1, 2)
     _ = pick(M(1), M(2), True)
+";
+
+/// Method calls: a statement call, a value call on a register-passable
+/// receiver, a `mut` receiver, a memory-only `read` receiver passed by
+/// address, a call on a call's result, a member of a method call's
+/// result, a field and a `ref` binding as receivers, a raising method,
+/// and operator dunders: `-a` and `a + b` over `Int` and over a struct, a
+/// reflected `1 + m`, a comparison, a chain, a call's result as an
+/// operand, and a leading-dot argument.
+const METHOD_CALLS: &str = "\
+struct E(Copyable):
+    var v: Int
+
+    def __init__(out self):
+        self.v = 0
+
+    def nothing(self):
+        pass
+
+    def same(self, c: Bool) -> Bool:
+        return c
+
+    def flip(mut self, c: Bool) -> Bool:
+        return c
+
+    def get(self) -> Int:
+        return self.v
+
+    def boom(self) raises -> Int:
+        raise Error(\"x\")
+
+struct M(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __add__(self, other: M) -> M:
+        return M(self.v + other.v)
+
+    def __radd__(self, other: Int) -> M:
+        return M(self.v + other)
+
+    def __neg__(self) -> M:
+        return M(-self.v)
+
+struct Box(Copyable):
+    var v: Int
+    var s: String
+
+    def __init__(out self, v: Int):
+        self.v = v
+        self.s = String(\"a\")
+
+    def get(self) -> Int:
+        return self.v
+
+    def bump(mut self):
+        pass
+
+    def twice(mut self) -> Int:
+        self.bump()
+        return self.get()
+
+    def inner_len(self) -> Int:
+        return self.s.byte_length()
+
+struct Outer(Copyable):
+    var b: Box
+
+    def __init__(out self):
+        self.b = Box(1)
+
+    def get_box(self) -> Box:
+        return self.b.copy()
+
+    def deep_mut(mut self):
+        self.b.bump()
+
+def stmt():
+    var e = E()
+    e.nothing()
+
+def val() -> Bool:
+    var e = E()
+    return e.same(True)
+
+def mutr() -> Bool:
+    var e = E()
+    return e.flip(True)
+
+def strlen(s: String) -> Int:
+    return s.byte_length()
+
+def mk() -> E:
+    return E()
+
+def chain() -> Int:
+    return mk().get()
+
+def member_of_result() -> Int:
+    return Outer().get_box().v
+
+def field_recv(o: Outer) -> Int:
+    return o.b.get()
+
+def ref_recv() -> Int:
+    var b = Box(1)
+    ref r = b
+    r.bump()
+    return r.get()
+
+def raising() raises -> Int:
+    var e = E()
+    return e.boom()
+
+def neg(a: Int) -> Int:
+    return -a
+
+def add(a: Int, b: Int) -> Int:
+    return a + b
+
+def madd(a: M, b: M) -> M:
+    return a + b
+
+def mneg(a: M) -> M:
+    return -a
+
+def radd(m: M) -> M:
+    return 1 + m
+
+def cmp(a: Int, b: Int) -> Bool:
+    return a < b
+
+def chained_ops(a: Int, b: Int, c: Int) -> Int:
+    return a * b + c
+
+def result_operand(a: Int) -> Int:
+    return add(a, 1) - 2
+
+def str_add(a: String, b: String) -> String:
+    return a + b
+
+def is_i8(d: DType) -> Bool:
+    return d == .int8
+
+def main() raises:
+    stmt()
+    _ = val()
+    _ = mutr()
+    _ = strlen(String(\"a\"))
+    _ = chain()
+    _ = member_of_result()
+    _ = field_recv(Outer())
+    _ = ref_recv()
+    _ = raising()
+    _ = neg(1)
+    _ = add(1, 2)
+    _ = madd(M(1), M(2))
+    _ = mneg(M(1))
+    _ = radd(M(1))
+    _ = cmp(1, 2)
+    _ = chained_ops(1, 2, 3)
+    _ = result_operand(1)
+    _ = str_add(String(\"a\"), String(\"b\"))
+    _ = is_i8(DType.int8)
+    var b = Box(1)
+    _ = b.twice()
+    _ = b.inner_len()
+    var o = Outer()
+    o.deep_mut()
 ";
 
 /// Member reads: a field read copied into a binding, of an `Int` and of
@@ -2012,21 +2185,55 @@ fn emits_temporaries() {
 }
 
 #[test]
+fn emits_method_calls() {
+    emits_as_lowered(
+        METHOD_CALLS,
+        &[
+            "stmt",
+            "val",
+            "mutr",
+            "strlen",
+            "chain",
+            "member_of_result",
+            "field_recv",
+            "ref_recv",
+            "raising",
+            "neg",
+            "add",
+            "madd",
+            "mneg",
+            "radd",
+            "cmp",
+            "chained_ops",
+            "result_operand",
+            "str_add",
+            "is_i8",
+            "Box.twice",
+            "Box.inner_len",
+            "Outer.deep_mut",
+        ],
+    );
+    emits_as_lowered(MEMBERS, &["U.name"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/guard_statement.mojo"),
+        &["struct_guard", "temporary_field_guard"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_sibling_view.mojo"),
+        &["Shelf.view", "Shelf.keys"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_calls.mojo"),
+        &["twice"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
         "bare",
         "eval.Identifier",
-    );
-    refuses(
-        "def f() -> Int:\n    return -1\n\ndef main():\n    _ = f()\n",
-        "f",
-        "operator.dunder",
-    );
-    refuses(
-        "def f(a: Int, b: Int) -> Int:\n    return a + b\n\ndef main():\n    _ = f(1, 2)\n",
-        "f",
-        "operator.dunder",
     );
     refuses(
         "def f(a: Int, b: Int) -> Bool:\n    return a < b < 3\n\ndef main():\n    _ = f(1, 2)\n",
@@ -2039,7 +2246,24 @@ fn refuses_what_it_does_not_build() {
         "f",
         "truthy.bool_call",
     );
-    refuses(MEMBERS, "U.name", "expr.MethodCall");
+    refuses(MEMBERS, "main", "method.static");
+    refuses(
+        "trait Tr:\n    def m(self) -> Int:\n        ...\n\n\
+         struct S(Tr, Copyable):\n    def __init__(out self):\n        pass\n\n\
+         \x20   def m(self) -> Int:\n        return 1\n\n\
+         def through[T: Tr](t: T) -> Int:\n    return t.m()\n\n\
+         def main():\n    _ = through(S())\n",
+        "through",
+        "method.witness",
+    );
+    refuses(
+        "struct S(Movable):\n    def __init__(out self):\n        pass\n\n\
+         \x20   def done(deinit self):\n        pass\n\n\
+         def finish(var s: S):\n    s^.done()\n\n\
+         def main():\n    finish(S())\n",
+        "finish",
+        "method.consuming",
+    );
     refuses(CALLABLES, "call_value", "call.indirect");
     refuses(
         "struct S(Copyable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n\
@@ -2125,7 +2349,7 @@ fn refuses_places_and_call_bound_statements() {
     refuses(
         include_str!("../assets/ok/destructure_sequence_targets.mojo"),
         "pair_sum",
-        "expr.MethodCall",
+        "method.witness",
     );
     refuses(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
