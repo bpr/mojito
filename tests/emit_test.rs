@@ -1139,6 +1139,58 @@ def main():
     used_after()
 ";
 
+/// The references an accessor and a method return: a `ref` binding of an
+/// accessor's (`te`), a pointer's pointee read at its consumer's setup, a
+/// shared alias of the pointer's storage (`pointee`), and a static method
+/// binding a `ref` argument its result type's origin names (`lent`).
+const ACCESSOR_REFERENCES: &str = "\
+@fieldwise_init
+struct Box(Copyable):
+    var n: Int
+
+
+def take(b: Box) -> Int:
+    return b.n
+
+
+def ptr(ref x: Box) -> Pointer[Box, origin_of(x)]:
+    return Pointer(to=x)
+
+
+def pointee() -> Int:
+    var x = Box(1)
+    var p = ptr(x)
+    return take(p[])
+
+
+struct V[o: ImmOrigin](Copyable):
+    var p: Pointer[Int, Self.o]
+
+    def __init__(out self, ref[Self.o] x: Int):
+        self.p = Pointer(to=x)
+
+    @staticmethod
+    def of(ref[Self.o] x: Int) -> Self:
+        return Self(x)
+
+
+def lent() -> Int:
+    var a = 5
+    var v = V[origin_of(a)].of(a)
+    return v.p[]
+
+
+def te(t: Tuple[Bool, Bool]):
+    ref e = t[0]
+    var c = e
+
+
+def main():
+    te((True, False))
+    print(pointee())
+    print(lent())
+";
+
 /// An `external_call`.
 /// Direct calls returning a reference, and every use of their result: a
 /// value read and its copy, a member read below it, a store through it, a
@@ -2100,6 +2152,43 @@ fn emits_call_reference_results() {
 }
 
 #[test]
+fn emits_accessor_and_method_references() {
+    emits_as_lowered(ACCESSOR_REFERENCES, &["te", "pointee", "lent"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/guard_statement.mojo"),
+        &["tuple_guard"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/delegated_ref_return_projection.mojo"),
+        &["KeyIter.__next__"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/origin_of_argument_mut_slot.mojo"),
+        &["Cursor.first"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/trait_requirement_own_origin_binder.mojo"),
+        &["A.read"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/list_to_span_conversion_borrows.mojo"),
+        &["Holder.first"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/array_display_literal_constructor.mojo"),
+        &["take", "total"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pack_element_rebind.mojo"),
+        &["Bag.get"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pack_index_named_method.mojo"),
+        &["Bag.at"],
+    );
+}
+
+#[test]
 fn emits_operands_a_reference_reaches() {
     emits_as_lowered(
         REFERENCE_OPERANDS,
@@ -2712,10 +2801,9 @@ fn refuses_places_and_call_bound_statements() {
         "store.setter",
     );
     refuses(
-        "def te(t: Tuple[Bool, Bool]):\n    ref e = t[0]\n    var c = e\n\n\
-         def main():\n    te((True, False))\n",
-        "te",
-        "reference.accessor",
+        include_str!("../assets/ok/guard_statement.mojo"),
+        "var_guard",
+        "stmt.AugAssign",
     );
     refuses(CALL_REFERENCES, "swrite", "bind.destroy_pointee");
     refuses(

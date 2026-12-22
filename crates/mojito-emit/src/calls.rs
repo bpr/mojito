@@ -181,11 +181,20 @@ impl CallSetup {
     }
 }
 
-/// A call's reference result its consumer's setup reads: the call, and,
-/// once its own operands are built, where its read begins.
+/// A call's, an accessor's, or a method's reference result its
+/// consumer's setup reads: the call, and, once its read begins, where.
 pub struct AwaitedSetup {
     call: CheckedNodeId,
     start: AwaitedStart,
+}
+
+/// Where an awaited reference result's read begins in its block: not yet
+/// known, at the block's head, or after an op.
+#[derive(Clone, Copy)]
+pub enum AwaitedStart {
+    Unbuilt,
+    Head,
+    After(Ptr<Operation>),
 }
 
 /// A raising call's edge: the flag it defines, the error slot it writes,
@@ -328,7 +337,7 @@ impl Emitter<'_> {
         if !kwargs.is_empty() {
             return self.refuse("call.keywords");
         }
-        self.refuse_call_shapes(node, callee)?;
+        self.refuse_call_shapes(node, callee, result.as_ref())?;
         let target = match node.op.callable_target() {
             Some(target) => target.to_string(),
             None if self.overloads.function_is_overloaded(name, args.len()) => {
@@ -1103,12 +1112,13 @@ impl Emitter<'_> {
         })
     }
     /// Refuse the call `node`, through `callee`, when another slice builds
-    /// it: its captured accesses, its raise conversion, a reference result,
-    /// and a spread argument.
+    /// it: its captured accesses, its raise conversion, a reference result
+    /// its call is not typed as (`result`), and a spread argument.
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
         callee: Option<&CheckedCallee>,
+        result: Option<&Ty>,
     ) -> Result<(), EmitError> {
         if callee.is_some_and(|callee| {
             callee
@@ -1121,10 +1131,11 @@ impl Emitter<'_> {
         if callee.is_some_and(|callee| callee.raise_conversion.is_some()) {
             return self.refuse("call.raise_conversion");
         }
-        if node
-            .op
-            .selected_call()
-            .is_some_and(|contract| contract.reference_result.is_some())
+        if result.is_none()
+            && node
+                .op
+                .selected_call()
+                .is_some_and(|contract| contract.reference_result.is_some())
         {
             return self.refuse("call.reference_result");
         }
@@ -1179,17 +1190,56 @@ impl Emitter<'_> {
     }
 
     /// Close call `node`'s setup `setup`, its reads, then its forwards,
-    /// after its last operand; a reference result its consumer's setup
-    /// awaits begins its read after them.
+    /// after its last operand; a direct call's reference result its
+    /// consumer's setup awaits begins its read after them, as the
+    /// lowering's `close_call_setup` begins it. An accessor's or a
+    /// method's begins after its slot's loans
+    /// ([`Self::reference_result_place`]).
     pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, setup: CallSetup) {
+        if matches!(node.op, CheckedOp::Call { .. }) {
+            self.begin_awaited_setup_read(ctx, node.id);
+        }
+        setup.close(self, ctx);
+    }
+
+    /// Whether the reference result `call` returns is the one its
+    /// consumer's setup awaits, its read not yet begun, as the lowering's
+    /// `awaits_setup_read` judges it.
+    pub fn awaits_setup_read(&self, call: CheckedNodeId) -> bool {
+        self.awaited_setup.as_ref().is_some_and(|awaited| {
+            awaited.call == call && matches!(awaited.start, AwaitedStart::Unbuilt)
+        })
+    }
+
+    /// Begin the read of the reference result `call` returns after the
+    /// block's last op when its consumer's setup awaits it
+    /// ([`Self::awaits_setup_read`]): what is built from now on moves to
+    /// that setup, as the lowering's `begin_awaited_setup_read` begins it.
+    pub fn begin_awaited_setup_read(&mut self, ctx: &Context, call: CheckedNodeId) {
         let tail = self.block().deref(ctx).get_tail();
         if let Some(awaited) = self.awaited_setup.as_mut()
-            && awaited.call == node.id
+            && awaited.call == call
             && matches!(awaited.start, AwaitedStart::Unbuilt)
         {
             awaited.start = tail.map_or(AwaitedStart::Head, AwaitedStart::After);
         }
-        setup.close(self, ctx);
+    }
+
+    /// Build what `build` builds while the reference result `call` returns
+    /// awaits its consumer's setup, and where its read began.
+    pub fn awaiting_setup<R>(
+        &mut self,
+        call: CheckedNodeId,
+        build: impl FnOnce(&mut Self) -> Result<R, EmitError>,
+    ) -> Result<(R, AwaitedStart), EmitError> {
+        let enclosing = self.awaited_setup.replace(AwaitedSetup {
+            call,
+            start: AwaitedStart::Unbuilt,
+        });
+        let built = build(self);
+        let start = std::mem::replace(&mut self.awaited_setup, enclosing)
+            .map_or(AwaitedStart::Unbuilt, |awaited| awaited.start);
+        Ok((built?, start))
     }
 
     /// The operand `operand` binding `binding`, as the lowering's
@@ -1204,18 +1254,12 @@ impl Emitter<'_> {
         operand: &HirExpr,
         binding: Option<OperandBinding>,
     ) -> Result<Value, EmitError> {
-        let awaited = self.setup_reference(operand, binding);
-        let Some(call) = awaited else {
+        let Some(call) = self.setup_reference(operand, binding) else {
             return self.call_operand_at(ctx, setup, operand, binding);
         };
-        let enclosing = self.awaited_setup.replace(AwaitedSetup {
-            call,
-            start: AwaitedStart::Unbuilt,
-        });
-        let value = self.call_operand_at(ctx, setup, operand, binding);
-        let start = std::mem::replace(&mut self.awaited_setup, enclosing)
-            .map_or(AwaitedStart::Unbuilt, |awaited| awaited.start);
-        let value = value?;
+        let (value, start) = self.awaiting_setup(call, |this| {
+            this.call_operand_at(ctx, setup, operand, binding)
+        })?;
         match start {
             AwaitedStart::Unbuilt => {}
             AwaitedStart::Head => setup.defer_after(self, ctx, None),
@@ -1224,28 +1268,37 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// The direct call whose reference result `operand` reads as a value
-    /// when its call's setup reads it, as the lowering's `setup_reference`
-    /// decides: not by address, retained, or borrowed, and not an
-    /// origin-bearing pointer.
-    fn setup_reference(
-        &self,
+    /// The call, accessor, or method call whose reference result `operand`
+    /// reads as a value when its call's setup reads it, as the lowering's
+    /// `setup_reference` decides: not borrowed, not a temporary the check
+    /// materialized, and not an origin-bearing pointer; a direct call's
+    /// not by address or retained, an accessor chain's rooted at a place
+    /// ([`Self::chain_root_reads_place`]).
+    pub fn setup_reference(
+        &mut self,
         operand: &HirExpr,
         binding: Option<OperandBinding>,
     ) -> Option<CheckedNodeId> {
-        if matches!(binding, Some(OperandBinding::Read { by_address: true }))
-            || self.retains(operand)
-            || self.tables.materialized_temporary(operand.node).is_some()
-        {
+        if self.tables.materialized_temporary(operand.node).is_some() {
             return None;
         }
         let (borrowed, borrow) = self.used(operand, "arg").ok()?;
         let (_, call) = self.read_reference(borrowed)?;
         let node = self.tables.expression(call.node)?;
-        (borrow.is_none()
-            && matches!(node.op, CheckedOp::Call { .. })
-            && !node.ty.as_ref().is_some_and(origin_bearing_pointer))
-        .then_some(node.id)
+        if borrow.is_some() || node.ty.as_ref().is_some_and(origin_bearing_pointer) {
+            return None;
+        }
+        let reads = match node.op {
+            CheckedOp::Call { .. } => {
+                !matches!(binding, Some(OperandBinding::Read { by_address: true }))
+                    && !self.retains(operand)
+            }
+            CheckedOp::Index { .. }
+            | CheckedOp::MultiIndex { .. }
+            | CheckedOp::MethodCall { .. } => self.chain_root_reads_place(call),
+            _ => false,
+        };
+        reads.then_some(node.id)
     }
 
     /// The operand `operand` binding `binding`, as the lowering's
@@ -1987,15 +2040,6 @@ pub fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<
         .iter()
         .find(|argument| argument.source == source)
         .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address))
-}
-
-/// Where an awaited reference result's read begins in its block: not yet
-/// known, at the block's head, or after an op.
-#[derive(Clone, Copy)]
-enum AwaitedStart {
-    Unbuilt,
-    Head,
-    After(Ptr<Operation>),
 }
 
 /// Where an argument anchor holds a temporary: the call-result slot the

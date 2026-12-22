@@ -188,6 +188,15 @@ pub fn origin_places(origin: &Origin, places: &mut Vec<OriginPlace>) {
     }
 }
 
+/// The owners the places `origin` names are rooted at ([`origin_places`]),
+/// in order.
+#[must_use]
+pub fn origin_place_roots(origin: &Origin) -> Vec<OwnerId> {
+    let mut places = Vec::new();
+    origin_places(origin, &mut places);
+    places.into_iter().map(|place| place.root).collect()
+}
+
 /// The places the origins construction result type `ty` names.
 ///
 /// They are its [`named_origins`], each union member included, with a
@@ -407,5 +416,24 @@ fn construction_places(
             construction_places(inner, origin.static_mutability().or(cast), out);
         }
         Origin::Static | Origin::Untracked { .. } | Origin::UnsafeAny { .. } | Origin::Unbound => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(root: u32) -> Origin {
+        Origin::Place(OriginPlace {
+            root: OwnerId(root),
+            path: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn an_origins_place_roots_are_its_places_owners_in_order() {
+        let origin = Origin::Union(vec![place(3), Origin::Static, place(1)]);
+        assert_eq!(origin_place_roots(&origin), vec![OwnerId(3), OwnerId(1)]);
+        assert!(origin_place_roots(&Origin::Static).is_empty());
     }
 }

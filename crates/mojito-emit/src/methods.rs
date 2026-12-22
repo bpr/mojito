@@ -75,7 +75,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
-use crate::calls::{CallSetup, CallTarget, FunctionCall, child};
+use crate::calls::{AwaitedStart, CallSetup, CallTarget, FunctionCall, child};
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
@@ -95,6 +95,22 @@ impl Emitter<'_> {
         ctx: &mut Context,
         expression: &HirExpr,
         node: &CheckedExpr,
+    ) -> Result<Value, EmitError> {
+        self.method_call_returning(ctx, expression, node, None)
+    }
+
+    /// [`Self::method_call`], the call of a method the check resolved on
+    /// its receiver typed `result` when given, else as the node: a method
+    /// returning a reference ([`Emitter::reference_handle`]) yields the
+    /// `!lit.ref` its result convention returns, of which the node's value
+    /// is the referent. A static method's reference result is refused
+    /// (`call.reference_result`).
+    pub fn method_call_returning(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        result: Option<Ty>,
     ) -> Result<Value, EmitError> {
         let CheckedOp::MethodCall {
             object,
@@ -150,7 +166,7 @@ impl Emitter<'_> {
         {
             return self.elided_receiver_call(ctx, (expression, node), (receiver, contract), args);
         }
-        self.member_call(ctx, (expression, node), receiver, args, false)
+        self.member_call(ctx, (expression, node), (receiver, args), (false, result))
     }
 
     /// Operator `node`, which `expression` evaluates, a call of the dunder
@@ -167,18 +183,18 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         match (&node.op, expression.children.as_slice()) {
             (CheckedOp::Prefix(..), [operand]) => {
-                self.member_call(ctx, (expression, node), operand, &[], false)
+                self.member_call(ctx, (expression, node), (operand, &[]), (false, None))
             }
             (CheckedOp::Infix(_, _, right, ..), [left, _]) => {
-                self.member_call(ctx, (expression, node), left, &[*right], false)
+                self.member_call(ctx, (expression, node), (left, &[*right]), (false, None))
             }
             (CheckedOp::Reflected(op, left, ..), [_, right])
                 if op.right_operand_dunder().is_some() =>
             {
-                self.member_call(ctx, (expression, node), right, &[*left], true)
+                self.member_call(ctx, (expression, node), (right, &[*left]), (true, None))
             }
             (CheckedOp::Reflected(_, _, right, ..), [left, _]) => {
-                self.member_call(ctx, (expression, node), left, &[*right], false)
+                self.member_call(ctx, (expression, node), (left, &[*right]), (false, None))
             }
             _ => self.refuse("operator.dunder"),
         }
@@ -195,20 +211,19 @@ impl Emitter<'_> {
     /// error region after it when it raises: the `kgen.call` of a declared
     /// method, or, through a trait bound, the `kgen.call_param` of its
     /// witness ([`Self::witness_target`]), as upstream's `emitCall` picks
-    /// the op at the call site.
+    /// the op at the call site; its result typed `result` when given.
     fn member_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        receiver: &HirExpr,
-        args: &[CheckedNodeId],
-        reflected: bool,
+        (receiver, args): (&HirExpr, &[CheckedNodeId]),
+        (reflected, result): (bool, Option<Ty>),
     ) -> Result<Value, EmitError> {
         let Some(contract) = node.op.selected_call() else {
             return self.refuse("method.unresolved");
         };
         let target = self.method_target(node)?;
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let lends_immutably = self.method_lends(&target, contract, args.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
@@ -240,7 +255,7 @@ impl Emitter<'_> {
         self.anchors_allowed = anchors;
         let (receiver_value, operands) = built?;
         self.close_setup(ctx, node, setup);
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let target = self.method_call_target(
@@ -291,7 +306,7 @@ impl Emitter<'_> {
             return self.refuse("method.unresolved");
         };
         let target = self.method_target(node)?;
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), None)?;
         let lends_immutably = self.method_lends(&target, contract, 1)?;
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
@@ -357,9 +372,10 @@ impl Emitter<'_> {
     /// and a field the check copies for it as `copy_consuming_receiver`
     /// copies it ([`Self::field_copy`]);
     /// read at `setup`, before the arguments' reads, when the method reads
-    /// it `by_value` and it is a place no reference reaches; its forward
-    /// out of a call-result slot when it ends in one; any other where
-    /// written.
+    /// it `by_value` and it is a place no reference reaches, or, from
+    /// after its slot's loans, a reference result the setup reads
+    /// ([`Self::setup_reference`]); its forward out of a call-result slot
+    /// when it ends in one; any other where written.
     pub fn setup_receiver(
         &mut self,
         ctx: &mut Context,
@@ -383,10 +399,26 @@ impl Emitter<'_> {
             return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
         }
         let tail = self.block().deref(ctx).get_tail();
-        let value = self.receiver(ctx, contract, receiver, lends_immutably)?;
-        if by_value {
-            let read = self.call_setup_read(receiver);
-            setup.defer_first(self, ctx, tail, read);
+        let awaited = by_value
+            .then(|| self.setup_reference(receiver, None))
+            .flatten();
+        let (value, start) = match awaited {
+            Some(call) => self.awaiting_setup(call, |this| {
+                this.receiver(ctx, contract, receiver, lends_immutably)
+            })?,
+            None => (
+                self.receiver(ctx, contract, receiver, lends_immutably)?,
+                AwaitedStart::Unbuilt,
+            ),
+        };
+        match start {
+            AwaitedStart::Head => setup.defer_first(self, ctx, None, true),
+            AwaitedStart::After(after) => setup.defer_first(self, ctx, Some(after), true),
+            AwaitedStart::Unbuilt if by_value => {
+                let read = self.call_setup_read(receiver);
+                setup.defer_first(self, ctx, tail, read);
+            }
+            AwaitedStart::Unbuilt => {}
         }
         Ok(value)
     }
@@ -449,7 +481,8 @@ impl Emitter<'_> {
         match &core_node.op {
             CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
                 if self.reaches_reference_result(core) {
-                    return self.refuse("receiver.reference");
+                    let place = self.lvalue(ctx, core)?;
+                    return self.place_receiver(ctx, &place, (&location, core_node), wanted);
                 }
                 if self.rooted_at_temporary(core) {
                     let value = self.value(ctx, core)?;
@@ -481,7 +514,10 @@ impl Emitter<'_> {
             CheckedOp::Implicit {
                 op: ImplicitOp::ReadReference { .. },
                 ..
-            } => self.refuse("receiver.reference"),
+            } => {
+                let place = self.reference_result_place(ctx, core, (false, false))?;
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
             CheckedOp::Transfer { .. } if uses.in_place => match core.children.first() {
                 Some(operand) => self.receiver(ctx, contract, operand, lends_immutably),
                 None => self.refuse("expr.unchecked"),
@@ -554,6 +590,28 @@ impl Emitter<'_> {
                 (count, &arguments),
                 ty,
             ),
+        }
+    }
+
+    /// The struct `receiver`, under the uses over it, names when it is a
+    /// type rather than a value, as the lowering's `type_receiver_name`
+    /// names it: a bracket's base type name, `type_of(operand)`'s instance,
+    /// or a name the check bound to nothing that is no binder of the
+    /// enclosing declaration.
+    pub fn type_receiver(&self, receiver: &HirExpr) -> Option<String> {
+        let receiver = self.handled(receiver);
+        let node = self.tables.expression(receiver.node)?;
+        match &node.op {
+            CheckedOp::Call { name, .. } if name == "type_of" => node
+                .ty
+                .as_ref()
+                .and_then(mojito_types::types::nominal_parts)
+                .map(|(name, _)| name.to_string()),
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                let base = self.handled(receiver.children.first()?);
+                self.type_name(self.tables.expression(base.node)?)
+            }
+            _ => self.type_name(node),
         }
     }
 
@@ -637,7 +695,7 @@ impl Emitter<'_> {
         args: &[CheckedNodeId],
         target: &str,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), None)?;
         let served = split_method_symbol(target)
             .is_some_and(|(_, method)| specialization_template(method).is_none());
         let arguments = if served {
@@ -670,7 +728,7 @@ impl Emitter<'_> {
         (receiver, contract): (&HirExpr, &CheckedCallContract),
         args: &[CheckedNodeId],
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), None)?;
         self.receiver(ctx, contract, receiver, false)?;
         let call = FunctionCall {
             arguments: if contract.param_decls.is_empty() {
@@ -1113,28 +1171,6 @@ impl Emitter<'_> {
         }
         uses.by_value = read == Some(true);
         Ok((expression, uses))
-    }
-
-    /// The struct `receiver`, under the uses over it, names when it is a
-    /// type rather than a value, as the lowering's `type_receiver_name`
-    /// names it: a bracket's base type name, `type_of(operand)`'s instance,
-    /// or a name the check bound to nothing that is no binder of the
-    /// enclosing declaration.
-    fn type_receiver(&self, receiver: &HirExpr) -> Option<String> {
-        let receiver = self.handled(receiver);
-        let node = self.tables.expression(receiver.node)?;
-        match &node.op {
-            CheckedOp::Call { name, .. } if name == "type_of" => node
-                .ty
-                .as_ref()
-                .and_then(mojito_types::types::nominal_parts)
-                .map(|(name, _)| name.to_string()),
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
-                let base = self.handled(receiver.children.first()?);
-                self.type_name(self.tables.expression(base.node)?)
-            }
-            _ => self.type_name(node),
-        }
     }
 
     /// The type name node `node` reads, as the lowering's `type_name`

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3425**.
+Next free ID: **R3430**.
 
 ## Ordered Work
 
@@ -1309,6 +1309,13 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     under a copy the emitter folds. Its instance path goes through
     `member_call`, the one place a callee kind is picked, so it builds
     the witness call too.
+  - Probe: a parameterized method returning a reference
+    (`x.get[0]()`, `_unsafe_get_union_payload[id]()`), which
+    `reference_handle` (`crates/mojito-emit/src/references.rs`) refuses
+    as `reference.method` (7 bodies): `match_guard_optional`'s `double`,
+    `typelist_element_through_bound`'s `first_of`. Its `Invoke` goes
+    through `reference_handle` as a `MethodCall` does, its call typed as
+    the reference.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -1342,37 +1349,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on R3412.
   - Model: Fable, Planned.
 
-- [ ] **R3415 The reference an accessor or a method returns is not
-  emitted**
-
-  The emitter refuses a call returning a reference by its `ref` result
-  convention when the callee is an accessor or a method, and a receiver
-  that is such a reference.
-  - Build the bare-handle read (`peel_reference_handle_to`, `ref.read`,
-    `value.copy`), the view receiver's loan rewrite, the pointer `shared`
-    flag, and the setup root-receiver loan of
-    `materialize_call_reference_place`; each use of the reference is
-    `references.rs`'s once the call is.
-  - Also a method's borrowed `ref` arguments' loans
-    (`bind.method_ref_arguments`, no corpus site).
-  - Labels: `reference.accessor` (277), `receiver.reference` (56),
-    `reference.method` (38).
-  - Probe: `ref e = t[0]` in `tests/emit_test.rs`,
-    `ref_binding_owned_subscript_result`'s `main`, `guard_statement`'s
-    `tuple_guard`, and `delegated_ref_return_projection`'s
-    `KeyIter.__next__`.
-  - A compile-time index the lowering rebuilds from its binders
-    (`node_binder_value`, `record_index_parameter` in
-    `crates/mojito-mir/src/mir/facts.rs`) is refused as
-    `access.index_binder` (`crates/mojito-emit/src/subscripts.rs`).
-    - All 73 lowering sites are `Tuple.__getitem_param__`, which returns
-      a reference, so they reach it here.
-    - R1471's lever, recording every compiled subscript index, would let
-      both read the check's record.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3414.
-  - Model: Fable, Planned.
-
 - [ ] **R3416 Truthiness `__bool__` calls, value-result `and`/`or`, chained
   comparisons, and the variadic frame are not emitted**
 
@@ -1390,6 +1366,81 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3415.
   - Model: Fable, Planned.
+
+- [ ] **R3427 A place's read passed by address is not emitted**
+
+  The emitter refuses a by-address `read` operand whose value is a
+  place's load, which the lowering turns into the place's reference.
+  - Counterpart: the lowering's `materialize_operand`
+    (`crates/mojito-mir/src/mir/calls.rs`), passing the loaded place's
+    reference rather than a hidden slot's.
+  - Label: `arg.materialized_load`, `Emitter::materialize_operand`
+    (`crates/mojito-emit/src/calls.rs`), 5 bodies.
+  - Probe: `rebind_place_projection`'s `show`,
+    `generic_struct_template_reach`'s `Outer.fresh`, and
+    `template_method_defaulted_argument`'s `Tag.joined`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3429 A reflected operator's result has no loans the emitter
+  finds**
+
+  `aggregate_borrows` (`crates/mojito-emit/src/loans.rs`) has no arm for
+  a reflected operator (`2 * v`, `CheckedOp::Reflected`), so a binding
+  of its result is refused.
+  - Counterpart: the lowering's `aggregate_borrows`
+    (`crates/mojito-mir/src/mir/facts.rs`), whose fallback gives such a
+    result no loans.
+  - Label: `bind.aggregate_borrow` (the match's fallback), 5 bodies.
+  - Probe: `simd_arithmetic_dunders`' `scaled`,
+    `bound_operator_requirement_call`'s `arith`, and
+    `template_method_reflected_operator`'s `Gauge.doubled`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3426 Four uses of a reference result in a place or a binding
+  are not emitted**
+
+  The emitter's place and binding rules lack four uses of a reference
+  an accessor or a call returns that the lowering builds, one body each.
+  - Probe: `pointer_field_adapter_from_reborrow`'s `Holder.head` passes
+    `self.src[]` to a constructor's `ref` parameter, probed as a place
+    with no ops (`place.reference_result`, `places.rs`). Counterpart:
+    `lower_projected_reference_place`.
+  - Probe: `reference_read_owner_dies_at_call_setup`'s `main`,
+    `show(mk(1)[0])`, reads an accessor over a temporary the check
+    materialized before its slot is built (`place.materialized`,
+    `places.rs`). Counterpart: `materialized_temporary_base_place`.
+  - Probe: `ref_field_of_interior_reference`'s `show`, `ref a =
+    t.start` with `t` a `ref` binding of `xs[0]`, a binding whose call
+    returns interior references (`ref.interior_loans`, `stmts.rs`).
+    Counterpart: the lowering's `ref` declaration.
+  - Probe: `template_method_reference_local`'s `Shelf.peek` returns a
+    `ref` binding of `self.items[i]`, whose slot `reference_binding`
+    records no alias (`return.forwarded_handle`, `exprs.rs`).
+    Counterpart: `lower_return_value`'s forwarded-handle branch.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3428 A view a subscripted container's element lends is not
+  emitted**
+
+  `self.items[0].rstrip()` lends the view the element's interior below
+  the container, which the emitter's `lent_to_view`
+  (`crates/mojito-emit/src/loans.rs`) refuses as crossing a subscript.
+  - Counterpart: the `element_receiver` branch of the lowering's
+    `lent_to_view` (`crates/mojito-mir/src/mir/facts.rs`), an interior
+    loan below the element's generation for each origin the callee
+    names.
+  - Label: `bind.aggregate_borrow` (`crosses_subscript`), 2 bodies.
+  - Probe: `list_element_view_method_result`'s `Bag.joined` and
+    `Bag.mark`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
@@ -10979,6 +11030,30 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3425 A reference result's read takes a shape picked by its
+  producer's kind**
+
+  Upstream emits every `ref`-convention call as one `LValue`, loaded
+  where it is used. The lowering reads a direct call's reference through
+  a hidden `$call_ref_r<N>` slot holding loans, and an accessor's or a
+  method's through its bare handle, unless its origin borrows an argument
+  or its consumer's setup reads it.
+  - At a setup, a direct call's read begins at its own call's setup
+    close with non-`setup` loans; an accessor's or a method's begins
+    after its slot's loans, which are `setup`, with a loan of the
+    accessor chain's root receiver.
+  - The emitter keeps both shapes, because the lowering is its oracle
+    (`reference_value`, `reference_result_place`, `close_setup`,
+    `crates/mojito-emit`).
+  - Lever: one path for every producer, picked by the use and not by
+    the callee's kind, in the lowering's `reference_result_value` and
+    `materialize_call_reference_place`, then the emitter's.
+  - Probe: `tests/emit_test.rs`'s `te` (`ref.read` of a bare handle)
+    against `emits_call_reference_results`' `copy_rr` (a
+    `$call_ref_r<N>` slot's read).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3399 A `return` inside a `try` part traps when the function returns
   its named result by value**
 
@@ -12648,7 +12723,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     left are a local `comptime` value (`lower_comptime_binding`,
     `lower_stmt.rs`), a pack element's index (`Ts[k]()`,
     `pack_element_construction`), and a subscript's compile-time index
-    (`mir_subscript_call_contract`, `facts.rs`).
+    the check recorded no argument for (`record_index_parameter`,
+    `facts.rs`); one it recorded is read from the accessor's solved
+    argument (`mojito_ir::call_contract::index_parameter`).
   - Lever: record every compiled local `comptime` value, pack index, and
     subscript index, and let `value_binder_node` read records only.
   - Probe: `comptime k = n * 2` read by `print(k)`, `Ts[k]()` in

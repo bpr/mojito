@@ -89,7 +89,11 @@ picks it, by the rule the lowering's `call_witnesses` shares,
 subscript reads through an accessor (the call `a.__getitem__(i)` is, a
 compile-time index passed as the call's parameter, its expression read by
 the rule the lowering's `record_index_parameter` shares,
-`mojito_ir::call_contract::index_parameter`), and refuses every other
+`mojito_ir::call_contract::index_parameter`), and the reference an
+accessor or a method returns (its call typed as the reference, read
+through its bare handle or, when its origin borrows an argument or its
+consumer's setup reads it, through a hidden slot holding its loans, as
+the lowering's `reference_result_value` picks), and refuses every other
 construct by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy

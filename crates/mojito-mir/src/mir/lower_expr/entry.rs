@@ -444,8 +444,7 @@ impl<'a> Flatten<'a> {
         let Some(reference) = expression.reference_result() else {
             return false;
         };
-        let mut roots = Vec::new();
-        origin_place_roots(&reference.origin, &mut roots);
+        let roots = mojito_ir::origin_loans::origin_place_roots(&reference.origin);
         let owner = |node| {
             self.place_root_binding(node).or_else(|| {
                 self.checked
@@ -659,19 +658,5 @@ impl<'a> Flatten<'a> {
             result: None,
         });
         nominal
-    }
-}
-
-fn origin_place_roots(
-    origin: &mojito_types::origin::Origin,
-    roots: &mut Vec<mojito_types::origin::OwnerId>,
-) {
-    match origin {
-        mojito_types::origin::Origin::Place(place) => roots.push(place.root),
-        mojito_types::origin::Origin::Union(members) => members
-            .iter()
-            .for_each(|member| origin_place_roots(member, roots)),
-        mojito_types::origin::Origin::MutCast(inner, _) => origin_place_roots(inner, roots),
-        _ => {}
     }
 }

@@ -361,8 +361,9 @@ pub struct Emitter<'a> {
     /// alive when the construct consuming it ends, as the lowering's
     /// `pending_argument_anchors`.
     pub pending_anchors: Vec<VarId>,
-    /// The reference result the operand being built is read as, at its
-    /// consumer's setup, from its call's setup on.
+    /// The reference result the operand or receiver being built is read
+    /// as, at its consumer's setup: a direct call's from its call's setup
+    /// on, an accessor's or a method's from after its slot's loans.
     pub awaited_setup: Option<AwaitedSetup>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,

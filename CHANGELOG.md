@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds the reference an accessor or a
+  method returns (`ref e = t[0]`, `x.get().f`, `p[]` over a `Pointer`),
+  its call typed as the reference: read through its bare handle, or
+  through a hidden slot holding its loans when its origin borrows an
+  argument or its consumer's setup reads it, bound by `ref`, and used as
+  a receiver; and a method binding `ref` arguments its result's origins
+  name lends them as a construction does. The compile-time index of an
+  accessor with parameters of its own is read from the check's solved
+  argument in the lowering and the emitter alike. Over the corpus 8,756
+  bodies now emit as they lower, none differing (R3415).
+
 - The emitter (`mojito-emit`) now builds a subscript read through the
   accessor the check selected (`s[1]`, `r[2, 3]`, a raising
   `__getitem__`, one through a trait bound), as upstream's call

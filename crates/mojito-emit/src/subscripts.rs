@@ -21,8 +21,9 @@
 //! ([`Emitter::subscript_calls`]), and a compile-time index whose
 //! evaluation has an effect is still evaluated. Both are divergences on
 //! `docs/roadmap.md`'s `mojo-shape` track. A subscript writing its result
-//! back, a keyword subscript, and a compile-time index the lowering
-//! rebuilds from its binders are refused by label.
+//! back, a keyword subscript, and a compile-time index the check recorded
+//! no argument for, which the lowering rebuilds from its binders, are
+//! refused by label.
 
 use pliron::context::Context;
 use pliron::operation::Operation;
@@ -38,7 +39,7 @@ use mojito_hir::hir::HirExpr;
 use mojito_ir::MirParamArg;
 use mojito_ir::call_bindings::reads_receiver_by_value;
 use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
-use mojito_types::types::{ParamDecl, has_free_parameters, literal_materializes_to};
+use mojito_types::types::{ParamDecl, Ty, has_free_parameters, literal_materializes_to};
 
 use crate::calls::{CallSetup, CallTarget, binding, child};
 use crate::emitter::{EmitError, Emitter};
@@ -66,6 +67,20 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
+        self.subscript_call_returning(ctx, expression, node, None)
+    }
+
+    /// [`Self::subscript_call`], its call's result typed `result` when
+    /// given, else as the node: an accessor returning a reference
+    /// ([`Emitter::reference_handle`]) yields the `!lit.ref` its result
+    /// convention returns, of which the node's value is the referent.
+    pub fn subscript_call_returning(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
         let Some(contract) = node.op.selected_call() else {
             return self.refuse("access.accessor_call");
         };
@@ -74,7 +89,9 @@ impl Emitter<'_> {
                 object,
                 index: CheckedParamArg::Attribute { .. },
                 ..
-            } => return self.type_keyed_read(ctx, (expression, node), *object, contract),
+            } => {
+                return self.type_keyed_read(ctx, (expression, node), (*object, contract), result);
+            }
             CheckedOp::Index { object, index, .. } => match index_value(index) {
                 Some(value) => (*object, vec![value]),
                 None => return self.refuse("access.accessor_call"),
@@ -101,7 +118,7 @@ impl Emitter<'_> {
         {
             return self.refuse("access.write_back");
         }
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let target = self.method_target(node)?;
         let lends_immutably = self.method_lends(&target, contract, indexes.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
@@ -129,7 +146,7 @@ impl Emitter<'_> {
         } else {
             Vec::new()
         };
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
@@ -169,25 +186,25 @@ impl Emitter<'_> {
     /// the receiver where written, the result, the receiver's interior
     /// invalidations, the raise flag, then the call of the accessor
     /// `contract` selected at the compile-time arguments the check solved,
-    /// with no run-time argument. A literal compile-time index the check
-    /// closed (`Grid(5)[1]`) is read this way too. The lowering builds it
-    /// as a method call, whose result a binding stored next is produced
-    /// in place.
+    /// with no run-time argument, its result typed `result` when given. A
+    /// literal compile-time index the check closed (`Grid(5)[1]`) is read
+    /// this way too. The lowering builds it as a method call, whose result
+    /// a binding stored next is produced in place.
     fn type_keyed_read(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        object: CheckedNodeId,
-        contract: &CheckedCallContract,
+        (object, contract): (CheckedNodeId, &CheckedCallContract),
+        result: Option<Ty>,
     ) -> Result<Value, EmitError> {
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
-        self.refuse_call_shapes(node, node.op.callee())?;
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let target = self.method_target(node)?;
         let lends_immutably = self.method_lends(&target, contract, 0)?;
         let receiver_value = self.receiver(ctx, contract, receiver, lends_immutably)?;
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
@@ -255,7 +272,7 @@ impl Emitter<'_> {
                 .map(|decl| mojito_ast::call::CompileTimeParam::keyword(decl).to_string());
             for argument in &parameter.arguments {
                 if argument.operand.is_some() && argument.operand == index_location {
-                    passed = Some(declaration);
+                    passed = Some((position, declaration));
                 }
                 arguments.push(MirParamArg {
                     name: name.clone(),
@@ -264,7 +281,7 @@ impl Emitter<'_> {
                 });
             }
         }
-        if let Some(declaration) = passed {
+        if let Some((position, declaration)) = passed {
             if let (
                 Some(ParamDecl::Value {
                     ty,
@@ -282,7 +299,8 @@ impl Emitter<'_> {
                 return self.refuse("access.index_conversion");
             }
             if let [argument] = arguments.as_mut_slice() {
-                argument.expr = self.compile_time_index(node, indexes)?;
+                let own = (position, contract.param_decls.len());
+                argument.expr = self.compile_time_index(node, indexes, own)?;
             }
         }
         import_param_args(ctx, &arguments)
@@ -291,19 +309,22 @@ impl Emitter<'_> {
     }
 
     /// The expression the compile-time index `indexes` of subscript
-    /// `node` denotes, as `record_index_parameter` reads it
+    /// `node` denotes, at its parameter's position among the accessor's
+    /// own (`own`), as `record_index_parameter` reads it
     /// ([`index_parameter`]). One the lowering rebuilds from the index's
-    /// binders is refused (`access.index_binder`).
+    /// binders, which the check recorded no argument for, is refused
+    /// (`access.index_binder`).
     fn compile_time_index(
         &self,
         node: &CheckedExpr,
         indexes: &[CheckedNodeId],
+        own: (usize, usize),
     ) -> Result<Option<mojito_types::param_expr::ParamExpr>, EmitError> {
         let literal_index = indexes
             .first()
             .and_then(|index| self.tables.expression(*index))
             .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
-        match index_parameter(&instantiated_args(node), literal_index) {
+        match index_parameter(&instantiated_args(node), own, literal_index) {
             IndexParameter::Solved(expr) => Ok(expr),
             IndexParameter::Rebuilt => self.refuse("access.index_binder"),
         }

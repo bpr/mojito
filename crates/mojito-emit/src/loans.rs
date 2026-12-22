@@ -353,7 +353,9 @@ impl Emitter<'_> {
     /// the loans its receiver's value holds; an origin-bearing pointer's,
     /// the places its origin names; a view's, its receiver's and each
     /// place argument's it lends ([`Self::lent_to_view`]); any other,
-    /// none. A call binding `ref` arguments the check recorded is refused.
+    /// none. A call binding `ref` arguments the check recorded lends what
+    /// its result type's origins name, as a construction does
+    /// ([`Self::construction_loans`]).
     fn method_loans(
         &mut self,
         expression: &HirExpr,
@@ -365,8 +367,11 @@ impl Emitter<'_> {
         let Some(object) = child(expression, *object) else {
             return self.refuse("bind.aggregate_borrow");
         };
-        if borrowed_ref_arguments(&node.op).is_some() {
-            return self.refuse("bind.method_ref_arguments");
+        if borrowed_ref_arguments(&node.op).is_some()
+            && let Some(ty) = &node.ty
+            && let Some(loans) = self.construction_loans(expression, node, ty)?
+        {
+            return Ok(loans);
         }
         let callee = node.op.callee();
         if callee.is_some_and(|callee| callee.receiver_value_result) {
@@ -781,7 +786,9 @@ fn argument_at<'e>(
     node: &CheckedExpr,
     source: CheckedCallArgumentSource,
 ) -> Option<&'e HirExpr> {
-    let CheckedOp::Call { args, kwargs, .. } = &node.op else {
+    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
+        &node.op
+    else {
         return None;
     };
     let id = match source {
@@ -795,7 +802,9 @@ fn argument_at<'e>(
 /// The arguments of call `node`, which `expression` evaluates: its
 /// positional ones, then its keyword ones.
 fn positional_then_keyword<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Vec<&'e HirExpr> {
-    let CheckedOp::Call { args, kwargs, .. } = &node.op else {
+    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
+        &node.op
+    else {
         return Vec::new();
     };
     ids_children(
@@ -810,7 +819,9 @@ fn positional_then_keyword<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> V
 /// keyword ones, then its positional ones, the order a construction's
 /// candidates take.
 fn keyword_then_positional<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Vec<&'e HirExpr> {
-    let CheckedOp::Call { args, kwargs, .. } = &node.op else {
+    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
+        &node.op
+    else {
         return Vec::new();
     };
     ids_children(

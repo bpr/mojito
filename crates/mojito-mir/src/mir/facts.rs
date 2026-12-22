@@ -1177,7 +1177,8 @@ impl<'a> Flatten<'a> {
     }
 
     /// Record on `call`, the subscript `node` of `index`, the expression
-    /// its compile-time index denotes. One built from the enclosing
+    /// its compile-time index denotes, read at its parameter's position
+    /// among the accessor's own. One built from the enclosing
     /// binders (`self[Self.Ts.length - 1 - i]`) is the expression the
     /// checker solved it to, which the elaborator evaluates per instance.
     /// One the check closed from an operation (`t[N + 1]`) is that value,
@@ -1195,12 +1196,24 @@ impl<'a> Flatten<'a> {
         if argument.value.is_none() {
             return;
         }
+        let Some(contract) = node.call_contract() else {
+            return;
+        };
+        let Some(position) = contract.parameter_arguments.iter().position(|parameter| {
+            parameter
+                .arguments
+                .iter()
+                .any(|argument| argument.operand.is_some())
+        }) else {
+            return;
+        };
         let literal_index = self
             .checked
             .expression(index.id())
             .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
         argument.expr = match mojito_ir::call_contract::index_parameter(
             &node.instantiated_args(),
+            (position, contract.param_decls.len()),
             literal_index,
         ) {
             mojito_ir::call_contract::IndexParameter::Solved(expr) => expr,

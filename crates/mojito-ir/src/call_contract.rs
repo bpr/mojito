@@ -332,18 +332,30 @@ pub enum IndexParameter {
 /// The expression the compile-time index of a subscript denotes.
 ///
 /// It is read from the compile-time arguments the check solved for the
-/// accessor, `instantiated`, the index an integer literal when
-/// `literal_index`. A residual argument built from the enclosing binders
-/// (`self[Self.Ts.length - 1 - i]`) is that expression, which the
-/// elaborator evaluates per instance. A parameter attribute the check
-/// closed from an operation (`t[N + 1]`) is its value, as Mojo's call
-/// carries it. Any other index is rebuilt from its binders.
-pub fn index_parameter(instantiated: &[TyArg], literal_index: bool) -> IndexParameter {
-    match instantiated {
-        [argument] if let Some(residual) = argument.as_residual() => {
+/// accessor, `instantiated`, at the index parameter's `position` among
+/// the accessor's own `count` parameters, which end `instantiated` (a
+/// struct's parameters and a `ref self`'s binders come first). The index
+/// is an integer literal when `literal_index`. A residual argument built
+/// from the enclosing binders (`self[Self.Ts.length - 1 - i]`) is that
+/// expression, which the elaborator evaluates per instance. A parameter
+/// attribute the check closed from an operation (`t[N + 1]`) is its
+/// value, as Mojo's call carries it. Any other index, and one the check
+/// recorded no argument for, is rebuilt from its binders.
+pub fn index_parameter(
+    instantiated: &[TyArg],
+    (position, count): (usize, usize),
+    literal_index: bool,
+) -> IndexParameter {
+    let argument = instantiated
+        .len()
+        .checked_sub(count)
+        .filter(|_| position < count)
+        .and_then(|own| instantiated.get(own + position));
+    match argument {
+        Some(argument) if let Some(residual) = argument.as_residual() => {
             IndexParameter::Solved(Some(residual.clone()))
         }
-        [argument] if argument.is_parameter_attribute() && !literal_index => {
+        Some(argument) if argument.is_parameter_attribute() && !literal_index => {
             IndexParameter::Solved(argument.value_expr())
         }
         _ => IndexParameter::Rebuilt,
@@ -480,11 +492,11 @@ mod tests {
         );
         let solved = [TyArg::Val(residual.clone())];
         assert_eq!(
-            index_parameter(&solved, false),
+            index_parameter(&solved, (0, 1), false),
             IndexParameter::Solved(Some(residual.clone()))
         );
         assert_eq!(
-            index_parameter(&solved, true),
+            index_parameter(&solved, (0, 1), true),
             IndexParameter::Solved(Some(residual))
         );
     }
@@ -496,7 +508,7 @@ mod tests {
         )));
         assert!(attribute.is_parameter_attribute());
         assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), false),
+            index_parameter(std::slice::from_ref(&attribute), (0, 1), false),
             IndexParameter::Solved(attribute.value_expr())
         );
     }
@@ -507,12 +519,42 @@ mod tests {
             "a".into(),
         )));
         assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), true),
+            index_parameter(std::slice::from_ref(&attribute), (0, 1), true),
             IndexParameter::Rebuilt
         );
-        assert_eq!(index_parameter(&[], false), IndexParameter::Rebuilt);
+        assert_eq!(index_parameter(&[], (0, 1), false), IndexParameter::Rebuilt);
         assert_eq!(
-            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], false),
+            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], (0, 1), false),
+            IndexParameter::Rebuilt
+        );
+    }
+
+    #[test]
+    fn a_compile_time_index_is_read_among_the_accessors_own_parameters() {
+        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+            mojito_types::param_expr::ParamId::new("f", 0),
+            "i",
+            mojito_types::param_expr::MetaTy::Value(Ty::int()),
+        );
+        let solved = [
+            TyArg::Ty(Ty::int()),
+            TyArg::Ty(Ty::bool()),
+            TyArg::Val(residual.clone()),
+        ];
+        assert_eq!(
+            index_parameter(&solved, (0, 1), false),
+            IndexParameter::Solved(Some(residual.clone()))
+        );
+        assert_eq!(
+            index_parameter(&solved, (1, 2), false),
+            IndexParameter::Solved(Some(residual))
+        );
+        assert_eq!(
+            index_parameter(&solved, (0, 2), false),
+            IndexParameter::Rebuilt
+        );
+        assert_eq!(
+            index_parameter(&solved, (0, 4), false),
             IndexParameter::Rebuilt
         );
     }
