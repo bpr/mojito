@@ -19,7 +19,7 @@ use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention};
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
@@ -232,6 +232,26 @@ impl Emitter<'_> {
         let reference = self.slot(reference)?;
         let op = LoansEstablishOp::new(ctx, reference, places, roots, attr, ty);
         self.define_after_steps(ctx, steps, op.get_operation(), &[marker]);
+        Ok(())
+    }
+
+    /// The `mojito.loans_establish` of `loans`, copied from another slot's,
+    /// on slot `reference`, recorded as `reference`'s own, its marker
+    /// unspanned and originating in the first loan's root, as the
+    /// lowering's `establish_copied_loans`. Nothing when `loans` is empty.
+    pub fn establish_copied_loans(
+        &mut self,
+        ctx: &mut Context,
+        reference: VarId,
+        loans: Vec<MirLoan>,
+    ) -> Result<(), EmitError> {
+        let Some(first) = loans.first() else {
+            return Ok(());
+        };
+        let origin = first.place.root;
+        let site = SourceSpan::new(None, DUMMY_SPAN);
+        self.establish_loans_into(ctx, reference, &loans, (&site, origin), None)?;
+        self.aggregate_loans.insert(reference, loans);
         Ok(())
     }
 

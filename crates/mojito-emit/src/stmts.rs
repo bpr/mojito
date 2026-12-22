@@ -1,8 +1,10 @@
 //! Statements and structured control flow, the counterpart of upstream's
 //! `ParserStmts.cpp`: each HIR instruction its op, each region its block,
 //! and each terminator its op. A `ref` declaration over a place stores the
-//! place's reference in its slot and establishes its loan, and a store into
-//! a field place writes the place after its steps.
+//! place's reference in its slot and establishes its loan, a store into
+//! a field place writes the place after its steps, and a `for` loop's
+//! iteration protocol is built as upstream's `emitForStmt` builds it
+//! ([`crate::iteration`]).
 //!
 //! An instruction's ops take the location of the expression it tests or
 //! evaluates, else its statement's, as the MIR lowering locates them, and
@@ -467,7 +469,12 @@ impl Emitter<'_> {
                 (binding_ty.as_ref(), *binding),
                 invalidations,
             ),
-            HirInstr::BorrowIter { .. } => self.refuse("hir.borrow_iter"),
+            HirInstr::BorrowIter {
+                dest,
+                expr,
+                origin,
+                mutable,
+            } => self.borrow_iteration_source(ctx, (*dest, expr), origin, *mutable),
             HirInstr::Try {
                 body,
                 handlers,
@@ -482,9 +489,25 @@ impl Emitter<'_> {
                 (orelse.as_ref(), finalbody.as_ref()),
                 (routes, error_ty.as_ref(), reraise_conversion.as_deref()),
             ),
-            HirInstr::GetIter { .. } => self.refuse("hir.get_iter"),
-            HirInstr::CallNext { .. } => self.refuse("hir.call_next"),
-            HirInstr::BindIteration { .. } => self.refuse("hir.bind_iteration"),
+            HirInstr::GetIter {
+                source,
+                dest,
+                protocol,
+            } => self.get_iter(ctx, (*source, *dest), protocol),
+            HirInstr::CallNext {
+                iter,
+                raw,
+                call,
+                error,
+                element_ty,
+            } => self.call_next(ctx, (*iter, *raw, element_ty), call, error),
+            HirInstr::BindIteration {
+                raw,
+                dest,
+                iter,
+                plan,
+                binding,
+            } => self.bind_iteration(ctx, plan, (*raw, *dest, *iter), *binding),
         }
     }
 
@@ -735,8 +758,12 @@ impl Emitter<'_> {
     /// holds, which a copy of it carries. A bare reference result binds
     /// the call's handle itself ([`Emitter::reference_binding`]), and a
     /// temporary the check materialized binds its owner's slot
-    /// ([`Self::materialized_binding`]). A `rebind` and a forwarded handle
-    /// are refused.
+    /// ([`Self::materialized_binding`]). A name that is itself a `ref`
+    /// binding holding a run-time handle (a `for ref` target) forwards
+    /// that handle: its slot's reference, through itself, stored in the
+    /// slot, which takes the name's loans as a reference binding's, as
+    /// the lowering tests it before the name's interior loans. A `rebind`
+    /// is refused.
     fn ref_declaration(
         &mut self,
         ctx: &mut Context,
@@ -771,17 +798,46 @@ impl Emitter<'_> {
         {
             return self.refuse("ref.reference_result");
         }
-        if callee.is_some_and(|callee| callee.interior_reference.is_some()) {
-            return self.refuse("ref.interior_loans");
-        }
         if matches!(core.op, CheckedOp::Identifier(..)) {
             let slot = self.local_slot(core)?;
             if (slot as usize) >= self.cfg.n_params
                 && self.runtime_aliases.contains(&slot)
                 && self.ref_bindings.contains(&slot)
+                && let Some(slot_ty) = self.slot_tys.get(&slot).cloned()
             {
-                return self.refuse("ref.forwarded_handle");
+                let location = node.location();
+                let mut place = MirPlace::root(slot, Some(slot_ty.clone()));
+                place.through = Some(slot);
+                let Some(handle_ty) = mir_place_handle_ty(&place, true, None) else {
+                    return self.refuse("ref.untyped");
+                };
+                let handle = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+                self.slot_tys.insert(reference, slot_ty.clone());
+                self.bind_reference(ctx, reference)?;
+                let binding_ty = import_type(ctx, &slot_ty).map_err(|error| self.failed(&error))?;
+                let access = Access::Store(VarStoreAttr {
+                    binding_ty: OptionalType::Some(binding_ty),
+                    in_place: false,
+                });
+                let target = self.slot(reference)?;
+                let op = RefStoreOp::new(ctx, handle, target, Some(access)).get_operation();
+                self.define(ctx, op, &[]);
+                if let Some(loans) = self.aggregate_loans.get(&slot).cloned() {
+                    let origin = loans[0].place.root;
+                    self.establish_loans_into(
+                        ctx,
+                        reference,
+                        &mojito_ir::origin_loans::reference_binding_loans(&loans),
+                        (&location, origin),
+                        None,
+                    )?;
+                    self.aggregate_loans.insert(reference, loans);
+                }
+                return Ok(());
             }
+        }
+        if callee.is_some_and(|callee| callee.interior_reference.is_some()) {
+            return self.refuse("ref.interior_loans");
         }
         let place = if self.reaches_reference_result(value) {
             self.lvalue(ctx, value)?

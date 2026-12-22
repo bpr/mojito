@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3457**.
+Next free ID: **R3458**.
 
 ## Ordered Work
 
@@ -1478,38 +1478,34 @@ Track: `waist-w4b`.
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
 omitted arguments, converting raises, and nested functions are emitted
 (closure storages are the `waist-w4b-closures` track's),
-`.mir` artifacts end, and then the statements built on those calls (`for`
-loops, augmented assignments, synthesized members). No entry here depends
+`.mir` artifacts end, and then the statements and expressions built on
+those calls (comprehensions, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3398 A `for` loop's iteration protocol is not emitted**
+- [ ] **R3457 A comprehension is not emitted**
 
-  The emitter (`crates/mojito-emit`) refuses `hir.get_iter`,
-  `hir.call_next`, `hir.bind_iteration`, and `hir.borrow_iter`: the
-  `__iter__` and `__next__` calls and the binding of each element.
-  - Counterpart of `normalize_iterator`, `call_iter`,
-    `call_raising_next`, `bind_iteration_result`, and
-    `borrow_iteration_source` in `crates/mojito-mir/src/mir/lower_stmt.rs`,
-    as upstream's `emitForStmt`.
-  - Probe: `for i in range(3): pass`.
-  - Probe: `for ref x in l: var y = x` over a `List[Int]` parameter.
-  - Probe: a comprehension (`[x for x in l]`), which iterates as a `for`
-    does, refused as `expr.Comprehension` (10 bodies in the R3280
-    census).
-  - A `for ref` target stores a handle, so `ref y = x` of one takes the
-    forwarded-handle branch (`ref.forwarded_handle`).
-  - A loop's iterable is bound to `$iter<N>` under a
-    `MaterializeTemporary` ahead of `hir.get_iter`. Of the 81 corpus
-    bodies the R3405 census refused there, the R3409 census refuses 69
-    first as `hir.get_iter`, 9 as `expr.MethodCall`, 2 as
-    `operator.dunder`, and 1 as `call.variadic`; the R3282 census refuses
-    88 bodies first as `hir.get_iter`.
+  The emitter (`crates/mojito-emit`) refuses `expr.Comprehension` (15
+  corpus bodies): each clause's `__iter__` and `__next__` calls, the
+  collection's construction and insertion, and its move out.
+  - Counterpart of `comprehension`, `comprehension_clauses`, and
+    `raising_next_try` in `crates/mojito-mir/src/mir/lower_expr/ctrl.rs`,
+    with `begin_nominal_collection`, `insert_nominal_collection`, and
+    `finish_nominal_collection`.
+  - Upstream's `emitComprehensionsAnd` emits each clause as
+    `emitForStmt`, so a clause is built from the `for` loop's helpers in
+    `crates/mojito-emit/src/iteration.rs`, not a second copy.
+  - Probe: `[x for x in l]` over a `List[Int]` parameter.
+  - Probe: a filtered `[x for x in l if x > 1]`.
+  - Probe: a dictionary comprehension.
+  - A destructuring clause builds R3397's destructure.
+  - R1227 (a comprehension lowered as nested `for` statements through
+    HIR) would move it onto the statement path; it is related, not a
+    prerequisite.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3396 (places), R3412 (a bound `__next__` and its result
-    adapter), R3415 (a `__next__` returning a reference).
-  - Model: Fable, Planned.
+  - Depends on R3397 (a destructuring clause).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
   destructuring are not emitted**
@@ -1835,19 +1831,23 @@ intro holds the stage's rules.
   - Depends on R3417 (the `read` pack).
   - Model: Opus, Not Planned.
 
-- [ ] **R3442 A `Bool` element read through a tuple subscript's reference
-  differs from the lowering**
+- [ ] **R3442 A `Bool` element read through a call's reference differs
+  from the lowering**
 
-  The emitter refuses a pack element that reads the `Bool` reference an
-  `Index` or `MultiIndex` returns (`print(t[0])` of a tuple of `Bool`s).
+  The emitter refuses a pack element that reads the `Bool` reference any
+  call returns: a subscript's (`print(t[0])` of a tuple of `Bool`s) or
+  another call's (`print(first(False))`).
   - The lowering passes that element uncopied, where the emitter copies
     the value before addressing it.
   - Decide which follows upstream's IREmitter, and fix the lowering first
     if it is the one that diverges.
-  - Label: `collector.bool_subscript` (4 bodies), at
-    `Emitter::reads_bool_subscript` (`calls.rs`).
+  - Label: `collector.bool_reference` (6 bodies), at
+    `Emitter::reads_bool_reference` (`calls.rs`).
   - Probe: `generic_struct_tuple_field`'s `main` and
     `comptime_for_aggregate_binder`'s `generic`.
+  - Probe: `variadic_pack_origin_register_temporary`'s `main`, and
+    `print(first(False))` over `def first[*Ts: Writable](*args: *Ts) ->
+    ref[args.origin] Ts[0]` (`refuses_what_it_does_not_build`).
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the `read` pack).
   - Model: Opus, Not Planned.
@@ -2169,7 +2169,7 @@ intro holds the stage's rules.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3397, R3398,
     R3401, R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453,
-    R3454.
+    R3454, R3457.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -2320,6 +2320,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     and why, is this entry's first question.
   - Probe: the loop above in `main`, and the same in `def g(mut l:
     List[Int])`.
+  - Probe: a `for var x in l:` target over a reference-yielding iterator
+    (`CopyReference`) assigned whole, `x = 1`, stops the same way ("7
+    slots"), where the pin prints after a dead-store warning; `x += 1`
+    there runs. A `List[String]` source stops with 9 slots.
   - Found while landing R3278 (2026-12-21).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -14249,6 +14253,8 @@ follow-ups the landed producer stages filed come last.
     are.
   - Lever: lower a comprehension as a nest of `for` statements through
     HIR, so a clause target is the `for` statement's desugar.
+  - The emitter's comprehension (R3457) would then be the `for`
+    statement's.
   - Probe: `conformance/probes/comprehension_sequence_target.mojo`.
   - Probe: `[k + 1 for k in d.keys()]` over a `var d: Dict[Int, Int]`
     with no later use of `d` stops with "invalid reference projection

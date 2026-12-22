@@ -16,8 +16,9 @@
 //!
 //! It builds the statements and the structured control flow
 //! ([`stmts`]): bindings, `ref` declarations over a place, stores into a
-//! field place, `try` regions and raises, `comptime` value bindings, and a
-//! `with`'s keep-alive; the places ([`places`]): a name's slot, the place a
+//! field place, `try` regions and raises, `comptime` value bindings, a
+//! `with`'s keep-alive, and a `for` loop's iteration protocol, built as
+//! upstream's `emitForStmt` ([`iteration`]); the places ([`places`]): a name's slot, the place a
 //! `ref` binding aliases, and field steps, with the loans a `ref` binding
 //! or a copy of one holds; the leaf expressions ([`exprs`]): literals,
 //! parameter constants, a literal's materialization, a read of a whole
@@ -74,6 +75,7 @@ mod conversions;
 mod defaults;
 mod emitter;
 mod exprs;
+mod iteration;
 mod loans;
 mod methods;
 mod operators;

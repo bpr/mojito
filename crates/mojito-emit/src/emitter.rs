@@ -395,6 +395,9 @@ pub struct Emitter<'a> {
     /// calls until after its argument fill, as `name_constructors` makes
     /// them copies once it has run.
     pub constructed_copies: HashSet<Value>,
+    /// The place each borrowed iteration source's slot borrows, which its
+    /// `__iter__` call is made on, as the lowering's `iteration_sources`.
+    pub iteration_sources: HashMap<VarId, mojito_ir::MirPlace>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.
@@ -590,9 +593,20 @@ impl Emitter<'_> {
     }
 
     /// Record slot `var` as a `ref` binding holding a run-time handle, as
-    /// the lowering's `bind_reference` records it: its declaration marked
-    /// as one, and every read or write of it going through the handle.
+    /// the lowering's `bind_reference` records it: marked as one
+    /// ([`Self::mark_ref_binding`]), and every read or write of it going
+    /// through the handle.
     pub fn bind_reference(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
+        self.mark_ref_binding(ctx, var)?;
+        self.runtime_aliases.insert(var);
+        Ok(())
+    }
+
+    /// Mark slot `var` a `ref` binding, its declaration marked as one, as
+    /// the lowering's `ref_bindings` records a slot whose handle no read
+    /// goes through: a borrowed iteration source, or a `__next__` result
+    /// slot holding a reference.
+    pub fn mark_ref_binding(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
         if let DefiningEntity::Op(decl) = self.slot(var)?.defining_entity()
             && let Some(name) = self.vars.get(var as usize)
         {
@@ -605,7 +619,6 @@ impl Emitter<'_> {
                 .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
         }
         self.ref_bindings.insert(var);
-        self.runtime_aliases.insert(var);
         Ok(())
     }
 
@@ -1275,6 +1288,7 @@ impl Frame {
                 subscript_calls: HashSet::new(),
                 postludes: HashMap::new(),
                 constructed_copies: HashSet::new(),
+                iteration_sources: HashMap::new(),
                 next_reg: 0,
                 loc: None,
                 block,

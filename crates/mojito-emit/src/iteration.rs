@@ -1,0 +1,317 @@
+//! A `for` loop's iteration protocol, as upstream's `emitForStmt` builds it:
+//! the iterable's `__iter__` called once as a member call, the iterator's
+//! raising `__next__` called each time round inside the loop's `try`, whose
+//! handler leaves the loop, and the loop target bound to each element.
+//!
+//! The four HIR instructions a loop's protocol is spelled as are built as
+//! the MIR lowering's `borrow_iteration_source`, `normalize_iterator` with
+//! `call_iter`, `call_raising_next`, and `bind_iteration_result` build
+//! them. Both calls go through the ordinary method-call target rule
+//! ([`Emitter::method_call_target`]), over the contracts the check records
+//! for them ([`IterationProtocol::prepare_contract`],
+//! [`CheckedIteratorCall::contract`]). Every register but a borrowed
+//! source's handle is unspanned, as the lowering's are.
+
+use pliron::context::Context;
+use pliron::op::Op;
+use pliron::value::Value;
+
+use mojito_checked::checked::{
+    CheckedIterationBinding, CheckedIteratorCall, IterationBindingAction, IterationMode,
+    IterationProtocol,
+};
+use mojito_common::token::{DUMMY_SPAN, SourceSpan};
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
+use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::types::import_type;
+use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::origin_loans::{interior_origin, view_type_interior_loans};
+use mojito_ir::{MirLoan, MirPlace, place_value_ty};
+use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+
+use crate::emitter::{EmitError, Emitter};
+use crate::methods::lent;
+
+impl Emitter<'_> {
+    /// `BorrowIter`: bind the borrowed iteration source `expression` into
+    /// its retained-source slot `dest`, as the lowering's
+    /// `borrow_iteration_source`. The slot holds an immutable reference to
+    /// the whole source, its origin `origin` up to its first `Interior`
+    /// segment, and is a `ref` binding no read goes through; the source is
+    /// never copied. The slot's loan on the source is mutable as `mutable`
+    /// and carries the canonical interior when `origin` names one.
+    ///
+    /// A source the check materialized (a value pack's `for v in values`)
+    /// is first stored in its owner's slot and read once, as the lowering's
+    /// place of a materialized owner leaves a dead read, so the place is
+    /// that slot.
+    pub fn borrow_iteration_source(
+        &mut self,
+        ctx: &mut Context,
+        (dest, expression): (VarId, &HirExpr),
+        origin: &OriginPlace,
+        mutable: bool,
+    ) -> Result<(), EmitError> {
+        if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
+            self.materialized_operand(ctx, expression, temporary, None)?;
+        }
+        let place = self.place(expression)?;
+        let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        let span = node.location();
+        let Some(value_ty) = node.ty.clone().or_else(|| place.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let mut loan_place = place.clone();
+        let Some(canonical) = interior_origin(&mut self.owner_slots, origin, Some(place.root))
+        else {
+            return self.refuse("iter.origin");
+        };
+        if canonical.root != loan_place.root && loan_place.through.is_none() {
+            loan_place.through = Some(loan_place.root);
+        }
+        let interior = canonical
+            .path
+            .iter()
+            .any(|segment| matches!(segment, OriginSeg::Interior(_)))
+            .then_some(canonical);
+        let mut ref_origin = origin.clone();
+        if let Some(first) = ref_origin
+            .path
+            .iter()
+            .position(|segment| matches!(segment, OriginSeg::Interior(_)))
+        {
+            ref_origin.path.truncate(first);
+        }
+        let ref_ty = Ty::new(TyKind::Ref(RefTy {
+            referent: value_ty,
+            origin: Origin::Place(ref_origin),
+            mutability: Mutability::Immutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        }));
+        self.slot_tys.insert(dest, ref_ty.clone());
+        self.mark_ref_binding(ctx, dest)?;
+        self.iteration_sources.insert(dest, place.clone());
+        let handle = self.place_reference(ctx, &place, &ref_ty, (&span, place.root))?;
+        self.store_binding(ctx, dest, handle, &ref_ty)?;
+        let loans = vec![MirLoan {
+            place: loan_place,
+            mutable,
+            interior,
+            shared: false,
+            setup: false,
+        }];
+        self.establish_loans(ctx, dest, &loans, &span)?;
+        self.aggregate_loans.insert(dest, loans);
+        Ok(())
+    }
+
+    /// `GetIter`: call the iterable in slot `source`'s `__iter__` once and
+    /// store the iterator in slot `dest`, as the lowering's
+    /// `normalize_iterator` and `call_iter`.
+    ///
+    /// A borrowed source is received through its retained-source slot, as
+    /// a reference to the place it borrows when `__iter__` takes its
+    /// receiver by address, else as a read of it; a source the loop owns is
+    /// moved out of its slot. When the iterator may refer to a borrowed
+    /// source, the source slot's loans are copied onto `dest`, so the source
+    /// stays loaned through the whole loop.
+    pub fn get_iter(
+        &mut self,
+        ctx: &mut Context,
+        (source, dest): (VarId, VarId),
+        protocol: &IterationProtocol,
+    ) -> Result<(), EmitError> {
+        self.slot_tys.insert(dest, protocol.iterator_ty.clone());
+        let borrowed_place = self.iteration_sources.remove(&source);
+        let span = SourceSpan::new(None, DUMMY_SPAN);
+        let contract = protocol.prepare_contract();
+        let callee = self.method_callee(&protocol.prepare)?;
+        let lends = self.method_lends(&callee, &contract, (0, false))?;
+        let receiver_ty = self.slot_tys.get(&source).cloned();
+        let receiver_place = (protocol.mode != IterationMode::Owned).then(|| {
+            borrowed_place.map_or_else(
+                || MirPlace::root(source, receiver_ty.clone()),
+                |mut place| {
+                    place.through = Some(source);
+                    place
+                },
+            )
+        });
+        let receiver = match (&receiver_place, protocol.prepare_receiver.clone()) {
+            (Some(place), Some(wanted)) => {
+                let handle = lent(self.place_handle_ty(place, wanted)?, lends);
+                self.place_reference(ctx, place, &handle, (&span, place.root))?
+            }
+            (Some(place), None) => {
+                let binds = self.ref_bindings.contains(&place.root);
+                let Some(ty) = place_value_ty(place, binds).cloned() else {
+                    return self.refuse("iter.untyped");
+                };
+                let value = self.load_place(ctx, place, &ty, (&span, source))?;
+                self.value_tys.insert(value, ty);
+                value
+            }
+            (None, _) => {
+                let Some(ty) = receiver_ty else {
+                    return self.refuse("iter.untyped");
+                };
+                self.move_out_of(ctx, (source, &ty), Some((&span, Some(source))))?
+            }
+        };
+        let target = self.method_call_target(
+            ctx,
+            (&contract, &protocol.prepare_instantiated_args),
+            callee,
+            (receiver, 0, None),
+            &protocol.iterator_ty,
+        )?;
+        let iterator = self.fresh(&span, Some(dest));
+        let edge = self.raise_edge(ctx, (protocol.prepare_raises.as_ref(), None), &span)?;
+        let value = self.call_op(
+            ctx,
+            target,
+            vec![receiver],
+            (iterator, protocol.iterator_ty.clone()),
+            (edge.as_ref(), None),
+        )?;
+        self.store_binding(ctx, dest, value, &protocol.iterator_ty)?;
+        if protocol.borrowed_origin.is_some() && protocol.source_retained {
+            let loans = self
+                .aggregate_loans
+                .get(&source)
+                .cloned()
+                .unwrap_or_default();
+            self.establish_copied_loans(ctx, dest, loans)?;
+        }
+        Ok(())
+    }
+
+    /// `CallNext`: call the iterator in slot `iter`'s `__next__`, the
+    /// iterator received as a mutable reference, raising `error` to the
+    /// enclosing `try` when the iterator is spent, and store its result in
+    /// slot `raw`, typed `raw_ty`, as the lowering's `call_raising_next`. A
+    /// reference result is stored as its handle.
+    pub fn call_next(
+        &mut self,
+        ctx: &mut Context,
+        (iter, raw, raw_ty): (VarId, VarId, &Ty),
+        call: &CheckedIteratorCall,
+        error: &Ty,
+    ) -> Result<(), EmitError> {
+        let span = SourceSpan::new(None, DUMMY_SPAN);
+        let contract = call.contract();
+        let callee = self.method_callee(call.target.as_str())?;
+        let lends = self.method_lends(&callee, &contract, (0, false))?;
+        let place = MirPlace::root(iter, self.slot_tys.get(&iter).cloned());
+        let handle = lent(self.place_handle_ty(&place, Mutability::Mutable)?, lends);
+        let receiver = self.place_reference(ctx, &place, &handle, (&span, iter))?;
+        let target = self.method_call_target(
+            ctx,
+            (&contract, &call.instantiated_args),
+            callee,
+            (receiver, 0, None),
+            &call.result_ty,
+        )?;
+        let element = self.fresh(&span, Some(iter));
+        let edge = self.raise_edge(ctx, (Some(error), None), &span)?;
+        let value = self.call_op(
+            ctx,
+            target,
+            vec![receiver],
+            (element, call.result_ty.clone()),
+            (edge.as_ref(), None),
+        )?;
+        self.slot_tys.insert(raw, raw_ty.clone());
+        self.store_binding(ctx, raw, value, raw_ty)
+    }
+
+    /// `BindIteration`: bind the loop target `binding`'s slot `dest` to the
+    /// `__next__` result in slot `raw` by `plan`'s action, as the lowering's
+    /// `bind_iteration_result`.
+    ///
+    /// A value result is moved into `dest`, which takes the interior loans
+    /// its type names. A `var` target over a reference result reads through
+    /// the handle and copies the referent. A `ref` or immutable target over
+    /// one keeps the handle as a `ref` binding, which takes the iterator
+    /// slot `iter`'s interior loans.
+    pub fn bind_iteration(
+        &mut self,
+        ctx: &mut Context,
+        plan: &CheckedIterationBinding,
+        (raw, dest, iter): (VarId, VarId, VarId),
+        binding: OwnerId,
+    ) -> Result<(), EmitError> {
+        let span = SourceSpan::new(None, DUMMY_SPAN);
+        self.owner_slots.insert(binding, dest);
+        if plan.yields_reference() {
+            self.mark_ref_binding(ctx, raw)?;
+        }
+        match plan.action {
+            IterationBindingAction::MoveValue | IterationBindingAction::BorrowValue => {
+                let value =
+                    self.move_out_of(ctx, (raw, &plan.binding_ty), Some((&span, Some(raw))))?;
+                self.slot_tys.insert(dest, plan.binding_ty.clone());
+                self.store_binding(ctx, dest, value, &plan.binding_ty)?;
+                let loans = view_type_interior_loans(
+                    (&mut self.owner_slots, &self.slot_tys),
+                    &plan.binding_ty,
+                    None,
+                );
+                self.establish_copied_loans(ctx, dest, loans)
+            }
+            IterationBindingAction::CopyReference => {
+                let place = MirPlace::root(raw, Some(plan.yielded_ty.clone()));
+                let handle = self.place_reference(ctx, &place, &plan.yielded_ty, (&span, raw))?;
+                let read = self.fresh(&span, None);
+                let ty = import_type(ctx, &plan.binding_ty).map_err(|error| self.failed(&error))?;
+                let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
+                self.define(ctx, op, &[read]);
+                let value = op.deref(ctx).get_result(0);
+                self.value_tys.insert(value, plan.binding_ty.clone());
+                let owned = self.copy_read(ctx, value, &plan.binding_ty, (&span, None))?;
+                self.slot_tys.insert(dest, plan.binding_ty.clone());
+                self.store_binding(ctx, dest, owned, &plan.binding_ty)
+            }
+            IterationBindingAction::BorrowReference => {
+                let place = MirPlace::root(raw, Some(plan.yielded_ty.clone()));
+                let handle = self.place_reference(ctx, &place, &plan.binding_ty, (&span, raw))?;
+                self.bind_reference(ctx, dest)?;
+                self.slot_tys.insert(dest, plan.binding_ty.clone());
+                self.store_binding(ctx, dest, handle, &plan.binding_ty)?;
+                let loans = self
+                    .aggregate_loans
+                    .get(&iter)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|loan| loan.interior.is_some())
+                    .collect();
+                self.establish_copied_loans(ctx, dest, loans)
+            }
+        }
+    }
+
+    /// The `lit.ref.store` of `value` into slot `dest`, binding it typed
+    /// `ty`, as the lowering's `DefVar` of a loop's slot.
+    fn store_binding(
+        &mut self,
+        ctx: &mut Context,
+        dest: VarId,
+        value: Value,
+        ty: &Ty,
+    ) -> Result<(), EmitError> {
+        let binding_ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(binding_ty),
+            in_place: false,
+        });
+        let slot = self.slot(dest)?;
+        let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+}

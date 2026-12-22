@@ -1052,7 +1052,10 @@ impl<'a> Emitter<'a> {
     /// returns through memory, then that slot read, or its reference when
     /// the method takes it by address (`wanted`); a register value taken
     /// by address materialized in a hidden `$mat_r<N>` slot
-    /// ([`Self::addressed_value`]).
+    /// ([`Self::addressed_value`]). A conditional expression with a result
+    /// slot of its own ([`Self::conditional_result_slot`]) is received as
+    /// that slot's place, as the lowering's receiver over `operand_expr_c`
+    /// receives it.
     fn temporary_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1067,8 +1070,13 @@ impl<'a> Emitter<'a> {
         {
             return self.refuse("receiver.reference");
         }
-        let value = self.value(ctx, core)?;
         let location = core_node.location();
+        if let Some(slot) = self.conditional_result_slot(ctx, core)? {
+            let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
+            let place = MirPlace::root(slot, Some(ty));
+            return self.place_receiver(ctx, &place, (&location, core_node), wanted);
+        }
+        let value = self.value(ctx, core)?;
         let loans = if anchored {
             self.aggregate_borrows(receiver)?
         } else {

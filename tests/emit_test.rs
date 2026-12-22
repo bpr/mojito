@@ -24,7 +24,9 @@
 //! read, lent, or passed by address, and the loans a view a method returns
 //! carries; and calls through a trait bound, initializer witnesses, and
 //! membership tests; and converting raises, a call's error and a `try`'s
-//! re-raised one converted to the error type its context propagates.
+//! re-raised one converted to the error type its context propagates; and
+//! `for` loops, their iteration protocol's `__iter__` and `__next__` calls
+//! and the binding of each element.
 
 use std::path::Path;
 
@@ -2622,6 +2624,19 @@ fn emits_materialized_and_rebound_receivers() {
         include_str!("../assets/ok/template_method_variadic_struct.mojo"),
         &["Bag.twice"],
     );
+    emits_as_lowered(
+        "struct M(Copyable, Movable):\n    var v: Int\n\
+         \x20   def __init__(out self, v: Int):\n        self.v = v\n\
+         \x20   def __init__(out self, *, copy: Self):\n        self.v = copy.v\n\
+         \x20   def __init__(out self, *, deinit move: Self):\n        self.v = move.v\n\
+         \x20   def __deinit__(deinit self):\n        print(\"del\", self.v)\n\
+         \x20   def show(self):\n        print(\"show\", self.v)\n\
+         \x20   def eat(var self):\n        print(\"eat\", self.v)\n\n\
+         def shows(r: M):\n    (M(22) if r.v < 0 else M(23)).show()\n\n\
+         def eats(r: M):\n    (M(20) if r.v > 0 else M(21)).eat()\n\n\
+         def main():\n    shows(M(1))\n    eats(M(1))\n",
+        &["shows", "eats"],
+    );
 }
 
 const SUBSCRIPT_READS: &str = "\
@@ -3568,10 +3583,9 @@ fn emits_read_packs() {
         include_str!("../assets/ok/construction_lent_mut_converts_to_immutable.mojo"),
         &["main"],
     );
-    refuses(
+    emits_as_lowered(
         include_str!("../assets/ok/conditional_expression_transfer.mojo"),
-        "main",
-        "hir.get_iter",
+        &["main"],
     );
 }
 
@@ -3729,6 +3743,101 @@ fn emits_converting_raises() {
     );
 }
 
+const FOR_LOOPS: &str = "\
+def rng():
+    for i in range(3):
+        pass
+
+def refs(l: List[Int]):
+    for ref x in l:
+        var y = x
+
+def refref(mut l: List[Int]):
+    for ref x in l:
+        ref y = x
+        y = 5
+
+def refread(l: List[Int]) -> Int:
+    var t = 0
+    for ref x in l:
+        ref y = x
+        t = y
+    return t
+
+def vals(l: List[Int]) -> Int:
+    var t = 0
+    for x in l:
+        t = x
+    return t
+
+def copies(l: List[Int]) -> Int:
+    var t = 0
+    for var x in l:
+        t = x
+    return t
+
+def owned(var l: List[String]):
+    for s in l^:
+        _ = s
+
+def temp() -> Int:
+    var n = 0
+    for c in String(\"ab\").codepoints():
+        n = 1
+    return n
+
+def elses(l: List[Int]) -> Int:
+    for x in l:
+        if x == 2:
+            break
+    else:
+        return 1
+    return 0
+
+def early(l: List[Int]) -> Int:
+    for x in l:
+        return x
+    return 0
+
+def gen[C: Iterable](c: C) -> Int:
+    var n = 0
+    for x in c:
+        n = n + 1
+    return n
+
+def total[*values: Int]() -> Int:
+    var s = 0
+    for v in values:
+        s = s + v
+    return s
+
+def main():
+    rng()
+    var l: List[Int] = [1, 2]
+    refs(l)
+    refref(l)
+    _ = refread(l)
+    _ = vals(l)
+    _ = copies(l)
+    owned([\"a\"])
+    _ = temp()
+    _ = elses(l)
+    _ = early(l)
+    _ = gen(l)
+    _ = total[1, 2]()
+";
+
+#[test]
+fn emits_for_loops() {
+    emits_as_lowered(
+        FOR_LOOPS,
+        &[
+            "rng", "refs", "refref", "refread", "vals", "copies", "owned", "temp", "elses",
+            "early", "gen", "total",
+        ],
+    );
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -3770,6 +3879,13 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = named(a=1, b=2)\n",
         "main",
         "call.variadic.keywords",
+    );
+    refuses(
+        "def first[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:\n    return args[0]\n\n\
+         def bool_ref():\n    print(first(False))\n\n\
+         def main():\n    bool_ref()\n",
+        "bool_ref",
+        "collector.bool_reference",
     );
 }
 

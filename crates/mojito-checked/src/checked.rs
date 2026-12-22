@@ -424,6 +424,33 @@ pub struct CheckedIteratorCall {
     pub instantiated_args: Vec<mojito_types::types::TyArg>,
 }
 
+impl CheckedIteratorCall {
+    /// This `__next__` call as an ordinary method call's contract: the
+    /// iterator received `mut`, no arguments, and the call's result,
+    /// reference, adapter, and parameters carried over. Upstream's
+    /// `emitForStmt` emits `__next__` as a member call, so a later phase
+    /// builds it by the one method-call rule.
+    pub fn contract(&self) -> CheckedCallContract {
+        CheckedCallContract {
+            target: self.target.as_str().to_string(),
+            raises: self.raises.clone(),
+            result_ty: self.result_ty.clone(),
+            result_adapter: self.result_adapter,
+            receiver_requires_place: false,
+            receiver_elided: false,
+            receiver_convention: Some(mojito_ast::ast::ArgConvention::Mut),
+            arguments: Vec::new(),
+            captures: Vec::new(),
+            reference_result: self.reference_result.clone(),
+            parameter_arguments: Vec::new(),
+            param_decls: self.param_decls.clone(),
+            instantiated_args: self.instantiated_args.clone(),
+            boundary: CheckedCallBoundary::default(),
+            refined_bound: self.refined_bound.clone(),
+        }
+    }
+}
+
 /// One resolved generic free-function application at a call site: the source
 /// callee name and the compile-time arguments, in declaration order, exactly
 /// as `resolve_use_params` returned them.
@@ -508,6 +535,34 @@ pub struct IterationProtocol {
     pub iterator_ty: Ty,
     pub next: Box<CheckedIteratorCall>,
     pub exhaustion: Ty,
+}
+
+impl IterationProtocol {
+    /// The `prepare` `__iter__` call as an ordinary method call's contract:
+    /// the source received `var` when the loop owns it, no arguments, and
+    /// the iterator as its result. Upstream's `emitForStmt` emits
+    /// `__iter__` as a member call, so a later phase builds it by the one
+    /// method-call rule.
+    pub fn prepare_contract(&self) -> CheckedCallContract {
+        CheckedCallContract {
+            target: self.prepare.clone(),
+            raises: self.prepare_raises.clone(),
+            result_ty: self.iterator_ty.clone(),
+            result_adapter: None,
+            receiver_requires_place: false,
+            receiver_elided: false,
+            receiver_convention: (self.mode == IterationMode::Owned)
+                .then_some(mojito_ast::ast::ArgConvention::Var),
+            arguments: Vec::new(),
+            captures: Vec::new(),
+            reference_result: None,
+            parameter_arguments: Vec::new(),
+            param_decls: self.prepare_param_decls.clone(),
+            instantiated_args: self.prepare_instantiated_args.clone(),
+            boundary: CheckedCallBoundary::default(),
+            refined_bound: self.prepare_refined_bound.clone(),
+        }
+    }
 }
 
 /// A checked mutation of an origin that owns interior storage.

@@ -551,8 +551,8 @@ impl Emitter<'_> {
     /// operand with its checked type, built at `location`
     /// ([`Emitter::collector`]), and what keeps its referents live after
     /// the call. An element reading an MLIR op's result
-    /// (`collector.mlir_result`) or a `Bool` subscript's reference
-    /// (`collector.bool_subscript`) is refused.
+    /// (`collector.mlir_result`) or the `Bool` reference a call returns
+    /// (`collector.bool_reference`) is refused.
     pub fn written_collector(
         &mut self,
         ctx: &mut Context,
@@ -584,8 +584,8 @@ impl Emitter<'_> {
         if gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
             return self.refuse("collector.mlir_result");
         }
-        if gathered_arguments().any(|argument| self.reads_bool_subscript(argument)) {
-            return self.refuse("collector.bool_subscript");
+        if gathered_arguments().any(|argument| self.reads_bool_reference(argument)) {
+            return self.refuse("collector.bool_reference");
         }
         self.collector(ctx, (&callee.shape(), bindings), &elements, location)
     }
@@ -1961,7 +1961,7 @@ impl Emitter<'_> {
     /// `conditional_result_slot` holds a temporary operand's: the slot is
     /// the expression's storage, which a `read` reads in place. `None` for
     /// any other expression.
-    fn conditional_result_slot(
+    pub fn conditional_result_slot(
         &mut self,
         ctx: &mut Context,
         expression: &HirExpr,
@@ -2426,19 +2426,13 @@ impl Emitter<'_> {
             && self.chain_reads_temporary(call)
     }
 
-    /// Whether `operand` reads the `Bool` reference a subscript returns,
-    /// which the lowering passes to a collector uncopied.
-    fn reads_bool_subscript(&self, operand: &HirExpr) -> bool {
+    /// Whether `operand` reads the `Bool` reference a call returns, a
+    /// subscript's or any other call's, which the lowering passes to a
+    /// collector uncopied.
+    fn reads_bool_reference(&self, operand: &HirExpr) -> bool {
         self.used(operand, "arg").is_ok_and(|(used, _)| {
-            self.read_reference(used).is_some_and(|(reference, call)| {
-                reference.referent.is_bool()
-                    && self.tables.expression(call.node).is_some_and(|node| {
-                        matches!(
-                            node.op,
-                            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                        )
-                    })
-            })
+            self.read_reference(used)
+                .is_some_and(|(reference, _)| reference.referent.is_bool())
         })
     }
 

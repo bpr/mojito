@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits a `for` loop's iteration
+  protocol as upstream's `emitForStmt` does: the iterable's `__iter__`
+  called once and the iterator's raising `__next__` each time round, both
+  as ordinary member calls over contracts the check states, and each
+  element moved, copied, or bound by reference into the target, with the
+  loans that keep the source borrowed for the loop. A `ref` binding of a
+  `for ref` target forwards its handle, and a conditional receiver taken
+  by address is received as its result slot. Over the corpus 12,399
+  bodies emit identically (12,309 before); comprehensions follow (R3457)
+  (R3398).
+
 - An artifact is now the dialects' module of the program's generators in
   text, artifact format 2 (`docs/artifact-format.md`): `emit-mir` writes
   it with its declarations materialized, verified, and versioned by
