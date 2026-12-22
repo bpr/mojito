@@ -16,7 +16,9 @@
 //! borrowed, or materialized source, and the hidden slots temporaries take
 //! where a reference to them is wanted; and the loans a construction's, a
 //! view's, or a pointer's call result carries, and the anchor a
-//! loan-carrying temporary argument takes.
+//! loan-carrying temporary argument takes; and a call's reference result,
+//! read, written, stored through, returned, discarded, bound by a `ref`
+//! declaration, projected, and passed or retained as an operand.
 
 use std::path::Path;
 
@@ -962,6 +964,159 @@ def main():
 ";
 
 /// An `external_call`.
+/// Direct calls returning a reference, and every use of their result: a
+/// value read and its copy, a member read below it, a store through it, a
+/// `ref` binding of it or of a field below it, a write through that
+/// binding, a `return` of it or of a place below it, a discard, and a call
+/// operand by value, by address, retained, read at the call's setup after
+/// a sibling's read, and passed to another reference-returning call.
+const CALL_REFERENCES: &str = "\
+@fieldwise_init
+struct W(Copyable, Movable):
+    var t: Int
+    var u: Int
+
+@fieldwise_init
+struct H(Copyable, Movable):
+    var x: Int
+
+def inner(ref w: W) -> ref[w] W:
+    return w
+
+def bump(ref a: Int) -> ref[origin_of(a)] Int:
+    return a
+
+def sbump(ref s: String) -> ref[origin_of(s)] String:
+    return s
+
+def outer(ref w: W) -> ref[w.t] Int:
+    return inner(w).t
+
+def fwd(ref a: Int) -> ref[origin_of(a)] Int:
+    return bump(a)
+
+def copy_rr() -> Int:
+    var a = 1
+    var c = bump(a)
+    return c
+
+def write_rr() -> Int:
+    var a = 1
+    var x = 0
+    x = bump(a)
+    return x
+
+def store_rr():
+    var a = 1
+    bump(a) = 3
+
+def eval_rr():
+    var a = 1
+    _ = bump(a)
+
+def stmt_rr():
+    var a = 1
+    bump(a)
+
+def ref_rr() -> Int:
+    var a = 1
+    ref r = bump(a)
+    r = 4
+    return a
+
+def nested_rr() -> Int:
+    var a = 1
+    ref r = bump(bump(a))
+    return r
+
+def field_rr() -> Int:
+    var w = W(1, 2)
+    var c = inner(w).u
+    return c
+
+def ref_field() -> Int:
+    var w = W(1, 2)
+    ref t = inner(w).t
+    return t
+
+def take(x: Int) -> Int:
+    return x
+
+def show(x: W) -> Int:
+    return x.t
+
+def setint(mut x: Int):
+    x = 9
+
+def two(x: Int, y: Int) -> Int:
+    return x
+
+def by_value() -> Int:
+    var a = 1
+    return take(bump(a))
+
+def arg_rr() -> Int:
+    var w = W(1, 2)
+    return show(inner(w))
+
+def mut_arg_rr():
+    var a = 1
+    setint(bump(a))
+
+def setup_rr() -> Int:
+    var a = 1
+    var x = 2
+    return two(bump(a), x)
+
+def setup_after() -> Int:
+    var a = 1
+    var x = 2
+    return two(x, bump(a))
+
+def cons_rr() -> Int:
+    var a = 1
+    var h = H(bump(a))
+    return h.x
+
+def scopy() -> String:
+    var s = String(\"a\")
+    var c = sbump(s)
+    return c^
+
+def sstore():
+    var s = String(\"a\")
+    sbump(s) = String(\"b\")
+
+def swrite():
+    var s = String(\"a\")
+    ref r = sbump(s)
+    r = String(\"b\")
+
+def main():
+    var w = W(1, 2)
+    _ = outer(w)
+    var a = 1
+    _ = fwd(a)
+    _ = copy_rr()
+    _ = write_rr()
+    store_rr()
+    eval_rr()
+    stmt_rr()
+    _ = ref_rr()
+    _ = nested_rr()
+    _ = field_rr()
+    _ = ref_field()
+    _ = by_value()
+    _ = arg_rr()
+    mut_arg_rr()
+    _ = setup_rr()
+    _ = setup_after()
+    _ = cons_rr()
+    _ = scopy()
+    sstore()
+    swrite()
+";
+
 const EXTERNAL_CALLS: &str = "\
 from std.ffi import external_call, c_int
 
@@ -1412,6 +1567,46 @@ fn emits_call_result_loans() {
 }
 
 #[test]
+fn emits_call_reference_results() {
+    emits_as_lowered(
+        CALL_REFERENCES,
+        &[
+            "outer",
+            "fwd",
+            "copy_rr",
+            "write_rr",
+            "store_rr",
+            "eval_rr",
+            "stmt_rr",
+            "ref_rr",
+            "nested_rr",
+            "field_rr",
+            "ref_field",
+            "by_value",
+            "arg_rr",
+            "mut_arg_rr",
+            "setup_rr",
+            "setup_after",
+            "cons_rr",
+            "scopy",
+            "sstore",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_return_call_result_field.mojo"),
+        &["outer", "read_outer"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_reference_results.mojo"),
+        &["through"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/raw_list_binder_typelist.mojo"),
+        &["g2"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -1503,8 +1698,9 @@ fn refuses_places_and_call_bound_statements() {
         "def te(t: Tuple[Bool, Bool]):\n    ref e = t[0]\n    var c = e\n\n\
          def main():\n    te((True, False))\n",
         "te",
-        "ref.reference_result",
+        "reference.accessor",
     );
+    refuses(CALL_REFERENCES, "swrite", "bind.destroy_pointee");
     refuses(
         "def aug():\n    var a = True\n    a ^= True\n\ndef main():\n    aug()\n",
         "aug",

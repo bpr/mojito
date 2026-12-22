@@ -11,7 +11,7 @@ use std::hash::BuildHasher;
 
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedOp};
 use mojito_hir::hir::VarId;
-use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
+use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{Ty, named_origins};
 
 use crate::place::{MirInteriorOrigin, MirLoan, MirPlace, Proj};
@@ -224,6 +224,74 @@ pub fn view_type_interior_loans<S: BuildHasher, T: BuildHasher>(
             interior: Some(interior),
             shared: false,
             setup: false,
+        })
+        .collect()
+}
+
+/// The places a reference result `reference` may point into.
+///
+/// They are `checked`, the places its node's interior references and read
+/// reference name, then each place its own origin names (itself, or a
+/// union's place members) that `checked` lacks: the reference's origin
+/// names the storage it designates even where the node's type is the
+/// call's result rather than the reference.
+#[must_use]
+pub fn reference_origin_places(reference: &RefTy, checked: Vec<OriginPlace>) -> Vec<OriginPlace> {
+    let mut places = checked;
+    let own: Vec<&OriginPlace> = match &reference.origin {
+        Origin::Place(place) => vec![place],
+        Origin::Union(members) => members
+            .iter()
+            .filter_map(|member| match member {
+                Origin::Place(place) => Some(place),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for place in own {
+        if !places.contains(place) {
+            places.push(place.clone());
+        }
+    }
+    places
+}
+
+/// `canonical` as a loan's interior domain, when its path reaches into an
+/// owned interior or a subtree.
+#[must_use]
+pub fn interior_path(canonical: &MirInteriorOrigin) -> Option<MirInteriorOrigin> {
+    canonical
+        .path
+        .iter()
+        .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
+        .then(|| canonical.clone())
+}
+
+/// Whether a reference of `mutability` lends its storage mutably.
+///
+/// A parametric one (`Origin[mut=m]`) is the instance's to judge, as the
+/// checker left it: it lends mutably when its caller writes through it
+/// (`written`).
+#[must_use]
+pub const fn reference_loan_mutable(mutability: &Mutability, written: bool) -> bool {
+    match mutability {
+        Mutability::Mutable => true,
+        Mutability::Param(_) => written,
+        Mutability::Immutable => false,
+    }
+}
+
+/// `loans` as a `ref` binding's declaration establishes them: each a
+/// setup loan, which the binding's reads keep live.
+#[must_use]
+pub fn reference_binding_loans(loans: &[MirLoan]) -> Vec<MirLoan> {
+    loans
+        .iter()
+        .cloned()
+        .map(|loan| MirLoan {
+            setup: true,
+            ..loan
         })
         .collect()
 }

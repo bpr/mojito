@@ -5,8 +5,10 @@
 //! loans a `ref` binding or a copy establishes on places.
 //!
 //! A place's root is a slot, a field step each `mojito.ref_struct_ger`
-//! below it. A subscript, a variant's payload, a call's reference result,
-//! a temporary, and a `rebind` are refused by label.
+//! below it. A place below a call's reference result is rooted at the
+//! hidden slot holding the result's handle, built only where the place is
+//! built as an lvalue ([`Emitter::lvalue`]). A subscript, a variant's
+//! payload, a temporary, and a `rebind` are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -34,41 +36,47 @@ impl Emitter<'_> {
     /// field step per member, typed as HIR's place types it, else as the
     /// check does.
     pub fn place(&mut self, expression: &HirExpr) -> Result<MirPlace, EmitError> {
-        let (expression, _) = self.used(expression, "place")?;
-        let Some(node) = self.tables.expression(expression.node) else {
-            return self.refuse("expr.unchecked");
+        self.place_in(None, expression)
+    }
+
+    /// The place `expression` designates, as [`Self::place`] finds it,
+    /// building the ops that reach it: a call's reference result, held in
+    /// its hidden slot ([`Self::reference_result_place`]), is the base of
+    /// the field steps below it, as the lowering's
+    /// `lower_projected_reference_place` builds it.
+    pub fn lvalue(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<MirPlace, EmitError> {
+        self.place_in(Some(ctx), expression)
+    }
+
+    /// Whether the place `expression` designates is reached through a
+    /// call's reference result, which only [`Self::lvalue`] builds.
+    pub fn reaches_reference_result(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "place") else {
+            return false;
         };
-        match &node.op {
-            CheckedOp::Identifier(..) => self.name_place(node),
-            CheckedOp::Member { field, .. } => {
-                let Some(object) = expression.children.first() else {
-                    return self.refuse("place.Member");
-                };
-                if field == MLIR_VALUE_FIELD && self.pointer_valued(object) {
-                    return self.refuse("place.pointer_value");
-                }
-                let mut place = self.place(object)?;
-                let Some(ty) = expression
-                    .place
-                    .as_ref()
-                    .map(|place| place.ty.clone())
-                    .or_else(|| node.place_ty.clone())
-                    .or_else(|| node.ty.clone())
-                else {
-                    return self.refuse("place.untyped");
-                };
-                place.project(Proj::Field(field.clone()), ty);
-                Ok(place)
-            }
-            op => self.refuse(&format!("place.{}", op_label(op))),
+        match self.tables.expression(used.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            }) => true,
+            Some(CheckedOp::Member { .. }) => used
+                .children
+                .first()
+                .is_some_and(|object| self.reaches_reference_result(object)),
+            _ => false,
         }
     }
 
     /// The node `expression` computes under the uses over it, the
     /// lowering's node handle for it, and the capability the outermost
-    /// borrow over it lends it with, if one does. A temporary, a call's
-    /// reference result, a `rebind`, and any other implicit operation are
-    /// refused, each under `prefix`.
+    /// borrow over it lends it with, if one does: a call's reference
+    /// result is its read ([`ImplicitOp::ReadReference`]). A temporary, a
+    /// `rebind`, and any other implicit operation are refused, each under
+    /// `prefix`.
     pub fn used<'e>(
         &self,
         expression: &'e HirExpr,
@@ -95,9 +103,7 @@ impl Emitter<'_> {
                 ImplicitOp::MaterializeTemporary(_) => {
                     return self.refuse(&format!("{prefix}.materialized"));
                 }
-                ImplicitOp::ReadReference { .. } => {
-                    return self.refuse(&format!("{prefix}.reference_result"));
-                }
+                ImplicitOp::ReadReference { .. } => return Ok((expression, borrow)),
                 ImplicitOp::Rebind { .. } => return self.refuse(&format!("{prefix}.rebind")),
                 _ => return self.refuse(&format!("{prefix}.{}", op_label(&node.op))),
             }
@@ -173,6 +179,51 @@ impl Emitter<'_> {
         let op = LoansEstablishOp::new(ctx, reference, places, Vec::new(), attr, ty);
         self.define_after_steps(ctx, steps, op.get_operation(), &[marker]);
         Ok(())
+    }
+
+    /// The place `expression` designates, the ops reaching a call's
+    /// reference result built into `ctx` when given, else refused as
+    /// `place.reference_result`.
+    fn place_in(
+        &mut self,
+        ctx: Option<&mut Context>,
+        expression: &HirExpr,
+    ) -> Result<MirPlace, EmitError> {
+        let (used, borrow) = self.used(expression, "place")?;
+        let Some(node) = self.tables.expression(used.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        match &node.op {
+            CheckedOp::Identifier(..) => self.name_place(node),
+            CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            } => match ctx {
+                Some(ctx) => self.reference_result_place(ctx, used, (false, borrow == Some(true))),
+                None => self.refuse("place.reference_result"),
+            },
+            CheckedOp::Member { field, .. } => {
+                let Some(object) = used.children.first() else {
+                    return self.refuse("place.Member");
+                };
+                if field == MLIR_VALUE_FIELD && self.pointer_valued(object) {
+                    return self.refuse("place.pointer_value");
+                }
+                let mut place = self.place_in(ctx, object)?;
+                let Some(ty) = used
+                    .place
+                    .as_ref()
+                    .map(|place| place.ty.clone())
+                    .or_else(|| node.place_ty.clone())
+                    .or_else(|| node.ty.clone())
+                else {
+                    return self.refuse("place.untyped");
+                };
+                place.project(Proj::Field(field.clone()), ty);
+                Ok(place)
+            }
+            op => self.refuse(&format!("place.{}", op_label(op))),
+        }
     }
 
     /// The place name node `node` roots, as the lowering's

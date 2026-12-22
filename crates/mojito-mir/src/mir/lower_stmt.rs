@@ -8,6 +8,7 @@ use super::*;
 use mojito_checked::checked::{
     CheckedOp, CheckedTarget, CheckedTargetKind, CheckedTupleUnpackElement,
 };
+use mojito_ir::origin_loans::reference_binding_loans;
 use mojito_types::types::TyKind;
 
 /// The destination a store wrote ([`Flatten::lower_set_place`]): a place,
@@ -2724,17 +2725,7 @@ impl<'a> Flatten<'a> {
                                 },
                                 |(_, place)| place.clone(),
                             );
-                        let interior = canonical
-                            .path
-                            .iter()
-                            .any(|segment| {
-                                matches!(
-                                    segment,
-                                    mojito_types::origin::OriginSeg::Interior(_)
-                                        | mojito_types::origin::OriginSeg::Subtree
-                                )
-                            })
-                            .then_some(canonical);
+                        let interior = mojito_ir::origin_loans::interior_path(&canonical);
                         loans.push(MirLoan {
                             place,
                             mutable,
@@ -2779,17 +2770,7 @@ impl<'a> Flatten<'a> {
                     else {
                         continue;
                     };
-                    let interior = canonical
-                        .path
-                        .iter()
-                        .any(|segment| {
-                            matches!(
-                                segment,
-                                mojito_types::origin::OriginSeg::Interior(_)
-                                    | mojito_types::origin::OriginSeg::Subtree
-                            )
-                        })
-                        .then_some(canonical);
+                    let interior = mojito_ir::origin_loans::interior_path(&canonical);
                     // A place below a reference binding (`t.start` over
                     // `ref t = xs[0]`) roots at that binding's slot, not
                     // the interior's owner: the loan reads through it.
@@ -4376,17 +4357,6 @@ fn stores_through_setter(node: Node<'_>) -> bool {
                 | mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_)
         )
     )
-}
-
-fn reference_binding_loans(loans: &[MirLoan]) -> Vec<MirLoan> {
-    loans
-        .iter()
-        .cloned()
-        .map(|loan| MirLoan {
-            setup: true,
-            ..loan
-        })
-        .collect()
 }
 
 /// The source of the value a store through subscript `target`'s setter

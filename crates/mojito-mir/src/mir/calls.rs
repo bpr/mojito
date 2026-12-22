@@ -1702,7 +1702,7 @@ impl<'a> Flatten<'a> {
         fallback: Option<VarId>,
         (setup, written): (bool, bool),
     ) -> MirPlace {
-        let variable = self.var(&format!("$call_ref_r{}", handle.0));
+        let variable = self.var(&format!("{}{}", mojito_ir::slots::CALL_REF_SLOT, handle.0));
         let storage_ty = Ty::new(TyKind::Ref(reference.clone()));
         self.var_types.insert(variable, storage_ty.clone());
         self.bind_reference(variable);
@@ -1716,23 +1716,10 @@ impl<'a> Flatten<'a> {
         // The materialized reference's own origin names the storage it
         // designates even when the expression's checked type is the call's
         // result rather than the reference.
-        let mut origins = expression.reference_places();
-        let own = match &reference.origin {
-            mojito_types::origin::Origin::Place(place) => vec![place],
-            mojito_types::origin::Origin::Union(members) => members
-                .iter()
-                .filter_map(|member| match member {
-                    mojito_types::origin::Origin::Place(place) => Some(place),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        for place in own {
-            if !origins.contains(place) {
-                origins.push(place.clone());
-            }
-        }
+        let origins = mojito_ir::origin_loans::reference_origin_places(
+            reference,
+            expression.reference_places(),
+        );
         // A pointer's pointee (`p[]`, `p.__getitem__()`) is a shared pointer
         // alias of the storage, as the pointer's own loan is.
         let shared = expression
@@ -1744,25 +1731,13 @@ impl<'a> Flatten<'a> {
             let Some(canonical) = self.mir_interior_origin(&origin, fallback) else {
                 continue;
             };
-            let interior = canonical
-                .path
-                .iter()
-                .any(|segment| {
-                    matches!(
-                        segment,
-                        mojito_types::origin::OriginSeg::Interior(_)
-                            | mojito_types::origin::OriginSeg::Subtree
-                    )
-                })
-                .then_some(canonical.clone());
             loans.push(MirLoan {
                 place: MirPlace::root(canonical.root, self.var_types.get(&canonical.root).cloned()),
-                mutable: match reference.mutability {
-                    mojito_types::origin::Mutability::Mutable => true,
-                    mojito_types::origin::Mutability::Param(_) => written,
-                    mojito_types::origin::Mutability::Immutable => false,
-                },
-                interior,
+                mutable: mojito_ir::origin_loans::reference_loan_mutable(
+                    &reference.mutability,
+                    written,
+                ),
+                interior: mojito_ir::origin_loans::interior_path(&canonical),
                 shared,
                 setup,
             });

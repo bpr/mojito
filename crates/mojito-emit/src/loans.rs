@@ -43,8 +43,7 @@ impl Emitter<'_> {
     /// ([`Self::call_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
     /// borrows, else its source's; and a materialized temporary, a loan of
-    /// its owner's slot, else its operand's. A borrow, and a reference
-    /// result's referent, are refused.
+    /// its owner's slot, else its operand's. A borrow is refused.
     pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
@@ -196,10 +195,11 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// The node `expression` computes under the uses, temporaries, and
-    /// assertions over it, as the lowering's `Node::new` handles it, and
-    /// the capability the outermost borrow over it lends it with, if one
-    /// does. A reference result's referent is refused.
+    /// The node `expression` computes under the uses, temporaries,
+    /// reference reads, and assertions over it, as the lowering's
+    /// `Node::new` handles it, and the capability the outermost borrow
+    /// over it lends it with, if one does: a call's reference result is
+    /// its call, whose loans are any call's.
     fn lent<'e>(&self, expression: &'e HirExpr) -> Result<(&'e HirExpr, Option<bool>), EmitError> {
         let mut expression = expression;
         let mut borrow = None;
@@ -218,10 +218,8 @@ impl Emitter<'_> {
                 | ImplicitOp::LoadNoCopy
                 | ImplicitOp::Consume { .. }
                 | ImplicitOp::MaterializeTemporary(_)
+                | ImplicitOp::ReadReference { .. }
                 | ImplicitOp::ParamAssert { .. } => {}
-                ImplicitOp::ReadReference { .. } => {
-                    return self.refuse("bind.reference_result");
-                }
                 _ => return Ok((expression, borrow)),
             }
             let Some(operand) = expression.children.first() else {

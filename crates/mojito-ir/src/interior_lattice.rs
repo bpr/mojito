@@ -20,7 +20,7 @@ use mojito_common::token::SourceSpan;
 use mojito_types::origin::OriginSeg;
 
 use crate::place::MirInteriorOrigin;
-use crate::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
+use crate::slots::{ARG_LOAN_SLOT, CALL_REF_SLOT, CALL_RESULT_SLOT};
 use mojito_hir::hir::VarId;
 
 /// One `loans.establish` generation holding a reference into
@@ -195,7 +195,7 @@ impl InteriorState {
             let origin =
                 interior_origin_display(&name(invalidation.origin.root), &invalidation.origin);
             let reference = name(*reference);
-            let hidden = ["$call_ref_r", CALL_RESULT_SLOT, ARG_LOAN_SLOT]
+            let hidden = [CALL_REF_SLOT, CALL_RESULT_SLOT, ARG_LOAN_SLOT]
                 .iter()
                 .any(|prefix| reference.starts_with(prefix));
             return Err(OwnershipError::InvalidatedInteriorReference {

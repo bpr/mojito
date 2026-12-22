@@ -133,6 +133,9 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let value = match &node.op {
+            CheckedOp::Implicit { .. } if self.reads_reference_value(expression) => {
+                self.reference_value(ctx, expression, false)
+            }
             CheckedOp::Implicit { op, .. } => match expression.children.first() {
                 Some(operand) => self.implicit_value(ctx, (node, op), operand, uses),
                 None => self.refuse(&format!("expr.{}", op_label(&node.op))),
@@ -168,12 +171,15 @@ impl<'a> Emitter<'a> {
                     .get(&place.owner)
                     .is_some_and(|slot| self.ref_bindings.contains(slot))
         });
+        if let Some((reference, call)) = self.read_reference(expression) {
+            return self.reference_handle(ctx, call, reference);
+        }
         let (returned, _) = self.used(expression, "return")?;
         let Some(node) = self.tables.expression(returned.node) else {
             return self.refuse("expr.unchecked");
         };
         if !forwards_handle {
-            let place = self.place(expression)?;
+            let place = self.lvalue(ctx, expression)?;
             let location = self
                 .tables
                 .expression(self.tables.held(expression.node))
@@ -736,6 +742,26 @@ impl<'a> Emitter<'a> {
             })
     }
 
+    /// Whether `expression` reads the referent of a call's reference result
+    /// as a value: its [`ImplicitOp::ReadReference`], under the copies and
+    /// uncopied loads over it.
+    fn reads_reference_value(&self, expression: &HirExpr) -> bool {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            }) => true,
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Copy | ImplicitOp::LoadNoCopy,
+                ..
+            }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.reads_reference_value(operand)),
+            _ => false,
+        }
+    }
+
     /// Whether `expression` is a name, a member read, or a copy of one: a
     /// read of a place, which copies where the check copies it.
     fn reads_place(&self, expression: &HirExpr) -> bool {
@@ -801,9 +827,11 @@ impl<'a> Emitter<'a> {
     /// is the pointer's value converted to its `!kgen.pointer`; any other
     /// member of a place is the `lit.ref.load` of the field's place,
     /// typed as the place, then its copy, which names the type's
-    /// `__copyinit__`, when `uses` copies it. A member of a call's
-    /// result, a temporary, or a reference result is refused by
-    /// [`Self::place`].
+    /// `__copyinit__`, when `uses` copies it; one below a call's reference
+    /// result reads the place below the result's hidden slot
+    /// ([`Self::lvalue`]), its copy, typed as the node, originating in no
+    /// slot. A member of a call's owned result or of a temporary is
+    /// refused by [`Self::place`].
     fn member_read(
         &mut self,
         ctx: &mut Context,
@@ -827,16 +855,23 @@ impl<'a> Emitter<'a> {
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0));
         }
-        let place = self.place(expression)?;
+        let projected = self.reaches_reference_result(expression);
+        let place = self.lvalue(ctx, expression)?;
         let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
+        if projected && uses.copy {
+            let ty = node.ty.clone().unwrap_or(ty);
+            let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+            self.value_tys.insert(value, ty.clone());
+            return self.copy_read(ctx, value, &ty, (&location, None));
+        }
         let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
         self.value_tys.insert(value, ty.clone());
         if !uses.copy {
             return Ok(value);
         }
-        self.copy_read(ctx, value, &ty, (&location, place.root))
+        self.copy_read(ctx, value, &ty, (&location, Some(place.root)))
     }
 
     /// The function `function` a member or a bracket, node `node`, reads
@@ -1019,10 +1054,11 @@ impl<'a> Emitter<'a> {
         Ok(self.defined_value(ctx, op, node, Some(slot)))
     }
 
-    /// The referent of reference parameter `slot`, typed `slot_ty`, read
-    /// by name node `node` as `read_slot` reads it: the read's value
-    /// numbered first, then the handle's, then the copy's when `uses`
-    /// copies it.
+    /// The referent of reference parameter `slot`, typed `slot_ty`, or of
+    /// a `ref` binding holding a reference typed `slot_ty`, read by name
+    /// node `node` as `read_slot` reads it: the read's value, typed as the
+    /// node, numbered first, then the handle's, then the copy's when
+    /// `uses` copies it.
     fn reference_read(
         &mut self,
         ctx: &mut Context,
@@ -1045,15 +1081,19 @@ impl<'a> Emitter<'a> {
         };
         place.through = Some(slot);
         let handle = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
-        let ty = import_type(ctx, slot_ty).map_err(|error| self.failed(&error))?;
+        let read_ty = node.ty.clone().unwrap_or_else(|| match slot_ty.kind() {
+            TyKind::Ref(reference) => reference.referent.clone(),
+            _ => slot_ty.clone(),
+        });
+        let ty = import_type(ctx, &read_ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
         self.define(ctx, op, &[read]);
         let value = op.deref(ctx).get_result(0);
         if !uses.copy {
             return Ok(value);
         }
-        let copy_ty = node.ty.clone().unwrap_or_else(|| slot_ty.clone());
-        self.copy_read(ctx, value, &copy_ty, (&location, slot))
+        let copy_ty = read_ty;
+        self.copy_read(ctx, value, &copy_ty, (&location, Some(slot)))
     }
 
     /// The referent of `ref` binding `slot`, which aliases `loan`'s
@@ -1083,19 +1123,20 @@ impl<'a> Emitter<'a> {
             return Ok(value);
         }
         let copy_ty = node.ty.clone().unwrap_or(ty);
-        self.copy_read(ctx, value, &copy_ty, (&location, slot))
+        self.copy_read(ctx, value, &copy_ty, (&location, Some(slot)))
     }
 
-    /// The `mojito.value_copy` of `value`, a read of slot `origin` at
-    /// `location`, typed `ty` and running its type's `__copyinit__`.
-    fn copy_read(
+    /// The `mojito.value_copy` of `value`, a read originating in slot
+    /// `origin` at `location`, typed `ty` and running its type's
+    /// `__copyinit__`.
+    pub fn copy_read(
         &mut self,
         ctx: &mut Context,
         value: Value,
         ty: &Ty,
-        (location, origin): (&SourceSpan, VarId),
+        (location, origin): (&SourceSpan, Option<VarId>),
     ) -> Result<Value, EmitError> {
-        let copied = self.fresh(location, Some(origin));
+        let copied = self.fresh(location, origin);
         let constructor = self.constructor(ctx, ty, UseMode::Copy)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = ValueCopyOp::named(ctx, value, handle, constructor).get_operation();

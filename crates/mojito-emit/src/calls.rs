@@ -26,9 +26,14 @@
 //! call-result slot when it returns through memory, else in a hidden
 //! `$arg_loan_r<N>` slot holding its loans, kept alive until the
 //! construct consuming it ends, as upstream keeps a temporary argument
-//! live until its call returns. A keyword argument, an omitted default, a
-//! variadic callee, a captured access, a raise conversion, a call's loan
-//! transfers, and a reference result are refused by label.
+//! live until its call returns. A call whose reference result is read
+//! returns its `!lit.ref` handle ([`Emitter::call_returning`]), which
+//! [`crate::references`] holds; a reference result read as a value is
+//! read at its consumer's setup, after the setup's other reads
+//! ([`AwaitedSetup`]), and a place below one is retained or passed by
+//! address through its handle. A keyword argument, an omitted default, a
+//! variadic callee, a captured access, a raise conversion, and a call's
+//! loan transfers are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -49,7 +54,7 @@ use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
     CallAttr, OptionalParam, PayloadParamArg, import_spread, optional_name,
@@ -101,12 +106,42 @@ impl CallSetup {
         }
     }
 
+    /// Move every op `emitter` appended to its block after `after` (from the
+    /// block's head when `None`) to the setup's reads; a slot's declaration
+    /// stays at the head.
+    pub fn defer_after(
+        &mut self,
+        emitter: &Emitter<'_>,
+        ctx: &Context,
+        after: Option<Ptr<Operation>>,
+    ) {
+        let ops: Vec<Ptr<Operation>> = emitter
+            .block()
+            .deref(ctx)
+            .iter(ctx)
+            .skip_while(|op| after.is_some_and(|after| *op != after))
+            .skip(usize::from(after.is_some()))
+            .filter(|op| !Operation::is_op::<VarDeclOp>(*op, ctx))
+            .collect();
+        for op in &ops {
+            op.unlink(ctx);
+        }
+        self.reads.extend(ops);
+    }
+
     /// Append the setup's reads, then its forwards, to `emitter`'s block.
     pub fn close(self, emitter: &Emitter<'_>, ctx: &Context) {
         for op in self.reads.into_iter().chain(self.forwards) {
             op.insert_at_back(emitter.block(), ctx);
         }
     }
+}
+
+/// A call's reference result its consumer's setup reads: the call, and,
+/// once its own operands are built, where its read begins.
+pub struct AwaitedSetup {
+    call: CheckedNodeId,
+    start: AwaitedStart,
 }
 
 /// A raising call's edge: the flag it defines, the error slot it writes,
@@ -131,6 +166,20 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
         name: &str,
+    ) -> Result<Value, EmitError> {
+        self.call_returning(ctx, expression, node, (name, None))
+    }
+
+    /// [`Self::call`], its `kgen.call`'s result typed `result` when given,
+    /// else as the node: a call returning a reference
+    /// ([`Emitter::reference_handle`]) yields the `!lit.ref` its result
+    /// convention returns, of which the node's value is the referent.
+    pub fn call_returning(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        (name, result): (&str, Option<Ty>),
     ) -> Result<Value, EmitError> {
         let CheckedOp::Call {
             param_args,
@@ -235,7 +284,7 @@ impl Emitter<'_> {
         let dest = self.fresh(&location, None);
         self.call_invalidations(ctx, expression, node, args)?;
         let edge = self.raise_edge(ctx, node.effects.raises.as_ref(), &location)?;
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         self.called.insert(node.id);
@@ -752,8 +801,71 @@ impl Emitter<'_> {
             let binding = binding(node, CheckedCallArgumentSource::Positional(position));
             operands.push(self.call_operand(ctx, &mut setup, operand, binding)?);
         }
+        let tail = self.block().deref(ctx).get_tail();
+        if let Some(awaited) = self.awaited_setup.as_mut()
+            && awaited.call == node.id
+            && matches!(awaited.start, AwaitedStart::Unbuilt)
+        {
+            awaited.start = tail.map_or(AwaitedStart::Head, AwaitedStart::After);
+        }
         setup.close(self, ctx);
         Ok(operands)
+    }
+
+    /// The operand `operand` binding `binding`, as the lowering's
+    /// `lower_call_operand` builds it ([`Self::call_operand_at`]); a call's
+    /// reference result read as a value is read at the call's setup, from
+    /// its own call's setup on, after the reads of the operands before it,
+    /// as the lowering's `defer_to_setup` reads a setup reference.
+    fn call_operand(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        operand: &HirExpr,
+        binding: Option<Binding>,
+    ) -> Result<Value, EmitError> {
+        let awaited = self.setup_reference(operand, binding);
+        let Some(call) = awaited else {
+            return self.call_operand_at(ctx, setup, operand, binding);
+        };
+        let enclosing = self.awaited_setup.replace(AwaitedSetup {
+            call,
+            start: AwaitedStart::Unbuilt,
+        });
+        let value = self.call_operand_at(ctx, setup, operand, binding);
+        let start = std::mem::replace(&mut self.awaited_setup, enclosing)
+            .map_or(AwaitedStart::Unbuilt, |awaited| awaited.start);
+        let value = value?;
+        match start {
+            AwaitedStart::Unbuilt => {}
+            AwaitedStart::Head => setup.defer_after(self, ctx, None),
+            AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
+        }
+        Ok(value)
+    }
+
+    /// The direct call whose reference result `operand` reads as a value
+    /// when its call's setup reads it, as the lowering's `setup_reference`
+    /// decides: not by address, retained, or borrowed, and not an
+    /// origin-bearing pointer.
+    fn setup_reference(
+        &self,
+        operand: &HirExpr,
+        binding: Option<Binding>,
+    ) -> Option<CheckedNodeId> {
+        if matches!(binding, Some(Binding::Read { by_address: true }))
+            || self.retains(operand)
+            || self.tables.materialized_temporary(operand.node).is_some()
+        {
+            return None;
+        }
+        let (borrowed, borrow) = self.used(operand, "arg").ok()?;
+        let (_, call) = self.read_reference(borrowed)?;
+        let node = self.tables.expression(call.node)?;
+        (borrow.is_none()
+            && matches!(node.op, CheckedOp::Call { .. })
+            && !node.ty.as_ref().is_some_and(origin_bearing_pointer))
+        .then_some(node.id)
     }
 
     /// The operand `operand` binding `binding`, as the lowering's
@@ -763,7 +875,7 @@ impl Emitter<'_> {
     /// no reference reaches it, or its immutable reference when the check
     /// judged it by address; any other value its temporary, held in its
     /// call-result slot when it needs storage.
-    fn call_operand(
+    fn call_operand_at(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,
@@ -793,27 +905,7 @@ impl Emitter<'_> {
             CheckedOp::Implicit {
                 op: ImplicitOp::Retain,
                 ..
-            } => {
-                let place = self.place(operand)?;
-                let parameter = (place.root as usize) < self.cfg.n_params;
-                if parameter
-                    && place.is_whole_root()
-                    && place.through.is_none()
-                    && self.runtime_aliases.contains(&place.root)
-                {
-                    if let Some(name) = operand.children.first() {
-                        self.value(ctx, name)?;
-                    }
-                } else if place.through.is_some()
-                    || self.aliases.contains_key(&place.root)
-                    || self.runtime_aliases.contains(&place.root)
-                    || parameter
-                {
-                    return self.refuse("arg.retained_alias");
-                }
-                let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
-                self.place_reference(ctx, &place, &handle_ty, (&location, place.root))
-            }
+            } => self.retained_operand(ctx, operand, &location),
             CheckedOp::Implicit {
                 op:
                     ImplicitOp::Read {
@@ -878,6 +970,48 @@ impl Emitter<'_> {
         }
     }
 
+    /// The operand a `mut` or `ref` argument `operand`, the caller place
+    /// the check retains, passes, as the lowering's retained arm builds it:
+    /// its place's mutable reference, a whole reference parameter's after
+    /// its referent's read, and one below a call's reference result
+    /// reached through the result's hidden slot ([`Emitter::lvalue`]). A
+    /// place another reference reaches is refused.
+    fn retained_operand(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        if self.reaches_reference_result(operand) {
+            let place = self.lvalue(ctx, operand)?;
+            let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
+            return self.place_reference(ctx, &place, &handle_ty, (location, place.root));
+        }
+        let place = self.place(operand)?;
+        if self.whole_reference_parameter(&place) {
+            if let Some(name) = operand.children.first() {
+                self.value(ctx, name)?;
+            }
+        } else if place.through.is_some()
+            || self.aliases.contains_key(&place.root)
+            || self.runtime_aliases.contains(&place.root)
+            || (place.root as usize) < self.cfg.n_params
+        {
+            return self.refuse("arg.retained_alias");
+        }
+        let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
+        self.place_reference(ctx, &place, &handle_ty, (location, place.root))
+    }
+
+    /// Whether `place` is the whole of one of the frame's reference
+    /// parameters, reached through nothing.
+    fn whole_reference_parameter(&self, place: &MirPlace) -> bool {
+        (place.root as usize) < self.cfg.n_params
+            && place.is_whole_root()
+            && place.through.is_none()
+            && self.runtime_aliases.contains(&place.root)
+    }
+
     /// The `read` of the place `read` designates, operand `operand` read
     /// in place, as the lowering's `lower_borrowed_read_operand` and
     /// `setup_read` read it: its immutable reference when it is passed
@@ -918,11 +1052,22 @@ impl Emitter<'_> {
         let at_setup = !retained && self.call_setup_read(read);
         let before = self.block().deref(ctx).iter(ctx).count();
         let copies = self.copies(read);
-        let value = if by_address {
+        let value = if retained && self.reaches_reference_result(read) {
+            self.retained_operand(ctx, read, &node.location())?
+        } else if by_address && !copies && self.reaches_reference_result(read) {
+            let place = self.lvalue(ctx, read)?;
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
+        } else if by_address {
             if !(at_setup || retained) || copies {
                 return self.refuse("arg.read_alias");
             }
             let place = self.place(read)?;
+            if retained && self.whole_reference_parameter(&place) {
+                let value = self.retained_operand(ctx, read, &node.location())?;
+                setup.defer(self, ctx, before, false);
+                return Ok(value);
+            }
             if place.through.is_some()
                 || self.aliases.contains_key(&place.root)
                 || self.runtime_aliases.contains(&place.root)
@@ -1413,6 +1558,15 @@ impl Emitter<'_> {
 /// The child of `expression` evaluating node `id`.
 pub fn child(expression: &HirExpr, id: CheckedNodeId) -> Option<&HirExpr> {
     expression.children.iter().find(|child| child.node == id)
+}
+
+/// Where an awaited reference result's read begins in its block: not yet
+/// known, at the block's head, or after an op.
+#[derive(Clone, Copy)]
+enum AwaitedStart {
+    Unbuilt,
+    Head,
+    After(Ptr<Operation>),
 }
 
 /// Where an argument anchor holds a temporary: the call-result slot the

@@ -39,7 +39,7 @@ use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::lit::var::VarDeclOp;
 use mojito_dialect::location::{Locate, RegSpan, arguments_location, locate_op};
 use mojito_dialect::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, PayloadVar, VarAttr, declare_slots, slot_type,
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_VAR, PayloadVar, VarAttr, declare_slots, slot_type,
 };
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, PayloadErrorSlot,
@@ -52,6 +52,8 @@ use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
+
+use crate::calls::AwaitedSetup;
 
 /// What a body's ops are emitted from: the checked program, the
 /// program's declarations, and where a span's start is placed.
@@ -354,6 +356,9 @@ pub struct Emitter<'a> {
     /// alive when the construct consuming it ends, as the lowering's
     /// `pending_argument_anchors`.
     pub pending_anchors: Vec<VarId>,
+    /// The reference result the operand being built is read as, at its
+    /// consumer's setup, from its call's setup on.
+    pub awaited_setup: Option<AwaitedSetup>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
@@ -441,6 +446,26 @@ impl Emitter<'_> {
         self.slot(slot)?.set_type(ctx, handle);
         self.slot_tys.insert(slot, ty.clone());
         Ok(slot)
+    }
+
+    /// Record slot `var` as a `ref` binding holding a run-time handle, as
+    /// the lowering's `bind_reference` records it: its declaration marked
+    /// as one, and every read or write of it going through the handle.
+    pub fn bind_reference(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
+        if let DefiningEntity::Op(decl) = self.slot(var)?.defining_entity()
+            && let Some(name) = self.vars.get(var as usize)
+        {
+            let payload = PayloadVar {
+                name: name.clone(),
+                ref_binding: true,
+            };
+            decl.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
+        }
+        self.ref_bindings.insert(var);
+        self.runtime_aliases.insert(var);
+        Ok(())
     }
 
     /// The block ops are appended to.
@@ -950,6 +975,7 @@ impl Frame {
                 pending_reads: Vec::new(),
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
+                awaited_setup: None,
                 called: HashSet::new(),
                 call_sites: HashSet::new(),
                 next_reg: 0,

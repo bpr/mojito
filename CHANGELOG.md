@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a direct call's reference
+  result: its handle held in a hidden slot with the loans its origin
+  names, its referent read, written, stored through, or projected, the
+  handle returned, discarded, or bound by a `ref` declaration, and an
+  operand reading it read at its consumer's setup. Over the corpus 6,134
+  bodies now emit as they lower, none differing (R3405).
+
 - The emitter (`mojito-emit`) now builds the loans a call's result
   carries: a construction's on the storage its type's origins name, a
   view-returning call's on the places its arguments lend, and an

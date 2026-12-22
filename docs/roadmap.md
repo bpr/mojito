@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3408**.
+Next free ID: **R3410**.
 
 ## Ordered Work
 
@@ -1260,39 +1260,59 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3405 A call's reference result is not emitted**
+- [ ] **R3408 A place a reference reaches is not passed by address or
+  retained**
 
-  The emitter (`crates/mojito-emit`) refuses every call returning a
-  reference, and every use of one, which the lowering builds as the
-  returned `!lit.ref` and the places read through it.
-  - Slice W4.6b of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `reference_handle`, `materialize_call_reference_place`,
-    `materialize_reference_result_place`,
-    `lower_projected_reference_place`, `load_temporary_field`,
-    `temporary_field_place`, `lower_borrowed_reference_result`, and
-    `discard_result`'s reference arm.
-  - Probe: `ref e = t[0]` over `t: Tuple[Bool, Bool]`
-    (`ref.reference_result`, 21), with `ref.forwarded_handle` and
-    `bind.destroy_pointee`; and `ref x = make_list()`
-    (`ref.materialized`, 2).
-  - Probe: `return.reference_result` (54), `store.reference_result`
-    (12), `place.reference_result` (36), and a copy of a reference result
-    (`expr.implicit.Copy`, 132).
-  - Probe: `var c = make().c` (`place.Call`, 10), and
-    `expr.implicit.ReadReference` (28) and
-    `expr.implicit.MaterializeTemporary` (84).
-  - Probe: a retained `ref` binding or `ref` parameter passed on
-    (`View(source, 0)` after `ref source = self.items`,
-    `arg.retained_alias`, 23).
-  - Probe: a place a reference reaches, read by address at a `read`
-    parameter (`arg.read_alias`, 20): `len(held)` after
-    `ref held = self.items`, a sequence pattern's `$seq` binding
-    (`destructure_sequence_targets`' `pair_sum`), a `mut` or `ref`
-    parameter (`origin_of_argument_mut_slot`'s `viewl`), a reference
-    result (`t[0]`, `pointer_address_builtins`' `look`), and a field
-    through a pointer's pointee (`template_method_receiver_pointer`'s
-    `Whole.size`).
-  - Done when the probes' ops export to the lowering's text.
+  The emitter (`crates/mojito-emit`) refuses a call operand whose place a
+  `ref` binding, a `mut` or `ref` parameter, or a sequence pattern's
+  `$seq` binding reaches, where a `read` parameter takes its address or a
+  `mut` or `ref` parameter retains it.
+  - Slice W4.6b′ of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `address_lowered_operand`'s stored-handle and
+    rewritten-read arms (`place_holds_reference`, `forward_stored_handle`,
+    `stored_handle`, `address_definition`) in
+    `crates/mojito-mir/src/mir/calls.rs`, as upstream passes the
+    `!lit.ref` the binding holds, or a projection of it.
+  - A whole `ref` parameter passed on is built already
+    (`Emitter::retained_operand`).
+  - Probe: `View(source, 0)` after `ref source = self.items`, and
+    `rebind[Tracked](self.v) = …` in a `mut self` method
+    (`rebind_assignment`'s `Box.reset`, `put_field`, and
+    `put_through_ref`), refused as `arg.retained_alias` (25 corpus bodies
+    in the R3405 census).
+  - Probe: `len(held)` after `ref held = self.items`, a sequence pattern's
+    `$seq` binding (`destructure_sequence_targets`' `pair_sum`), and a
+    `mut` parameter (`origin_of_argument_mut_slot`'s `viewl`), refused as
+    `arg.read_alias` (13).
+  - Done when the probes' ops export to the lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3409 A member of a call's owned result, and a `ref` binding of a
+  temporary, are not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses a temporary the lowering
+  holds in a hidden slot of its own: a call's result returned by value
+  and read through a field, a temporary a `ref` binding borrows, and a
+  parameter constant the check materialized.
+  - Slice W4.6b″ of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `load_temporary_field`, `temporary_field_place`,
+    `temporary_root_place`, `reference_handle`'s materialized-owner arm,
+    and the materialized arm of a `ref` declaration in
+    `crates/mojito-mir/src/mir`, as upstream holds such a temporary in an
+    anonymous `lit.var.decl` and projects or borrows it there.
+  - Probe: `var c = make().c` (`tests/emit_test.rs`'s `field`,
+    `temporary_field_read_drop_order`'s `main`), refused as `place.Call`
+    (10 corpus bodies in the R3405 census).
+  - Probe: `ref b = True` and `ref x = make_list()`
+    (`ref_binding_temporary_source`'s `main`), refused as
+    `ref.materialized` (2).
+  - Probe: a copy of a materialized parameter constant
+    (`struct_value_member_runtime_read`'s `pick`), refused as
+    `expr.implicit.Copy`.
+  - Done when the probes' ops export to the lowering's text
+    (`tests/emit_test.rs`).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -1355,6 +1375,14 @@ ops. The `waist` track's intro holds the stage's rules.
     argument (`takes(s.rstrip())`, `assign_interior_view_to_other_local`
     and `os_dir_operations`, 10, refused first as `expr.MethodCall`), the
     method arm of `aggregate_borrows` (`bind.aggregate_borrow`).
+  - Probe: a reference an accessor or a method returns (`p[]`, `l[i]`,
+    `t[0]`, `ref e = t[0]`), refused as `reference.accessor` (222) and
+    `reference.method` (31); each use of it is built
+    (`crates/mojito-emit/src/references.rs`) once the call is. Only an
+    accessor reaches the bare-handle read (`reference_handle`'s
+    `peel_reference_handle_to`, then `ref.read` and `value.copy`), the
+    view receiver's loan rewrite, the pointer `shared` flag, and the
+    setup root-receiver loan of `materialize_call_reference_place`.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3405 (W4.6b), R3407 (W4.6a′).
   - Model: Fable, Planned.
@@ -1620,6 +1648,15 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
   - Name at the build what `name_teardown_destructors` names after the
     lowering: `mojito.variant_make`'s payload `__moveinit__` and
     `mojito.pointer_destroy`'s element destructor.
+  - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
+    `field_ref` returns, refused as `reference.address` (7,
+    `pointer_address_builtins`' `look`); it takes the reference result's
+    `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
+  - Probe: a write through a `ref` binding of a reference result whose
+    referent is not trivially register-passable (`ref r = sbump(s); r =
+    String("b")`, `tests/emit_test.rs`'s `swrite`), refused as
+    `bind.destroy_pointee`: its `pointer.storage_destroy` names the
+    element's destructor.
   - Probe: `lit_ref_of_reference_result`'s `first`,
     `rebind_reference_across_mut_argument`'s `rebind_ref`,
     `pointer_uninit_lvalue`, `reflection_field_ref`, and
@@ -1646,6 +1683,10 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
     census).
   - A `for ref` target stores a handle, so `ref y = x` of one takes the
     forwarded-handle branch (`ref.forwarded_handle`).
+  - A loop's iterable is bound to `$iter<N>` under a
+    `MaterializeTemporary` ahead of `hir.get_iter`, refused first as
+    `expr.implicit.MaterializeTemporary` (81 corpus bodies in the R3405
+    census).
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3282 (method calls), R3396 (places).
@@ -15458,6 +15499,10 @@ follow-ups the landed producer stages filed come last.
     through an immutable reference`, where R1240 sits.
   - Drop elaboration's register-loan facts and the check of interior
     origins read the same markers.
+  - The hidden `$call_ref_r<N>` slot a call's reference result is stored
+    in (`mojito_ir::slots::CALL_REF_SLOT`) exists to give its marker a
+    slot to name, where upstream keeps the `!lit.ref` as an SSA value;
+    it goes with the markers.
   - Upstream holds one invalidation per variable
     (`TrackedAndInteriorLiveness::invalidations`, `Invalidation { op,
     interiorID }`), derived by `InteriorOriginTracker` from the origins its

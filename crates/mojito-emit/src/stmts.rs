@@ -56,7 +56,7 @@ use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_plac
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::{Uses, op_label};
@@ -654,12 +654,14 @@ impl Emitter<'_> {
     /// The `ref` declaration of checked statement `node`, binding slot
     /// `reference` to the place `value` designates, as the lowering's
     /// place branch binds it: the interior invalidations of the value's
-    /// evaluation; the `mojito.ref_make` of the place, typed as the
-    /// declaration's reference, else as a reference to the place lending
-    /// the capability the value is borrowed with; its store into the slot;
-    /// and the setup loan on the whole place the binding holds, which a
-    /// copy of it carries. A temporary, a call's reference result, a
-    /// `rebind`, and a forwarded handle are refused.
+    /// evaluation, or the ops reaching a place below a call's reference
+    /// result ([`Emitter::lvalue`]); the `mojito.ref_make` of the place,
+    /// typed as the declaration's reference, else as a reference to the
+    /// place lending the capability the value is borrowed with; its store
+    /// into the slot; and the setup loan on the whole place the binding
+    /// holds, which a copy of it carries. A bare reference result binds
+    /// the call's handle itself ([`Emitter::reference_binding`]). A
+    /// temporary, a `rebind`, and a forwarded handle are refused.
     fn ref_declaration(
         &mut self,
         ctx: &mut Context,
@@ -674,6 +676,10 @@ impl Emitter<'_> {
         let Some(core) = self.tables.expression(bound.node) else {
             return self.refuse("expr.unchecked");
         };
+        let mutable = borrow.unwrap_or(true);
+        if self.read_reference(bound).is_some() {
+            return self.reference_binding(ctx, (value, reference), mutable, &node.location());
+        }
         let callee = core.op.callee();
         if !matches!(
             core.op,
@@ -699,10 +705,14 @@ impl Emitter<'_> {
                 return self.refuse("ref.forwarded_handle");
             }
         }
-        let mutable = borrow.unwrap_or(true);
-        let place = self.place(value)?;
-        let invalidations = core.effects.invalidations.clone();
-        self.invalidate(ctx, &invalidations, &core.location(), None)?;
+        let place = if self.reaches_reference_result(value) {
+            self.lvalue(ctx, value)?
+        } else {
+            let place = self.place(value)?;
+            let invalidations = core.effects.invalidations.clone();
+            self.invalidate(ctx, &invalidations, &core.location(), None)?;
+            place
+        };
         if let Some(ty) = node
             .binding_ty
             .as_ref()
@@ -817,9 +827,13 @@ impl Emitter<'_> {
             src = self.materialize_at(ctx, src, ty, &location)?;
         }
         self.flush_anchors(ctx)?;
-        let invalidations = core.effects.invalidations.clone();
-        self.invalidate(ctx, &invalidations, &core.location(), None)?;
-        let place = self.place(target)?;
+        let evaluated = self
+            .read_reference(designated)
+            .and_then(|(_, call)| self.tables.expression(call.node))
+            .unwrap_or(core);
+        let invalidations = evaluated.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
+        let place = self.lvalue(ctx, target)?;
         if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
             return self.refuse("store.pointee");
         }
@@ -831,9 +845,14 @@ impl Emitter<'_> {
 
     /// Evaluate the call `expression` for its effects, as the lowering's
     /// `discard_result` does: its value held in its call-result slot when
-    /// its call returns it through memory ([`Self::result_storage`]). A
-    /// reference result, and any other expression, are refused.
+    /// its call returns it through memory ([`Self::result_storage`]); a
+    /// call's reference result is the reference alone, its referent
+    /// neither read nor copied. Any other expression is refused.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
+        if let Some((reference, call)) = self.read_reference(expression) {
+            self.reference_handle(ctx, call, reference)?;
+            return Ok(());
+        }
         let Some(node) = self.tables.expression(expression.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -927,9 +946,8 @@ impl Emitter<'_> {
         }
         if through_reference {
             let slot_ty = self.slot_tys.get(&dest).cloned();
-            if slot_ty
-                .as_ref()
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+            if let Some(TyKind::Ref(reference)) = slot_ty.as_ref().map(Ty::kind)
+                && !trivially_register_passable_leaf(reference.referent.kind())
             {
                 return self.refuse("bind.destroy_pointee");
             }

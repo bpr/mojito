@@ -25,7 +25,11 @@
 //! or forward of one, a member read of a place and its copy, a pointer's
 //! `_mlir_value`, a function read as a value, a parameter read through a
 //! value, a transfer out of a reference parameter or a field, and a
-//! reference result; and the operators ([`operators`]): built-in
+//! reference result's referent; a call's reference result
+//! ([`references`]): its handle, held in a hidden `$call_ref_r<N>` slot
+//! with its loans where a place below it is wanted, read as a value,
+//! returned, discarded, or bound by a `ref` declaration; and the
+//! operators ([`operators`]): built-in
 //! prefix and infix operators, `and` and `or` of a `Bool` result, a
 //! scalar's truthiness test, and conditional expressions; and the calls
 //! ([`calls`]): a direct call of the function the check selected, its
@@ -52,6 +56,7 @@ mod exprs;
 mod loans;
 mod operators;
 mod places;
+mod references;
 mod stmts;
 
 pub use emitter::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};

@@ -21,6 +21,14 @@ use mojito_hir::hir::VarId;
 /// elision forwards or lends the source's storage instead.
 pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
 
+/// The prefix of a call's reference-result slot (`$call_ref_r<N>`).
+///
+/// The `!lit.ref` a `ref`-returning call yields is stored there, named
+/// after the call's register, as a `ref` binding holding the loans its
+/// origin names; every value read, place, store, and borrow through the
+/// result goes through the slot, so the call is evaluated once.
+pub const CALL_REF_SLOT: &str = "$call_ref_r";
+
 /// The prefix of a register-passable argument anchor's slot
 /// (`$arg_loan_r<N>`).
 ///
