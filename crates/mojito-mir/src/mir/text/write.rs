@@ -2363,6 +2363,7 @@ fn ty_value(ty: &Ty) -> String {
                 ref_params,
                 ref_return,
                 transfers,
+                defaults: _,
             } = &**func;
             callable_type(
                 "func",
@@ -2404,6 +2405,7 @@ fn ty_value(ty: &Ty) -> String {
                         ref_params,
                         ref_return,
                         transfers,
+                        defaults: _,
                     },
             } = &**generic;
             callable_type(

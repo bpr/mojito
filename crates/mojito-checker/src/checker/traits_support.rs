@@ -439,6 +439,7 @@ pub(super) fn method_func_ty(
         ref_params: method.ref_params.clone(),
         ref_return: method.ref_return.clone().map(Box::new),
         transfers: TransferSet::default(),
+        defaults: None,
     }
 }
 

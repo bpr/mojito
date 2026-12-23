@@ -240,6 +240,10 @@ impl Checker {
         {
             self.record_at(span.clone()).binding = Some(owner);
         }
+        let ty = match self.nested_callable_symbol(expression) {
+            Some(function) => self.with_declared_defaults(&function, &[], ty),
+            None => ty,
+        };
         self.record_at(span).ty = Some(ty);
         Ok(())
     }
@@ -1118,6 +1122,7 @@ impl Checker {
                             .map_or_else(|| ty.clone(), |reference| reference.referent.clone())
                     })
                     .map(|ty| self.bake_value_transfer_effects(name, ty))
+                    .map(|ty| self.with_named_defaults(name, name, &[], ty))
                     .map_or_else(
                         || match self.raw_list_named(name) {
                             // A compile-time position reads a raw parameter

@@ -4427,6 +4427,7 @@ impl Checker {
             ref_params,
             ref_return: ref_return.map(Box::new),
             transfers: TransferSet::default(),
+            defaults: None,
         };
         let view_return = self.view_return_origins(
             value_result(ret_anno.as_ref(), ret_reference.as_ref()),

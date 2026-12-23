@@ -412,6 +412,7 @@ mod tests {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: mojito_types::types::TransferSet::default(),
+            defaults: None,
         })));
         assert!(!owned_register(&thin, &declarations));
         assert!(!owned_register(&Ty::new(TyKind::TypeType), &declarations));
@@ -490,6 +491,7 @@ mod tests {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: mojito_types::types::TransferSet::default(),
+            defaults: None,
         })));
         let callable = param(&[], Some(signature));
         let call = mojito_symbol::symbol::method_symbol(

@@ -6,6 +6,7 @@ use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
+use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -620,50 +621,10 @@ pub(super) fn substitute_self(ty: &Ty, replacement: &Ty) -> Ty {
             args: map_tyargs(args, |t| substitute_self(t, replacement)),
         }
         .into(),
-        TyKind::Func(func) => {
-            let FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                transfers,
-            } = &**func;
-            TyKind::Func(Box::new(FuncTy {
-                environment: environment.clone(),
-                params: params
-                    .iter()
-                    .map(|p| substitute_self(p, replacement))
-                    .collect(),
-                names: names.clone(),
-                ret: substitute_self(ret, replacement),
-                required: required.clone(),
-                variadic: variadic.as_ref().map(|v| substitute_self(v, replacement)),
-                kw_variadic: kw_variadic
-                    .as_ref()
-                    .map(|v| substitute_self(v, replacement)),
-                positional_only: *positional_only,
-                keyword_only: *keyword_only,
-                raises: *raises,
-                error: error
-                    .as_ref()
-                    .map(|error| substitute_self(error, replacement)),
-                conventions: conventions.clone(),
-                ref_params: ref_params.clone(),
-                ref_return: ref_return.clone(),
-                transfers: transfers.clone(),
-            }))
-            .into()
-        }
+        TyKind::Func(func) => TyKind::Func(Box::new(
+            func.map_types(|ty| substitute_self(ty, replacement)),
+        ))
+        .into(),
         TyKind::Overload(candidates) => TyKind::Overload(
             candidates
                 .iter()
@@ -1820,6 +1781,19 @@ impl Checker {
         else {
             return Ok(None);
         };
+        let selected = match source {
+            CallableValueSource::Binding(name) => {
+                self.with_named_defaults(name, &target, &instance_arguments, selected)
+            }
+            CallableValueSource::Static { receiver, .. } => self.with_declared_defaults(
+                &FuncSymbolRef {
+                    symbol: SymbolRef::new(target.clone()),
+                    arguments: receiver.to_vec(),
+                },
+                &instance_arguments,
+                selected,
+            ),
+        };
         if record {
             // A generic function's value names its instance at the
             // arguments the bracket bound, as upstream's symbol reference
@@ -1835,6 +1809,71 @@ impl Checker {
             self.record_at(span).ty = Some(selected.clone());
         }
         Ok(Some(selected))
+    }
+
+    /// `ty`, the type of the function value the binding `name` reads,
+    /// carrying the defaults of the function it names ([`FuncTy::defaults`])
+    /// at its `own` arguments: a module function lowered as `target`, a
+    /// nested `def` that captures nothing, or the function a compile-time
+    /// constant folds to. A variable's type carries its own already.
+    pub(super) fn with_named_defaults(
+        &self,
+        name: &str,
+        target: &str,
+        own: &[TyArg],
+        ty: Ty,
+    ) -> Ty {
+        if !takes_defaults(&ty) || !self.crosses_to_runtime() {
+            return ty;
+        }
+        if let Some(function) = self.folded_function_callee(name) {
+            let function = self.shared_defaults(function, None, &ty);
+            return holding_defaults(ty, function);
+        }
+        if !self.is_local_binding(name) {
+            let function = FuncSymbolRef {
+                symbol: SymbolRef::new(target),
+                arguments: Vec::new(),
+            };
+            return self.with_declared_defaults(&function, own, ty);
+        }
+        match self.nested_binding_symbol(name) {
+            Some(function) if own.is_empty() && matches!(ty.kind(), TyKind::Func(_)) => {
+                let function = self.shared_defaults(function, Some(name), &ty);
+                holding_defaults(ty, function)
+            }
+            Some(function) => self.with_declared_defaults(&function, own, ty),
+            None => ty,
+        }
+    }
+
+    /// `ty`, the type of a value of the function `declared` names at the
+    /// arguments of the binders in scope around it, carrying that
+    /// function's defaults ([`FuncTy::defaults`]) at its `own` arguments:
+    /// those of its declared binders when the value names no instance.
+    ///
+    /// A compile-time position reads the declared type: its constant is
+    /// the function itself.
+    pub(super) fn with_declared_defaults(
+        &self,
+        declared: &FuncSymbolRef,
+        own: &[TyArg],
+        ty: Ty,
+    ) -> Ty {
+        if !takes_defaults(&ty) || !self.crosses_to_runtime() {
+            return ty;
+        }
+        let mut function = declared.clone();
+        match ty.kind() {
+            TyKind::GenericFunc(generic) if own.is_empty() => function
+                .arguments
+                .extend(generic.decls.iter().map(ParamDecl::own_argument)),
+            TyKind::Func(_) if own.is_empty() => {
+                function = self.shared_defaults(function, None, &ty);
+            }
+            _ => function.arguments.extend_from_slice(own),
+        }
+        holding_defaults(ty, function)
     }
 
     /// The function value `source` reads at the bracket `arguments`: its
@@ -3117,6 +3156,33 @@ fn spelled_origin_type(binder: &mojito_types::param_expr::ParamRef, lit: bool) -
         name,
     })
     .binder_type(lit)
+}
+
+/// Whether `ty` is a function value's type whose calls may leave an
+/// argument out, and which does not say yet whose defaults they take.
+fn takes_defaults(ty: &Ty) -> bool {
+    !super::is_unbound_parametric_function(ty)
+        && ty
+            .kind()
+            .callable()
+            .is_some_and(|func| func.defaults.is_none() && func.required.contains(&false))
+}
+
+/// `ty`, a function type, with its defaults those `function` declares.
+fn holding_defaults(ty: Ty, function: FuncSymbolRef) -> Ty {
+    let defaults = Some(Box::new(function));
+    match ty.into_kind() {
+        TyKind::Func(func) => TyKind::Func(Box::new(FuncTy { defaults, ..*func })),
+        TyKind::GenericFunc(generic) => {
+            let GenericFuncTy { decls, func } = *generic;
+            TyKind::GenericFunc(Box::new(GenericFuncTy {
+                decls,
+                func: FuncTy { defaults, ..func },
+            }))
+        }
+        other => other,
+    }
+    .into()
 }
 
 /// The function values a callable read selects among, as

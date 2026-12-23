@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `var g = first; g = second; g()` now takes the default `first` declares,
+  as at the pin: a function value's type holds the defaults of the function
+  the variable was declared from. Before, a computed default failed at the
+  call and a literal one was `second`'s (R1084).
+
+- A function with no default now assigns to a variable declared from one
+  that has a default, and `var g: def(Int) thin -> Int = use` takes a `use`
+  whose parameter has one, both as at the pin. Before, each was rejected
+  (R1084).
+
+- `use if c else use2` over functions whose defaults differ is now rejected
+  as an ambiguous merge, as at the pin (R1084).
+
+- The emitter (`mojito-emit`) now builds a call of a function value that
+  leaves an argument out, reading the default from the value's type (R1084).
+
 - `(a or b).byte_length()` over two `String`s now runs, as at the pin.
   Before, a memory-only `and` or `or` passed as a receiver, a `read`
   argument, or an operand failed with "invalid checked program" (R3465).

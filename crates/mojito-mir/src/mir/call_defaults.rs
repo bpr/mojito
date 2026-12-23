@@ -31,15 +31,17 @@
 //! `_insert` per collected keyword, and the filled collector passed as the
 //! call's one `**` operand.
 
+use crate::mir::nested::Rewriting;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
     FrameTables, ListElement, PackSegment, build_concatenated_pack, build_variadic_list,
     build_variadic_pack,
 };
 use crate::mir::verify::instruction_result_regs;
+use crate::mir::visit::walk_function_mut;
 use crate::mir::{
-    CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
-    MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode, callable_targets,
+    CALL_RESULT_SLOT, Const, FuncRef, KeywordOperands, LoweredCall, MirBlock, MirDeclarations,
+    MirFunction, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
     fresh_register, instruction_regions, instruction_regions_mut, instruction_slots,
     mir_place_handle_ty, nested_instructions, terminator_regs_mut,
 };
@@ -54,7 +56,7 @@ use mojito_ir::call_contract::callable_contract;
 use mojito_ir::call_defaults::{
     DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
     literal_type, omits_any, omitted_arguments, passed_bindings, passes_positionally,
-    requirement_self_bindings,
+    requirement_self_bindings, value_bindings,
 };
 use mojito_ir::call_shape::{
     CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
@@ -67,11 +69,11 @@ use mojito_ir::collectors::{
 };
 use mojito_ir::instantiation::peel_refs;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
-use mojito_types::ct::CtValue;
+use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamKind;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ParamDecl, Ty, TyArg, default_literal, struct_template};
+use mojito_types::types::{EraseDefaults, ParamDecl, Ty, TyArg, default_literal, struct_template};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Fill, at every call `functions` lowered from a checked call
@@ -97,18 +99,21 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// takes.
 ///
 /// A call through a function value the check did not name takes the
-/// function its callee register statically holds ([`callable_targets`]);
-/// one holding no single function keeps its slot for the callee, as does a
-/// call of a callee `declarations` lacks. A default whose binders the call
-/// does not bind, or that is spread, raises, or fills a reference
-/// parameter, is an invariant error: upstream rejects each shape at the
-/// call.
+/// defaults the value's type holds ([`FuncTy::defaults`]), those of the
+/// function the variable was declared from, whatever function it is
+/// assigned later; a call of a callee `declarations` lacks keeps its slot.
+/// A default whose binders the call does not bind, or that is spread,
+/// raises, or fills a reference parameter, is an invariant error: upstream
+/// rejects each shape at the call. No later phase reads the defaults a
+/// type holds, so every type the bodies name then drops them.
+///
+/// [`FuncTy::defaults`]: mojito_types::types::FuncTy::defaults
 pub fn fill_omitted_arguments(
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    for (name, function) in functions {
+    for (name, function) in &mut *functions {
         let records = std::mem::take(&mut function.lowered_calls);
         // A subscript store records no call; the fill builds its record
         // from the setter it selected.
@@ -123,11 +128,9 @@ pub fn fill_omitted_arguments(
             .into_iter()
             .map(|record| (record.dest.0, record))
             .collect();
-        let targets = callable_targets(function);
         let caller = Caller {
             name,
             declarations,
-            targets,
             constants: register_constants(function),
         };
         let mut blocks = std::mem::take(&mut function.body);
@@ -139,6 +142,9 @@ pub fn fill_omitted_arguments(
             invariant_errors,
         );
         function.body = blocks;
+    }
+    for (_, function) in functions {
+        let Ok(()) = walk_function_mut(&mut Rewriting(EraseDefaults), function);
     }
 }
 
@@ -222,11 +228,10 @@ pub fn callee_layout(
 }
 
 /// The body whose calls are filled: its name, the declarations its callees
-/// are found in, and the function each of its registers statically holds.
+/// are found in, and the constants its registers hold.
 struct Caller<'a> {
     name: &'a str,
     declarations: &'a MirDeclarations,
-    targets: HashMap<u32, (SymbolRef, bool)>,
     /// The closed scalar each register the body defines as a constant
     /// holds ([`register_constants`]).
     constants: HashMap<u32, CtValue>,
@@ -608,7 +613,7 @@ fn collect_contract_arguments(
 }
 
 /// Build the keyword collector of a call through a function value whose
-/// target the body does not statically hold, through a `def(...)` bound's
+/// type holds no defaults, through a `def(...)` bound's
 /// `__call__`, or that the check named no callee for, from the call shape
 /// of the value's function type, as [`build_keyword_collector`] builds a
 /// declared callee's, and place the
@@ -1846,8 +1851,6 @@ impl Site {
         caller: &Caller<'a>,
     ) -> Option<(Self, ShapedCallee<'a>)> {
         let declarations = caller.declarations;
-        let mut leading = record.leading;
-        let mut passed_receiver = None;
         let (callee, receiver, (instantiated, passed), args, kwargs, spread) = match instruction {
             MirInstr::Call {
                 func,
@@ -1927,6 +1930,7 @@ impl Site {
                 )
             }
             MirInstr::CallIndirect {
+                dest,
                 callee,
                 args,
                 instantiated_args,
@@ -1935,46 +1939,29 @@ impl Site {
             } => {
                 // The check names a callable contract's dispatch symbol,
                 // not a declaration, for a call through a function
-                // value; the function the callee register statically
-                // holds is the callee then.
+                // value; the function whose defaults the value's type
+                // holds is what the call binds against then.
                 let named = record
                     .callee
                     .as_deref()
                     .filter(|callee| declarations.function(callee).is_some());
-                let target = if let Some(target) = named {
-                    target.to_string()
-                } else {
-                    let (target, thin) = caller.targets.get(&callee.0)?;
-                    let declaration = declarations.function(target)?;
-                    // Only a thin free function's value passes no
-                    // capture before the arguments.
-                    if !*thin || declaration.enclosing.is_some() {
-                        return None;
-                    }
-                    leading = 0;
-                    target.to_string()
+                let (args, kwargs) = record.split_operands(args)?;
+                let Some(target) = named else {
+                    let held = function.reg_types.get(&callee.0).map(peel_refs)?;
+                    return Self::of_value(
+                        *dest,
+                        held.callable()?.defaults.as_deref()?,
+                        (args, kwargs, *spread),
+                        caller,
+                    );
                 };
-                // An instance method's value takes its receiver first.
-                let declaration = declarations.function(&target)?;
-                let (mut args, kwargs) = record.split_operands(args)?;
-                let mut spread = *spread;
-                let mut receiver_type = None;
-                if declaration.has_receiver {
-                    if args.is_empty() || spread == Some(0) {
-                        return None;
-                    }
-                    let register = args.remove(0);
-                    receiver_type = function.reg_types.get(&register.0).cloned();
-                    spread = spread.map(|position| position - 1);
-                    passed_receiver = Some(register);
-                }
                 (
-                    target,
-                    receiver_type,
+                    target.to_string(),
+                    None,
                     (instantiated_args, &[][..]),
                     args,
                     kwargs,
-                    spread,
+                    *spread,
                 )
             }
             MirInstr::MultiIndex {
@@ -2026,7 +2013,7 @@ impl Site {
             Self {
                 dest: result_register(instruction)?,
                 callee,
-                leading,
+                leading: record.leading,
                 args,
                 kwargs,
                 bindings: DefaultBindings {
@@ -2034,7 +2021,46 @@ impl Site {
                     self_type: None,
                 },
                 spread,
-                receiver: passed_receiver,
+                receiver: None,
+            },
+            ShapedCallee::Declared(declaration),
+        ))
+    }
+
+    /// The call through a function value passing `args` and `kwargs`, as
+    /// its fill binds it against `source`, the function whose defaults the
+    /// value's type holds, whatever function the value is. A type holding
+    /// none leaves no argument out, and the caller places the call's
+    /// operands by the type itself.
+    fn of_value<'a>(
+        dest: Reg,
+        source: &FuncSymbolRef,
+        (mut args, kwargs, mut spread): (Vec<Reg>, KeywordOperands, Option<usize>),
+        caller: &Caller<'a>,
+    ) -> Option<(Self, ShapedCallee<'a>)> {
+        let declaration = caller.declarations.function(&source.symbol)?;
+        // An instance method's value takes its receiver first.
+        let mut receiver = None;
+        if declaration.has_receiver {
+            if args.is_empty() || spread == Some(0) {
+                return None;
+            }
+            receiver = Some(args.remove(0));
+            spread = spread.map(|position| position - 1);
+        }
+        Some((
+            Self {
+                dest,
+                callee: source.symbol.to_string(),
+                leading: 0,
+                args,
+                kwargs,
+                bindings: DefaultBindings {
+                    bound: value_bindings(source, declaration, caller.name, caller.declarations),
+                    self_type: None,
+                },
+                spread,
+                receiver,
             },
             ShapedCallee::Declared(declaration),
         ))

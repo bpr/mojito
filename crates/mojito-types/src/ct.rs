@@ -587,6 +587,21 @@ impl FuncSymbolRef {
     pub const fn is_bare(&self) -> bool {
         self.arguments.is_empty()
     }
+
+    /// The reference with each type argument rewritten by `f`.
+    pub fn try_map_types<E>(&self, mut f: impl FnMut(&Ty) -> Result<Ty, E>) -> Result<Self, E> {
+        Ok(Self {
+            symbol: self.symbol.clone(),
+            arguments: self
+                .arguments
+                .iter()
+                .map(|argument| match argument {
+                    TyArg::Ty(ty) => f(ty).map(TyArg::Ty),
+                    other => Ok(other.clone()),
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl fmt::Display for FuncSymbolRef {

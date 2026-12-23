@@ -1307,8 +1307,9 @@ impl Emitter<'_> {
     /// `lower_bind` binds it: a declaration of checked binding `binding`
     /// at `binding_ty`, a literal materialized there, or a write to the
     /// slot's binding, whose store
-    /// makes `invalidations` stale. The slot takes the value's type
-    /// unless it is a typed parameter's or written through a reference;
+    /// makes `invalidations` stale. A slot no declaration typed yet takes
+    /// the value's type, or a function value's annotation, whose names and
+    /// defaults its calls read, unless it is written through a reference;
     /// the invalidations of the value's evaluation and the statement's
     /// come before the store, which goes through the reference a
     /// reference parameter holds.
@@ -1338,12 +1339,12 @@ impl Emitter<'_> {
         self.flush_anchors(ctx)?;
         let through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
-        let typed_argument = (dest as usize) < self.n_params && self.slot_tys.contains_key(&dest);
+        let typed = binding_ty.is_none() && self.slot_tys.contains_key(&dest);
+        let annotated = binding_ty.filter(|ty| ty.callable().is_some());
         if !through_reference
-            && !typed_argument
-            && let Some(ty) = self
-                .value_tys
-                .get(&value)
+            && !typed
+            && let Some(ty) = annotated
+                .or_else(|| self.value_tys.get(&value))
                 .cloned()
                 .or_else(|| node.ty.clone())
                 .or_else(|| binding_ty.cloned())

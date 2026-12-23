@@ -119,8 +119,6 @@ pub use call_operands::{
 mod call_defaults;
 pub use call_defaults::fill_omitted_arguments;
 mod call_results;
-mod callable_values;
-pub use callable_values::{callable_targets, nested_instructions};
 mod calls;
 mod constructor_calls;
 pub use constructor_calls::name_constructors;

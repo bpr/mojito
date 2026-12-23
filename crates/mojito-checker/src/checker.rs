@@ -714,6 +714,9 @@ pub struct Checker {
     /// binders in scope where it is declared, by the binding it declares
     /// ([`Self::record_nested_symbol`]).
     nested_symbols: HashMap<mojito_types::origin::OwnerId, mojito_types::ct::FuncSymbolRef>,
+    /// The functions read as values so far whose defaults their types name
+    /// ([`Self::shared_defaults`]).
+    declared_defaults: RefCell<Vec<comptime_validation::DeclaredDefaults>>,
     /// The loop and comprehension binders that bind the yielded element by
     /// reference (a target not declared `var` over a `ref` `__next__`
     /// result, or one declared `ref`), as upstream, so each is no tracked
@@ -1218,6 +1221,7 @@ impl Checker {
             nested_scopes: Vec::new(),
             nested_applications: HashMap::new(),
             nested_symbols: HashMap::new(),
+            declared_defaults: RefCell::new(Vec::new()),
             reference_binders: HashSet::new(),
             owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
@@ -2073,6 +2077,7 @@ impl Checker {
                 .map(|index| format!("arg{index}"))
                 .collect(),
             transfers: TransferSet::default(),
+            defaults: None,
             ..func.map_types(|ty| substitute(ty, &subst))
         })));
         self.coerces_by_origins(&instantiated, to)
@@ -5122,6 +5127,7 @@ mod dependent_callable_signature_tests {
                 ref_params: vec![None],
                 ref_return: None,
                 transfers: TransferSet::default(),
+                defaults: None,
             },
         }))
         .into()

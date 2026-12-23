@@ -479,6 +479,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 ref_params,
                 ref_return,
                 transfers,
+                defaults,
             } = &**func;
             TyKind::Func(Box::new(FuncTy {
                 environment: environment.clone(),
@@ -510,6 +511,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                     .as_deref()
                     .map(|sig| Box::new(substitute_ref_sig(sig, bindings))),
                 transfers: transfers.clone(),
+                defaults: defaults.clone(),
             }))
             .into()
         }

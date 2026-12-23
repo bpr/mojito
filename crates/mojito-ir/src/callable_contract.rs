@@ -57,24 +57,7 @@ pub fn instantiate_generic_callable_contract(
 ) -> Result<Ty, String> {
     let Some(GenericFuncTy {
         decls: binders,
-        func:
-            FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                transfers,
-            },
+        func,
     }) = contract.as_generic_func()
     else {
         return Err("retained contract is not generic".to_string());
@@ -90,7 +73,7 @@ pub fn instantiate_generic_callable_contract(
     let argument_maps = generic_argument_maps(decls, arguments)?;
     let packs = solved_packs(decls, arguments);
     let bound = caller_binders(contract, arguments);
-    let mut instantiate = |ty: &Ty| {
+    let instantiate = |ty: &Ty| {
         // A collector typed by a solved pack (`*args: *Ts`) collects its
         // elements; a spread of it elsewhere (`Tuple[*Ts]`) lists them.
         let expanded = match ty.kind() {
@@ -112,26 +95,7 @@ pub fn instantiate_generic_callable_contract(
             &bound,
         )
     };
-    let instantiated = Ty::new(TyKind::Func(Box::new(FuncTy {
-        environment: environment.clone(),
-        params: params
-            .iter()
-            .map(&mut instantiate)
-            .collect::<Result<Vec<_>, _>>()?,
-        names: names.clone(),
-        ret: instantiate(ret)?,
-        required: required.clone(),
-        variadic: variadic.as_ref().map(&instantiate).transpose()?,
-        kw_variadic: kw_variadic.as_ref().map(&instantiate).transpose()?,
-        positional_only: *positional_only,
-        keyword_only: *keyword_only,
-        raises: *raises,
-        error: error.as_ref().map(instantiate).transpose()?,
-        conventions: conventions.clone(),
-        ref_params: ref_params.clone(),
-        ref_return: ref_return.clone(),
-        transfers: transfers.clone(),
-    })));
+    let instantiated = Ty::new(TyKind::Func(Box::new(func.try_map_types(instantiate)?)));
     validate_dependent_bindings_in(&instantiated, &bound)?;
     Ok(instantiated)
 }
@@ -597,63 +561,10 @@ fn instantiate_checked_type(
                 .collect::<Result<Vec<_>, _>>()?,
         )
         .into(),
-        TyKind::Func(func) => {
-            let FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                transfers,
-            } = &**func;
-            TyKind::Func(Box::new(FuncTy {
-                environment: environment.clone(),
-                params: params
-                    .iter()
-                    .map(|ty| {
-                        instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                names: names.clone(),
-                ret: instantiate_checked_type(ret, type_arguments, value_arguments, bound_values)?,
-                required: required.clone(),
-                variadic: variadic
-                    .as_ref()
-                    .map(|ty| {
-                        instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
-                    })
-                    .transpose()?,
-                kw_variadic: kw_variadic
-                    .as_ref()
-                    .map(|ty| {
-                        instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
-                    })
-                    .transpose()?,
-                positional_only: *positional_only,
-                keyword_only: *keyword_only,
-                raises: *raises,
-                error: error
-                    .as_ref()
-                    .map(|ty| {
-                        instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
-                    })
-                    .transpose()?,
-                conventions: conventions.clone(),
-                ref_params: ref_params.clone(),
-                ref_return: ref_return.clone(),
-                transfers: transfers.clone(),
-            }))
-            .into()
-        }
+        TyKind::Func(func) => TyKind::Func(Box::new(func.try_map_types(|ty| {
+            instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
+        })?))
+        .into(),
         // Nested generic callable contracts own their own binder scope. The
         // outer verifier validates that scope recursively; retaining it is
         // sound and avoids capturing same-spelled outer substitution names.

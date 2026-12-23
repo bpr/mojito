@@ -535,6 +535,7 @@ fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Op
         ref_params: vec![None; arity],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     })));
     let requirement = mojito_symbol::symbol::callable_contract_target(&closure_trait)?;
     Some(WitnessTable {

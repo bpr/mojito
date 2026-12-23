@@ -673,6 +673,7 @@ fn generic_callable(decls: Vec<ParamDecl>) -> Ty {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet::default(),
+            defaults: None,
         },
     }))
     .into()
@@ -708,6 +709,7 @@ fn dependent_generic_callable(index: &str) -> Ty {
             ref_params: vec![None],
             ref_return: None,
             transfers: TransferSet::default(),
+            defaults: None,
         },
     }))
     .into()
@@ -730,6 +732,7 @@ fn concrete_callable(parameter: Ty) -> Ty {
         ref_params: vec![None],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     }))
     .into()
 }
@@ -2708,6 +2711,7 @@ fn verifier_rejects_corrupt_indirect_effect_and_reference_result_metadata() {
             address_space: mojito::types::AddressSpaceSlot::GENERIC,
         })),
         transfers: TransferSet::default(),
+        defaults: None,
     }));
     let result = TyKind::Ref(mojito::RefTy {
         referent: Ty::int(),

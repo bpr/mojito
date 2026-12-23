@@ -16,9 +16,11 @@
 //! contract its solved arguments instantiate
 //! ([`mojito_ir::callable_contract`]).
 //!
-//! What a call names or gathers in `**kwargs` is placed by its function
-//! type ([`Emitter::place_value_operands`]), which declares no default: a
-//! call omitting an argument (`call_value.omitted`) or of a `*args` callee
+//! What a call names, leaves out, or gathers in `**kwargs` is placed by
+//! its function type ([`Emitter::place_value_operands`]): by the function
+//! whose defaults the type holds
+//! ([`mojito_types::types::FuncTy::defaults`]), whatever function the value
+//! is, else by the type's own parameters. A call of a `*args` callee
 //! (`call_value.variadic`) is refused.
 
 use pliron::context::Context;
@@ -29,6 +31,7 @@ use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{
     CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
 };
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -42,8 +45,8 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_contract::{callable_contract, called_bound_requirement, is_callable_bound};
-use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::CallShape;
+use mojito_ir::call_defaults::{DefaultBindings, value_bindings};
+use mojito_ir::call_shape::{CallShape, ShapedCallee};
 use mojito_ir::callable_contract::call_instantiation;
 use mojito_ir::closures::generic_callable_param_decls;
 use mojito_ir::instantiation::peel_refs;
@@ -366,8 +369,25 @@ impl Emitter<'_> {
         let contract = instantiated
             .as_ref()
             .map_or_else(|| peel_refs(&callee.ty), |(contract, _)| contract);
-        let shape = callable_contract(contract).map(CallShape::from);
-        let filled = self.place_value_operands(shape.as_ref(), (args.len(), keywords))?;
+        let declared = peel_refs(&callee.ty)
+            .callable()
+            .and_then(|func| func.defaults.as_deref())
+            .and_then(|source| Some((source, self.declarations.function(&source.symbol)?)));
+        let shape = match declared {
+            Some((_, declaration)) => Some(CallShape::from(declaration)),
+            None => callable_contract(contract).map(CallShape::from),
+        };
+        let bindings = DefaultBindings {
+            bound: declared.map_or_default(|(source, declaration)| {
+                value_bindings(source, declaration, self.name, self.declarations)
+            }),
+            self_type: None,
+        };
+        let filled = self.place_value_operands(
+            (shape.as_ref(), declared.map(|(_, declaration)| declaration)),
+            &bindings,
+            (args.len(), keywords),
+        )?;
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let operands = self.call_operands_into(ctx, (expression, node), (args, None), &mut setup);
@@ -400,13 +420,13 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let target = self.value_target(ctx, node, &callee.ty)?;
-        let mut built = Vec::new();
+        let mut built = self.filled_defaults(ctx, &filled.defaults, &location)?;
         if let Some(shape) = shape.as_ref().filter(|_| filled.collects()) {
             self.written_collectors(
                 ctx,
                 (&written, &operands),
                 (keywords, &mut built),
-                (&filled, shape, &DefaultBindings::default()),
+                (&filled, shape, &bindings),
                 (&location, 0),
             )?;
         }
@@ -429,14 +449,16 @@ impl Emitter<'_> {
 
     /// The order a call through a value of `shape`, its function type's when
     /// it is one, passes its `positional` operands and its `keywords`' in,
-    /// with the collector of its `**kwargs`, as the lowering's
-    /// `collect_through_contract` places them: a function type names no
-    /// default and gathers no `*args`, so a call leaving out an argument
-    /// (`call_value.omitted`) or of a `*args` callee
+    /// with the collector of its `**kwargs`, as the lowering's fill places
+    /// them: against `declared`, the function whose defaults the type
+    /// holds, each argument the call leaves out filled under `bindings`,
+    /// an instance method's receiver passed first; else against the type
+    /// itself, which leaves none out. A call of a `*args` callee
     /// (`call_value.variadic`) is refused.
     fn place_value_operands(
         &self,
-        shape: Option<&CallShape<'_>>,
+        (shape, declared): (Option<&CallShape<'_>>, Option<&FunctionDeclaration>),
+        bindings: &DefaultBindings,
         (positional, keywords): (usize, &[CheckedKwArg]),
     ) -> Result<FilledCall, EmitError> {
         let as_written: Vec<usize> = (0..positional).collect();
@@ -449,6 +471,22 @@ impl Emitter<'_> {
         };
         if shape.variadic.is_some() {
             return self.refuse("call_value.variadic");
+        }
+        if let Some(declaration) = declared {
+            let leading = usize::from(declaration.has_receiver);
+            let Some(positional) = positional.checked_sub(leading) else {
+                return self.refuse("call_value.receiver");
+            };
+            let filled = self.place_filled_call(
+                ShapedCallee::Declared(declaration),
+                || bindings.clone(),
+                (positional, keywords),
+            )?;
+            return Ok(if declaration.has_receiver {
+                filled.after_receiver()
+            } else {
+                filled
+            });
         }
         let names: Vec<&str> = keywords
             .iter()

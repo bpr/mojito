@@ -118,6 +118,19 @@ pub fn instruction_regions_mut(instruction: &mut MirInstr) -> Vec<&mut MirBlock>
     }
 }
 
+/// Every instruction of `block` in order, each region op followed by its
+/// regions' instructions.
+pub fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
+    let mut instructions = Vec::new();
+    for instruction in &block.instrs {
+        instructions.push(&instruction.instr);
+        for region in instruction_regions(instruction) {
+            instructions.extend(nested_instructions(region));
+        }
+    }
+    instructions
+}
+
 /// Every register an instruction of `block` defines, at any depth: its
 /// results, and a region op's results and region arguments.
 pub fn defined_registers(block: &MirBlock, out: &mut Vec<Reg>) {
@@ -3120,8 +3133,9 @@ pub type KeywordOperands = Vec<(String, Reg)>;
 /// concatenates with the collector's other operands otherwise.
 ///
 /// `callee` is `None` for a call through a function value whose callee the
-/// check did not name; the fill resolves it from the function the callee
-/// register statically holds ([`super::callable_targets`]). `leading`
+/// check did not name; the fill binds it against the function whose
+/// defaults the value's type holds
+/// ([`mojito_types::types::FuncTy::defaults`]). `leading`
 /// counts a nested body's captured places, which lead its lifted body's
 /// parameters and which its declaration does not list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3843,6 +3857,7 @@ mod tests {
             ref_params: vec![None],
             ref_return: None,
             transfers: mojito_types::types::TransferSet(Vec::new()),
+            defaults: None,
         })))
     }
 

@@ -1109,7 +1109,7 @@ impl mojito_types::types::TyRewrite for BareOwner {
 /// `R`: an upgrade of an older artifact's struct spellings.
 ///
 /// [`TyRewrite`]: mojito_types::types::TyRewrite
-struct Rewriting<R>(R);
+pub(super) struct Rewriting<R>(pub(super) R);
 
 impl<R: mojito_types::types::TyRewrite> Rewriting<R> {
     fn placed(&mut self, ty: &Ty) -> Ty {

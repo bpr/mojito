@@ -552,6 +552,20 @@ pub(super) fn binder_slots(
         .collect()
 }
 
+/// A function read as a value whose type names it for its defaults
+/// ([`Checker::shared_defaults`]).
+#[derive(Debug, Clone)]
+pub(in crate::checker) struct DeclaredDefaults {
+    function: FuncSymbolRef,
+    /// Its value type, naming no function for its defaults.
+    ty: Ty,
+    /// The default each parameter declares; `None` for a function no
+    /// compile-time call can apply.
+    values: Option<Vec<Option<ListedDefault>>>,
+    /// How many bodies were open where it is declared, for a nested `def`.
+    depth: Option<usize>,
+}
+
 /// A body being checked, as a nested `def` or lambda it declares is
 /// referred to as a compile-time value ([`Checker::nested_function_ref`])
 /// or applied by a compile-time call ([`Checker::list_nested_application`]):
@@ -611,6 +625,7 @@ impl Checker {
         // A body a failed check left open is no longer being checked.
         let depth = self.function_bases.len();
         self.nested_scopes.retain(|scope| scope.depth <= depth);
+        self.leave_nested_defaults();
         // The enclosing body's `mut=` binders stay its, past their erased
         // origins.
         let mutability = self
@@ -665,6 +680,95 @@ impl Checker {
     /// Close the body [`Self::enter_nested_scope`] opened last.
     pub(super) fn leave_nested_scope(&mut self) {
         self.nested_scopes.pop();
+        self.leave_nested_defaults();
+    }
+
+    /// The function whose defaults the type `ty` of a value of `function`
+    /// names: the first one read of the same signature and equal defaults,
+    /// else itself. Upstream's function type holds the default attributes,
+    /// so two functions of equal defaults have one type. `nested` is the
+    /// binding `function` is read by when it is a nested `def`.
+    ///
+    /// Defaults are equal when they are one constant, or, for two
+    /// functions of one module or two methods of one struct, one spelling,
+    /// whose names mean one thing there.
+    pub(super) fn shared_defaults(
+        &self,
+        function: FuncSymbolRef,
+        nested: Option<&str>,
+        ty: &Ty,
+    ) -> FuncSymbolRef {
+        let listed = match nested {
+            Some(name) => self
+                .nested_application(name)
+                .and_then(|listed| listed.first()),
+            None => self.listed_callee(&function.symbol),
+        };
+        let read = DeclaredDefaults {
+            function,
+            ty: ty.clone(),
+            values: listed.map(|listed| listed.defaults.clone()),
+            depth: nested.map(|_| self.nested_scopes.len()),
+        };
+        let shared = self
+            .declared_defaults
+            .borrow()
+            .iter()
+            .find(|earlier| {
+                earlier.function == read.function
+                    || (earlier.ty == read.ty && self.declares_equal_defaults(earlier, &read))
+            })
+            .map(|earlier| earlier.function.clone());
+        shared.unwrap_or_else(|| {
+            let function = read.function.clone();
+            self.declared_defaults.borrow_mut().push(read);
+            function
+        })
+    }
+
+    /// Whether `left` and `right` declare equal defaults
+    /// ([`Self::shared_defaults`]).
+    fn declares_equal_defaults(&self, left: &DeclaredDefaults, right: &DeclaredDefaults) -> bool {
+        let owner = |function: &FuncSymbolRef| {
+            mojito_symbol::symbol::split_method_symbol(&function.symbol)
+                .map(|(owner, _)| owner.to_string())
+        };
+        let shares_names = left.depth.is_none()
+            && right.depth.is_none()
+            && owner(&left.function) == owner(&right.function)
+            && left.function.arguments == right.function.arguments;
+        let constant = |default: &ListedDefault| match default {
+            ListedDefault::Declared(value) => Some(value.clone()),
+            ListedDefault::Spelled(default) => spells_constant(default)
+                .then(|| self.compile_dependent_ct_expr(default).ok())
+                .flatten()
+                .and_then(|value| value.as_constant().cloned()),
+        };
+        let equal = |left: &ListedDefault, right: &ListedDefault| {
+            constant(left).is_some_and(|left| constant(right) == Some(left))
+                || match (left, right) {
+                    (ListedDefault::Spelled(left), ListedDefault::Spelled(right)) => {
+                        shares_names && left.source == right.source && left == right
+                    }
+                    _ => false,
+                }
+        };
+        let (Some(left), Some(right)) = (&left.values, &right.values) else {
+            return false;
+        };
+        left.len() == right.len()
+            && left.iter().zip(right).all(|pair| match pair {
+                (Some(left), Some(right)) => equal(left, right),
+                (left, right) => left.is_none() && right.is_none(),
+            })
+    }
+
+    /// Forget the defaults of each nested `def` no open body declares.
+    fn leave_nested_defaults(&self) {
+        let open = self.nested_scopes.len();
+        self.declared_defaults
+            .borrow_mut()
+            .retain(|declared| declared.depth.is_none_or(|depth| depth <= open));
     }
 
     /// The symbol and binders of the body of the nested `def` `name`, whose
@@ -929,7 +1033,7 @@ impl Checker {
 
     /// The symbol of the capture-free nested `def` the binding `name` holds
     /// ([`Self::record_nested_symbol`]), its own binders left open.
-    fn nested_binding_symbol(&self, name: &str) -> Option<FuncSymbolRef> {
+    pub(super) fn nested_binding_symbol(&self, name: &str) -> Option<FuncSymbolRef> {
         let function = self
             .lookup(name)
             .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)));
@@ -7418,6 +7522,21 @@ pub(super) const fn synthesized_gate(method: &mojito_ast::ast::Method) -> Option
     match &method.provenance {
         mojito_ast::ast::MethodProvenance::SynthesizedDefault(gate) => gate.as_ref(),
         mojito_ast::ast::MethodProvenance::Source => None,
+    }
+}
+
+/// Whether `expr` is literals under operators, a constant wherever it is
+/// written.
+fn spells_constant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::None => true,
+        ExprKind::Prefix(_, operand) => spells_constant(operand),
+        ExprKind::Infix(_, left, right) => spells_constant(left) && spells_constant(right),
+        _ => false,
     }
 }
 

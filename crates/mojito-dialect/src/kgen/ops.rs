@@ -654,6 +654,7 @@ mod tests {
             ref_params: vec![None; count],
             ref_return: None,
             transfers: mojito_types::types::TransferSet::default(),
+            defaults: None,
         };
         Signature {
             symbol: "Foo.bar$ov".into(),

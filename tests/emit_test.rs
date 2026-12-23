@@ -5912,10 +5912,30 @@ fn refuses_what_it_does_not_build() {
         "bare",
         "eval.Identifier",
     );
-    refuses(
+}
+
+/// A call through a function value takes the defaults, and names the
+/// keywords, of the function its type holds.
+#[test]
+fn emits_function_value_defaults() {
+    emits_as_lowered(
+        include_str!("../assets/ok/function_value_declared_defaults.mojo"),
+        &[
+            "generic",
+            "nested",
+            "conditional",
+            "looped",
+            "annotated",
+            "main",
+        ],
+    );
+    emits_as_lowered(
         include_str!("../assets/ok/evaluated_default_argument.mojo"),
-        "main",
-        "call_value.omitted",
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/instance_method_value.mojo"),
+        &["S.via_self", "main"],
     );
 }
 

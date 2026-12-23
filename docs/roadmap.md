@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3494**.
+Next free ID: **R3497**.
 
 ## Ordered Work
 
@@ -3967,38 +3967,36 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1084 A call of a function value rebound to another function
-  rejects, where the pin binds the first function's defaults**
+- [ ] **R3494 A nested function's default that reads a `comptime for` index
+  fails at the call**
 
-  `var g = first; g = second; print(g())` over `first(r: Owner =
-  Owner(String("first")))` and `second(r: Owner = Owner(String("second")))`
-  prints `second first` on the pin: the variable's function literal type
-  carries the defaults of the function it was declared from. Mojito's
-  `FuncTy` carries only `required`, so `mir::fill_omitted_arguments` fills
-  such a call only when every definition of the variable holds the same
-  function (`mir::callable_targets`), and otherwise the VM and Pliron
-  reject the omitted `Evaluate` slot at the call.
-  - A literal default of such a value is still bound by the callee, so
-    `second`'s own literal default is taken where the pin takes `first`'s.
-  - The lever: a function literal type that keeps its declaration's
-    default attributes, which the check records on the variable's type and
-    the fill reads instead of tracing the register.
-  - The same gap fails a call that leaves out a default after its variable
-    held one function twice over (`var r = use if c else use; r()`), where
-    the pin prints the default.
-  - The type also decides which assignments the pin takes: a function with no
-    default assigns to a variable whose type has one, which Mojito rejects,
-    and a variable annotated `def(Int) thin -> Int` takes a function with a
-    default but not a call leaving it out, where Mojito rejects the
-    assignment.
-  - Probes: `hf1`, `hf2`, `hf4`, and `hf9` in
-    `/home/bpr/claude/probes/r3464/fx`, each `.pin` beside its `.mojo`.
-  - The emitter refuses such a call (`call_value.omitted` in
-    `crates/mojito-emit/src/callables.rs`), since the function type it reads
-    names no default: `evaluated_default_argument`'s `main`, and
-    `instance_method_value`'s `main` and `S.via_self`. Read the default from
-    the type there. The emitter never needs `callable_targets`.
-  - Found while landing R1077 (2026-10-16).
+  Problem: `def a(y: Int = i) -> Int` inside `comptime for i in range(3)`,
+  called as `a()`, stops with "the default of 'y' reads `$iter`, which the
+  call binds no argument for". The pin prints `3` for the sum of the calls.
+  - A call through a value (`var r = a; r()`) fails the same way.
+  - Cause: `bindings_of` (`crates/mojito-ir/src/call_defaults.rs`) binds the
+    callee's own binders, its struct's, and its enclosing function's. The
+    index of a `comptime for` around the function is none of these.
+  - Lever: bind the loop's binder in scope at the call to itself, as the
+    enclosing function's binders are.
+  - Probes: `m3.mojo` (direct call) and `m4.mojo` (through a value) in
+    `/home/bpr/claude/probes/r1084/fx`, each `.pin` beside it.
+  - Found while landing R1084 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3495 A nested function's default cannot call the enclosing
+  function's callable parameter**
+
+  Problem: `def a(x: Int = f(2)) -> Int` inside `def fpar[f: def(Int) thin
+  -> Int]() -> Int` stops with "`$default$fpar$a$x` calls
+  `__trait_dispatch.__call__$ov$Int`, which no declaration declares". The pin
+  prints `4` over `dbl`.
+  - The default's body becomes a function of its own
+    (`mir::lower_default`), and its call of `f` keeps the dispatch symbol of
+    the callable contract, where a call of `f` in `fpar`'s own body resolves.
+  - Probe: `k9.mojo` in `/home/bpr/claude/probes/r1084/fx`.
+  - Found while landing R1084 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4578,9 +4576,31 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `types::held_alike` compares function types without their names so
     that `pop.select` verifies and folds after inlining. It becomes
     `storage_ty` equality again once names leave the type's identity.
+  - Probe: two arrays, `var a = [use]` and `var b = [use3]`, over functions
+    whose one parameter has the same name but a default in `use` alone. The
+    pin prints `1 2`; Mojito stops with the same collision, in
+    `Array.__init__`: `FuncTy::required` is in the identity too, and mangles
+    to nothing (`k4.mojo` in `/home/bpr/claude/probes/r1084/fx`; `k3.mojo`
+    there is the same over names, which the pin rejects at the assignment).
   - Lever: keep the names a keyword call binds on the checked signature,
     not in the type the elaborator keys and MIR compares.
   - Found while landing R1468 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3496 `type_of(f)` over a function is a plain function type, not
+  `f`'s own**
+
+  Problem: `var r: type_of(use) = use2` over two functions of one signature
+  runs and calls `use2`. The pin rejects it ("cannot implicitly convert 'def
+  use2(y: Int) thin -> Int' value to 'def use(x: Int) thin -> Int'").
+  - At the pin `type_of(use)` is the type of the function itself, which only
+    `use` has, and a value of it converts to a plain function type.
+    Mojito types it as the function's signature.
+  - `type_of(use) == type_of(use2)` is already `False`, as at the pin's
+    distinct types.
+  - Probe: `a9.mojo` in `/home/bpr/claude/probes/r1084/fx`.
+  - Found while landing R1084 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4682,22 +4702,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3473 A call through a function-typed parameter rejects keyword
-  arguments**
-
-  Problem: `return f(b=1, a=5)` in `def param(f: def(a: Int, b: Int) thin ->
-  Int) -> Int` prints `4` at the pin over `sub`. Mojito stops with "passes
-  keyword operands its callee's layout does not place (b, a)".
-  - The same call through a local (`var f = sub`) works.
-  - Cause: the argument fill places a keyword by the declaration of the
-    function a value statically holds, and a parameter holds none.
-  - Lever: the function type names its parameters (`FuncTy::names`), which
-    is what the pin places the keywords by.
-  - Probe: `kw3.mojo` in `/home/bpr/claude/probes/r3413/fx`.
-  - Found while planning R3413 (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3474 A variadic function cannot be held in a local**
 
   Problem: `var f = total` over `def total(*xs: Int) -> Int` fails before
@@ -4710,6 +4714,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Once it is held, the emitter must gather the call's `*args`
     (`call_value.variadic` in `crates/mojito-emit/src/callables.rs`).
   - Probe: `variadic.mojo` in `/home/bpr/claude/probes/r3413/fx`.
+  - Probe: `hf5.mojo` in `/home/bpr/claude/probes/r3464/fx`, a function
+    taking `*args` beside a default. The type a held function has names its
+    defaults (`FuncTy::defaults`), so the call needs only its collector.
   - Found while planning R3413 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13924,8 +13931,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`loans`, `moves`, `interior`, `scan`, `register_ends`,
     `verify/places.rs`).
   - Drop the captured-place splice of a devirtualized call
-    (`Specializer::capture_arguments`, the `captures_are_empty` flag of
-    `mir::callable_targets`) in `native/mono`.
+    (`Specializer::capture_arguments`) in `native/mono`.
   - Drop the VM's closure environment (`vm/exec.rs`) and Pliron's
     environment slots (the thunk bodies in `pliron/lower/support.rs`,
     `closure_make` in
@@ -14989,10 +14995,10 @@ follow-ups the landed producer stages filed come last.
     assets/ok/lambda_generic_comptime.mojo`); upstream never spills a
     compile-time callee.
   - Lever: lower a call through a compile-time callee as `call` with the
-    callee as its attribute, then delete `bind_known_callee`,
-    `callable_targets`, and `erase_folded_generic_callees` from both
-    copies, and the elaborator's generic-allocation lookup and erasure
-    (`callable_of`, `generic_allocation`, and `erase_allocation` in
+    callee as its attribute, then delete `bind_known_callee` and
+    `erase_folded_generic_callees` from both copies, and the elaborator's
+    generic-allocation lookup and erasure (`callable_of`,
+    `generic_allocation`, and `erase_allocation` in
     `crates/mojito-native/src/native/elaborate/indirect_calls.rs`).
   - Related: R3088 (generic binding on the call), R1947 (closure
     captures), R1431 (promoted nested functions).

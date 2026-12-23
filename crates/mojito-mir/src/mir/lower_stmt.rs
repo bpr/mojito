@@ -3855,16 +3855,16 @@ impl<'a> Flatten<'a> {
         self.flush_argument_anchors();
         let writes_through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
-        // An argument's type is its signature's: a whole assignment
-        // stores into it at that type rather than re-typing it.
-        let typed_argument =
-            (dest as usize) < self.f.n_params && self.var_types.contains_key(&dest);
+        // A variable keeps the type it was declared at, an argument its
+        // signature's: a whole assignment stores into it at that type. A
+        // function value's says which names and defaults its calls take,
+        // which an annotation need not share with the value it converts.
+        let typed = binding_ty.is_none() && self.var_types.contains_key(&dest);
+        let annotated = binding_ty.filter(|ty| ty.callable().is_some());
         if !writes_through_reference
-            && !typed_argument
-            && let Some(ty) = self
-                .f
-                .reg_types
-                .get(&src.0)
+            && !typed
+            && let Some(ty) = annotated
+                .or_else(|| self.f.reg_types.get(&src.0))
                 .cloned()
                 .or_else(|| value.ty())
                 .or_else(|| binding_ty.cloned())

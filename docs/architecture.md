@@ -3083,9 +3083,8 @@ a nested `def`'s direct call (its captured places lead) or its closure's
 `call.indirect` (its captures lead the lifted body's parameters), a call
 through a trait bound to a trait default's body (the requirement's dispatch
 symbol names the member body, whose `self` leads), and a function value's
-`call.indirect` (the function its register statically holds,
-`mir::callable_targets`, a variable every definition of which holds the
-same function included) are all filled; a default whose binders the call
+`call.indirect` (the function whose defaults the value's type holds, below)
+are all filled; a default whose binders the call
 does not bind is an invariant error. The default of an argument the callee
 never uses is filled too, and the elaborator drops the operand as it drops a
 written one; the view of the caller it instantiates, with every call so
@@ -3217,9 +3216,7 @@ function constant or capture-free closure at a by-address `read` slot (a
 `def(...)` bound, which does not refine `RegisterPassable` at the pin) is
 materialized in a hidden `$mat_r` slot and passed by address like any
 other temporary (`Flatten::materialize_operand`), as upstream passes the
-`!lit.ref` of its callable-bound `read` parameter; that immutable address
-does not rebind the slot, so `callable_targets` still resolves the
-callable it holds (`rebound_variables`). A retained place that holds a
+`!lit.ref` of its callable-bound `read` parameter. A retained place that holds a
 reference, a `ref` binding's slot, passes the reference it holds, as
 upstream passes the `!lit.ref` the binding is
 (`Flatten::forward_stored_handle`, `mir::call_addresses::stored_handle`,
@@ -3268,8 +3265,7 @@ reference is the operand's own (`mir::addressed_receiver`;
 `mir::receiver_value_ty` peels it: `receiver_ty`, `member_receiver_ty`,
 `call_defaults`' `Site::of`).
 A pass takes an operand's owner and escape from its `ref.make`
-(`call_defaults`' `element_owners`, `callable_values`'
-`rebound_variables`); `verify::instruction_places`
+(`call_defaults`' `element_owners`); `verify::instruction_places`
 lists no call's places, since each operand's `ref.make` lists its own. The loan check (`loans.rs` `loan_accesses`), the drop
 facts' by-value loads and reference-result owners (`register_loans.rs`
 `ArgumentPassing::by_value`, `DropFactsScan::step`'s receiver seeds),
@@ -6830,7 +6826,27 @@ reference-result metadata.
 one), so a `Ty` is sized for its common variants; a compile-time assertion
 beside `Ty` pins that size. `Ty::callable` reads either form's signature.
 The signature retains both the `raises` effect and its optional
-error type. A source function type also retains a `var **kwargs: T` parameter as
+error type.
+
+The type of a function read as a value also names the function whose declared
+defaults a call through it takes for the arguments it leaves out
+(`FuncTy::defaults`), where upstream's function type holds the default
+attributes themselves. So a variable keeps the defaults of the function it was
+declared from whatever is assigned to it later, and one annotated
+`def(...) thin` has none. The check puts it on where a name is read as a value
+(`Checker::with_named_defaults`) and only when the defaults are read at run
+time. It is part of the type's identity, so two functions merge in an `if`
+expression, a display, or an `==` of types only when they declare equal
+defaults: `Checker::shared_defaults` gives functions of one signature and equal
+defaults one representative, as upstream's structurally equal attributes are
+one. No conversion reads it (`types::coerces`), but an argument of a nominal
+type keeps it (`types::arguments_coerce`). `mir::fill_omitted_arguments` and
+the emitter bind a call through a value against that function
+(`mojito_ir::call_defaults::value_bindings`), and the fill then erases it from
+every type a body names (`types::EraseDefaults`), so no pass, dialect type, or
+MIR text holds one.
+
+A source function type also retains a `var **kwargs: T` parameter as
 the checked `kw_variadic` collector rather than flattening it into the ordinary
 parameter vector, so indirect calls preserve structural keyword binding.
 `SignatureKey` likewise stores a distinct keyword-variadic type key; ordinary,

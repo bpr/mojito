@@ -2175,6 +2175,18 @@ pub struct FuncTy {
     /// Identity-transparent inferred transfer effects; see
     /// [`TransferSet`].
     pub transfers: TransferSet,
+    /// The function whose declared defaults fill the arguments a call
+    /// through a value of this type leaves out, applied to the arguments
+    /// of the binders in scope around it (its struct's, or the enclosing
+    /// function's), then its own.
+    ///
+    /// Upstream's function type holds each default attribute, so a variable
+    /// keeps the defaults of the function it was declared from whatever is
+    /// assigned to it later. They are part of the type's identity, and no
+    /// conversion reads them ([`coerces`]). `None` on a function's own
+    /// declared type, whose calls name it, and on a spelled type, which
+    /// declares no default.
+    pub defaults: Option<Box<crate::ct::FuncSymbolRef>>,
 }
 
 impl FuncTy {
@@ -2214,13 +2226,19 @@ impl FuncTy {
         func
     }
 
-    /// [`FuncTy::map_types`] with a rewrite that may fail.
+    /// [`FuncTy::map_types`] with a rewrite that may fail. The type
+    /// arguments of [`Self::defaults`] are rewritten with them.
     pub fn try_map_types<E>(&self, mut f: impl FnMut(&Ty) -> Result<Ty, E>) -> Result<Self, E> {
         let params = self.params.iter().map(&mut f).collect::<Result<_, _>>()?;
         let ret = f(&self.ret)?;
         let variadic = self.variadic.as_ref().map(&mut f).transpose()?;
         let kw_variadic = self.kw_variadic.as_ref().map(&mut f).transpose()?;
         let error = self.error.as_ref().map(&mut f).transpose()?;
+        let defaults = self
+            .defaults
+            .as_deref()
+            .map(|function| function.try_map_types(&mut f).map(Box::new))
+            .transpose()?;
         Ok(Self {
             params,
             ret,
@@ -2237,6 +2255,7 @@ impl FuncTy {
             ref_params: self.ref_params.clone(),
             ref_return: self.ref_return.clone(),
             transfers: self.transfers.clone(),
+            defaults,
         })
     }
 }
@@ -2528,15 +2547,17 @@ pub fn storage_ty(ty: &Ty) -> Ty {
 /// Whether values of `left` and `right` are held as one type.
 ///
 /// Their [`storage_ty`]s are equal, or they are function values whose
-/// signatures differ only in their parameters' names. Upstream's function
-/// value types are positional: two values declared `def(Int) thin -> Int`
-/// are one type at the pin, and a function converts to one whatever its
-/// parameters are named. The checker resolves a keyword call through a
-/// function value to positional operands, so no later phase reads a name.
+/// signatures differ only in their parameters' names and defaults.
+/// Upstream's function value types are positional: two values declared
+/// `def(Int) thin -> Int` are one type at the pin, and a function converts
+/// to one whatever its parameters are named and whichever have a default.
+/// A call through a function value names its keywords' slots and fills its
+/// defaults before this is asked, so no later phase reads either.
 pub fn held_alike(left: &Ty, right: &Ty) -> bool {
     let unnamed = |ty: &Ty| {
         ty.as_func().map(|func| FuncTy {
             names: Vec::new(),
+            required: Vec::new(),
             ..func.clone()
         })
     };
@@ -7386,8 +7407,9 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 environment: from_environment,
                 params: from_params,
                 ret: from_ret,
-                required,
                 variadic,
+                kw_variadic,
+                keyword_only,
                 conventions,
                 raises: from_raises,
                 error: from_error,
@@ -7399,8 +7421,9 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 environment: to_environment,
                 params: to_params,
                 ret: to_ret,
-                required: to_required,
                 variadic: to_variadic,
+                kw_variadic: to_kw_variadic,
+                keyword_only: to_keyword_only,
                 conventions: to_conventions,
                 raises: to_raises,
                 error: to_error,
@@ -7409,9 +7432,12 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 ..
             } = &**to;
             callable_environment_value_coerces(from_environment, to_environment)
-                && required == to_required
-                && variadic.is_none()
-                && to_variadic.is_none()
+                // A call passes its collectors where the type it goes
+                // through places them. Whether a parameter has a default
+                // is that type's own, so it decides no conversion.
+                && variadic == to_variadic
+                && kw_variadic == to_kw_variadic
+                && (variadic.is_none() || keyword_only == to_keyword_only)
                 && conventions == to_conventions
                 // Reference conventions are not represented by the ordinary
                 // parameter/result `Ty`s. They carry the storage origin and
@@ -7485,7 +7511,9 @@ fn arguments_coerce(
 ) -> bool {
     from.len() == to.len()
         && from.iter().zip(to).all(|(a, b)| match (a, b) {
-            (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b),
+            // A function type's defaults are part of its identity, which no
+            // conversion of an argument drops.
+            (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b) && declares_same_defaults(a, b),
             // An unsolved `mut=` slot agrees with any, the origin beside
             // it deciding, as an unbound origin infers.
             (TyArg::Val(_), TyArg::Val(_)) => a == b || a.is_unsolved() || b.is_unsolved(),
@@ -7504,6 +7532,21 @@ fn arguments_coerce(
 
             _ => false,
         })
+}
+
+/// Whether the function types `from` and `to` leave out the same arguments
+/// and take them from the same function ([`FuncTy::defaults`]), as far as
+/// both name one; true of any other types.
+fn declares_same_defaults(from: &Ty, to: &Ty) -> bool {
+    match (from.callable(), to.callable()) {
+        (Some(from), Some(to)) => {
+            from.required == to.required
+                && (from.defaults == to.defaults
+                    || from.defaults.is_none()
+                    || to.defaults.is_none())
+        }
+        _ => true,
+    }
 }
 
 /// Whether a value of type `ty` can be a `dtype` SIMD element (a construction
@@ -7844,6 +7887,7 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
                 ref_params,
                 ref_return,
                 transfers,
+                defaults,
             },
     } = &**generic;
 
@@ -7885,6 +7929,7 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
             ref_params: ref_params.clone(),
             ref_return: ref_return.clone(),
             transfers: transfers.clone(),
+            defaults: defaults.clone(),
         }))
         .into(),
     ))
@@ -8591,6 +8636,10 @@ pub trait TyRewrite {
     }
 }
 
+/// The [`TyRewrite`] that drops the function whose defaults each function
+/// type holds ([`FuncTy::defaults`]).
+pub struct EraseDefaults;
+
 /// Rebuild `ty` through `rewrite`.
 ///
 /// Origins, conventions, and transfer effects pass through: they are
@@ -8736,9 +8785,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
             args: rewrite_tyargs(args, rewrite)?,
         }
         .into(),
-        TyKind::Func(func) => {
-            TyKind::Func(Box::new(func.try_map_types(|ty| rewrite_ty(ty, rewrite))?)).into()
-        }
+        TyKind::Func(func) => TyKind::Func(Box::new(rewrite_func(func, rewrite)?)).into(),
         TyKind::GenericFunc(generic) => {
             rewrite.enter_signature(&generic.decls);
             let rebuilt = (|| {
@@ -8748,7 +8795,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
                         .iter()
                         .map(|decl| rewrite_decl(decl, rewrite))
                         .collect::<Result<_, _>>()?,
-                    func: generic.try_map_types(|ty| rewrite_ty(ty, rewrite))?,
+                    func: rewrite_func(&generic.func, rewrite)?,
                 })))
             })();
             rewrite.exit_signature();
@@ -8803,6 +8850,18 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         | TyKind::KgenDtype
         | TyKind::SelfType => ty.clone(),
     })
+}
+
+/// [`rewrite_ty`] over a function signature: its types, and the function
+/// its defaults are declared by.
+fn rewrite_func(func: &FuncTy, rewrite: &mut dyn TyRewrite) -> Result<FuncTy, ParamError> {
+    let mut rebuilt = func.try_map_types(|ty| rewrite_ty(ty, rewrite))?;
+    rebuilt.defaults = func
+        .defaults
+        .as_deref()
+        .map(|function| rewrite_func_ref(function, rewrite).map(Box::new))
+        .transpose()?;
+    Ok(rebuilt)
 }
 
 /// A symbolic mutability's `mut` argument through `rewrite`
@@ -9808,6 +9867,35 @@ impl TyRewrite for Replacer<'_> {
     fn exit_signature(&mut self) {
         self.scopes.pop();
         self.depth -= 1;
+    }
+}
+
+impl TyRewrite for EraseDefaults {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        if ty.is_closed() {
+            return Some(ty.clone());
+        }
+        ty.callable()?.defaults.as_ref()?;
+        let bare = match ty.kind() {
+            TyKind::GenericFunc(generic) => TyKind::GenericFunc(Box::new(GenericFuncTy {
+                decls: generic.decls.clone(),
+                func: FuncTy {
+                    defaults: None,
+                    ..generic.func.clone()
+                },
+            })),
+            kind => TyKind::Func(Box::new(FuncTy {
+                defaults: None,
+                ..kind.as_func()?.clone()
+            })),
+        };
+        rewrite_ty(&bare.into(), self).ok()
+    }
+
+    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        Ok(ParamContext::detached().map_leaf_type(expr, &mut |ty| {
+            rewrite_ty(ty, self).unwrap_or_else(|_| ty.clone())
+        }))
     }
 }
 
@@ -11664,6 +11752,7 @@ mod encoding_tests {
                 })],
                 ref_return: None,
                 transfers: TransferSet::default(),
+                defaults: None,
             },
         }));
         let decoded = round_trip(&function);
@@ -12868,6 +12957,7 @@ mod generic_callable_identity_tests {
                 ref_params: vec![None],
                 ref_return: None,
                 transfers: TransferSet::default(),
+                defaults: None,
             },
         }))
         .into()

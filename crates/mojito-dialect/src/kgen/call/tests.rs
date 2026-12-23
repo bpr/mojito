@@ -276,6 +276,7 @@ pub fn func_ty(params: Vec<Ty>, ret: Ty) -> FuncTy {
         ref_params: vec![None; count],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     }
 }
 

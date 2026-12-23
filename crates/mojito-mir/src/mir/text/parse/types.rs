@@ -388,6 +388,7 @@ impl Decoder {
                         ref_params,
                         ref_return,
                         transfers,
+                        defaults: None,
                     },
                 }))
                 .into(),
@@ -414,6 +415,7 @@ impl Decoder {
                 ref_params,
                 ref_return,
                 transfers,
+                defaults: None,
             }))
             .into(),
         )

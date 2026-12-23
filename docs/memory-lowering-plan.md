@@ -539,7 +539,7 @@ Every slice that adds or removes an op bumps the MIR text schema.
     (`discharge_rebinds`), and a load through a `Pointer` stays as the
     generator wrote it, which `verify_lowered_memory` admits.
   - A generic callable held in a stack allocation resolves as one held in
-    a slot does (`mir::callable_targets`), and the elaborator erases the
+    a slot does (`callable_of`), and the elaborator erases the
     allocation once its calls fold.
 
 ### M8. The pre-elaboration pipeline's passes on lowered MIR (R2873)

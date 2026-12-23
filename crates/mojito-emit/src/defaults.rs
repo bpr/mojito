@@ -78,6 +78,24 @@ impl FilledCall {
         }
     }
 
+    /// The call passing its first written operand, a receiver its callee
+    /// declares no parameter for, ahead of the others, which it was placed
+    /// without.
+    pub fn after_receiver(self) -> Self {
+        let collected = |collected: Collected| Collected {
+            operands: collected.operands.iter().map(|index| index + 1).collect(),
+            index: collected.index + 1,
+        };
+        Self {
+            placed: std::iter::once(0)
+                .chain(self.placed.iter().map(|index| index + 1))
+                .collect(),
+            defaults: self.defaults,
+            keywords: self.keywords.map(collected),
+            collected: self.collected.map(collected),
+        }
+    }
+
     /// Whether the call builds a collector.
     pub const fn collects(&self) -> bool {
         self.collected.is_some() || self.keywords.is_some()

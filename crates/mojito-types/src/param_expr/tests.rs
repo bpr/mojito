@@ -50,6 +50,7 @@ fn callable(transfers: TransferSet) -> Ty {
         ref_params: vec![None],
         ref_return: None,
         transfers,
+        defaults: None,
     }))
     .into()
 }

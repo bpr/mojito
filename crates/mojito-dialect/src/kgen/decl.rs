@@ -147,6 +147,7 @@ pub fn import_declaration(
         ref_params: vec![None; count + receiver],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     };
     if declaration.receiver_ref.is_some()
         && declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Ref)
@@ -283,6 +284,7 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
         ref_params: Vec::new(),
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     };
     Ok(Signature {
         symbol: name.to_string(),

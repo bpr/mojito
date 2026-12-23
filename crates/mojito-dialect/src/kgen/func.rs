@@ -293,6 +293,7 @@ pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Re
         ref_params: origins.ref_params(ctx, params)?,
         ref_return: origins.ref_return(ctx, params)?.map(Box::new),
         transfers: origins.transfers(ctx, params)?,
+        defaults: None,
     };
     let mut positional = 0;
     let mut variadic_at = None;

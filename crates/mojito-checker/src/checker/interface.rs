@@ -1863,6 +1863,7 @@ impl ProjectedBinding {
                     ref_params: self.ref_params,
                     ref_return: self.ref_return,
                     transfers,
+                    defaults: None,
                 },
             }))
             .into()
@@ -1883,6 +1884,7 @@ impl ProjectedBinding {
                 ref_params: self.ref_params,
                 ref_return: self.ref_return,
                 transfers,
+                defaults: None,
             }))
             .into()
         }

@@ -250,6 +250,7 @@ fn type_families_reprint_byte_identically() {
             src_is_place: true,
             mutable: false,
         }]),
+        defaults: None,
     })));
     let program = program_with(vec![(
         "types".into(),
@@ -554,6 +555,7 @@ fn generic_func_ty() -> TyKind {
             ref_params: vec![None],
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }))
 }
@@ -1422,6 +1424,7 @@ fn instruction_families_reprint_byte_identically() {
                     ref_params: vec![None],
                     ref_return: None,
                     transfers: TransferSet(Vec::new()),
+                    defaults: None,
                 }))
                 .into(),
             ),
@@ -3699,6 +3702,7 @@ fn trait_types_and_trait_parameter_bounds_round_trip() {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }));
     let list = Ty::new(TyKind::ParamList(
@@ -3919,6 +3923,7 @@ fn origin_binders_round_trip() {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }));
     let program = program_with(vec![(
@@ -3996,6 +4001,7 @@ fn keyword_only_binders_round_trip() {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }));
     let program = program_with(vec![(
@@ -4488,6 +4494,7 @@ fn generic_over(decls: Vec<ParamDecl>, refs: Vec<Ty>) -> MirProgram {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }));
     let mut reg_types = vec![generic.into()];
@@ -4683,6 +4690,7 @@ fn constraint_binders_round_trip_and_read_from_older_artifacts() {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: TransferSet(Vec::new()),
+            defaults: None,
         },
     }));
     let program = program_with(vec![(

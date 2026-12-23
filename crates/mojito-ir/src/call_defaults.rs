@@ -19,7 +19,9 @@ use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, mentions, names_binder, replace_argument_parameters,
     replace_parameters,
@@ -204,6 +206,39 @@ pub fn bindings_of(
         );
     }
     bound
+}
+
+/// The arguments a call through a function value binds in the defaults of
+/// `function`.
+///
+/// `function` is the one whose defaults the value's type holds
+/// ([`mojito_types::types::FuncTy::defaults`]), and `declaration` declares
+/// it. Its own binders are bound, and those in scope around it.
+///
+/// They are the arguments the type names: the last ones the function's
+/// own, and those before them its struct's or its enclosing function's.
+pub fn value_bindings(
+    function: &FuncSymbolRef,
+    declaration: &FunctionDeclaration,
+    caller: &str,
+    declarations: &Declarations,
+) -> Vec<(ParamDecl, TyArg)> {
+    let around = function
+        .arguments
+        .len()
+        .saturating_sub(declaration.param_decls.len());
+    let (around, own) = function.arguments.split_at(around);
+    let receiver = mojito_symbol::symbol::split_method_symbol(&function.symbol)
+        .filter(|(owner, _)| declarations.structure(owner).is_some())
+        .map(|(owner, _)| TyKind::Struct(SymbolRef::new(owner), around.to_vec()).into());
+    bindings_of(
+        &function.symbol,
+        declaration,
+        (own, &|_, _| None),
+        receiver.as_ref(),
+        caller,
+        declarations,
+    )
 }
 
 /// The arguments a call binds the callee's own binders `decls` to.

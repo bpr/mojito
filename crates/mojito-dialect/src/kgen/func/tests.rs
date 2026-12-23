@@ -48,6 +48,7 @@ fn func(params: usize) -> FuncTy {
         ref_params: vec![None; params],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     }
 }
 

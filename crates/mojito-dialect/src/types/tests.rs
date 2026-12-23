@@ -93,6 +93,7 @@ fn func() -> FuncTy {
         ref_params: vec![None],
         ref_return: None,
         transfers: TransferSet::default(),
+        defaults: None,
     }
 }
 

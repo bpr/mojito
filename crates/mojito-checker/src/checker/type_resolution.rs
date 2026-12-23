@@ -702,6 +702,7 @@ impl Checker {
             ref_params: self.lower_callable_ref_param_sigs(decls, &regular)?,
             ref_return,
             transfers: TransferSet::default(),
+            defaults: None,
         }))
         .into())
     }
@@ -2980,55 +2981,10 @@ impl Checker {
             // A nested generic callable owns its own value-binder scope. Leave
             // that scope structural here; its own invocation resolves it.
             TyKind::GenericFunc(_) => ty.clone(),
-            TyKind::Func(func) => {
-                let FuncTy {
-                    environment,
-                    params,
-                    names,
-                    ret,
-                    required,
-                    variadic,
-                    kw_variadic,
-                    positional_only,
-                    keyword_only,
-                    raises,
-                    error,
-                    conventions,
-                    ref_params,
-                    ref_return,
-                    transfers,
-                } = &**func;
-                TyKind::Func(Box::new(FuncTy {
-                    environment: environment.clone(),
-                    params: params
-                        .iter()
-                        .map(|parameter| self.resolve_dependent_ty(parameter, values))
-                        .collect::<Result<Vec<_>, _>>()?,
-                    names: names.clone(),
-                    ret: self.resolve_dependent_ty(ret, values)?,
-                    required: required.clone(),
-                    variadic: variadic
-                        .as_ref()
-                        .map(|parameter| self.resolve_dependent_ty(parameter, values))
-                        .transpose()?,
-                    kw_variadic: kw_variadic
-                        .as_ref()
-                        .map(|parameter| self.resolve_dependent_ty(parameter, values))
-                        .transpose()?,
-                    positional_only: *positional_only,
-                    keyword_only: *keyword_only,
-                    raises: *raises,
-                    error: error
-                        .as_ref()
-                        .map(|error| self.resolve_dependent_ty(error, values))
-                        .transpose()?,
-                    conventions: conventions.clone(),
-                    ref_params: ref_params.clone(),
-                    ref_return: ref_return.clone(),
-                    transfers: transfers.clone(),
-                }))
-                .into()
-            }
+            TyKind::Func(func) => TyKind::Func(Box::new(
+                func.try_map_types(|ty| self.resolve_dependent_ty(ty, values))?,
+            ))
+            .into(),
             TyKind::Overload(candidates) => TyKind::Overload(
                 candidates
                     .iter()
@@ -3606,86 +3562,13 @@ impl Checker {
                 })
             }
             TyKind::Func(func) => {
-                let FuncTy {
-                    environment,
-                    params,
-                    names,
-                    ret,
-                    required,
-                    variadic,
-                    kw_variadic,
-                    positional_only,
-                    keyword_only,
-                    raises,
-                    error,
-                    conventions,
-                    ref_params,
-                    ref_return,
-                    transfers,
-                } = &**func;
-                TyKind::Func(Box::new(FuncTy {
-                    environment: environment.clone(),
-                    params: params.iter().map(|p| self.resolve_assoc_ty(p)).collect(),
-                    names: names.clone(),
-                    ret: self.resolve_assoc_ty(ret),
-                    required: required.clone(),
-                    variadic: variadic.as_ref().map(|v| self.resolve_assoc_ty(v)),
-                    kw_variadic: kw_variadic.as_ref().map(|v| self.resolve_assoc_ty(v)),
-                    positional_only: *positional_only,
-                    keyword_only: *keyword_only,
-                    raises: *raises,
-                    error: error.as_ref().map(|error| self.resolve_assoc_ty(error)),
-                    conventions: conventions.clone(),
-                    ref_params: ref_params.clone(),
-                    ref_return: ref_return.clone(),
-                    transfers: transfers.clone(),
-                }))
-                .into()
+                TyKind::Func(Box::new(func.map_types(|ty| self.resolve_assoc_ty(ty)))).into()
             }
-            TyKind::GenericFunc(generic) => {
-                let GenericFuncTy {
-                    decls,
-                    func:
-                        FuncTy {
-                            environment,
-                            params,
-                            names,
-                            ret,
-                            required,
-                            variadic,
-                            kw_variadic,
-                            positional_only,
-                            keyword_only,
-                            raises,
-                            error,
-                            conventions,
-                            ref_params,
-                            ref_return,
-                            transfers,
-                        },
-                } = &**generic;
-                TyKind::GenericFunc(Box::new(GenericFuncTy {
-                    decls: decls.clone(),
-                    func: FuncTy {
-                        environment: environment.clone(),
-                        params: params.iter().map(|p| self.resolve_assoc_ty(p)).collect(),
-                        names: names.clone(),
-                        ret: self.resolve_assoc_ty(ret),
-                        required: required.clone(),
-                        variadic: variadic.as_ref().map(|v| self.resolve_assoc_ty(v)),
-                        kw_variadic: kw_variadic.as_ref().map(|v| self.resolve_assoc_ty(v)),
-                        positional_only: *positional_only,
-                        keyword_only: *keyword_only,
-                        raises: *raises,
-                        error: error.as_ref().map(|error| self.resolve_assoc_ty(error)),
-                        conventions: conventions.clone(),
-                        ref_params: ref_params.clone(),
-                        ref_return: ref_return.clone(),
-                        transfers: transfers.clone(),
-                    },
-                }))
-                .into()
-            }
+            TyKind::GenericFunc(generic) => TyKind::GenericFunc(Box::new(GenericFuncTy {
+                decls: generic.decls.clone(),
+                func: generic.func.map_types(|ty| self.resolve_assoc_ty(ty)),
+            }))
+            .into(),
             TyKind::Overload(candidates) => TyKind::Overload(
                 candidates
                     .iter()

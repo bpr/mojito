@@ -321,6 +321,7 @@ mod tests {
             ref_params: Vec::new(),
             ref_return: None,
             transfers: mojito_types::types::TransferSet::default(),
+            defaults: None,
         }))
         .into();
         let lanes = TyKind::Tuple(vec![Ty::int(), Ty::new(TyKind::KgenString)]).into();
