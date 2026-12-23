@@ -62,6 +62,11 @@ impl<'a> Flatten<'a> {
                     mode: UseMode::BorrowShared,
                     constructor: None,
                 });
+                // The argument fill places what the call names or collects
+                // by the callee's type.
+                if let Some(ty) = self.var_types.get(&variable) {
+                    self.f.reg_types.insert(dest.0, ty.clone());
+                }
                 dest
             };
             return self.call_through_value(call, callee, Some(variable), args, kwargs);

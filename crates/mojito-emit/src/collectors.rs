@@ -57,13 +57,11 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
-use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::location::{RegSpan, span_location};
-use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
 use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, VarStoreAttr};
 use mojito_dialect::pop::array::ArrayCreateOp;
@@ -340,18 +338,8 @@ impl Emitter<'_> {
             element_origin(owned),
         );
         let arguments = list_constructor_args(decls.constructor, element, owned, length);
-        let list = self.reserve_filled(location);
-        let callee = self.callee_symbol(ctx, LangMethod::VariadicListInit.symbol(), &arguments)?;
-        let gap = CallAttr {
-            receiver: OptionalType::Absent,
-            spread: import_spread(None).map_err(|error| self.failed(&error))?,
-            param_args: Vec::new(),
-        };
-        let handle = import_type(ctx, &list_ty).map_err(|error| self.failed(&error))?;
-        let op = CallOp::new(ctx, callee, gap, vec![array], vec![handle]).get_operation();
-        self.define_filled(ctx, op, &[list]);
-        let list = op.deref(ctx).get_result(0);
-        self.value_tys.insert(list, list_ty);
+        let constructor = (LangMethod::VariadicListInit.symbol(), &arguments[..]);
+        let (list, _) = self.library_call(ctx, constructor, vec![array], (&list_ty, location))?;
         Ok(list)
     }
 

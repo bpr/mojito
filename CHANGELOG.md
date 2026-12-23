@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Keyword arguments now work through a function value: `f(1, b=2)` through a
+  function parameter, and a `def(var **kw: Int) -> Int` bound, as at the pin.
+  Before, the first failed with "invalid checked program" and the second was
+  rejected.
+
+- A subscript whose `__getitem__` or `__setitem__` collects `**kwargs` is now
+  rejected by the checker, where it failed in lowering. Call the method by
+  name.
+
+- The emitter (`mojito-emit`) now builds the `**kwargs` collector of a call,
+  or forwards the caller's. Over the corpus 9 more functions emit
+  identically (R3440).
+
 - A nested `def` can now spread the `*args` pack it captures (`n(*args)`,
   `n(0, *args)` under `{imm}` or `{args}`), as at the pin. Before, it
   failed with "invalid checked program".

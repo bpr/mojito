@@ -670,6 +670,7 @@ impl Checker {
             MethodCallArguments::ordinary(&arguments, &kwargs)
         };
         self.infer_method_call(&target.source_span(), object, "__setitem__", call)?;
+        self.refuse_keyword_collecting_accessor(&target.source_span(), &object_ty, "__setitem__")?;
         let contract = self
             .fact(&target.source_span(), |facts| {
                 facts.selected_call.as_deref()
@@ -967,6 +968,7 @@ impl Checker {
             "__getitem__",
             MethodCallArguments::ordinary(&actual_arguments, &keyword_arguments),
         )?;
+        self.refuse_keyword_collecting_accessor(&span, &object_type, "__getitem__")?;
         self.record_borrowed_view_result(&span, &result);
         self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
@@ -1159,12 +1161,14 @@ impl Checker {
         // convention, capture, and reference-origin contract instead of
         // projecting only its parameter/result types.
         if matches!(obj_ty.kind(), TyKind::Param { .. }) {
-            return self.infer_method_call(
+            let result = self.infer_method_call(
                 &span,
                 object,
                 "__getitem__",
                 MethodCallArguments::ordinary(std::slice::from_ref(index), &[]),
-            );
+            )?;
+            self.refuse_keyword_collecting_accessor(&span, &obj_ty, "__getitem__")?;
+            return Ok(result);
         }
         Err(TypeError::NotIndexable(obj_ty.to_string()))
     }
@@ -1227,6 +1231,7 @@ impl Checker {
             "__getitem__",
             MethodCallArguments::ordinary(indices, &[]),
         )?;
+        self.refuse_keyword_collecting_accessor(&span, obj_ty, "__getitem__")?;
         // A view-typed result (a `Span` over a `ContiguousSlice` index)
         // stays borrowed from its receiver's sources; a referent the getter
         // returns by reference is no view, whatever loans its type carries.
@@ -2045,6 +2050,44 @@ impl Checker {
             return;
         }
         self.record_at(span.clone()).view_result = Some(Vec::new());
+    }
+
+    /// Refuse the subscript at `span` of a receiver of type `receiver` whose
+    /// selected `accessor` collects `**kwargs`: a subscript's checked
+    /// contract names no keyword its accessor leaves to no parameter
+    /// (`docs/non-goals.md`).
+    fn refuse_keyword_collecting_accessor(
+        &self,
+        span: &SourceSpan,
+        receiver: &Ty,
+        accessor: &str,
+    ) -> Result<(), TypeError> {
+        let Some(contract) = self.fact(span, |facts| facts.selected_call.as_deref()) else {
+            return Ok(());
+        };
+        let collects = match self.nominal_struct(receiver) {
+            Some((name, _)) => {
+                let self_ty = self.self_instance_ty(name);
+                self.structs
+                    .get(name)
+                    .and_then(|info| info.methods.get(accessor))
+                    .into_iter()
+                    .flatten()
+                    .any(|sig| {
+                        sig.kw_variadic.is_some()
+                            && selected_method_symbol(name, accessor, sig, self_ty.as_ref())
+                                == contract.target
+                    })
+            }
+            None => mojito_symbol::symbol::dispatches_keyword_collector(&contract.target),
+        };
+        if collects {
+            return Err(TypeError::Unsupported(format!(
+                "a subscript of '{receiver}' through an '{accessor}' collecting '**kwargs'; \
+                 call '{accessor}' by name"
+            )));
+        }
+        Ok(())
     }
 
     /// Bind each slice literal among the subscript `subscript`'s indices

@@ -22,25 +22,26 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::value::Value;
 
+use mojito_ast::ast::FORWARDED_KWARGS_NAME;
 use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{CheckedConst, CheckedKwArg};
 use mojito_checked::declarations::receiver_value_ty;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
-use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
-use mojito_dialect::mojito::call::{CallAttr, import_spread, optional_name};
+use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::types::import_type;
+use mojito_hir::hir::VarId;
 use mojito_ir::call_defaults::{
     DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
     literal_type, omitted_arguments, passed_bindings, passes_positionally,
     requirement_self_bindings,
 };
-use mojito_ir::call_shape::{ShapedCallee, Unplaced, place_operands};
-use mojito_ir::collectors::{Bound, CollectedOperands};
+use mojito_ir::call_shape::{CallShape, ShapedCallee, Unplaced, place_operands};
+use mojito_ir::collectors::{Bound, CollectedOperands, collected_keywords};
 use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
@@ -50,22 +51,45 @@ use crate::emitter::{EmitError, Emitter, SlotName};
 /// Where a call passes each operand, by index: a written operand's among
 /// the call's positional operands then its keyword ones, and, after them,
 /// each default it fills, in slot order ([`FilledCall::defaults`]), then
-/// the collector of a variadic callee's `*args` ([`Collected`]).
+/// the collector it builds for its callee's `**kwargs`, then the one of
+/// its `*args` ([`Collected`]).
+#[derive(Default)]
 pub struct FilledCall {
     pub placed: Vec<usize>,
     pub defaults: Vec<Omitted>,
+    pub keywords: Option<Collected>,
     pub collected: Option<Collected>,
 }
 
-/// The collector a call passes its callee's `*args`: the written operands
-/// it gathers, in order, and the index it is passed as, after the
-/// defaults.
+/// The collector a call passes its callee's `*args` or `**kwargs`: the
+/// written operands it gathers, in order, and the index it is passed as,
+/// after the defaults.
 pub struct Collected {
     pub operands: Vec<usize>,
     pub index: usize,
 }
 
 impl FilledCall {
+    /// A call passing its operands `placed` as they are written.
+    pub fn as_written(placed: Vec<usize>) -> Self {
+        Self {
+            placed,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the call builds a collector.
+    pub const fn collects(&self) -> bool {
+        self.collected.is_some() || self.keywords.is_some()
+    }
+
+    /// How many operands the call builds beside the written ones.
+    pub fn built(&self) -> usize {
+        self.defaults.len()
+            + usize::from(self.keywords.is_some())
+            + usize::from(self.collected.is_some())
+    }
+
     /// The position of the collector among the placed operands, when the
     /// call passes one.
     pub fn collector_position(&self) -> Option<usize> {
@@ -77,8 +101,8 @@ impl FilledCall {
 
     /// The call's operands in its callee's layout: each written operand
     /// among `written`, and each default among `defaults`, built in
-    /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]), the
-    /// collector, when the call passes one, after them.
+    /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]), each
+    /// collector the call builds after them.
     pub fn operands<T: Copy>(&self, written: &[T], defaults: &[T]) -> Vec<T> {
         self.placed
             .iter()
@@ -110,25 +134,17 @@ impl Emitter<'_> {
         (mut positions, mut named): (Vec<usize>, Vec<(&str, usize)>),
     ) -> Result<FilledCall, EmitError> {
         let shape = callee.shape();
-        if shape.variadic.is_some() {
+        if shape.variadic.is_some() || shape.kw_variadic.is_some() {
             return self.place_collected(callee, bindings, (positions, named));
         }
         let defaults = match place_operands(&shape, 0, &positions, &named) {
             Ok(placed) => {
-                return Ok(FilledCall {
-                    placed,
-                    defaults: Vec::new(),
-                    collected: None,
-                });
+                return Ok(FilledCall::as_written(placed));
             }
             // A call without keywords its callee's layout does not bind
             // passes its operands as written, as the fill leaves it.
             Err(Unplaced::Unbound(_)) if named.is_empty() => {
-                return Ok(FilledCall {
-                    placed: positions,
-                    defaults: Vec::new(),
-                    collected: None,
-                });
+                return Ok(FilledCall::as_written(positions));
             }
             Err(Unplaced::Unbound(_)) => return self.refuse("call.keywords"),
             Err(Unplaced::LeftOut) => {
@@ -156,7 +172,7 @@ impl Emitter<'_> {
             Ok(placed) => Ok(FilledCall {
                 placed,
                 defaults,
-                collected: None,
+                ..FilledCall::default()
             }),
             Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
             Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
@@ -179,13 +195,9 @@ impl Emitter<'_> {
         self.place_filled(callee, bindings, ((0..positional).collect(), named))
     }
 
-    /// [`Self::place_filled`] for a callee collecting its positional
-    /// overflow in `*args`, as the lowering's fill places a collector
-    /// (`build_collector`): the defaults the call leaves out filled first,
-    /// then each regular parameter's operand, a keyword one moved to its
-    /// position, the collector of the rest after them, and the keyword
-    /// operands left by name. A regular parameter left to its default, which
-    /// the fill passes no collector for, is refused (`call.variadic.unfilled`).
+    /// [`Self::place_filled`] for a callee collecting `*args` or
+    /// `**kwargs`: the defaults the call leaves out filled first, then its
+    /// collectors ([`Self::place_collectors`]).
     fn place_collected(
         &self,
         callee: ShapedCallee<'_>,
@@ -222,41 +234,84 @@ impl Emitter<'_> {
                 named.push((default.name.as_str(), written + index));
             }
         }
-        let keywords: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
-        let Some(collected) = shape
-            .match_slots(0, positions.len(), &keywords)
-            .ok()
-            .and_then(|matched| CollectedOperands::of(&matched, &shape, 0))
-        else {
-            return self.refuse("call.variadic.unfilled");
-        };
-        let index = written + defaults.len();
-        let mut regular: Vec<usize> = collected
-            .regular
-            .iter()
-            .map(|bound| match *bound {
-                Bound::Positional(operand) => positions[operand],
-                Bound::Keyword(operand) => named[operand].1,
-            })
-            .collect();
-        regular.push(index);
-        let moved = collected.moved();
-        let rest: Vec<(&str, usize)> = named
-            .iter()
-            .enumerate()
-            .filter(|(keyword, _)| !moved.contains(keyword))
-            .map(|(_, named)| *named)
-            .collect();
-        let operands = collected
-            .overflow
-            .iter()
-            .map(|&operand| positions[operand])
-            .collect();
-        match place_operands(&shape, 0, &regular, &rest) {
+        let placed = self.place_collectors(&shape, (positions, named), written + defaults.len())?;
+        Ok(FilledCall { defaults, ..placed })
+    }
+
+    /// The order a call of `shape` passes `positions` and its keyword
+    /// operands `named` in, every parameter among them, with the
+    /// collectors it builds, the first passed as index `built`, as the
+    /// lowering's fill places them (`build_keyword_collector`,
+    /// `build_collector`): the keyword operands no parameter takes gathered
+    /// in the one collector of `**kwargs`, the last operand, which a
+    /// forwarded one (`**kwargs^`) is itself; and, for a callee collecting
+    /// `*args`, each regular parameter's operand, a keyword one moved to
+    /// its position, the collector of the rest after them, and the other
+    /// keyword operands left by name. A regular parameter left to its
+    /// default, which the fill passes no collector for, is refused
+    /// (`call.variadic.unfilled`).
+    pub fn place_collectors(
+        &self,
+        shape: &CallShape<'_>,
+        (positions, mut named): (Vec<usize>, Vec<(&str, usize)>),
+        built: usize,
+    ) -> Result<FilledCall, EmitError> {
+        let mut keywords = None;
+        if shape.kw_variadic.is_some() {
+            let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+            let Ok(matched) = shape.match_slots(0, positions.len(), &names) else {
+                return self.refuse("call.keywords");
+            };
+            if let Some(gathered) = collected_keywords(&matched, &names) {
+                let operands = gathered.iter().map(|&keyword| named[keyword].1).collect();
+                let mut keyword = 0..;
+                named.retain(|_| !keyword.next().is_some_and(|at| gathered.contains(&at)));
+                named.push((FORWARDED_KWARGS_NAME, built));
+                keywords = Some(Collected {
+                    operands,
+                    index: built,
+                });
+            }
+        }
+        let mut regular = positions;
+        let mut collected = None;
+        if shape.variadic.is_some() {
+            let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+            let Some(gathered) = shape
+                .match_slots(0, regular.len(), &names)
+                .ok()
+                .and_then(|matched| CollectedOperands::of(&matched, shape, 0))
+            else {
+                return self.refuse("call.variadic.unfilled");
+            };
+            let index = built + usize::from(keywords.is_some());
+            collected = Some(Collected {
+                operands: gathered
+                    .overflow
+                    .iter()
+                    .map(|&operand| regular[operand])
+                    .collect(),
+                index,
+            });
+            regular = gathered
+                .regular
+                .iter()
+                .map(|bound| match *bound {
+                    Bound::Positional(operand) => regular[operand],
+                    Bound::Keyword(operand) => named[operand].1,
+                })
+                .chain([index])
+                .collect();
+            let moved = gathered.moved();
+            let mut keyword = 0..;
+            named.retain(|_| !keyword.next().is_some_and(|at| moved.contains(&at)));
+        }
+        match place_operands(shape, 0, &regular, &named) {
             Ok(placed) => Ok(FilledCall {
                 placed,
-                defaults,
-                collected: Some(Collected { operands, index }),
+                defaults: Vec::new(),
+                keywords,
+                collected,
             }),
             Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
             Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
@@ -337,12 +392,12 @@ impl Emitter<'_> {
         self.begin_fill();
         let mut operands = Vec::with_capacity(defaults.len());
         for default in defaults {
-            let (value, reservation) = self.evaluate_default(ctx, default, span)?;
+            let value = self.evaluate_default(ctx, default, span)?;
             let operand = if self.declarations.register_passable(&default.ty) && !default.by_address
             {
-                value
+                value.0
             } else {
-                self.bind_default(ctx, (value, reservation), default, span)?
+                self.bind_default(ctx, value, default, span)?
             };
             operands.push(operand);
         }
@@ -398,30 +453,17 @@ impl Emitter<'_> {
         };
         let at = parameter.clone().unwrap_or_else(|| literal_type(arg));
         let (argument, _) = self.evaluate_constant(ctx, arg, &at, location)?;
-        let result = self.reserve_filled(location);
         let arguments = if instantiated_args.is_empty() {
             constructed_arguments(target, ty, self.declarations)
         } else {
             instantiated_args.clone()
         };
-        let callee = self.callee_symbol(ctx, target, &arguments)?;
-        let gap = CallAttr {
-            receiver: OptionalType::Absent,
-            spread: import_spread(None).map_err(|error| self.failed(&error))?,
-            param_args: Vec::new(),
-        };
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = CallOp::new(ctx, callee, gap, vec![argument], vec![handle]).get_operation();
-        let reservation = result.0;
-        self.define_filled(ctx, op, &[result]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
-        Ok((value, reservation))
+        self.library_call(ctx, (target, &arguments), vec![argument], (ty, location))
     }
 
     /// The `kgen.param_constant` of `constant` typed `ty` at `location`,
     /// and its reservation.
-    fn filled_constant(
+    pub fn filled_constant(
         &mut self,
         ctx: &mut Context,
         (ty, constant): (&Ty, &Const),
@@ -469,7 +511,7 @@ impl Emitter<'_> {
         Ok((value, reservation))
     }
 
-    /// Bind `value`, `default`'s value reserved as `reservation`, to its
+    /// Bind `value`, `default`'s value and its reservation, to its
     /// call-result slot at `location`, as the lowering's `bind_temporary`
     /// binds it, and return the operand: an owned parameter takes the
     /// slot's value, one taking its argument by address the slot's
@@ -477,52 +519,93 @@ impl Emitter<'_> {
     fn bind_default(
         &mut self,
         ctx: &mut Context,
-        (value, reservation): (Value, usize),
+        value: (Value, usize),
         default: &Omitted,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let ty = &default.ty;
-        let slot = self.filled_slot(ctx, ty, SlotName::CallResult(reservation))?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         // A conversion's constructor call writes the slot in place; a
         // materialized compile-time value is bound as a written one is.
-        let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
-            in_place: !matches!(default.default, OmittedDefault::Applied(_)),
-        });
-        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
-        self.define(ctx, op, &[]);
-        let result = self.reserve_filled(location);
+        let in_place = !matches!(default.default, OmittedDefault::Applied(_));
+        let slot = self.filled_result_slot(ctx, value, (ty, in_place))?;
         if default.owned {
-            let access = Access::Use(VarUseAttr {
-                mode: PayloadUseMode::import(UseMode::Forward),
-                constructor: optional_name(None),
-            });
-            let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
-            self.define_filled(ctx, op, &[result]);
-            let taken = op.deref(ctx).get_result(0);
-            self.value_tys.insert(taken, ty.clone());
-            return Ok(taken);
-        }
-        let place = MirPlace::root(slot, Some(ty.clone()));
-        let (root, attr, steps) = self.place_operand(ctx, &place)?;
-        if !steps.is_empty() {
-            return self.refuse("call.omitted");
+            return self.filled_slot_forward(ctx, slot, ty, location);
         }
         if default.by_address {
-            let handle_ty = mir_place_handle_ty(&place, false, Some(Mutability::Immutable))
-                .unwrap_or_else(Ty::error);
-            let reference = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
-            let op = RefMakeOp::new(ctx, root, attr, reference).get_operation();
-            self.define_filled(ctx, op, &[result]);
-            let address = op.deref(ctx).get_result(0);
-            self.value_tys.insert(address, handle_ty);
-            return Ok(address);
+            return self.filled_slot_reference(ctx, slot, (ty, Mutability::Immutable), location);
         }
+        let result = self.reserve_filled(location);
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let (root, attr, _) = self.place_operand(ctx, &place)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), handle).get_operation();
         self.define_filled(ctx, op, &[result]);
         let read = op.deref(ctx).get_result(0);
         self.value_tys.insert(read, ty.clone());
         Ok(read)
+    }
+
+    /// The call-result slot of `value`, a value of type `ty` the fill
+    /// reserved as `reservation`, which its `lit.var.store` binds, built
+    /// `in_place` when the call making it writes the slot.
+    pub fn filled_result_slot(
+        &mut self,
+        ctx: &mut Context,
+        (value, reservation): (Value, usize),
+        (ty, in_place): (&Ty, bool),
+    ) -> Result<VarId, EmitError> {
+        let slot = self.filled_slot(ctx, ty, SlotName::CallResult(reservation))?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place,
+        });
+        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(slot)
+    }
+
+    /// The value of type `ty` forwarded out of `slot`, a slot of the fill's,
+    /// at `location`, to the parameter taking it.
+    pub fn filled_slot_forward(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let result = self.reserve_filled(location);
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Forward),
+            constructor: optional_name(None),
+        });
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
+        self.define_filled(ctx, op, &[result]);
+        let taken = op.deref(ctx).get_result(0);
+        self.value_tys.insert(taken, ty.clone());
+        Ok(taken)
+    }
+
+    /// The reference, as mutable as `mutability`, to `slot`, a slot of the
+    /// fill's holding a `ty`, at `location`.
+    pub fn filled_slot_reference(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        (ty, mutability): (&Ty, Mutability),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let result = self.reserve_filled(location);
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let (root, attr, _) = self.place_operand(ctx, &place)?;
+        let handle_ty =
+            mir_place_handle_ty(&place, false, Some(mutability)).unwrap_or_else(Ty::error);
+        let reference = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
+        let op = RefMakeOp::new(ctx, root, attr, reference).get_operation();
+        self.define_filled(ctx, op, &[result]);
+        let address = op.deref(ctx).get_result(0);
+        self.value_tys.insert(address, handle_ty);
+        Ok(address)
     }
 }

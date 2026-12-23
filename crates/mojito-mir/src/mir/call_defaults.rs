@@ -50,26 +50,28 @@ use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
+use mojito_ir::call_contract::callable_contract;
 use mojito_ir::call_defaults::{
-    DefaultBindings, Omitted, OmittedDefault, bindings_of, close_parameter_type,
-    constructed_arguments, literal_constant, literal_type, omits_any, omitted_arguments,
-    passed_bindings, passes_positionally, requirement_self_bindings,
+    DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
+    literal_type, omits_any, omitted_arguments, passed_bindings, passes_positionally,
+    requirement_self_bindings,
 };
 use mojito_ir::call_shape::{
     CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
 };
+use mojito_ir::callable_contract::applied_callable_contract;
 use mojito_ir::collectors::{
-    Bound, CollectedOperands, CollectorKind, Concatenation, Segment, collector_type,
-    converted_pack_type, element_lit_ref_type, element_origin, pack_value_type,
+    Bound, CollectedOperands, CollectorKind, Concatenation, Segment, collected_keywords,
+    collector_type, converted_pack_type, element_lit_ref_type, element_origin,
+    keyword_collector_type, pack_value_type,
 };
+use mojito_ir::instantiation::peel_refs;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamKind;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, default_literal, names_binder, struct_template,
-};
+use mojito_types::types::{ParamDecl, Ty, TyArg, default_literal, struct_template};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Fill, at every call `functions` lowered from a checked call
@@ -606,9 +608,10 @@ fn collect_contract_arguments(
 }
 
 /// Build the keyword collector of a call through a function value whose
-/// target the body does not statically hold, or that the check named no
-/// callee for, from the call shape of the value's function type, as
-/// [`build_keyword_collector`] builds a declared callee's, and place the
+/// target the body does not statically hold, through a `def(...)` bound's
+/// `__call__`, or that the check named no callee for, from the call shape
+/// of the value's function type, as [`build_keyword_collector`] builds a
+/// declared callee's, and place the
 /// call's last operands, the keyword arguments `keywords` names, in that
 /// shape's layout. Return whether the call passes no keyword operand any
 /// longer.
@@ -619,17 +622,38 @@ fn collect_through_contract(
     declarations: &MirDeclarations,
     prelude: &mut OpBuilder,
 ) -> bool {
-    let MirInstr::CallIndirect {
+    let (MirInstr::CallIndirect {
         dest,
         callee,
         args,
         spread: None,
         ..
-    } = &*instruction
+    }
+    | MirInstr::MethodCall {
+        dest,
+        recv: callee,
+        args,
+        spread: None,
+        ..
+    }) = &*instruction
     else {
         return keywords.is_empty();
     };
-    let Some(TyKind::Func(contract)) = function.reg_types.get(&callee.0).map(Ty::kind) else {
+    let Some(ty) = function.reg_types.get(&callee.0).map(peel_refs) else {
+        return keywords.is_empty();
+    };
+    // A generic callee's contract is the one its call's arguments instantiate.
+    let instantiated = match &*instruction {
+        MirInstr::CallIndirect {
+            instantiated_contract,
+            ..
+        } => instantiated_contract.clone(),
+        MirInstr::MethodCall {
+            instantiated_args, ..
+        } => applied_callable_contract(ty, instantiated_args),
+        _ => None,
+    };
+    let Some(contract) = callable_contract(instantiated.as_ref().unwrap_or(ty)) else {
         return keywords.is_empty();
     };
     if contract.kw_variadic.is_none() && keywords.is_empty() {
@@ -643,17 +667,7 @@ fn collect_through_contract(
         return false;
     };
     let contract = contract.clone();
-    let shape = CallShape {
-        param_names: &contract.names,
-        required: &contract.required,
-        positional_only: contract.positional_only,
-        keyword_only: contract.keyword_only,
-        variadic: contract.variadic.as_ref(),
-        variadic_convention: None,
-        kw_variadic: contract.kw_variadic.as_ref(),
-        param_decls: std::borrow::Cow::Borrowed(&[]),
-        layout: contract.call_layout(),
-    };
+    let shape = CallShape::from(&contract);
     let mut site = Site {
         dest: *dest,
         callee: String::new(),
@@ -761,31 +775,16 @@ fn build_keyword_collector(
     let Some(element) = shape.kw_variadic else {
         return Ok(false);
     };
-    let skip = site.leading;
     let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    let matched = match_call_slots(
-        shape.param_names.get(skip..).unwrap_or_default(),
-        shape.required.get(skip..).unwrap_or_default(),
-        shape
-            .positional_only
-            .and_then(|limit| limit.checked_sub(skip)),
-        shape.keyword_only.and_then(|limit| limit.checked_sub(skip)),
-        site.args.len(),
-        &keywords,
-        CallVariadics {
-            positional: shape.variadic.is_some(),
-            keyword: true,
-        },
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    let collected = matched.keyword_overflow;
-    if collected
-        .iter()
-        .any(|&index| site.kwargs[index].0 == FORWARDED_KWARGS_NAME)
-    {
+    let matched = shape.match_slots(site.leading, site.args.len(), &keywords)?;
+    let Some(collected) = collected_keywords(&matched, &keywords) else {
         return Ok(false);
-    }
-    let ty = keyword_collector_type(&shape.param_decls, element, &collected, site, function)
+    };
+    let first_type = || {
+        let register = site.kwargs[*collected.first()?].1;
+        function.reg_types.get(&register.0).cloned()
+    };
+    let ty = keyword_collector_type(&shape.param_decls, element, &site.bindings, first_type)
         .ok_or_else(|| "its element names a binder the call binds no argument for".to_string())?;
     let place = MirPlace::root(
         u32::try_from(function.n_vars).expect("variable count fits a VarId"),
@@ -826,7 +825,7 @@ fn build_keyword_collector(
     let insert_decls = declarations
         .function(insert)
         .map_or_default(|declaration| declaration.param_decls.clone());
-    for &index in &collected {
+    for &index in collected {
         let (keyword, value) = site.kwargs[index].clone();
         let key_ty = Ty::string_literal_of(&keyword);
         // The key's binder is its literal type's text.
@@ -884,49 +883,6 @@ fn build_keyword_collector(
     site.kwargs
         .push((FORWARDED_KWARGS_NAME.to_string(), passed));
     Ok(true)
-}
-
-/// The type of the keyword collector a call of a callee collecting
-/// `element`s builds from the keywords at `collected`, in the caller's
-/// binder scope: `StringDict[element]` under the call's bindings, or, when
-/// they leave the element open, over the first collected operand's type,
-/// its literal materialized, as the elaborator infers it.
-fn keyword_collector_type(
-    param_decls: &[ParamDecl],
-    element: &Ty,
-    collected: &[usize],
-    site: &Site,
-    function: &MirFunction,
-) -> Option<Ty> {
-    let collector = |element: Ty| {
-        Ty::new(TyKind::Struct(
-            SymbolRef::from(LangItem::StringDict),
-            vec![TyArg::Ty(element)],
-        ))
-    };
-    let unbound = |closed: &Ty| {
-        mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
-            || param_decls.iter().any(|decl| {
-                !site
-                    .bindings
-                    .bound
-                    .iter()
-                    .any(|(own, _)| own.id() == decl.id())
-                    && names_binder(closed, &decl.binder())
-            })
-    };
-    if let Some(closed) = close_parameter_type(element, &site.bindings.bound)
-        && !unbound(&closed)
-    {
-        return Some(collector(closed));
-    }
-    let first = collected.first()?;
-    let register = site.kwargs[*first].1;
-    function
-        .reg_types
-        .get(&register.0)
-        .map(default_literal)
-        .map(collector)
 }
 
 /// Pass the positional collector a call's `shape` declares as the one

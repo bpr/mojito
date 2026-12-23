@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3487**.
+Next free ID: **R3490**.
 
 ## Ordered Work
 
@@ -1315,27 +1315,6 @@ the lowering's fill (`mojito_ir::collectors`). The labels and counts below
 are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3440 A `**kwargs` keyword collector is not emitted**
-
-  The emitter refuses a call whose callee takes `**kwargs`.
-  - Counterpart of `build_keyword_collector`: `StringDict`'s empty
-    initializer bound to a `$call_result_tmp_r<N>` slot, one `_insert`
-    per collected keyword, and the slot forwarded as the call's `**`
-    operand.
-  - A forwarded `**kwargs^` is passed as it is.
-  - Label: `call.variadic.keywords` (9 bodies).
-  - Probe: `closure_storage_call_collectors`' `main`, a closure taking
-    `**kwargs`, called on its storage.
-  - Probe: `refuses_what_it_does_not_build`'s `named` call in
-    `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
-    `trait_requirement_variadic_collector`'s `scaled`, and
-    `trait_default_wrapper_conventions`'s `S.options` (a method).
-  - Probe: `function_typed_kwargs`'s `main`, a `**kwargs` callee called
-    through a function value (`call_value.keywords`, `callables.rs`).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the call's collector position and postlude).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3441 A pack element computed by an operator names no owner**
 
   The emitter refuses a value element of a `read` pack whose defining op
@@ -1398,7 +1377,8 @@ intro holds the stage's rules.
   - Probe: a pack or list element reading the `Bool` reference a call
     returns (`print(t[0])`, `print(first(False))`), which the lowering passes
     uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
-    in `calls.rs`, 23 bodies): `generic_struct_tuple_field`'s `main`,
+    in `calls.rs`, 26 bodies): `generic_struct_tuple_field`'s `main`,
+    `always_inline_nodebug_collectors`' `main` (since R3440),
     `generic_struct_initializer_callable_bound`'s `main`,
     `tuple_reverse_concat`'s `main`,
     `comptime_for_aggregate_binder`'s `generic`,
@@ -1484,9 +1464,8 @@ intro holds the stage's rules.
     - The lowering's fill finds the function a local holds
       (`callable_targets`, over the finished body), whose declaration names
       the default. The emitter reads the function type, which names none.
-    - The same rule places a keyword argument (`call_value.keywords`, no
-      body of its own) and gathers `*args` (`call_value.variadic`, which
-      R3474 keeps from being reached).
+    - The same rule gathers `*args` (`call_value.variadic`, which R3474
+      keeps from being reached).
   - Probe: `expr.name` (1), a module `comptime` over a mixed `IntLiteral`
     and `FloatLiteral` operation (`comptime tau = 2 * pi`), which nothing
     folds as it does `2.0 * 3.5` or `2 * 3`: `std_numerics_nan_classes`'
@@ -4899,6 +4878,64 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     declared initializer's binds the function's inflated type.
   - Found while landing R3413 (2026-12-23).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3487 A function call moves a collected `x^` before it copies the
+  `x` written ahead of it**
+
+  Problem: `kw(p=t, s=t^)` over `def kw(var **kw: String) -> Int` stops with
+  "use of uninitialized value 't'", where the pin prints `2`.
+  - A method's `**kwargs` runs it (`S().kw(p=t, s=t^)`), and so does an
+    owned `*args` (`own(t, t^)`).
+  - Cause: a method call's contract lists each collected keyword as an owned
+    argument (`checked_call_arguments` in
+    `crates/mojito-checker/src/checker/method_calls/call_contract.rs`). A
+    direct call's lists only its positional ones (`gathered_at_elements`,
+    passed to `stash_direct_call`). The lowering therefore reads `t^` as a
+    move made where it is written, and copies `t` at the call.
+  - Lever: list the collected keywords in the direct call's contract, at
+    their element's type.
+  - Probe: `order_static`, `order_init` (`S(p=t, s=t^)`), and `order_value`
+    (a function parameter, a `def(...)` bound, and a closure) in
+    `/home/bpr/claude/probes/r3440/fx`, which fail the same way.
+    `order_method` runs.
+  - Found while landing R3440 (2026-12-23).
+  - Done when each probe prints what the pin does, and the emitter exports
+    the lowering's text (`emits_keyword_collectors` in `tests/emit_test.rs`).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3488 A `**kwargs` value must be `Copyable`**
+
+  Problem: `def f(var **kw: Box)` over a `Movable` struct `Box` is rejected
+  with "keyword collector 'kw' is materialized as StringDict[V], whose
+  current storage is copy-based", where the pin runs `f(p=a^, z=Box(9))`.
+  - Suspected cause: the check is stale. `StringDict` is declared over `V:
+    Movable`, and its `_insert` takes the value owned and requires only
+    `Deinitable`, but `Checker::kwargs_collector_ty`
+    (`crates/mojito-checker/src/checker.rs`) still asks for `Copyable`.
+  - Probe: `/home/bpr/claude/probes/r3440/fx/kept.mojo`, whose destructor
+    prints when each value dies.
+  - Found while landing R3440 (2026-12-23).
+  - Done when the probe prints what the pin does on both backends.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3489 A function type cannot declare `*args`**
+
+  Problem: `def bound[F: def(*xs: Int) -> Int](f: F) -> Int` over `f(1, 2)`
+  is a parse error ("a function-type parameter name must be an identifier"),
+  where the pin prints `2` for a function counting its arguments.
+  - The unnamed `def(*Int)` is read as a pack spread and rejected too, with
+    "'Self.*Int' is not a type parameter of the enclosing struct".
+  - Cause: the function-type parser
+    (`crates/mojito-parser/src/parser/types.rs`) reads `**` but no `*`
+    collector, and `callable_bound_accepts`
+    (`crates/mojito-types/src/types.rs`) refuses a contract holding one.
+  - Probe: `/home/bpr/claude/probes/r3440/fx/bound2.mojo`.
+  - Found while landing R3440 (2026-12-23).
+  - Done when the probe prints what the pin does on both backends.
+  - Depends on R3474 (a function type holding a collector lowers).
   - Model: Opus, Not Planned.
 
 - [ ] **R56 A method called on a borrowed comprehension binder loses its

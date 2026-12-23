@@ -17,7 +17,7 @@ use mojito_ast::call::{ArgSlot, CallLayout, CallSlots, CallVariadics, match_call
 use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::{FuncTy, ParamDecl, Ty};
 use std::borrow::Cow;
 
 /// What a call binds its arguments by: its callee's declared parameters
@@ -49,6 +49,25 @@ impl<'a> From<&'a FunctionDeclaration> for CallShape<'a> {
             kw_variadic: declaration.kw_variadic.as_ref(),
             param_decls: declaration.argument_view(),
             layout: declaration.call_layout(),
+        }
+    }
+}
+
+impl<'a> From<&'a FuncTy> for CallShape<'a> {
+    /// The shape of a call through a value of type `contract`, which names
+    /// its parameters and collectors but none of its callee's compile-time
+    /// parameters.
+    fn from(contract: &'a FuncTy) -> Self {
+        Self {
+            param_names: &contract.names,
+            required: &contract.required,
+            positional_only: contract.positional_only,
+            keyword_only: contract.keyword_only,
+            variadic: contract.variadic.as_ref(),
+            variadic_convention: None,
+            kw_variadic: contract.kw_variadic.as_ref(),
+            param_decls: Cow::Borrowed(&[]),
+            layout: contract.call_layout(),
         }
     }
 }

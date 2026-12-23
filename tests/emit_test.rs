@@ -5752,17 +5752,6 @@ fn refuses_what_it_does_not_build() {
         "call_value.omitted",
     );
     refuses(
-        include_str!("../assets/ok/function_typed_kwargs.mojo"),
-        "main",
-        "call_value.keywords",
-    );
-    refuses(
-        "def named(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\n\
-         def main():\n    _ = named(a=1, b=2)\n",
-        "main",
-        "call.variadic.keywords",
-    );
-    refuses(
         "def first[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:\n    return args[0]\n\n\
          def bool_ref():\n    print(first(False))\n\n\
          def main():\n    bool_ref()\n",
@@ -5912,6 +5901,185 @@ fn emits_spread_arguments() {
     emits_as_lowered(
         include_str!("../assets/ok/static_method_pack_spread.mojo"),
         &["fwd", "outer"],
+    );
+}
+
+/// Calls collecting `**kwargs`: beside defaults, a positional collector, and
+/// a pack; of consumed, converted, and temporary values; forwarded whole;
+/// and through a method, a static one, an initializer, a trait bound with
+/// and without a filled default, a closure, and a protected region.
+const KEYWORD_COLLECTORS: &str = r#"
+struct Tally(Movable):
+    var base: Int
+
+    def __init__(out self, base: Int):
+        self.base = base
+
+    def __init__(out self, var **opts: Int):
+        self.base = len(opts)
+
+    def add(mut self, first: Int, *rest: Int, var **named: Int) -> Int:
+        self.base += first + len(rest) + len(named)
+        return self.base
+
+    @staticmethod
+    def count(a: Int = 5, var **kw: String) -> Int:
+        return a + len(kw)
+
+    def eat(deinit self, var **kw: Int) raises -> Int:
+        if len(kw) == 2:
+            raise Error("two")
+        return self.base + len(kw)
+
+    def forward(mut self, var **kw: Int) -> Int:
+        return self.add(1, 2, **kw^)
+
+
+trait Opt:
+    def options(self, var **opts: Int) -> Int:
+        ...
+
+    def more(self, k: Int = 3, var **opts: Int) -> Int:
+        return k + len(opts)
+
+
+struct O(Opt):
+    def __init__(out self):
+        pass
+
+    def options(self, var **o: Int) -> Int:
+        return len(o) * 2
+
+
+def ints(var **kwargs: Int) -> Int:
+    return len(kwargs)
+
+
+def mixed(a: Int, b: Int = 7, var **kwargs: Int) raises -> Int:
+    return a * 100 + b * 10 + len(kwargs)
+
+
+def texts(var **kw: String) -> Int:
+    return len(kw)
+
+
+def generic[T: Copyable & Deinitable](var **kw: T) -> Int:
+    return len(kw)
+
+
+def both(first: Int, *rest: Int, k: Int = 9, var **kw: Int) -> Int:
+    return first + len(rest) + k + len(kw)
+
+
+def show[*Ts: Writable](*args: *Ts, sep: String = " ", var **kw: Int) -> Int:
+    return args.__len__() + len(kw)
+
+
+def effect(tag: String, n: Int) -> Int:
+    print("eval", tag)
+    return n
+
+
+def written() raises -> Int:
+    var t = String("t")
+    var n = ints() + ints(a=1, b=2) + generic(a=1) + generic(s=String("x"))
+    n += mixed(x=effect("x", 1), b=effect("b", 2), a=effect("a", 3), y=4)
+    var u = t + "?"
+    n += texts(p=t, q=t + "!", r="lit", s=u^)
+    return n + mixed(ints(a=1), u=ints(b=2, c=3)) + both(1, 2, 3, z=4)
+
+
+def relayed(var **kw: Int) raises -> Int:
+    return mixed(1, **kw^)
+
+
+def spread[*Ts: Writable](*args: *Ts, var **kw: Int) -> Int:
+    return show(*args, a=1) + show(0, *args, sep="-", b=2) + show(*args, **kw^)
+
+
+def members() raises -> Int:
+    var t = Tally(a=1, b=2)
+    var n = t.add(1) + t.add(1, 2, 3, z=4) + t.add(first=2, k=3)
+    n += Tally.count(x="1") + Tally.count(2, y=String("b"), z="c")
+    return n + Tally(3).eat(a=1) + Tally(p=1).eat() + t^.eat(q=1)
+
+
+def through[T: Opt](t: T, var **kw: Int) -> Int:
+    return t.options(a=1) + t.more(z=1) + t.more(4, y=1) + t.options(**kw^)
+
+
+def closures(k: Int) raises -> Int:
+    def c(var **kw: String) {var k} -> Int:
+        return k + len(kw)
+
+    var d = c
+    return c(a="x") + c.__call__(b=String("y"), c="z") + d(p="q")
+
+
+def caught(n: Int) -> Int:
+    try:
+        for i in range(n):
+            if i == 2:
+                return mixed(1, a2=mixed(i, q=2))
+            _ = mixed(i, k=i)
+        return 0
+    except e:
+        return ints(z=1)
+    finally:
+        print(ints(f=1, g=2))
+
+
+def main() raises:
+    print(written(), relayed(a=1), spread(1, "a", p=1), members())
+    print(through(O(), a=1), closures(3), caught(3))
+    var t = Tally(1)
+    print(t.forward(u=1))
+"#;
+
+#[test]
+fn emits_keyword_collectors() {
+    emits_as_lowered(
+        KEYWORD_COLLECTORS,
+        &[
+            "written",
+            "relayed",
+            "spread",
+            "members",
+            "through",
+            "closures",
+            "caught",
+            "Tally.forward",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/trait_default_wrapper_conventions.mojo"),
+        &["S.options"],
+    );
+    for source in [
+        include_str!("../assets/ok/closure_storage_call_collectors.mojo"),
+        include_str!("../assets/ok/function_typed_kwargs.mojo"),
+    ] {
+        emits_as_lowered(source, &["main"]);
+    }
+}
+
+#[test]
+fn emits_keywords_through_function_values() {
+    emits_as_lowered(
+        include_str!("../assets/ok/kwargs_through_function_values.mojo"),
+        &[
+            "held",
+            "passed",
+            "named",
+            "relayed",
+            "compile_time",
+            "bound",
+            "bound_named",
+            "bound_generic",
+            "scaled",
+            "main",
+        ],
     );
 }
 

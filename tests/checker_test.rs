@@ -9003,6 +9003,56 @@ fn function_typed_keyword_variadics_keep_their_collector_role() {
     );
 }
 
+#[test]
+fn a_callable_bound_collects_keywords_as_its_function_does() {
+    let source = |bound: &str| {
+        format!(
+            "def count(var **options: Int) -> Int:\n    return len(options)\n\ndef apply[F: def({bound}) -> Int](f: F) -> Int:\n    return f(first=1, second=2)\n\ndef main():\n    print(apply(count))\n"
+        )
+    };
+    ok_std(&source("var **options: Int"));
+    err_std(&source("var **options: String"));
+    err_std(&source("first: Int, second: Int"));
+}
+
+#[test]
+fn a_subscript_through_a_keyword_collecting_accessor_is_unsupported() {
+    let structure = "struct S:\n    def __init__(out self):\n        pass\n\n    def __getitem__(self, i: Int, var **kw: Int) -> Int:\n        return i + len(kw)\n\n";
+    let setter = "struct W:\n    def __init__(out self):\n        pass\n\n    def __getitem__(self, i: Int) -> Int:\n        return i\n\n    def __setitem__(mut self, i: Int, value: Int, var **kw: Int):\n        pass\n\n";
+    let bound = "trait Row:\n    def __getitem__(self, i: Int, var **kw: Int) -> Int:\n        ...\n\ndef read[T: Row](row: T) -> Int:\n";
+    for (source, accessor) in [
+        (
+            format!("{structure}def main():\n    print(S()[1, a=2])\n"),
+            "__getitem__",
+        ),
+        (
+            format!("{structure}def main():\n    print(S()[1])\n"),
+            "__getitem__",
+        ),
+        (
+            format!("{setter}def main():\n    var w = W()\n    w[1] = 3\n"),
+            "__setitem__",
+        ),
+        (
+            format!("{bound}    return row[1, a=2]\n\ndef main():\n    pass\n"),
+            "__getitem__",
+        ),
+    ] {
+        let error = err_std(&source);
+        assert!(
+            matches!(&error, TypeError::Unsupported(message)
+                if message.contains(&format!("through an '{accessor}' collecting '**kwargs'"))),
+            "{source}: {error:?}"
+        );
+    }
+    ok_std(&format!(
+        "{structure}def main():\n    print(S().__getitem__(1, a=2))\n"
+    ));
+    ok_std(&format!(
+        "{bound}    return row.__getitem__(1, a=2)\n\ndef main():\n    pass\n"
+    ));
+}
+
 // --- Lambda expressions ---
 
 #[test]

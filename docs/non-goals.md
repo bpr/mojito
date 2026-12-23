@@ -340,8 +340,26 @@ spelling that runs, given beside it.
   the implicit `x_is_mut` is known to be raw
   (`ast::is_ref_mutability_binder`, R2812). Spell `ref x`, or `[m: Bool,
   //, o: Origin[mut=m]](ref[o] x: Int)`.
+- An origin binder that only a `**kwargs` element names (`def total[o:
+  ImmOrigin](var **kw: Pointer[Int, o])`) is not solved from the keywords
+  the call collects, which is a type mismatch for the keyword. Declare the
+  argument, `def total[o: ImmOrigin](a: Pointer[Int, o])`, and pass it by
+  name.
 - Reopen a shape when a library or user program the corpus needs
   spells it, and only then. Its fix must not reach any other shape.
+
+### A subscript or conversion collecting `**kwargs` is rejected
+
+The pin runs both shapes below, and Mojito rejects each with a checker
+error (2026-12-23).
+
+- `s[1, a=2]` over `def __getitem__(self, i: Int, var **kw: Int)`, or a
+  `__setitem__` like it: a subscript's checked contract names no keyword its
+  accessor leaves to no parameter. Spell `s.__getitem__(1, a=2)`.
+- An `@implicit` initializer declaring `**kwargs` beside its one argument.
+  Leave the collector to a second initializer.
+- No corpus fixture or bundled library function spells either.
+- Reopen when one does.
 
 ### A projection below `._subtree` is rejected
 

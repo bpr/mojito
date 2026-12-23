@@ -709,6 +709,7 @@ assets/ok/kgen_type_type_parameter.mojo	main	exe-differential	sanitized
 assets/ok/kwargs.mojo	main	exe-differential	sanitized
 assets/ok/kwargs_beside_variadic.mojo	main	exe-differential	sanitized
 assets/ok/kwargs_keyed_read.mojo	main	exe-differential	sanitized
+assets/ok/kwargs_through_function_values.mojo	main	exe-differential	sanitized
 assets/ok/lambda_basic.mojo	main	exe-differential	sanitized
 assets/ok/lambda_capture_storage_values.mojo	main	exe-differential	sanitized
 assets/ok/lambda_generic_comptime.mojo	main	exe-differential	sanitized

@@ -7792,8 +7792,7 @@ pub fn callable_bound_accepts(actual: &Ty, contract: &Ty) -> bool {
             .all(|(actual, contract)| !*actual || *contract)
         && actual_variadic.is_none()
         && contract_variadic.is_none()
-        && actual_kw_variadic.is_none()
-        && contract_kw_variadic.is_none()
+        && actual_kw_variadic == contract_kw_variadic
         && actual_positional_only == contract_positional_only
         && actual_keyword_only == contract_keyword_only
         && actual_conventions.len() == contract_conventions.len()

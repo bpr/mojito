@@ -506,7 +506,7 @@ impl SignatureKey {
             .join("$");
         let mut suffix = format!("{OV_SEP}{parts}");
         if let Some(keyword_variadic) = &self.kw_variadic {
-            suffix.push_str("$kwv$");
+            suffix.push_str(KEYWORD_COLLECTOR_TAG);
             suffix.push_str(&keyword_variadic.0);
         }
         if !self.keywords.is_empty() {
@@ -714,6 +714,12 @@ pub fn iterator_method_symbol(
 /// witness table records the member answering it.
 pub fn is_trait_dispatch_symbol(symbol: &str) -> bool {
     split_method_symbol(symbol).is_some_and(|(receiver, _)| receiver == TRAIT_DISPATCH)
+}
+
+/// Whether `symbol` dispatches to a requirement collecting `**kwargs`: a
+/// dispatch symbol spells its requirement's whole signature.
+pub fn dispatches_keyword_collector(symbol: &str) -> bool {
+    is_trait_dispatch_symbol(symbol) && symbol.contains(KEYWORD_COLLECTOR_TAG)
 }
 
 /// Respell a method symbol under another receiver, preserving the method
@@ -1627,6 +1633,10 @@ fn spell_residual(residual: Option<&ParamExpr>) -> String {
 
 /// The longest argument spelling [`instance_symbol`] keeps verbatim.
 const INSTANCE_SPELLING_LIMIT: usize = 96;
+
+/// What precedes the element type of a `**kwargs` collector in a signature
+/// suffix.
+const KEYWORD_COLLECTOR_TAG: &str = "$kwv$";
 
 /// The suffix [`removed_argument_symbol`] spells.
 const REMOVED_ARG_SUFFIX: &str = "$REMOVED$ARG";

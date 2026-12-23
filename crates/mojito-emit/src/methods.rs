@@ -84,8 +84,8 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
 use crate::calls::{
-    AwaitedStart, CallSetup, CallTail, CallTarget, CollectorOperand, FunctionCall, child,
-    raise_conversion, unnamed_param_args, written,
+    AwaitedStart, CallSetup, CallTail, CallTarget, FunctionCall, child, raise_conversion,
+    unnamed_param_args, written,
 };
 use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
@@ -265,10 +265,10 @@ impl<'a> Emitter<'a> {
     /// setup when the method reads it by value, the arguments in source
     /// order, a reflected operator's before its receiver, each keyword
     /// operand passed at the parameter it names, and each default the call
-    /// leaves out built right before the call op, the collector of a
-    /// variadic callee's `*args` after them
+    /// leaves out built right before the call op, the collectors of a
+    /// variadic callee's `**kwargs` and `*args` after them
     /// ([`Self::place_method_operands`], [`Emitter::filled_defaults`],
-    /// [`Emitter::written_collector`]), after the interior invalidations
+    /// [`Emitter::written_collectors`]), after the interior invalidations
     /// the receiver's evaluation and the call make; and the call over the
     /// receiver and the arguments, its error region after it when it
     /// raises: the `kgen.call` of a declared method, or, through a trait
@@ -296,17 +296,17 @@ impl<'a> Emitter<'a> {
         } else {
             instantiated_args(node)
         };
-        let (filled, collected) =
+        let (filled, collects) =
             self.place_method_operands(&target, receiver, contract, (args, keywords), &arguments)?;
         let lends_immutably = self.method_lends(
             &target,
             contract,
-            (filled.placed.len(), collected.is_some()),
+            (filled.placed.len(), filled.collected.is_some()),
         )?;
         let by_value = reads_receiver_by_value(Some(contract));
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
-        let segments = collected
+        let segments = collects
             .as_ref()
             .and_then(|(callee, _)| self.concatenates(args, &filled, *callee));
         let positional = (args, segments);
@@ -346,12 +346,12 @@ impl<'a> Emitter<'a> {
         let written = written(args, keywords);
         let placed: Vec<Option<CheckedNodeId>> = filled.operands(
             &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.defaults.len() + usize::from(collected.is_some())],
+            &vec![None; filled.built()],
         );
         let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
-        let spread = collected.as_ref().and_then(|_| filled.collector_position());
+        let spread = filled.collector_position();
         let direct = matches!(target, MethodCallee::Direct(_));
         let mut target = self.method_call_target(
             ctx,
@@ -372,25 +372,18 @@ impl<'a> Emitter<'a> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        let collector = match (collected, spread) {
-            (Some((callee, bindings)), Some(position)) => {
-                let (pack, postlude) = self.written_collector(
-                    ctx,
-                    (expression, &written, &operands),
-                    (&filled, callee, &bindings),
-                    &location,
-                )?;
-                defaults.push(pack);
+        let collector = if let Some((callee, bindings)) = &collects {
+            self.written_collectors(
+                ctx,
+                (expression, &written, &operands),
+                (keywords, &mut defaults),
+                (&filled, &callee.shape(), bindings),
                 // A declared method's `kgen.call` passes its receiver as
                 // operand 0; a witness's call carries it apart.
-                Some(CollectorOperand {
-                    position: position + usize::from(direct),
-                    postlude,
-                    span: location.clone(),
-                    location: Some(location.clone()),
-                })
-            }
-            _ => None,
+                (&location, usize::from(direct)),
+            )?
+        } else {
+            None
         };
         let operands = std::iter::once(receiver_value)
             .chain(filled.operands(&operands, &defaults))
@@ -415,12 +408,11 @@ impl<'a> Emitter<'a> {
     /// ([`Emitter::place_filled`]): against the declared method, the trait
     /// member a requirement with a body dispatches to, or the requirement
     /// the bound declares ([`mojito_ir::call_shape::resolve_callee`]), as
-    /// the lowering's fill places it; with, for a callee collecting its
-    /// positional overflow in `*args`, that callee and the bindings its
-    /// collector closes over ([`Emitter::written_collector`]). A call
+    /// the lowering's fill places it; with, for a call building a collector of its
+    /// callee's `*args` or `**kwargs`, that callee and the bindings the
+    /// collector closes over ([`Emitter::written_collectors`]). A call
     /// without keywords of a callee that does not resolve passes them as
-    /// written; one with keywords is refused (`call.keywords`), as is a
-    /// `**kwargs` callee (`call.variadic.keywords`).
+    /// written; one with keywords is refused (`call.keywords`).
     fn place_method_operands(
         &self,
         target: &MethodCallee,
@@ -429,11 +421,6 @@ impl<'a> Emitter<'a> {
         (args, keywords): (&[CheckedNodeId], &[CheckedKwArg]),
         arguments: &[TyArg],
     ) -> Result<(FilledCall, Option<(ShapedCallee<'a>, DefaultBindings)>), EmitError> {
-        let as_written = || FilledCall {
-            placed: (0..args.len()).collect(),
-            defaults: Vec::new(),
-            collected: None,
-        };
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
         let receiver_ty = self
             .tables
@@ -446,18 +433,15 @@ impl<'a> Emitter<'a> {
             self.declarations,
         ) else {
             return if keywords.is_empty() {
-                Ok((as_written(), None))
+                Ok((FilledCall::as_written((0..args.len()).collect()), None))
             } else {
                 self.refuse("call.keywords")
             };
         };
-        if callee.kw_variadic().is_some() {
-            return self.refuse("call.variadic.keywords");
-        }
         let bindings = || self.callee_bindings((&resolved, callee), receiver_ty, arguments);
         let filled = self.place_filled_call(callee, bindings, (args.len(), keywords))?;
-        let collected = filled.collected.as_ref().map(|_| (callee, bindings()));
-        Ok((filled, collected))
+        let collects = filled.collects().then(|| (callee, bindings()));
+        Ok((filled, collects))
     }
 
     /// Membership test `node`, `value in container` or, when `negated`,
@@ -811,9 +795,9 @@ impl<'a> Emitter<'a> {
     /// self` the call does not write through, as `call_resolved_methods`'
     /// `lend_immutably` retypes it; never a call through a bound, which
     /// `call_witnesses` leaves as it is. A declared method that is
-    /// variadic where the call `collects` no `*args`, that collects
-    /// `**kwargs`, given fewer arguments than it declares, which the
-    /// placement filling every default rules out, or returning a reference
+    /// variadic where the call `collects` no `*args`, given fewer
+    /// arguments than its layout holds, which the placement filling every
+    /// default and `**kwargs` rules out, or returning a reference
     /// its contract adapts is refused.
     pub fn method_lends(
         &self,
@@ -827,13 +811,10 @@ impl<'a> Emitter<'a> {
         let Some(declaration) = self.declarations.function(symbol) else {
             return self.refuse("call.undeclared");
         };
-        if declaration.kw_variadic.is_some() {
-            return self.refuse("call.variadic.keywords");
-        }
         if declaration.variadic.is_some() && !collects {
             return self.refuse("call.variadic");
         }
-        if count < declaration.param_names.len() {
+        if count < declaration.call_layout().len() {
             return self.refuse("call.omitted");
         }
         if declaration.returns_reference && contract.result_adapter.is_some() {
@@ -1007,9 +988,9 @@ impl<'a> Emitter<'a> {
     /// the arguments, when the call passes one. A `def(...)` bound's
     /// `__call__` and a dispatch symbol no bound declares
     /// (`method.dispatch`), a variadic requirement the call passes no
-    /// collector, a `**kwargs` one, and fewer arguments than the
-    /// requirement declares, which the placement filling every default
-    /// rules out, are refused.
+    /// collector, and fewer arguments than the requirement's layout holds,
+    /// which the placement filling every default and `**kwargs` rules out,
+    /// are refused.
     fn witness_target(
         &self,
         ctx: &Context,
@@ -1035,13 +1016,10 @@ impl<'a> Emitter<'a> {
         else {
             return self.refuse("method.witness");
         };
-        if requirement.kw_variadic.is_some() {
-            return self.refuse("call.variadic.keywords");
-        }
         if requirement.variadic.is_some() && spread.is_none() {
             return self.refuse("call.variadic");
         }
-        if count < requirement.param_names.len() {
+        if count < requirement.call_layout().len() {
             return self.refuse("call.omitted");
         }
         let adapter = contract.result_adapter.map(|kind| {

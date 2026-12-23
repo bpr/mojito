@@ -117,6 +117,11 @@ fill shares, `mojito_ir::collectors`), or the `VariadicList` of a
 homogeneous one (the element references in a `pop.array.create` in the
 `__passed_varargs__` slot, and the call of the list's `@implicit`
 constructor on it), a variadic accessor's indexes among them, and the
+`StringDict` it passes its callee's `**kwargs` (its empty constructor's
+result in a slot of the call's, one `_insert` per collected keyword, and
+the slot forwarded as the last operand, built after the defaults and before
+the `*args` collector, as the fill builds it; a forwarded `**kwargs^` is
+passed as it is), and the
 closures a body declares: as
 upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda there, its lifted
@@ -11428,7 +11433,10 @@ forward binds the collector alone: a keyword no named parameter claims
 beside it is rejected, as at the pin
 (`mojito_ast::call::bind_keyword_forward`). The VM and Pliron bind that
 operand to the collector's slot whole, an owned argument, and the verifier rejects a call of a
-keyword-collecting callee that passes none at its slot.
+keyword-collecting callee that passes none at its slot. A call through a
+function value or a `def(...)` bound is filled by its function type
+(`collect_through_contract`), and the emitter builds the same ops
+(`mojito_ir::collectors::{keyword_collector_type, collected_keywords}`).
 `mut`, `ref`, and memory-only `read` parameters bind the address their
 operand is, as upstream's callee binds the `!lit.ref` its `lit.call` passes;
 a reference operand at a by-value parameter passes its referent's bytes,

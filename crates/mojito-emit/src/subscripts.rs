@@ -286,7 +286,7 @@ impl<'a> Emitter<'a> {
                 let (collector, postlude) = self.written_collector(
                     ctx,
                     (expression, &indexes, &written),
-                    (&filled, callee, &bindings),
+                    (&filled, &callee.shape(), &bindings),
                     span,
                 )?;
                 defaults.push(collector);
@@ -402,12 +402,8 @@ impl<'a> Emitter<'a> {
             self.declarations,
         ) else {
             return if keywords == 0 {
-                let as_written = FilledCall {
-                    placed: (0..sources.len()).collect(),
-                    defaults: Vec::new(),
-                    collected: None,
-                };
-                Ok((as_written, None))
+                let as_written = (0..sources.len()).collect();
+                Ok((FilledCall::as_written(as_written), None))
             } else {
                 self.refuse("call.keywords")
             };

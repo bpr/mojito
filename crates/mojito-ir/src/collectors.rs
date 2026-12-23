@@ -1,5 +1,5 @@
-//! The collector a call builds for its callee's positional `*args`, the
-//! rules MIR's argument fill and the emitter share.
+//! The collectors a call builds for its callee's `*args` and `**kwargs`,
+//! the rules MIR's argument fill and the emitter share.
 //!
 //! Upstream's call emission gathers the operands a callee's `*args`
 //! collects past its regular parameters (`emitRemainingPosOperands`):
@@ -14,22 +14,27 @@
 //! is made of ([`Concatenation`]), the type of the references a pack
 //! holds ([`pack_value_type`]) and of an owned pack rebuilt for its
 //! callee ([`converted_pack_type`]), and the order the places it borrows
-//! are kept live after the call ([`kept_order`]) are decided here; the
-//! fill (`mojito_mir`'s `variadics`) and the emitter each build the ops.
+//! are kept live after the call ([`kept_order`]) are decided here, as are
+//! the keyword operands a `**kwargs` collector takes
+//! ([`collected_keywords`]) and its type ([`keyword_collector_type`]); the
+//! fill (`mojito_mir`'s `call_defaults` and `variadics`) and the emitter
+//! each build the ops.
 
 use crate::call_defaults::{DefaultBindings, close_parameter_type};
 use crate::call_shape::CallShape;
 use crate::place::MirPlace;
-use mojito_ast::ast::ArgConvention;
+use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{ArgSlot, CallSlots};
+use mojito_ast::lang_items::LangItem;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamKind;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, ArraySize, CollectorDecls, ParamDecl, Ty, TyArg, TyKind,
-    collector_pack_spread, list_spread, list_spread_elements, names_binder, pack_spread,
-    spread_variadic_pack_type, variadic_collector_type, variadic_pack_elements,
+    collector_pack_spread, default_literal, list_spread, list_spread_elements, names_binder,
+    pack_spread, spread_variadic_pack_type, variadic_collector_type, variadic_pack_elements,
     variadic_pack_owned,
 };
 
@@ -222,15 +227,8 @@ pub fn collector_type(
     operand_types: impl FnOnce() -> Option<Vec<Ty>>,
 ) -> Option<Ty> {
     let slot = Ty::new(TyKind::VariadicPack(element.clone()));
-    let unbound = |closed: &Ty| {
-        mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
-            || param_decls.iter().any(|decl| {
-                !bindings.bound.iter().any(|(own, _)| own.id() == decl.id())
-                    && names_binder(closed, &decl.binder())
-            })
-    };
     if let Some(closed) = close_parameter_type(&slot, &bindings.bound)
-        && !unbound(&closed)
+        && !leaves_unbound(&closed, param_decls, bindings)
     {
         return Some(closed);
     }
@@ -243,6 +241,41 @@ pub fn collector_type(
             .next()
             .map(|first| Ty::new(TyKind::VariadicPack(first)))
     }
+}
+
+/// The type of the keyword collector a call of a callee collecting
+/// `element`s in `**kwargs` builds, in the caller's binder scope.
+///
+/// It is `StringDict[element]` under the call's `bindings`, or, when they
+/// leave the element open, over the first collected operand's type
+/// (`first_type`), its literal materialized, as the elaborator infers it.
+pub fn keyword_collector_type(
+    param_decls: &[ParamDecl],
+    element: &Ty,
+    bindings: &DefaultBindings,
+    first_type: impl FnOnce() -> Option<Ty>,
+) -> Option<Ty> {
+    let element = close_parameter_type(element, &bindings.bound)
+        .filter(|closed| !leaves_unbound(closed, param_decls, bindings))
+        .or_else(|| first_type().as_ref().map(default_literal))?;
+    Some(Ty::new(TyKind::Struct(
+        SymbolRef::from(LangItem::StringDict),
+        vec![TyArg::Ty(element)],
+    )))
+}
+
+/// The keyword operands the collector a call builds for its callee's
+/// `**kwargs` gathers, by index among `keywords`' names.
+///
+/// They are those `matched`, the slots the call binds, leaves to no
+/// parameter, in call order. `None` for a call forwarding a collector whole
+/// (`**kwargs^`), which it passes as it is.
+pub fn collected_keywords<'m>(matched: &'m CallSlots, keywords: &[&str]) -> Option<&'m [usize]> {
+    let collected = &matched.keyword_overflow;
+    (!collected
+        .iter()
+        .any(|&index| keywords[index] == FORWARDED_KWARGS_NAME))
+    .then_some(collected)
 }
 
 /// The pack a call concatenates for its callee's `*args: *Ts` from plain
@@ -406,6 +439,17 @@ pub fn kept_order(kept: Vec<MirPlace>, slots: Vec<VarId>) -> Vec<(VarId, Option<
     lived.sort_by_key(|(var, _)| std::cmp::Reverse(*var));
     lived.dedup_by(|left, right| left.0 == right.0 && left.1.is_none() && right.1.is_none());
     lived
+}
+
+/// Whether `closed`, a collector's type under a call's `bindings`, still
+/// names one of the callee's own `param_decls` the call binds no argument
+/// for, or the abstract `Self` of the trait a requirement is spelled over.
+fn leaves_unbound(closed: &Ty, param_decls: &[ParamDecl], bindings: &DefaultBindings) -> bool {
+    mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
+        || param_decls.iter().any(|decl| {
+            !bindings.bound.iter().any(|(own, _)| own.id() == decl.id())
+                && names_binder(closed, &decl.binder())
+        })
 }
 
 #[cfg(test)]

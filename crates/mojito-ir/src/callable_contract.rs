@@ -29,15 +29,17 @@ pub fn call_instantiation(
 ) -> Option<(Ty, Vec<TyArg>)> {
     let callee = callee?;
     callee.callable_contract.clone().or_else(|| {
-        let contract = generic_callable_contract(callable_ty?)?;
-        let arguments = callee
-            .instantiated_args
-            .clone()
-            .filter(|arguments| !arguments.is_empty())?;
-        instantiate_generic_callable_contract(contract, &arguments)
-            .ok()
-            .map(|contract| (contract, arguments))
+        let arguments = callee.instantiated_args.clone()?;
+        applied_callable_contract(callable_ty?, &arguments).map(|contract| (contract, arguments))
     })
+}
+
+/// The contract a call at `arguments` instantiates of the generic callee
+/// of type `callable_ty`; `None` for a callee that is not generic, or a
+/// call naming no argument.
+pub fn applied_callable_contract(callable_ty: &Ty, arguments: &[TyArg]) -> Option<Ty> {
+    let contract = generic_callable_contract(callable_ty).filter(|_| !arguments.is_empty())?;
+    instantiate_generic_callable_contract(contract, arguments).ok()
 }
 
 /// Rebuild the executable callable shape from the symbolic generic contract.

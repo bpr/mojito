@@ -74,7 +74,8 @@
 //! op and numbered after the body's values, as the lowering's argument
 //! fill builds it, and the `VariadicPack` a direct, method, or witness
 //! call or a conversion's constructor passes its callee's `read` `*args`
-//! ([`collectors`]); and the closures a body declares ([`closures`]),
+//! ([`collectors`]) and the `StringDict` its `**kwargs`
+//! ([`keyword_collectors`]); and the closures a body declares ([`closures`]),
 //! each nested `def` or lambda emitted where its declaration stands, as
 //! upstream's `ClosureEmitter` emits it, its lifted body's generator built
 //! beside the body's; a capturing one's storage built there over its
@@ -104,6 +105,7 @@ mod destructuring;
 mod emitter;
 mod exprs;
 mod iteration;
+mod keyword_collectors;
 mod loans;
 mod methods;
 mod mlir_ops;

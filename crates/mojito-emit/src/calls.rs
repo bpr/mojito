@@ -104,7 +104,7 @@ use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::ShapedCallee;
+use mojito_ir::call_shape::{CallShape, ShapedCallee};
 use mojito_ir::closures::NestedInfo;
 use mojito_ir::collectors::pack_value_type;
 use mojito_ir::lifecycle_rules::initializer_arguments;
@@ -518,8 +518,8 @@ impl Emitter<'_> {
     /// [`Emitter::filled_defaults`]); the interior invalidations the call
     /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
     /// arguments, and static receiver, and, when it raises, its error
-    /// region. Its `*args` are gathered into a collector passed at their
-    /// parameter ([`crate::collectors`]); a `**kwargs` callee is refused.
+    /// region. Its `*args` and `**kwargs` are each gathered into a
+    /// collector passed at their parameter ([`Self::written_collectors`]).
     pub fn function_call(
         &mut self,
         ctx: &mut Context,
@@ -531,12 +531,9 @@ impl Emitter<'_> {
         let Some(declaration) = self.declarations.function(target) else {
             return self.refuse("call.undeclared");
         };
-        if declaration.kw_variadic.is_some() {
-            return self.refuse("call.variadic.keywords");
-        }
         let written = written(args, &call.keywords);
         let callee = ShapedCallee::Declared(declaration);
-        let callee_shape = callee;
+        let shape = callee.shape();
         let storage = call
             .closure
             .as_ref()
@@ -545,7 +542,7 @@ impl Emitter<'_> {
         let receiver_ty = call.receiver.as_ref().or(storage);
         let bindings = || self.callee_bindings((target, callee), receiver_ty, &call.arguments);
         let filled = self.place_filled_call(callee, bindings, (args.len(), &call.keywords))?;
-        let collected = filled.collected.as_ref().map(|_| bindings());
+        let collects = filled.collects().then(bindings);
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
         let segments = self.concatenates(args, &filled, callee);
@@ -562,7 +559,7 @@ impl Emitter<'_> {
         self.close_setup(ctx, node, setup);
         let placed: Vec<Option<CheckedNodeId>> = filled.operands(
             &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.defaults.len() + usize::from(collected.is_some())],
+            &vec![None; filled.built()],
         );
         let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
@@ -588,23 +585,16 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        let collector = match (collected, filled.collector_position()) {
-            (Some(bindings), Some(position)) => {
-                let (pack, postlude) = self.written_collector(
-                    ctx,
-                    (expression, &written, &operands),
-                    (&filled, callee_shape, &bindings),
-                    &location,
-                )?;
-                defaults.push(pack);
-                Some(CollectorOperand {
-                    position: position + usize::from(receiver.is_some()),
-                    postlude,
-                    span: location.clone(),
-                    location: Some(location.clone()),
-                })
-            }
-            _ => None,
+        let collector = if let Some(bindings) = &collects {
+            self.written_collectors(
+                ctx,
+                (expression, &written, &operands),
+                (&call.keywords, &mut defaults),
+                (&filled, &shape, bindings),
+                (&location, usize::from(receiver.is_some())),
+            )?
+        } else {
+            None
         };
         let operands = receiver
             .into_iter()
@@ -634,8 +624,51 @@ impl Emitter<'_> {
         )
     }
 
-    /// The collector of the `*args` a call of `callee`, under `bindings`,
-    /// gathers out of `operands`, the operands of its `written` arguments,
+    /// Build, after a call's `defaults` and onto them, each collector
+    /// `filled` places for its callee of `shape`, under `bindings`, out of
+    /// `operands`, the operands of its `written` arguments, which
+    /// `expression` evaluates, the last of them its `keywords`', at
+    /// `location`: the one of its `**kwargs`
+    /// ([`Emitter::keyword_collector`]), then the one of its `*args`
+    /// ([`Self::written_collector`]), which is returned at its position
+    /// past the `leading` operands the call passes first.
+    pub fn written_collectors(
+        &mut self,
+        ctx: &mut Context,
+        (expression, written, operands): (&HirExpr, &[CheckedNodeId], &[Value]),
+        (keywords, defaults): (&[CheckedKwArg], &mut Vec<Value>),
+        (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
+        (location, leading): (&SourceSpan, usize),
+    ) -> Result<Option<CollectorOperand>, EmitError> {
+        if let Some(gathered) = &filled.keywords {
+            let positional = written.len() - keywords.len();
+            let gathered: Vec<(&str, Value)> = gathered
+                .operands
+                .iter()
+                .map(|&index| (keywords[index - positional].name.as_str(), operands[index]))
+                .collect();
+            defaults.push(self.keyword_collector(ctx, (shape, bindings), &gathered, location)?);
+        }
+        let Some(position) = filled.collector_position() else {
+            return Ok(None);
+        };
+        let (pack, postlude) = self.written_collector(
+            ctx,
+            (expression, written, operands),
+            (filled, shape, bindings),
+            location,
+        )?;
+        defaults.push(pack);
+        Ok(Some(CollectorOperand {
+            position: position + leading,
+            postlude,
+            span: location.clone(),
+            location: Some(location.clone()),
+        }))
+    }
+
+    /// The collector of the `*args` a call of a callee of `shape`, under
+    /// `bindings`, gathers out of `operands`, the operands of its `written` arguments,
     /// which `expression` evaluates, as `filled` places them: each gathered
     /// operand with its checked type and whether it unpacks a pack, built
     /// at `location`
@@ -647,7 +680,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (expression, written, operands): (&HirExpr, &[CheckedNodeId], &[Value]),
-        (filled, callee, bindings): (&FilledCall, ShapedCallee<'_>, &DefaultBindings),
+        (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
         let Some(gathered) = &filled.collected else {
@@ -674,7 +707,6 @@ impl Emitter<'_> {
                     .and_then(|argument| child(expression, *argument))
             })
         };
-        let shape = callee.shape();
         let borrowed = shape.variadic_convention != Some(ArgConvention::Var);
         if borrowed && gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
             return self.refuse("collector.mlir_result");
@@ -682,7 +714,7 @@ impl Emitter<'_> {
         if borrowed && gathered_arguments().any(|argument| self.reads_bool_reference(argument)) {
             return self.refuse("collector.bool_reference");
         }
-        self.collector(ctx, (&shape, bindings), &elements, location)
+        self.collector(ctx, (shape, bindings), &elements, location)
     }
 
     /// The operands of call `node`'s keyword arguments `keywords`, which
