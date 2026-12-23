@@ -1324,34 +1324,8 @@ ops differ from the lowering's and the emitter refuses them. The `waist`
 track's intro holds the stage's rules.
 The seven shapes that read or anchored a value where the lowering does not
 landed as R3463, and the stage's small leftovers as R3464 (2026-12-23).
-
-- [ ] **R3465 A memory-only `and`/`or` received by address passes its value,
-  not its result slot**
-
-  Problem: `(a or b).byte_length()` over two `String`s stops with "invalid
-  checked program: receiver of 'String.byte_length' is received by address
-  but passes a String value", where the pin runs it.
-  - Cause: `short_circuit_into_slot`
-    (`crates/mojito-mir/src/mir/lower_expr/ctrl.rs`) moves the chosen
-    operand into a result slot and forwards it, and a by-address receiver
-    takes the forward. `conditional_result_slot`
-    (`crates/mojito-mir/src/mir/call_results.rs`) finds the slot of a
-    conditional expression only.
-  - The emitter has the same gap, in `Emitter::temporary_receiver`
-    (`crates/mojito-emit/src/methods.rs`), and refuses it as
-    `receiver.short_circuit` (2 corpus bodies).
-  - Fix the lowering first, then emit it.
-  - Probe: `def recv(a: String, b: String) -> Int: return (a or
-    b).byte_length()`, which prints `1` at the pin for `"a", "b"`.
-  - Probe: `if a and b:` over `String`s, which runs, and which only the
-    emitter refuses: `and_or_value_operands`' `main` and, since R3441,
-    `truthiness_operand_by_address`' `main`
-    (`if Flag(False) or f.copy():`).
-  - Found while landing R3457 (2026-12-22).
-  - Done when the first probe runs as the pin does and both export to the
-    lowering's text (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+Its last entry, a memory-only `and`/`or` received by address, landed as
+R3465 (2026-12-23).
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 3
 
@@ -1418,12 +1392,6 @@ intro holds the stage's rules.
   - A format 1 artifact (MIR text) reaches ops only through `load_artifact`
     and the import. Keep that pair as its reader, or retire format 1 in
     `docs/non-goals.md` with `mojito opt` as the upgrade.
-  - Probe: `target/probes/r3416x/truthy2.mojo`, `if make(0, "a") or
-    make(1, "b"):` and `if make(0, "a") if c else make(2, "b"):` over a
-    memory-only struct, prints `1 0 1` at the pin. The lowering passes
-    `__bool__` that result by value, which the MIR check rejects, where
-    the emitter passes its slot's address (was R3431). Add it to
-    `assets/ok` once the emitter is the pipeline.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3398,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
@@ -2241,6 +2209,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `(-a).val()` through `__neg__(self) -> Self`, the same.
   - Probe: `a[3].val()` through `__getitem__(self, i: Int) -> Self`, the
     same.
+  - Probe: `if a or b:`, `Bool(a and b)`, and `String(a or b)` over `a: X,
+    b: X` for `X: Boolable & ImplicitlyCopyable & Writable` run in Mojito.
+    The pin rejects each result ("unhandled explicitly destroyed type
+    'Boolable'", found while landing R3465).
   - Probe: `a.dup().val()` and `make(a).val()` are already rejected as
     at the pin.
   - Found while landing R2328 (2026-12-13).

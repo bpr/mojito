@@ -35,6 +35,7 @@ use mojito_checked::checked::{
     ConversionSource, ImplicitConstruct, ImplicitOp, MaterializedTemporary,
 };
 use mojito_common::token::SourceSpan;
+use mojito_dialect::hlcf::ops::{ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::constant::ParamConstantOp;
@@ -65,8 +66,8 @@ use crate::places::read_origin;
 
 /// Whether the body defines `value`, typed `ty`, fresh, as the lowering's
 /// `owned_temporary` decides: a call's result, a copy, a constant, a
-/// literal's materialization, a construction, a slot's copy, or a pointer
-/// formed from a place; a slot's forward or move is not.
+/// literal's materialization, a construction, the value a conditional's
+/// arms yield, a slot's copy, or a pointer formed from a place; a slot's forward or move is not.
 pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
     let DefiningEntity::Op(op) = value.defining_entity() else {
         return false;
@@ -77,6 +78,8 @@ pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
         || is(Operation::is_op::<ParamConstantOp>)
         || is(Operation::is_op::<LiteralMaterializeOp>)
         || is(Operation::is_op::<StructCreateOp>)
+        || is(Operation::is_op::<IfOp>)
+        || is(Operation::is_op::<ComptimeIfOp>)
         || (is(Operation::is_op::<RefMakeOp>) && ty.is_some_and(Ty::is_pointer))
         || (is(Operation::is_op::<RefLoadOp>)
             && Access::carried(ctx, op).iter().any(|access| {

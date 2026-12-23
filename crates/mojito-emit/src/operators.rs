@@ -60,6 +60,7 @@ use mojito_types::types::{Ty, TyKind};
 use crate::calls::{AwaitedStart, CallSetup, child};
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
+use crate::exprs::Uses;
 use crate::methods::lent;
 
 impl<'a> Emitter<'a> {
@@ -235,6 +236,52 @@ impl<'a> Emitter<'a> {
         self.slot_arms(ctx, (test, &ty), (then, orelse))
     }
 
+    /// The result slot of `a and b` or `a or b`, node `node`, whose result
+    /// is not register-passable, as the lowering's `short_circuit_into_slot`
+    /// builds it: `a` held in a slot its `__bool__` reads
+    /// ([`Self::hold_tested_operand`]), then an `hlcf.if` with no results
+    /// whose arm evaluating `b` is built first, moving `b` into the result
+    /// slot ([`Self::move_into_slot`]), then the arm moving `a` out of its
+    /// hold, converting it, and storing it there with the loans `a`
+    /// carries.
+    pub fn short_circuit_into_slot(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        op: InfixOp,
+        (left, right): (&HirExpr, &HirExpr),
+    ) -> Result<VarId, EmitError> {
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let tested = self.tested_operand(left);
+        let (value, held_ty, locations) = self.tested_value(ctx, node, (left, &tested))?;
+        let Some(held_ty) = held_ty else {
+            return self.refuse("expr.untyped");
+        };
+        let (held, cond) = self.hold_tested_operand(ctx, &tested, (value, &held_ty), &locations)?;
+        let slot = self.synthetic_slot(ctx, &ty)?;
+        let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
+        let (yields_left, evaluates_right) = short_circuit_arms(op);
+        self.in_region(ctx, (built, evaluates_right), |this, ctx| {
+            this.move_into_slot(ctx, right, slot)?;
+            this.flush_anchors(ctx)?;
+            let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
+            this.terminate(ctx, yielded);
+            Ok::<_, EmitError>(())
+        })?;
+        self.in_region(ctx, (built, yields_left), |this, ctx| {
+            let moved = this.move_out_held(ctx, held, &held_ty, &locations.left)?;
+            let converted = this.convert_tested(ctx, &tested, moved, &locations.source)?;
+            this.store_into_slot(ctx, converted, slot, (tested.operand, &locations.left))?;
+            let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
+            this.terminate(ctx, yielded);
+            Ok::<_, EmitError>(())
+        })?;
+        self.define(ctx, built, &[]);
+        Ok(slot)
+    }
+
     /// The `pop` op of prefix operator `op` over `value`, typed `ty`, its
     /// result at node `node`.
     pub fn unary(
@@ -359,7 +406,9 @@ impl<'a> Emitter<'a> {
     /// numbered after both. When `a` is a truthiness test or converts to
     /// the result's type, and the result is not `Bool`, the arm yields
     /// `a`'s own value ([`Self::value_short_circuit`]); otherwise the test
-    /// is `a`'s value, which its arm yields.
+    /// is `a`'s value, which its arm yields. A result that is not
+    /// register-passable is moved into a result slot by each arm
+    /// ([`Self::short_circuit_into_slot`]), then forwarded out of it.
     fn short_circuit(
         &mut self,
         ctx: &mut Context,
@@ -370,6 +419,10 @@ impl<'a> Emitter<'a> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
+        if node.op.result() != Some(ResultConvention::Direct) {
+            let slot = self.short_circuit_into_slot(ctx, node, op, (left, right))?;
+            return self.forward_slot(ctx, slot, ty, (&node.location(), None));
+        }
         let tested = self.tested_operand(left);
         if (tested.truthiness.is_some() || tested.conversion.is_some()) && !ty.kind().is_bool() {
             return self.value_short_circuit(ctx, (node, ty), op, (left, &tested), right);
@@ -396,9 +449,7 @@ impl<'a> Emitter<'a> {
     /// scalar's by its `mojito.scalar_truth`, any other's held in a slot
     /// and read there by its `__bool__` ([`Self::hold_tested_operand`]);
     /// then the arm yielding `a`, moved out of the slot holding it and
-    /// converted ([`Self::convert_tested`]), and the arm evaluating `b`. A
-    /// result that is not register-passable is moved into a result slot by
-    /// each arm instead ([`Self::short_circuit_into_slot`]).
+    /// converted ([`Self::convert_tested`]), and the arm evaluating `b`.
     fn value_short_circuit(
         &mut self,
         ctx: &mut Context,
@@ -407,29 +458,7 @@ impl<'a> Emitter<'a> {
         (left, tested): (&HirExpr, &TestedOperand<'_>),
         right: &HirExpr,
     ) -> Result<Value, EmitError> {
-        let locations = TestLocations {
-            left: self.location_at(left.node, node),
-            source: self.location_at(self.tables.held(tested.source.node), node),
-        };
-        let value = self.value(ctx, self.unread(tested.source))?;
-        let held_ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(tested.source.node)
-                .and_then(|source| source.ty.clone())
-        });
-        if node.op.result() != Some(ResultConvention::Direct) {
-            let Some(held_ty) = held_ty else {
-                return self.refuse("expr.untyped");
-            };
-            let (held, cond) =
-                self.hold_tested_operand(ctx, tested, (value, &held_ty), &locations)?;
-            return self.short_circuit_into_slot(
-                ctx,
-                (node, &ty, op),
-                (tested, (held, &held_ty), cond),
-                (right, &locations),
-            );
-        }
+        let (value, held_ty, locations) = self.tested_value(ctx, node, (left, tested))?;
         let (cond, held) = match held_ty {
             Some(held_ty) if !ScalarConversion::Bool.casts_from(&held_ty) => {
                 let (held, cond) =
@@ -461,41 +490,40 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The value-result `a and b` or `a or b`, node `node` of type `ty`,
-    /// whose result is not register-passable, as the lowering's
-    /// `short_circuit_into_slot` builds it once `a`, held in `held` of
-    /// type `held_ty`, is tested to `cond`: an `hlcf.if` with no results
-    /// whose arm evaluating `b` is built first, moving `b` into a result
-    /// slot ([`Self::move_into_slot`]), then the arm moving `a` out of its
-    /// hold, converting it, and storing it there with the loans `a`
-    /// carries; then the result slot's forward.
-    fn short_circuit_into_slot(
+    /// The left operand `left` of `and`/`or` node `node`, evaluated at the
+    /// type `tested` tests it at, as the lowering's `tested_operand`
+    /// evaluates it, a transferred one taken from its slot as an owned
+    /// argument is, with that type and the locations its test is built at.
+    fn tested_value(
         &mut self,
         ctx: &mut Context,
-        (node, ty, op): (&CheckedExpr, &Ty, InfixOp),
-        (tested, (held, held_ty), cond): (&TestedOperand<'_>, (VarId, &Ty), Value),
-        (right, locations): (&HirExpr, &TestLocations),
-    ) -> Result<Value, EmitError> {
-        let slot = self.synthetic_slot(ctx, ty)?;
-        let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
-        let (yields_left, evaluates_right) = short_circuit_arms(op);
-        self.in_region(ctx, (built, evaluates_right), |this, ctx| {
-            this.move_into_slot(ctx, right, slot)?;
-            this.flush_anchors(ctx)?;
-            let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
-            this.terminate(ctx, yielded);
-            Ok::<_, EmitError>(())
-        })?;
-        self.in_region(ctx, (built, yields_left), |this, ctx| {
-            let moved = this.move_out_held(ctx, held, held_ty, &locations.left)?;
-            let converted = this.convert_tested(ctx, tested, moved, &locations.source)?;
-            this.store_into_slot(ctx, converted, slot, (tested.operand, &locations.left))?;
-            let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
-            this.terminate(ctx, yielded);
-            Ok::<_, EmitError>(())
-        })?;
-        self.define(ctx, built, &[]);
-        self.forward_slot(ctx, slot, ty.clone(), (&node.location(), None))
+        node: &CheckedExpr,
+        (left, tested): (&HirExpr, &TestedOperand<'_>),
+    ) -> Result<(Value, Option<Ty>, TestLocations), EmitError> {
+        let locations = TestLocations {
+            left: self.location_at(left.node, node),
+            source: self.location_at(self.tables.held(tested.source.node), node),
+        };
+        let source = self.unread(tested.source);
+        let transfers = self
+            .tables
+            .expression(self.tables.held(source.node))
+            .is_some_and(|source| matches!(source.op, CheckedOp::Transfer { .. }));
+        let value = if transfers {
+            let owned = Uses {
+                owned: true,
+                ..Uses::default()
+            };
+            self.operand(ctx, source, owned)?
+        } else {
+            self.value(ctx, source)?
+        };
+        let ty = self.value_tys.get(&value).cloned().or_else(|| {
+            self.tables
+                .expression(tested.source.node)
+                .and_then(|source| source.ty.clone())
+        });
+        Ok((value, ty, locations))
     }
 
     /// Hold `value`, the owned value of tested operand `tested`, of type

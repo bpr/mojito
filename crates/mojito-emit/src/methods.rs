@@ -46,10 +46,10 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::value::Value;
 
-use mojito_ast::ast::{ArgConvention, InfixOp, PrefixOp};
+use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
-    CheckedTruthinessCall, ImplicitOp, ResultConvention, VariantOp,
+    CheckedTruthinessCall, ImplicitOp, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::func::import_generator;
@@ -575,7 +575,26 @@ impl<'a> Emitter<'a> {
             {
                 return self.field_copy(ctx, source, copy_node);
             }
-            return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
+            // `^` over a temporary transfers nothing: the owned receiver is
+            // the temporary itself.
+            let transferred = self.handled(receiver);
+            let taken = match (
+                self.tables
+                    .expression(transferred.node)
+                    .map(|node| &node.op),
+                transferred.children.first(),
+            ) {
+                (Some(CheckedOp::Transfer { .. }), Some(inner))
+                    if self
+                        .tables
+                        .expression(self.handled(inner).node)
+                        .is_some_and(fresh_temporary) =>
+                {
+                    inner
+                }
+                _ => receiver,
+            };
+            return self.call_operand(ctx, setup, taken, Some(OperandBinding::Owned));
         }
         self.store_walrus_root(ctx, receiver)?;
         let tail = self.block().deref(ctx).get_tail();
@@ -1291,7 +1310,7 @@ impl<'a> Emitter<'a> {
     /// ([`Self::addressed_value`]). A value with a result slot
     /// of its own ([`Self::own_result_slot`]) is received as
     /// that slot's place, as the lowering's receiver over `operand_expr_c`
-    /// receives it. A value-result `and` or `or` with one is refused.
+    /// receives it.
     fn temporary_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1305,13 +1324,6 @@ impl<'a> Emitter<'a> {
             .is_some_and(|contract| contract.reference_result.is_some())
         {
             return self.refuse("receiver.reference");
-        }
-        if matches!(
-            core_node.op,
-            CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..)
-        ) && core_node.op.result() == Some(ResultConvention::Slot)
-        {
-            return self.refuse("receiver.short_circuit");
         }
         let location = core_node.location();
         if let Some(slot) = self.own_result_slot(ctx, core)? {

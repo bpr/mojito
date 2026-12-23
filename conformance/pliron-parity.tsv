@@ -46,6 +46,7 @@ assets/ok/always_inline_small_calls.mojo	main	exe-differential	sanitized
 assets/ok/and_alias_construction_operand.mojo	main	exe-differential	sanitized
 assets/ok/and_or_left_operand_converts.mojo	main	exe-differential	sanitized
 assets/ok/and_or_operand_lifecycle.mojo	main	exe-differential	sanitized
+assets/ok/and_or_result_by_address.mojo	main	exe-differential	sanitized
 assets/ok/and_or_value_operands.mojo	main	exe-differential	sanitized
 assets/ok/annotation_expression_in_type_context.mojo	main	exe-differential	sanitized
 assets/ok/append_converted_view_inner_scope.mojo	main	exe-differential	sanitized

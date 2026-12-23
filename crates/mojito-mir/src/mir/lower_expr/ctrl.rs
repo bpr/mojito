@@ -4,6 +4,7 @@
 use super::expr::OperatorDispatch;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
     CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction, CheckedExpr, CheckedOp,
     ImplicitOp,
@@ -128,8 +129,10 @@ impl<'a> Flatten<'a> {
     /// yields, and the right arm converts `b` likewise.
     /// Otherwise the arm yields `a`'s own value: a scalar's directly, and
     /// any other's from the slot it is held in for its `__bool__` to read
-    /// ([`Self::hold_tested_operand`]), moved out in its arm, or into a
-    /// result slot when the result is not register-passable.
+    /// ([`Self::hold_tested_operand`]), moved out in its arm. A result that
+    /// is not register-passable goes through a result slot instead
+    /// ([`Self::short_circuit_into_slot`]), which a consumer with a
+    /// destination receives as a forward.
     pub(in crate::mir) fn short_circuit(
         &mut self,
         node: Node<'a>,
@@ -137,12 +140,13 @@ impl<'a> Flatten<'a> {
         a: Node<'a>,
         b: Node<'a>,
     ) -> Reg {
+        if !node.register_passable_result() {
+            let result = self.short_circuit_into_slot(op, a, b);
+            return self.forward_result_slot(node, result);
+        }
         let (truthiness, tested) = a.truthiness().unwrap_or((None, a));
         let value_result = (a.truthiness().is_some() || converts_left_operand(tested))
             && !node.ty().is_some_and(|ty| ty.is_bool());
-        if value_result && !node.register_passable_result() {
-            return self.short_circuit_into_slot(node, op, (tested, truthiness), b);
-        }
         let (cond, lhs) = if value_result {
             let ra = self.tested_operand(tested);
             let ty = self
@@ -198,24 +202,16 @@ impl<'a> Flatten<'a> {
         then_e: Node<'a>,
         else_e: Node<'a>,
     ) -> Reg {
-        let sp = node.location();
         if node.register_passable_result() {
             let test = self.arm_test(node, cond);
             let then = self.region(|this| test.yield_values(vec![this.expr(then_e)]));
             let orelse = self.region(|this| test.yield_values(vec![this.expr(else_e)]));
-            let d = self.fresh(sp, None);
+            let d = self.fresh(node.location(), None);
             self.emit(test.op(vec![d], then, orelse));
             return d;
         }
         let result = self.conditional_into_slot(node, cond, then_e, else_e);
-        let d = self.fresh(sp, None);
-        self.emit(MirInstr::UseVar {
-            dest: d,
-            var: result,
-            mode: UseMode::Forward,
-            constructor: None,
-        });
-        d
+        self.forward_result_slot(node, result)
     }
 
     /// Lower ternary `node` whose result is not proven register-passable
@@ -257,33 +253,17 @@ impl<'a> Flatten<'a> {
         result
     }
 
-    /// How conditional expression `node` tests `cond`: by the parameter
-    /// condition the elaborator decides, or by its run-time `Bool`.
-    fn arm_test(&mut self, node: Node<'a>, cond: Node<'a>) -> ArmTest {
-        match node.op() {
-            CheckedOp::IfExpr {
-                comptime: Some(value),
-                ..
-            } => ArmTest::Comptime(self.comptime_condition(Some(value))),
-            _ => ArmTest::Run(self.condition_value(cond)),
-        }
-    }
-
     /// Lower `a and b` / `a or b` whose result is `a`'s type and not
     /// register-passable, as upstream emits a memory-only result: `a` is
     /// held for its `a.__bool__()` test ([`Self::hold_tested_operand`]), and
-    /// each arm moves its operand into the result slot, which the consumer
-    /// receives as a forward.
-    fn short_circuit_into_slot(
+    /// each arm moves its operand into the result slot. Returns the slot.
+    pub(in crate::mir) fn short_circuit_into_slot(
         &mut self,
-        node: Node<'a>,
         op: InfixOp,
-        (a, truthiness): (
-            Node<'a>,
-            Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
-        ),
+        a: Node<'a>,
         b: Node<'a>,
-    ) -> Reg {
+    ) -> VarId {
+        let (truthiness, a) = a.truthiness().unwrap_or((None, a));
         let ra = self.tested_operand(a);
         let ty = self
             .f
@@ -330,20 +310,43 @@ impl<'a> Flatten<'a> {
             else_args: Vec::new(),
             orelse: Box::new(orelse),
         });
-        let d = self.fresh(node.location(), None);
+        result
+    }
+
+    /// The value of `node` forwarded out of `result`, the result slot its
+    /// arms moved into.
+    fn forward_result_slot(&mut self, node: Node<'a>, result: VarId) -> Reg {
+        let dest = self.fresh(node.location(), None);
         self.emit(MirInstr::UseVar {
-            dest: d,
+            dest,
             var: result,
             mode: UseMode::Forward,
             constructor: None,
         });
-        d
+        dest
+    }
+
+    /// How conditional expression `node` tests `cond`: by the parameter
+    /// condition the elaborator decides, or by its run-time `Bool`.
+    fn arm_test(&mut self, node: Node<'a>, cond: Node<'a>) -> ArmTest {
+        match node.op() {
+            CheckedOp::IfExpr {
+                comptime: Some(value),
+                ..
+            } => ArmTest::Comptime(self.comptime_condition(Some(value))),
+            _ => ArmTest::Run(self.condition_value(cond)),
+        }
     }
 
     /// The value `a and b` / `a or b` tests: `a` at its own type, as
     /// upstream's `emitAndOr` tests the left operand before converting it
-    /// to the result's type ([`Self::convert_tested`]).
+    /// to the result's type ([`Self::convert_tested`]). A transferred one
+    /// is taken from its slot as an owned argument is, so only the arm
+    /// yielding it runs its move.
     fn tested_operand(&mut self, a: Node<'a>) -> Reg {
+        if tested_source(a).transfer_operand().is_some() {
+            self.bind_operand(tested_source(a), Some(OperandBinding::Owned));
+        }
         if !converts_left_operand(a) {
             return self.expr(a);
         }

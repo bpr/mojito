@@ -25,7 +25,8 @@ impl<'a> Flatten<'a> {
     /// argument, receiver, or operand, a field read's base, a subscript's
     /// base, a condition, or a discarded statement. A value returned through
     /// memory ([`Node::indirect_result`]) lands in its call-result slot; a
-    /// conditional expression's lands in the result slot its arms move into.
+    /// conditional expression's or an `and`/`or`'s lands in the result slot
+    /// its arms move into.
     /// A loan-carrying one holds its loans on that slot
     /// ([`Self::loaned_call_result`]).
     pub(super) fn expr_c(&mut self, e: Node<'a>) -> CValue {
@@ -392,30 +393,32 @@ impl<'a> Flatten<'a> {
         Some(self.lambda_storage_slot(&info, storage, &e.location()))
     }
 
-    /// The result slot a conditional expression `e` that is not proven
-    /// register-passable moves its arm into, when nothing adjusts its
-    /// value: the slot is the expression's storage, as upstream moves an
-    /// arm into its destination buffer.
+    /// The result slot `e`, a conditional expression or an `and`/`or`,
+    /// moves its arm into, when that slot is the expression's storage
+    /// ([`Node::owns_result_slot`]), as upstream moves an arm into its
+    /// destination buffer.
     fn conditional_result_slot(&mut self, e: Node<'a>) -> Option<VarId> {
-        let CheckedOp::IfExpr {
-            cond,
-            then_branch,
-            else_branch,
-            ..
-        } = e.op()
-        else {
-            return None;
-        };
-        if e.borrow_mutability().is_some() || e.register_passable_result() {
+        if !e.owns_result_slot() {
             return None;
         }
         let ty = e.ty()?;
-        let slot = self.conditional_into_slot(
-            e,
-            e.operand_of(*cond)?,
-            e.operand_of(*then_branch)?,
-            e.operand_of(*else_branch)?,
-        );
+        let slot = match e.op() {
+            CheckedOp::IfExpr {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => self.conditional_into_slot(
+                e,
+                e.operand_of(*cond)?,
+                e.operand_of(*then_branch)?,
+                e.operand_of(*else_branch)?,
+            ),
+            CheckedOp::Infix(op, a, b, ..) => {
+                self.short_circuit_into_slot(*op, e.operand_of(*a)?, e.operand_of(*b)?)
+            }
+            _ => return None,
+        };
         self.var_types.entry(slot).or_insert(ty);
         Some(slot)
     }

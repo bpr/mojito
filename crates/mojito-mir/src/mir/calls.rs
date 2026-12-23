@@ -75,9 +75,7 @@ impl<'a> Flatten<'a> {
     /// any other is the immutable address of its place, or of the storage
     /// a temporary is materialized in, as upstream's `lit.call` takes the
     /// `!lit.ref` of a memory-only `x`; a `mut self` receiver is its
-    /// place's mutable address. A result slot an `and`/`or` or a ternary
-    /// forwards is read where it lies: the test borrows the temporary
-    /// rather than taking it.
+    /// place's mutable address.
     pub(super) fn truthiness_operand(
         &mut self,
         operand: Node<'a>,
@@ -108,44 +106,7 @@ impl<'a> Flatten<'a> {
         if !self.read_by_address_binding(operand) {
             return self.read_operand(operand);
         }
-        let (value, place) = self.lower_call_operand(operand, None);
-        if place.is_some() {
-            return value;
-        }
-        let Some(&MirInstr::UseVar {
-            dest,
-            var,
-            mode: UseMode::Forward,
-            ..
-        }) = self.last_instr()
-        else {
-            return value;
-        };
-        if dest != value {
-            return value;
-        }
-        let Some(ty) = self
-            .var_types
-            .get(&var)
-            .or_else(|| self.f.reg_types.get(&value.0))
-            .cloned()
-            .or_else(|| operand.ty())
-        else {
-            return value;
-        };
-        self.f.body.instrs.pop();
-        self.var_types.entry(var).or_insert_with(|| ty.clone());
-        let place = MirPlace::root(var, Some(ty));
-        self.emit(MirInstr::LoadPlace {
-            dest: value,
-            place: place.clone(),
-        });
-        self.address_lowered_operand(
-            operand.location(),
-            (value, Some(place)),
-            Mutability::Immutable,
-        )
-        .0
+        self.lower_call_operand(operand, None).0
     }
 
     /// The mutable address of `operand`'s place, the receiver of a call
@@ -624,8 +585,9 @@ impl<'a> Flatten<'a> {
 
     /// Whether the body defines `value` as a fresh value of its own: a call
     /// or getter result not returned by reference, a copy, a construction,
-    /// a pointer formed from a place, a constant, or a value `rebind` of
-    /// one. A slot's forward or move is not: its loans stay with the slot.
+    /// a pointer formed from a place, a constant, the value a conditional's
+    /// arms yield, or a value `rebind` of one. A slot's forward or move is
+    /// not: its loans stay with the slot.
     fn owned_temporary(&self, value: Reg) -> bool {
         self.f
             .body
@@ -647,6 +609,9 @@ impl<'a> Flatten<'a> {
                 | MirInstr::MakeTuple { dest, .. }
                 | MirInstr::MakeArray { dest, .. }
                 | MirInstr::MakeVariant { dest, .. } => *dest == value,
+                MirInstr::If { results, .. } | MirInstr::ComptimeIf { results, .. } => {
+                    results.contains(&value)
+                }
                 MirInstr::MethodCall {
                     dest,
                     reference_result,
@@ -2141,31 +2106,30 @@ impl<'a> Flatten<'a> {
         {
             return self.lower_call_receiver(inner);
         }
-        // A conditional expression is the result slot its arms move into,
-        // and a capturing lambda its storage's slot, which a reading
-        // receiver reads in place and an owning one takes.
-        let lowered = if matches!(
-            receiver.op(),
-            CheckedOp::IfExpr { .. } | CheckedOp::Lambda { .. }
-        ) {
-            self.operand_expr_c(receiver)
-        } else {
-            let (value, place) = self.lower_call_receiver(receiver);
-            if place.is_some() {
-                // A `var` receiver takes the temporary out of the slot
-                // anchoring its loans, so the slot does not destroy it too.
-                if owned
-                    && !deinit
-                    && receiver.is_fresh_temporary()
-                    && receiver.reference_result().is_none()
-                    && receiver.materialized_owner().is_none()
-                {
-                    return self.consume_receiver(receiver.location(), (value, place), true);
+        // A conditional expression or a memory-only `and`/`or` is the
+        // result slot its arms move into, and a capturing lambda its
+        // storage's slot, which a reading receiver reads in place and an
+        // owning one takes.
+        let lowered =
+            if receiver.owns_result_slot() || matches!(receiver.op(), CheckedOp::Lambda { .. }) {
+                self.operand_expr_c(receiver)
+            } else {
+                let (value, place) = self.lower_call_receiver(receiver);
+                if place.is_some() {
+                    // A `var` receiver takes the temporary out of the slot
+                    // anchoring its loans, so the slot does not destroy it too.
+                    if owned
+                        && !deinit
+                        && receiver.is_fresh_temporary()
+                        && receiver.reference_result().is_none()
+                        && receiver.materialized_owner().is_none()
+                    {
+                        return self.consume_receiver(receiver.location(), (value, place), true);
+                    }
+                    return (value, place);
                 }
-                return (value, place);
-            }
-            self.call_result(receiver, value)
-        };
+                self.call_result(receiver, value)
+            };
         let read =
             matches!(binding, Some(OperandBinding::Read { .. })) && receiver.binds_temporary();
         match lowered {

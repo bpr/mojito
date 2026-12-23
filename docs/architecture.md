@@ -3314,9 +3314,11 @@ slot or a capturing lambda's storage slot, a temporary's hidden `$mat_r`
 slot (`Flatten::materialize_operand`), and a chained comparison's left
 operand its place (`Flatten::chain_link_address`), and a truthiness
 test's operand, the receiver of its `__bool__` call, the address of
-its place, its temporary's storage, its
-held `and`/`or` slot, or the result slot a conditional forwards
-(`Flatten::truthiness_operand`, `hold_tested_operand`). A `call.indirect`, and a `def(...)` bound's
+its place, its temporary's storage, or its
+held `and`/`or` slot (`Flatten::truthiness_operand`, `hold_tested_operand`).
+A memory-only `and`/`or` and a memory-only conditional expression are each
+the result slot their arms move into (`Node::owns_result_slot`), which
+every such reader addresses. A `call.indirect`, and a `def(...)` bound's
 `__call__` call, bind their operands by a function type, so
 `verify_callable_contract_call` rejects a value at every slot
 `mir::signature_by_address_operands` takes by address, at every verify

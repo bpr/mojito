@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `(a or b).byte_length()` over two `String`s now runs, as at the pin.
+  Before, a memory-only `and` or `or` passed as a receiver, a `read`
+  argument, or an operand failed with "invalid checked program" (R3465).
+
+- `(e if c else o).value()` over `Optional[String]`s no longer frees the
+  chosen value before its reference is read. Before, it failed with "use
+  after Pointer deallocation" (R3465).
+
+- In `a^ or b^`, the left operand now moves only when it is the result, as
+  at the pin. Before, it moved once more, which a printing move initializer
+  showed (R3465).
+
+- `len(Span(a) or Span(a))` and `len(Span(a) if c else Span(a))` now run, as
+  at the pin. Before, they failed with "invalid checked program" (R3465).
+
+- The emitter (`mojito-emit`) now builds a memory-only `and`/`or` used where
+  it lies (`if a and b:` over `String`s). Over the corpus 2 more functions
+  emit identically (R3465).
+
 - `comptime tau = 2 * 3.5` now folds: `+`, `-`, `*`, and `/` of an
   `IntLiteral` by a `FloatLiteral` make a `FloatLiteral`, as at the pin.
   Before, reading `tau` failed with "untyped variable slot" (R3464).

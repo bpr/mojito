@@ -3885,6 +3885,34 @@ fn emits_truthiness_and_value_and_or() {
     );
 }
 
+/// A memory-only `and`/`or` or conditional expression used in the result
+/// slot its arms move into.
+#[test]
+fn emits_conditional_results_by_address() {
+    emits_as_lowered(
+        include_str!("../assets/ok/and_or_result_by_address.mojo"),
+        &[
+            "byte_length",
+            "both",
+            "receivers",
+            "arguments",
+            "tests",
+            "transferred",
+            "borrowed",
+            "views",
+            "registers",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/and_or_value_operands.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/truthiness_operand_by_address.mojo"),
+        &["main"],
+    );
+}
+
 #[test]
 fn emits_read_packs() {
     emits_as_lowered(
@@ -5888,12 +5916,6 @@ fn refuses_what_it_does_not_build() {
         include_str!("../assets/ok/evaluated_default_argument.mojo"),
         "main",
         "call_value.omitted",
-    );
-    refuses(
-        "def both(a: String, b: String) -> Int:\n    if a and b:\n        return 1\n    return 0\n\n\
-         def main():\n    print(both(\"a\", \"\"))\n",
-        "both",
-        "receiver.short_circuit",
     );
 }
 

@@ -29,6 +29,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
+use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
     CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization, ImplicitOp,
@@ -1213,10 +1214,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Evaluate the call or inline op `expression` for its effects, as the
-    /// lowering's `discard_result` does: its value held in its call-result
-    /// slot when its call returns it through memory
-    /// ([`Self::result_storage`]); a
+    /// Evaluate the call, inline op, or conditional `expression` for its
+    /// effects, as the lowering's `discard_result` does: its value held in
+    /// its call-result slot when its call returns it through memory
+    /// ([`Self::result_storage`]), or in a conditional's own result slot
+    /// ([`Self::own_result_slot`]); a
     /// call's reference result is the reference alone, its referent
     /// neither read nor copied. A subscript through a value getter is that
     /// accessor's call, and a `pop.array` value op is its operands alone
@@ -1235,11 +1237,19 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(evaluated.node) else {
             return self.refuse("expr.unchecked");
         };
+        let conditional = matches!(
+            node.op,
+            CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. }
+        );
+        if conditional && self.own_result_slot(ctx, evaluated)?.is_some() {
+            return Ok(());
+        }
         let operator_call = matches!(
             node.op,
             CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..)
         ) && contracted(node);
         if !operator_call
+            && !conditional
             && !node.op.is_method_call()
             && !matches!(
                 node.op,

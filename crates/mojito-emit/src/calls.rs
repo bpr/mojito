@@ -71,7 +71,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_ast::ast::ArgConvention;
+use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg,
     CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
@@ -2413,9 +2413,10 @@ impl Emitter<'_> {
 
     /// The slot `expression` builds its own result in, which is its
     /// storage and which a `read` reads in place, as the lowering's
-    /// `operand_expr_c` finds it: a conditional expression's whose result is
-    /// not register-passable and that no borrow is over, its arms moving
-    /// their values into it, or a capturing lambda's
+    /// `operand_expr_c` finds it: a conditional expression's or an
+    /// `and`/`or`'s whose result is not register-passable and that no
+    /// borrow is over, its arms moving their values into it, or a capturing
+    /// lambda's
     /// ([`Self::lambda_slot`]). `None` for any other expression.
     pub fn own_result_slot(
         &mut self,
@@ -2433,13 +2434,16 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(used.node) else {
             return Ok(None);
         };
+        if borrow.is_some() || node.op.result() == Some(ResultConvention::Direct) {
+            return Ok(None);
+        }
         match (&node.op, used.children.as_slice()) {
-            (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse])
-                if borrow.is_none() && node.op.result() != Some(ResultConvention::Direct) =>
-            {
-                self.conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))
-                    .map(Some)
-            }
+            (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse]) => self
+                .conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))
+                .map(Some),
+            (CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), ..), [left, right]) => self
+                .short_circuit_into_slot(ctx, node, *op, (left, right))
+                .map(Some),
             _ => Ok(None),
         }
     }

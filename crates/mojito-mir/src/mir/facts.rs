@@ -736,6 +736,19 @@ impl<'a> Node<'a> {
         self.result_convention() == Some(ResultConvention::Direct)
     }
 
+    /// Whether this is a conditional expression or an `and`/`or` whose
+    /// value is the result slot its arms move into: its type is not proven
+    /// register-passable ([`Self::register_passable_result`]), and neither
+    /// a borrow nor a slot the check materialized it in is over it.
+    pub(super) fn owns_result_slot(self) -> bool {
+        matches!(
+            self.op(),
+            CheckedOp::IfExpr { .. } | CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..)
+        ) && !self.register_passable_result()
+            && self.borrow_mutability().is_none()
+            && self.materialized_owner().is_none()
+    }
+
     /// Whether this read argument's type is proven register-passable, so
     /// it is passed by value rather than by address ([`ImplicitOp::Read`]).
     pub(super) fn reads_by_value(self) -> bool {

@@ -2420,7 +2420,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   Forward` (`UseMode::Forward`, `UseMode::moves`), and `Flatten::ternary`
   (`lower_expr/ctrl.rs`) forwards a memory-only conditional expression's
   result slot (`conditional_into_slot`, which `expr_c` returns as the
-  value's storage) to a consumer with a destination the same way; a result the checker marked
+  value's storage where `Node::owns_result_slot` holds, `mir/facts.rs`) to a consumer with a destination the same way; a result the checker marked
   `ResultConvention::Direct` (`Node::register_passable_result`)
   is yielded by its `If` instead. `Flatten::short_circuit` lowers `and`/`or`
   the same way, as upstream's `emitAndOr`: a left operand under a
@@ -2428,8 +2428,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   is tested at its own type through `truthiness_test` and converted to the
   result's in its arm (`convert_tested`), held in a slot its `__bool__` call
   reads when it is not a scalar (`hold_tested_operand`, by the slot's address unless the
-  check proved the operand register-passable), and a memory-only result goes
-  through a result slot (`short_circuit_into_slot`). Each arm of either
+  check proved the operand register-passable; a `^` operand is forwarded
+  into it, so it moves only in the arm yielding it), and a memory-only
+  result goes through a result slot (`short_circuit_into_slot`), which
+  `expr_c` returns as it does a conditional expression's. Each arm of either
   slot puts its operand's loans on the slot (`establish_storage_loans`),
   and `aggregate_borrows` answers a conditional or a value-returning
   `and`/`or` with the union of its operands' loans, as upstream keeps the
