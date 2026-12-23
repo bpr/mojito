@@ -1424,38 +1424,9 @@ binders a storage declares as its own move to it in the emitted ops since
 R3450 (2026-12-23), by the rule MIR's lowering applies
 (`mojito_ir::storage_binders`). The storage's synthesized members and its
 `__call__` witness are emitted beside the method since R3451 (2026-12-23,
-`crates/mojito-emit/src/storage_members.rs`), so no closure construct is
-left out but R3452's. The R3284 census is `target/probes/r3284x/c2.tsv`.
-
-- [ ] **R3452 An inflated function value is not emitted**
-
-  The emitter refuses `expr.implicit.Inflate` and `place.implicit.Inflate`:
-  a function or nested `def` passed where a `def(...)` bound is wanted
-  (`apply(inner, a)`).
-  - Counterpart of `implicit_value`'s `ImplicitOp::Inflate` arm
-    (`lower_expr/entry.rs`), an empty `struct.create` of the inflated
-    type, and of the place a by-address `read` argument takes of it.
-  - Probe: `callable_bound_inflated_function.mojo`, and
-    `callable_contract_forwarded_pack_element.mojo`'s `through_function`.
-  - Probe: `nested_callable_parameter_symbol.mojo`'s `outer` and
-    `callable_bound_function_value_address.mojo`'s `main`
-    (`place.implicit.Inflate`).
-  - Probe: `pointer_address_builtins`' `main` and
-    `variant_init_with_constructor`'s `main` (`place.implicit.Inflate`),
-    whose `init_with=` factory's call only the library's bodies cover
-    (`Emitter::placed_payload`).
-  - Probe: `generic_def_bracket_function_value.mojo`'s `main` and
-    `nested`, and `lambda_generic_comptime.mojo`'s `main`, whose value
-    calls emit since R3413.
-  - Probe: the `main` of `optional_owning_api`, `variant_owning_api`, and
-    `bound_call_storage_receiver_address` (`place.implicit.Inflate`), whose
-    closure storages emit since R3448.
-  - The R3284 census refuses 31 bodies first here (21
-    `expr.implicit.Inflate`, 10 `place.implicit.Inflate`).
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+`crates/mojito-emit/src/storage_members.rs`), and a function inflated where
+it binds a `def(...)` bound since R3452 (2026-12-23), so no closure
+construct is left out. The R3284 census is `target/probes/r3284x/c2.tsv`.
 
 - [ ] **R3453 Nested functions and closure storages are declared while
   bodies lower**
@@ -1474,7 +1445,8 @@ left out but R3452's. The R3284 census is `target/probes/r3284x/c2.tsv`.
     to that order.
   - Probe: `nested_callable_parameter_symbol`, where the emitter lists a
     lambda before its sibling `def` and the lowering after it, each with
-    the same text.
+    the same text. `optional_owning_api`, `lambda_generic_comptime`, and
+    `maybe_uninit_write` list theirs in a different order too.
   - Done when `emit-mir` of every `assets` fixture is byte-identical.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1591,7 +1563,8 @@ intro holds the stage's rules.
   - Probe: a pack or list element reading the `Bool` reference a call
     returns (`print(t[0])`, `print(first(False))`), which the lowering passes
     uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
-    in `calls.rs`, 22 bodies): `generic_struct_tuple_field`'s `main`,
+    in `calls.rs`, 23 bodies): `generic_struct_tuple_field`'s `main`,
+    `generic_struct_initializer_callable_bound`'s `main`,
     `tuple_reverse_concat`'s `main`,
     `comptime_for_aggregate_binder`'s `generic`,
     `variadic_pack_origin_register_temporary`'s `main`, and

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a function or nested `def` passed
+  where a `def(...)` bound is wanted (`apply(dbl)`, `f=dbl`,
+  `init_with=make`): the empty value of its inflated type, held in a hidden
+  slot where the parameter takes it by address. Over the corpus 55 more
+  functions emit identically, and 12 more of the library's. Compiled
+  programs are unchanged (R3452).
+
 - The emitter (`mojito-emit`) now builds the members synthesized for a
   capturing closure's storage: its fieldwise `__init__`, its destructor,
   move, and copy, and the always-inline `__call__` that forwards to the

@@ -1874,7 +1874,7 @@ impl Emitter<'_> {
                     Some(OperandBinding::Read { by_address }) => Some(by_address),
                     _ => None,
                 };
-                if self.converts(read) || self.unplaced_constant(read) {
+                if self.converts(read) || self.unplaced_constant(read) || self.inflates(read) {
                     let by_address = bound.unwrap_or(*by_address);
                     return self.temporary_operand(
                         ctx,
@@ -2129,6 +2129,22 @@ impl Emitter<'_> {
                 .tables
                 .expression(expression.node)
                 .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }))
+    }
+
+    /// Whether `expression`, under the uses over it, is a function inflated
+    /// where it binds a `def(...)` bound, a value no place holds.
+    fn inflates(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.handled(expression).node)
+            .is_some_and(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Inflate { .. },
+                        ..
+                    }
+                )
+            })
     }
 
     /// The temporary operand `operand`, whose value `value` evaluates, as

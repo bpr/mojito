@@ -38,6 +38,7 @@
 //! call or a subscript passes its callee's `*args`, borrowed or owned, a
 //! tuple display's among them; and calls of a function value, named, a
 //! field, or any other expression, through a `def(...)` bound included; and
+//! a function inflated where it binds such a bound; and
 //! inline `__mlir_op`s, the assertions ahead of a folded builtin, and the
 //! rebinds of a conditional type.
 //!
@@ -70,7 +71,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2173;
+const LIBRARY_EMITTED: usize = 2185;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -5927,6 +5928,99 @@ def main():
     pass
 "#;
     emits_as_lowered(source, &["ops", "held"]);
+}
+
+#[test]
+fn emits_inflated_functions() {
+    let fixtures: [(&str, &[&str]); 12] = [
+        (
+            include_str!("../assets/ok/callable_bound_inflated_function.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/callable_bound_function_value_address.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/callable_contract_forwarded_pack_element.mojo"),
+            &["through_function", "through_tuple"],
+        ),
+        (
+            include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
+            &["outer"],
+        ),
+        (
+            include_str!("../assets/ok/pointer_address_builtins.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/variant_init_with_constructor.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/generic_def_bracket_function_value.mojo"),
+            &["main", "nested"],
+        ),
+        (
+            include_str!("../assets/ok/generic_lambda_callable_bound_argument.mojo"),
+            &["main", "outer"],
+        ),
+        (
+            include_str!("../assets/ok/lambda_generic_comptime.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/optional_owning_api.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/variant_owning_api.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/bound_call_storage_receiver_address.mojo"),
+            &["main"],
+        ),
+    ];
+    for (source, bodies) in fixtures {
+        emits_as_lowered(source, bodies);
+    }
+    let source = r#"
+def dbl(x: Int) -> Int:
+    return x * 2
+
+struct S:
+    @staticmethod
+    def triple(x: Int) -> Int:
+        return x * 3
+
+def owned[F: ImplicitlyCopyable & def(Int) -> Int](var f: F, x: Int) -> Int:
+    return f(x)
+
+def keyed[F: def(Int) -> Int](x: Int, *, f: F) -> Int:
+    return f(x)
+
+def first[F: def(Int) -> Int](f: F, *rest: Int) -> Int:
+    return f(rest[0])
+
+def fail[F: def(Int) -> Int](f: F, x: Int) raises -> Int:
+    if x > 5:
+        raise Error("big")
+    return f(x)
+
+def passed() raises -> Int:
+    var total = owned(dbl, 4) + keyed(f=S.triple, x=5)
+    while first(dbl, total, 2) < 60:
+        total = fail(S.triple, 1) + total
+    return total
+
+def chosen(c: Bool) -> Int:
+    return first(dbl, 1) if c else first(S.triple, 1)
+
+def main():
+    pass
+"#;
+    emits_as_lowered(source, &["passed", "chosen"]);
 }
 
 #[test]

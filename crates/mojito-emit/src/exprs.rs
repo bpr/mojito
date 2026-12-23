@@ -833,8 +833,10 @@ impl<'a> Emitter<'a> {
     /// slot taking it through the table's `materialized_temporary`;
     /// a literal's materialization at its target; a scalar's truthiness
     /// test, and any other's `__bool__` call ([`Self::bool_call`]); an
-    /// `@implicit` conversion ([`Self::conversion`]); and a rebind
-    /// ([`Self::rebound_operand`]). Any other is refused.
+    /// `@implicit` conversion ([`Self::conversion`]); a rebind
+    /// ([`Self::rebound_operand`]); and a function's inflation, whose
+    /// operand its type names ([`Self::inflated_value`]). Any other is
+    /// refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -864,8 +866,28 @@ impl<'a> Emitter<'a> {
             ImplicitOp::Rebind { operand: ty, dest } => {
                 self.rebound_operand(ctx, node, operand, (ty, dest), uses)
             }
+            ImplicitOp::Inflate { ty, .. } => self.inflated_value(ctx, ty, &node.location()),
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
+    }
+
+    /// The value of a function inflated to `ty` at `location` where it
+    /// binds a `def(...)` bound: the `kgen.struct_create` of its inflated
+    /// type, which has no field, as upstream's `getInflatedClosureTarget`
+    /// names the callee in the type alone.
+    fn inflated_value(
+        &mut self,
+        ctx: &mut Context,
+        ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let dest = self.fresh(location, None);
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = StructCreateOp::new(ctx, Vec::new(), handle).get_operation();
+        self.define(ctx, op, &[dest]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok(value)
     }
 
     /// The value of `operand`, retyped from `source` to `dest` by rebind
