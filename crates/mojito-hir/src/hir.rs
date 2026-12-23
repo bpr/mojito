@@ -19,9 +19,10 @@
 //! [`Cfg::slots`].
 
 use mojito_checked::checked::{
-    CaseCluster, CheckedCommand, CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId,
-    CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    CheckedTables, EmittedArm, ImplicitOp, MatchEmission, ResidualCase,
+    CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
+    CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, ImplicitOp, MatchEmission,
+    ResidualCase,
 };
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
@@ -81,6 +82,10 @@ pub struct HirStmt {
 pub type BlockId = NodeIndex;
 
 pub type VarId = u32;
+
+/// The tag a slot's name carries after its binding's spelling when a slot of
+/// the frame already has that spelling (`x$shadow3`).
+pub const SHADOW_SLOT_TAG: &str = "$shadow";
 
 /// One straight-line instruction inside a basic block. Control flow lives in the
 /// block's [`Terminator`], never here.
@@ -384,7 +389,8 @@ pub struct Cfg {
     /// value an upstream operand names.
     pub slots: HashMap<CheckedNodeId, VarId>,
     /// The slot of each checked binding this CFG declared or was seeded
-    /// with: a local name node's [`Cfg::slots`] entry is its binding's slot.
+    /// with, a comprehension clause's included: a local name node's
+    /// [`Cfg::slots`] entry is its binding's slot.
     pub bindings: HashMap<OwnerId, VarId>,
     /// The checked bindings whose declarations a `match`'s emission did not
     /// run, each naming the slot that holds its value: another case's read
@@ -771,7 +777,7 @@ impl Lower {
             .any(|scope| scope.contains_key(name));
         let runtime =
             if shadows_active_binding || self.vars.iter().any(|candidate| candidate == name) {
-                format!("{name}$shadow{}", self.vars.len())
+                format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len())
             } else {
                 name.to_string()
             };
@@ -838,9 +844,9 @@ impl Lower {
         if let Some(name) = name
             && self.scopes.iter().any(|scope| scope.contains_key(name))
         {
-            // A binding an opaque construct declared (a destructured leaf, a
-            // comprehension binder) may shadow the spelling's slot in scope;
-            // MIR resolves it by its binding.
+            // A binding HIR gives no slot (a nested `def`'s, a `comptime`
+            // one's) may shadow the spelling's slot in scope; MIR resolves it
+            // by its binding.
             let slot = node
                 .binding
                 .and_then(|binding| self.bindings.get(&binding).copied())
@@ -858,9 +864,59 @@ impl Lower {
                 debug_assert_eq!(recorded, slot, "a node resolves to one slot per frame");
             }
         }
+        if let CheckedOp::Comprehension {
+            clauses,
+            key,
+            value,
+            ..
+        } = &node.op
+        {
+            self.comprehension_names(node, clauses, *key, *value);
+            return;
+        }
         for operand in named_operands(&node.op) {
             self.resolve_names(operand);
         }
+    }
+
+    /// [`Lower::resolve_names`] of comprehension `node`, as upstream's
+    /// `emitComprehensionsAnd` nests its clauses: each `for` clause's target
+    /// is declared in a scope of its own, which the later clauses and the
+    /// element see and the clause's own iterable does not.
+    fn comprehension_names(
+        &mut self,
+        node: &CheckedExpr,
+        clauses: &[CheckedComprehensionClause],
+        key: Option<CheckedNodeId>,
+        value: CheckedNodeId,
+    ) {
+        let enclosing = self.scopes.len();
+        let mut binders = node.comprehension_bindings.iter();
+        for clause in clauses {
+            match clause {
+                CheckedComprehensionClause::For {
+                    var, iter, unpack, ..
+                } => {
+                    self.resolve_names(*iter);
+                    self.scopes.push(HashMap::new());
+                    self.declare_binding(var, binders.next().map(|binder| binder.owner));
+                    if let Some(unpack) = unpack {
+                        for operand in unpack.target.expressions() {
+                            self.resolve_names(operand);
+                        }
+                        self.resolve_names(unpack.value);
+                        for (name, binding) in unpack.target.declared_bindings() {
+                            self.declare_binding(name, binding);
+                        }
+                    }
+                }
+                CheckedComprehensionClause::If(condition) => self.resolve_names(*condition),
+            }
+        }
+        for operand in key.into_iter().chain([value]) {
+            self.resolve_names(operand);
+        }
+        self.scopes.truncate(enclosing);
     }
 
     /// Expression `id`'s tree: the node, its operands' trees, and the place
@@ -882,21 +938,20 @@ impl Lower {
         }
     }
 
-    /// Opaque statement `id`, with its expression roots' trees. MIR lowers
-    /// the statement whole, resolving its names by binding.
-    fn statement(&self, id: CheckedStmtId) -> HirStmt {
+    /// Append statement `id` as an opaque one, which MIR lowers whole.
+    fn push_statement(&mut self, id: CheckedStmtId) {
         let expressions = self
             .checked
             .statement(id)
             .map_or_default(|node| checked_statement_roots(&node.op))
             .into_iter()
-            .map(|expression| self.tree(expression))
+            .map(|expression| self.expr(expression))
             .collect();
-        HirStmt {
+        self.push(HirInstr::Stmt(HirStmt {
             node: id,
             expressions,
             declared: Vec::new(),
-        }
+        }));
     }
 
     fn scoped_block(&mut self, body: &[CheckedStmtId]) {
@@ -999,7 +1054,7 @@ impl Lower {
                     .is_some_and(|node| matches!(node.op, CheckedOp::Uninitialized)) =>
             {
                 let Some(ty) = s.binding_ty.clone() else {
-                    self.push(HirInstr::Stmt(self.statement(id)));
+                    self.push_statement(id);
                     return;
                 };
                 let dest = self.declare_binding(name, s.binding);
@@ -1125,7 +1180,7 @@ impl Lower {
                     scope.insert(name.clone(), name.clone());
                 }
                 let v = if captured {
-                    let runtime = format!("{name}$shadow{}", self.vars.len());
+                    let runtime = format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len());
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.insert(name.clone(), runtime.clone());
                     }
@@ -1172,7 +1227,7 @@ impl Lower {
 
             // Everything else (member-write, aug-assign, declarations, imports, …)
             // is kept whole for Stage 4; Stage 5 refines it.
-            _ => self.push(HirInstr::Stmt(self.statement(id))),
+            _ => self.push_statement(id),
         }
     }
     /// `if`/`elif`/`else` as `hlcf.if`: the first condition is the op's
@@ -1193,7 +1248,7 @@ impl Lower {
             return;
         }
         let Some(first) = first.boolean() else {
-            self.push(HirInstr::Stmt(self.statement(id)));
+            self.push_statement(id);
             return;
         };
         let cond = self.expr(first);
@@ -1201,7 +1256,7 @@ impl Lower {
         let mut elifs = Vec::new();
         for (cond, body) in rest {
             let Some(cond) = cond.boolean() else {
-                self.push(HirInstr::Stmt(self.statement(id)));
+                self.push_statement(id);
                 return;
             };
             let cond = self.region(|this| Terminator::ElifCond(this.expr(cond)));
@@ -1761,7 +1816,7 @@ impl Lower {
         orelse: Option<&[CheckedStmtId]>,
     ) {
         if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
-            self.push(HirInstr::Stmt(self.statement(id)));
+            self.push_statement(id);
             return;
         }
         let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(values);
@@ -2140,7 +2195,7 @@ impl Lower {
     /// enclosing loop; outside every loop, the statement MIR rejects.
     fn leave(&mut self, id: CheckedStmtId, exits: bool) {
         let Some(frame) = self.loops.last() else {
-            self.push(HirInstr::Stmt(self.statement(id)));
+            self.push_statement(id);
             return;
         };
         self.seal(match (frame.target, exits) {

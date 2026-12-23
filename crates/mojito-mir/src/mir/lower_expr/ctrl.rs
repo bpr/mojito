@@ -749,13 +749,26 @@ impl<'a> Flatten<'a> {
                     .bindings
                     .get(binding_index)
                     .expect("checked comprehension binder metadata");
+                let leaves = unpack
+                    .iter()
+                    .flat_map(|unpack| unpack.target.declared_bindings())
+                    .filter_map(|(_, owner)| owner);
+                for owner in std::iter::once(binding.owner).chain(leaves) {
+                    let Some(slot) = self.cfg.bindings.get(&owner).copied() else {
+                        self.emit(MirInstr::Unsupported(
+                            "a comprehension clause without its HIR slots reached MIR".to_string(),
+                        ));
+                        return;
+                    };
+                    self.owner_vars.insert(owner, slot);
+                }
+                let binding_var = self.owner_vars[&binding.owner];
                 // `emitForStmt` after `LowerSemanticCF`: a raising `__next__`
                 // in a `try` whose handler breaks, or `__has_next__`, an `if`
                 // that breaks when it fails, and `__next__`; then the body
                 // and `continue`.
                 let label = Some(self.loop_label());
                 let body = self.region(|this| {
-                    let binding_var = this.declare_binding_var(binding.owner, var);
                     // Retain the raw `__next__` result in a compiler-owned slot, then
                     // adapt it to the comprehension target with the same checked
                     // matrix the statement path uses via `BindIteration`.

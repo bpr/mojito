@@ -253,8 +253,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`emit_subscript_set`), and writing a name leaf that binds another place
   through it (`write_through_binding`, shared with `lower_bind`). The
   leaves' slots are HIR's (`HirStmt::declared`, from
-  `CheckedTarget::declared_bindings`), and the emitter's counterpart is
-  `Emitter::destructure` (`crates/mojito-emit/src/destructuring.rs`).
+  `CheckedTarget::declared_bindings`; a comprehension clause's binder and
+  leaves are declared by `hir.rs`'s `Lower::comprehension_names` and read
+  from `Cfg::bindings`), and the emitter's counterpart is
+  `Emitter::destructure` (`crates/mojito-emit/src/destructuring.rs`). A
+  shadowing slot's name carries `hir::SHADOW_SLOT_TAG`, which
+  `mojito_ir::slots::binding_slot_spelling` strips for a diagnostic.
 - A walrus (`CheckedOp::Named { target, value }`) takes any expression as
   its target, as an assignment does. The checker's `register_named_bindings`
   (`checker/inference.rs`) updates a name in scope or checks a place target

@@ -79,6 +79,7 @@ assets/ok/associated_value_type_name_read.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/atomic_byte_view.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/atomic_scalar_ops.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_bitwise_assignment.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/augmented_lambda_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_shift_assignment.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_store_copies_nothing.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/auto_parameterized_arguments.mojo	-	ineligible	no-scalar-entry-shape
@@ -180,6 +181,7 @@ assets/ok/compile_time_parameter_origin_binders.mojo	-	ineligible	no-scalar-entr
 assets/ok/compile_time_string_types.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comprehension_binder_transfer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comprehension_destructuring_targets.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comprehension_shadows_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comprehension_temporary_source_drop.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_alias_generic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_alias_ref_receiver.mojo	-	ineligible	no-scalar-entry-shape

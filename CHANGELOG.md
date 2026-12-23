@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A comprehension clause's target may shadow a parameter: `[r + 1 for r in
+  l]` beside a parameter `r` ran into a compiler panic. HIR now declares
+  each clause's target, a destructuring one's leaves included, in a scope
+  the later clauses and the element see, as upstream's
+  `emitComprehensionsAnd` does (R3461). An augmented assignment's place and
+  value may hold a lambda, a comprehension, or a walrus (`total += (lambda
+  -> Int: 1)()`, `n += [v for v in l][0]`), which was rejected or left an
+  invalid program (R1231). An ownership diagnostic about a binding that
+  shadows another names it as written, not by its slot (`s`, not
+  `s$shadow2`).
+
 - The emitter (`mojito-emit`) now emits a destructuring assignment as
   upstream's tuple unpacking builds it: every destination formed first,
   then the tuple, then each element read through its accessor and copied,

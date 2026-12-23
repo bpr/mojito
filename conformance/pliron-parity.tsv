@@ -80,6 +80,7 @@ assets/ok/associated_value_type_name_read.mojo	main	exe-differential	sanitized
 assets/ok/atomic_byte_view.mojo	main	exe-differential	sanitized
 assets/ok/atomic_scalar_ops.mojo	main	exe-differential	sanitized
 assets/ok/augmented_bitwise_assignment.mojo	main	exe-differential	sanitized
+assets/ok/augmented_lambda_value.mojo	main	exe-differential	sanitized
 assets/ok/augmented_shift_assignment.mojo	main	exe-differential	sanitized
 assets/ok/augmented_store_copies_nothing.mojo	main	exe-differential	sanitized
 assets/ok/auto_parameterized_arguments.mojo	main	exe-differential	sanitized
@@ -181,6 +182,7 @@ assets/ok/compile_time_parameter_origin_binders.mojo	main	exe-differential	sanit
 assets/ok/compile_time_string_types.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_binder_transfer.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_destructuring_targets.mojo	main	exe-differential	sanitized
+assets/ok/comprehension_shadows_parameter.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_temporary_source_drop.mojo	main	exe-differential	sanitized
 assets/ok/comptime_alias_generic.mojo	main	exe-differential	sanitized
 assets/ok/comptime_alias_ref_receiver.mojo	main	exe-differential	sanitized

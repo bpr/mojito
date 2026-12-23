@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1532
+# swept-count	1533
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -187,6 +187,7 @@ assets/origin_error/returned_pointer_deref_immutable_write.mojo	compile-reject	a
 assets/ownership_error/by_value_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/capturing_lambda_display_moved_capture.mojo	compile-reject	agree	error: use of uninitialized value 'label'
 assets/ownership_error/comprehension_interior_invalidation.mojo	runs	subset	the pin runs it; Mojito rejects: invalidated interior reference
+assets/ownership_error/comprehension_shadowing_binder_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/comptime_for_body_move_then_use.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_for_body_move_without_refill.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_for_zero_iterations_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'

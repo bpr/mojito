@@ -5184,7 +5184,7 @@ control-flow lowering consumes typed ops. Expression-bearing instructions and
 terminators carry `HirExpr`: a checked node, its operands' trees, and its
 checked place; its type, category, effects, and adjustments are the node's own
 attributes. Opaque statements (`HirStmt`) carry their statement node and their
-expression roots' trees. A use names its definition rather than a spelling:
+expression roots' trees, whose names HIR resolves as any other's. A use names its definition rather than a spelling:
 `Cfg::slots` records the slot each local-name node resolves to: its checked
 binding's slot (`Cfg::bindings`), recorded where HIR declares the binding or
 where an assignment to a name, whose target binding the check records on the
@@ -11522,9 +11522,14 @@ clause's `unpack` (`CheckedComprehensionUnpack`) and MIR's
 before the walk descends into it, lambda bodies included. HIR declares the
 leaves of a destructuring statement, in source order and after its value
 (`HirStmt::declared`), so a leaf that shadows a parameter has a slot of its
-own. It declares no leaf a comprehension binds, so a read of a binding it
-did not declare, whose spelling resolves to another binding's slot in
-scope, records no `Cfg::slots` entry and MIR resolves it by its binding.
+own. It declares a comprehension clause's binder and leaves the same way
+(`Lower::comprehension_names`), each `for` clause's in a scope its own
+iterable is outside of and the later clauses and the element are inside of,
+as upstream's `emitComprehensionsAnd` does, in an opaque statement too; MIR
+reads their slots from `Cfg::bindings`. A read of a binding HIR gives no
+slot (a nested `def`'s, a local `comptime`'s), whose spelling resolves to
+another binding's slot in scope, records no `Cfg::slots` entry and MIR
+resolves it by its binding.
 
 A call through a trait bound that leaves out a requirement's default runs
 the requirement's default, as in current Mojo, even though an instance clone

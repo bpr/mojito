@@ -1798,6 +1798,8 @@ impl Checker {
             }
 
             StmtKind::AugAssign { place, op, value } => {
+                self.register_named_bindings(place)?;
+                self.register_named_bindings(value)?;
                 if let Some(root) = place_root_name(place) {
                     self.check_capture_access(root, true)
                         .map_err(|error| match error {

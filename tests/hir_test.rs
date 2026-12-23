@@ -594,6 +594,37 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     );
 }
 
+/// HIR declares each comprehension clause's target, a destructuring one's
+/// leaves included, in an opaque statement as in a declaration, so a target
+/// spelled as a parameter has a slot of its own.
+#[test]
+fn comprehension_targets_are_declared_apart_from_parameters() {
+    let linked = mojito::link_source(
+        "def f(a: Int, l: List[Tuple[Int, Int]]) -> Int:\n    var x = [a + b for a, b in l]\n    x[0] = [a for a, _ in l][0]\n    return x[0] + a\n\n\ndef main():\n    pass\n",
+        std::path::Path::new("hir_test.mojo"),
+    )
+    .expect("link");
+    let program = mojito::elaborate(linked).expect("elaborate");
+    let checked = mojito::check_program(&program).expect("check");
+    let (_, body) = function_body(&checked, "f");
+    let params = ["a".to_string(), "l".to_string()];
+    let cfg = Cfg::build_checked_fn(&checked, &params, &body);
+    let mut read = cfg
+        .slots
+        .iter()
+        .filter(|(node, _)| {
+            cfg.checked.expression(**node).is_some_and(|node| {
+                matches!(&node.op, mojito::checked::CheckedOp::Identifier(name, _) if name == "a")
+            })
+        })
+        .map(|(_, slot)| *slot)
+        .collect::<Vec<_>>();
+    read.sort_unstable();
+    assert_eq!(read.len(), 3, "{:?}", cfg.vars);
+    assert_eq!(read[0], 0, "the parameter's own read");
+    assert!(read[0] < read[1] && read[1] < read[2], "{:?}", cfg.vars);
+}
+
 #[test]
 fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
     let program = mojito::parse(

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3463**.
+Next free ID: **R3465**.
 
 ## Ordered Work
 
@@ -1232,6 +1232,9 @@ entry names its slice there.
 - This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
   `waist-w4b`, and `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
   in a day.
+- W4's small leftovers go to R3464 (`waist-w4b-operands`) as probe bullets,
+  never to entries of their own: a shape the emitter refuses in under 25
+  corpus bodies whose cause no open entry names (the owner, 2026-12-22).
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1287,89 +1290,6 @@ check resolved, its operator dunders included, as the `kgen.call`
 and counts below are the R3282 census's, over 14,741 corpus bodies. The
 `waist` track's intro holds the stage's rules.
 
-- [ ] **R3418 Parameterized method calls are not emitted**
-
-  The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
-  called at explicit compile-time parameters, `recv.m[P](args)` or
-  `T.m[P](args)`: an `Invoke` whose callee is a member.
-  - Counterpart: `parameterized_method_call`
-    (`lower_expr/expr_call.rs`).
-  - Its static path is `static_method_call` with param args:
-    `Emitter::static_method_call` over `Emitter::function_call`, given
-    the `param_args`.
-  - Its instance path is `member_call` with `param_arg_regs`, and with
-    `instantiated_args` when the contract's `param_decls` is non-empty.
-  - Label: `method.parameterized` (145 bodies, about 16 of them static
-    and 2 an unresolved member).
-  - Probe: `refuses_what_it_does_not_build`'s `parameterized`
-    (`s.get[1]()`), `always_inline_nodebug_struct_calls`'s `generic`,
-    and `dtype_float_queries`'s `mantissa_of`.
-  - Probe: `refuses_places_and_call_bound_statements`' `via`
-    (`getattr_param_member`), a parameterized call through a bound
-    under a copy the emitter folds. Its instance path goes through
-    `member_call`, the one place a callee kind is picked, so it builds
-    the witness call too.
-  - Probe: a parameterized method returning a reference
-    (`x.get[0]()`, `_unsafe_get_union_payload[id]()`), which
-    `reference_handle` (`crates/mojito-emit/src/references.rs`) refuses
-    as `reference.method` (7 bodies): `match_guard_optional`'s `double`,
-    `typelist_element_through_bound`'s `first_of`. Its `Invoke` goes
-    through `reference_handle` as a `MethodCall` does, its call typed as
-    the reference.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-
-- [ ] **R3413 Calls of a function value are not emitted**
-
-  The emitter refuses an invocation whose callee is a value rather than
-  a function the check selected.
-  - Counterparts: `invoke_expr`, `call_through_value`, `field_invocation`,
-    `emit_indirect_invocation`, `bound_call_from_indirect`
-    (`kgen.call_indirect`, or `__call__` on a callable bound),
-    `address_bound_callee`, and `callable_receiver_place`. An immediately
-    invoked lambda without storage is this entry's; one with storage is
-    R3448's.
-  - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
-    (2). A method called at explicit parameters is R3418's
-    `method.parameterized`.
-  - A `def(...)` bound's `__call__` reached by `f(x)` stays a
-    `call.method` in the lowering (73 bodies): build it as the
-    `mojito.call_method` gap, a `CallMethodOp` with its `MethodCallAttr`,
-    as the import does, where `bound_call_from_indirect` builds it.
-    - `produced_in_place` (`crates/mojito-emit/src/calls.rs`) counts it,
-      as the lowering's counts a `MethodCall`.
-    - The emitter's `witness_target` (`methods.rs`) refuses a bound call
-      with no witness as `method.dispatch`; no method call reaches it, as
-      the check rejects `f.__call__(x)` (`docs/non-goals.md`).
-  - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
-    `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
-    `twice`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3412.
-  - Model: Opus, Planned.
-
-- [ ] **R3431 A truthiness test of a memory-only `and`/`or` or conditional
-  result passes the value to a by-address `__bool__`**
-
-  The lowering's `truthiness_operand` (`crates/mojito-mir/src/mir/calls.rs`)
-  reads the forwarded result slot of an `and`/`or` or a conditional
-  expression as a value, where the type's `read self` `__bool__` takes its
-  receiver by address.
-  - The MIR text check rejects the body ("receiver of `Tracked.__bool__` is
-    received by address but passes a Tracked value"), though the VM runs
-    it.
-  - The emitter passes the slot's address, as upstream's `lit.call` takes a
-    `!lit.ref`, so it cannot be checked against the lowering here.
-  - Probe: `if make(0, "a") or make(1, "b"):` and
-    `if make(0, "a") if c else make(2, "b"):` over a struct holding a
-    `String` (`target/probes/r3416x/truthy2.mojo`, prints `1 0 1`, as the
-    pin does).
-  - Done when the lowering passes the address and the probe is added to
-    `emits_truthiness_and_value_and_or` (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3432 A chained comparison's computed middle is passed to its next
   link by address**
@@ -1485,25 +1405,6 @@ omitted arguments, converting raises, and nested functions are emitted
 those calls (comprehensions, write-backs, synthesized members). No entry here
 depends on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3461 A comprehension target that shadows a parameter panics**
-
-  HIR declares no binding a comprehension clause makes, so a clause's name
-  takes the slot of a parameter spelled alike, and the lowering panics
-  ("HIR's slot for a name is its binding's").
-  - Probe: `def f(r: Int, l: List[Int]) -> Int:` with
-    `var x = [r + 1 for r in l]` and `return x[0] + r`; the pin prints
-    `12` for `f(10, [1, 2])`.
-  - Probe: a destructured clause, `[a + b for a, b in l]` beside a
-    parameter `a`; the pin prints `7 1` for `print(r[0], a)` over
-    `f(1, [(5, 2)])`.
-  - Upstream's `emitComprehensionsAnd` declares each clause's target in a
-    scope of its own, as `emitForStmt` does. HIR should declare the
-    clause's bindings in a scope its later clauses and element see, as
-    `HirStmt::declared` holds a destructuring statement's leaves.
-  - Done when both probes run as at the pin, on both backends.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3457 A comprehension is not emitted**
 
@@ -1743,6 +1644,186 @@ the lowering's fill (`mojito_ir::collectors`). The labels and counts below
 are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
 intro holds the stage's rules.
 
+- [ ] **R3439 A spread argument is not emitted**
+
+  The emitter refuses a call that spreads a pack among its arguments
+  (`f(*args)`).
+  - A `read` pack forwarded whole is passed as it is.
+  - An owned one bounded by another trait is rebuilt, as
+    `convert_forwarded_pack` does (the `$forwarded_pack_r<N>` slot).
+  - A pack spread among other operands is concatenated
+    (`concatenated_collector`, `unpacked_pack_value`,
+    `build_concatenated_pack`'s `lit.ref.pack.concat`).
+  - Label: `call.variadic.spread` (63 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `inner` in
+    `tests/emit_test.rs`, `static_method_pack_spread`'s `U.inner`, and
+    `pack_concat_call`'s `total_with_ends`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3436 (an owned pack).
+  - Model: Opus, Planned.
+
+- [ ] **R3440 A `**kwargs` keyword collector is not emitted**
+
+  The emitter refuses a call whose callee takes `**kwargs`.
+  - Counterpart of `build_keyword_collector`: `StringDict`'s empty
+    initializer bound to a `$call_result_tmp_r<N>` slot, one `_insert`
+    per collected keyword, and the slot forwarded as the call's `**`
+    operand.
+  - A forwarded `**kwargs^` is passed as it is.
+  - Label: `call.variadic.keywords` (6 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `named` call in
+    `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
+    `trait_requirement_variadic_collector`'s `scaled`, and
+    `trait_default_wrapper_conventions`'s `S.options` (a method).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the call's collector position and postlude).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3441 A pack element computed by an operator names no owner**
+
+  The emitter refuses a value element of a `read` pack whose defining op
+  is not a load, a reference read, or a copy, since its owner rule
+  (`Emitter::element_owners` in `collectors.rs`) reads no other op.
+  - Symptom: `print(not (a is None))`, `print(~t, t & f)`, and similar
+    operator results passed to `print`.
+  - Lever: port the rest of the lowering's `element_owners`
+    (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
+    the op to the slots its operands read.
+  - Label: `collector.owner` (8 bodies).
+  - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
+    `main`, and `truthiness_raising_bool`'s `main`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack).
+  - Model: Opus, Not Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Operand Residue
+
+Track: `waist-w4b-operands`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`: operand shapes the
+R3417 census reached once `print`'s pack was emitted, where the emitter's
+ops differ from the lowering's and the emitter now refuses them, and
+R3464, which collects the stage's small leftovers. The `waist` track's
+intro holds the stage's rules.
+
+- [ ] **R3463 Six operand shapes read or anchor a value where the lowering
+  does not**
+
+  The emitter refuses six operands whose ops, once built, differ from the
+  lowering's in when a value is loaded, copied, or given a slot.
+  - For each, decide which side follows upstream's IREmitter. Where it is
+    the emitter, fix the lowering first, then emit it.
+  - Probe: a `__bool__` call over a temporary the check materialized, which
+    the lowering loads twice and the emitter once
+    (`truthiness.materialized`, `Emitter::bool_call` in `methods.rs`, 1
+    body): `parameter_value_consuming_receiver`'s `run_count`.
+  - Probe: a `ref` binding over a materialized `Index` or `MultiIndex`
+    result, to which the lowering adds loans of the index's projection
+    (`ref.materialized_subscript`, `Emitter::materialized_binding` in
+    `stmts.rs`, 1 body): `ref_binding_owned_subscript_result`'s `main`.
+  - Probe: a by-value argument reading a method's reference result whose
+    receiver chain is rooted at a temporary, a read the lowering's
+    `setup_reference` awaits to the consumer's setup
+    (`arg.temporary_receiver_reference`, `Emitter::call_operand` in
+    `calls.rs`, 1 body): `reflection_source_location`'s `main`.
+  - Probe: a keyword subscript whose index reads a method's reference
+    (`p[i=x.get()]`), read by the lowering at the subscript's setup
+    (`access.keyword_reference_index`, `Emitter::reads_method_reference`
+    in `subscripts.rs`, 1 body): `pointer_write_repr`'s `prefix`.
+  - Probe: a pack element reading the `Bool` reference a call returns
+    (`print(t[0])`, `print(first(False))`), which the lowering passes
+    uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
+    in `calls.rs`, 7 bodies): `generic_struct_tuple_field`'s `main`,
+    `comptime_for_aggregate_binder`'s `generic`,
+    `variadic_pack_origin_register_temporary`'s `main`, and
+    `print(first(False))` over `def first[*Ts: Writable](*args: *Ts) ->
+    ref[args.origin] Ts[0]` (`refuses_what_it_does_not_build`).
+  - Probe: a pack element that is a `ParamMember` of a `ParamConstant`,
+    which the lowering anchors in a `$call_result_tmp_r<N>` slot and the
+    emitter in a `$pack_element_r<N>` one (`collector.mlir_result`,
+    `Emitter::reads_mlir_result` in `calls.rs`, 1 body):
+    `origin_unsafe_mut_cast`'s `main`.
+  - Merges R3442 to R3447 (2026-12-22).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3464 The emitter's small leftovers: refusals of a few bodies each
+  that no other entry owns**
+
+  The R3459 census (`target/probes/r3459/full3.tsv`, 15,266 corpus bodies)
+  refuses 67 bodies at labels no entry names. This entry holds them, and
+  collects what later W4 sessions leave.
+  - A W4 session adds a leftover here as a probe bullet (its label, count,
+    and a body) when it is refused in under 25 corpus bodies and no open
+    entry names its cause. It files no entry of its own.
+  - It runs last before R3286. Take a fresh census first: an entry that
+    landed since may have closed a label.
+  - If what is left outgrows one session, land what fits and split the
+    rest by cause, not by label.
+  - Probe: `expr.implicit.ParamAssert` (21 bodies), the
+    `kgen.param.assert` a builtin the operand applies records ahead of
+    the operand's op: `mlir_pop_ops`' `Lanes.__add__`,
+    `simd_comparison_dunders`' `mask`.
+  - Probe: `call.undeclared` (20), a call whose callee the declarations do
+    not hold, most of them a compile-time application in a runtime body:
+    `ctfe_temporary_field_load`'s `main`, `mlir_index_parameter`'s `main`,
+    `struct_value_pack_method_read`'s `Pack.get`. Check them first after
+    R3394.
+  - Probe: `arg.read_unreached` (14), a by-address operand whose place no
+    reference reaches: `pointer_place_address`' `main`,
+    `forwarded_capturing_callable_parameter`'s `outer`.
+  - Probe: `conversion.borrow_source` (4), a view conversion of a source
+    that is no place: `string_element_view_conversion`'s `join`.
+  - Probe: `expr.Transfer` (2) and `eval.Transfer` (1):
+    `transfer_after_closing_paren`'s `main`,
+    `conditional_type_converts_to_arm`'s `eliminate_by_argument`,
+    `discarded_transfer_destroyed_in_place`'s `main`.
+  - Probe: `call.copy_source` (2), a copy construction from a source that
+    is no simple place: `copy_construction_synthesized`'s `main`.
+  - Probe: `receiver.rebind` and `place.rebind` (1 each):
+    `conditional_type_comptime_if_refines`' `subscripted` and
+    `TrivialDispatch.call`.
+  - Probe: `eval.ParamConstant` (1): `simd_non_power_of_two_width`'s
+    `main`.
+  - Done when the census refuses no corpus body at a label only this entry
+    names.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 3
+
+Track: `waist-w4c`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
+`waist-w4b`: the library's bodies come under the emitter's oracle, the
+calls most bodies are refused at are emitted (each may hide later
+refusals, so they come early), then the ops only the library spells, the
+passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
+intro holds the stage's rules.
+
+- [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
+  the library spells are never checked**
+
+  `tests/emit_test.rs` and `tests/heavy/emit.rs` emit a program's own
+  bodies only. Every library body is a package unit lowered when
+  elaboration reaches it (`PackageBodies::lower`), so nothing compares
+  the emitter with the lowering on the atomics, `pop.global_constant`,
+  `kgen.source_loc`, `kgen.struct.extract`, the ownership marks,
+  `__VariantStorage`'s ops, or most address builtins.
+  - Factor out of `PackageBodies::lower`
+    (`crates/mojito-mir/src/mir/text/package.rs`) the decoded
+    `UnitProgram` of a function row with the package view's
+    declarations, which `lower` keeps using.
+  - `tests/heavy/emit.rs` gains a sweep over every package unit: each
+    emitted through `emit_unit` with that program, those declarations,
+    and `locations::package_locate`, compared with
+    `lower_package_unit`'s text, under a `LIBRARY_EMITTED` ratchet.
+  - Record the library's first refusals in the pivot plan's W4.5a row.
+  - Done when the sweep runs over the library with no body differing.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R3436 An owned or `mut` `VariadicPack` is not emitted**
 
   The emitter refuses a collector whose `*args: *Ts` is owned (`var`) or
@@ -1801,190 +1882,66 @@ intro holds the stage's rules.
   - Depends on R3437 (the owned `VariadicList`).
   - Model: Opus, Planned.
 
-- [ ] **R3439 A spread argument is not emitted**
+- [ ] **R3418 Parameterized method calls are not emitted**
 
-  The emitter refuses a call that spreads a pack among its arguments
-  (`f(*args)`).
-  - A `read` pack forwarded whole is passed as it is.
-  - An owned one bounded by another trait is rebuilt, as
-    `convert_forwarded_pack` does (the `$forwarded_pack_r<N>` slot).
-  - A pack spread among other operands is concatenated
-    (`concatenated_collector`, `unpacked_pack_value`,
-    `build_concatenated_pack`'s `lit.ref.pack.concat`).
-  - Label: `call.variadic.spread` (63 bodies).
-  - Probe: `refuses_what_it_does_not_build`'s `inner` in
-    `tests/emit_test.rs`, `static_method_pack_spread`'s `U.inner`, and
-    `pack_concat_call`'s `total_with_ends`.
+  The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
+  called at explicit compile-time parameters, `recv.m[P](args)` or
+  `T.m[P](args)`: an `Invoke` whose callee is a member.
+  - Counterpart: `parameterized_method_call`
+    (`lower_expr/expr_call.rs`).
+  - Its static path is `static_method_call` with param args:
+    `Emitter::static_method_call` over `Emitter::function_call`, given
+    the `param_args`.
+  - Its instance path is `member_call` with `param_arg_regs`, and with
+    `instantiated_args` when the contract's `param_decls` is non-empty.
+  - Label: `method.parameterized` (145 bodies, about 16 of them static
+    and 2 an unresolved member).
+  - Probe: `refuses_what_it_does_not_build`'s `parameterized`
+    (`s.get[1]()`), `always_inline_nodebug_struct_calls`'s `generic`,
+    and `dtype_float_queries`'s `mantissa_of`.
+  - Probe: `refuses_places_and_call_bound_statements`' `via`
+    (`getattr_param_member`), a parameterized call through a bound
+    under a copy the emitter folds. Its instance path goes through
+    `member_call`, the one place a callee kind is picked, so it builds
+    the witness call too.
+  - Probe: a parameterized method returning a reference
+    (`x.get[0]()`, `_unsafe_get_union_payload[id]()`), which
+    `reference_handle` (`crates/mojito-emit/src/references.rs`) refuses
+    as `reference.method` (7 bodies): `match_guard_optional`'s `double`,
+    `typelist_element_through_bound`'s `first_of`. Its `Invoke` goes
+    through `reference_handle` as a `MethodCall` does, its call typed as
+    the reference.
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3436 (an owned pack).
-  - Model: Opus, Planned.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
-- [ ] **R3440 A `**kwargs` keyword collector is not emitted**
+- [ ] **R3413 Calls of a function value are not emitted**
 
-  The emitter refuses a call whose callee takes `**kwargs`.
-  - Counterpart of `build_keyword_collector`: `StringDict`'s empty
-    initializer bound to a `$call_result_tmp_r<N>` slot, one `_insert`
-    per collected keyword, and the slot forwarded as the call's `**`
-    operand.
-  - A forwarded `**kwargs^` is passed as it is.
-  - Label: `call.variadic.keywords` (6 bodies).
-  - Probe: `refuses_what_it_does_not_build`'s `named` call in
-    `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
-    `trait_requirement_variadic_collector`'s `scaled`, and
-    `trait_default_wrapper_conventions`'s `S.options` (a method).
+  The emitter refuses an invocation whose callee is a value rather than
+  a function the check selected.
+  - Counterparts: `invoke_expr`, `call_through_value`, `field_invocation`,
+    `emit_indirect_invocation`, `bound_call_from_indirect`
+    (`kgen.call_indirect`, or `__call__` on a callable bound),
+    `address_bound_callee`, and `callable_receiver_place`. An immediately
+    invoked lambda without storage is this entry's; one with storage is
+    R3448's.
+  - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
+    (2). A method called at explicit parameters is R3418's
+    `method.parameterized`.
+  - A `def(...)` bound's `__call__` reached by `f(x)` stays a
+    `call.method` in the lowering (73 bodies): build it as the
+    `mojito.call_method` gap, a `CallMethodOp` with its `MethodCallAttr`,
+    as the import does, where `bound_call_from_indirect` builds it.
+    - `produced_in_place` (`crates/mojito-emit/src/calls.rs`) counts it,
+      as the lowering's counts a `MethodCall`.
+    - The emitter's `witness_target` (`methods.rs`) refuses a bound call
+      with no witness as `method.dispatch`; no method call reaches it, as
+      the check rejects `f.__call__(x)` (`docs/non-goals.md`).
+  - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
+    `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
+    `twice`.
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the call's collector position and postlude).
-  - Model: Opus, Not Planned.
-
-- [ ] **R3441 A pack element computed by an operator names no owner**
-
-  The emitter refuses a value element of a `read` pack whose defining op
-  is not a load, a reference read, or a copy, since its owner rule
-  (`Emitter::element_owners` in `collectors.rs`) reads no other op.
-  - Symptom: `print(not (a is None))`, `print(~t, t & f)`, and similar
-    operator results passed to `print`.
-  - Lever: port the rest of the lowering's `element_owners`
-    (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
-    the op to the slots its operands read.
-  - Label: `collector.owner` (8 bodies).
-  - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
-    `main`, and `truthiness_raising_bool`'s `main`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack).
-  - Model: Opus, Not Planned.
-
-- [ ] **R3442 A `Bool` element read through a call's reference differs
-  from the lowering**
-
-  The emitter refuses a pack element that reads the `Bool` reference any
-  call returns: a subscript's (`print(t[0])` of a tuple of `Bool`s) or
-  another call's (`print(first(False))`).
-  - The lowering passes that element uncopied, where the emitter copies
-    the value before addressing it.
-  - Decide which follows upstream's IREmitter, and fix the lowering first
-    if it is the one that diverges.
-  - Label: `collector.bool_reference` (6 bodies), at
-    `Emitter::reads_bool_reference` (`calls.rs`).
-  - Probe: `generic_struct_tuple_field`'s `main` and
-    `comptime_for_aggregate_binder`'s `generic`.
-  - Probe: `variadic_pack_origin_register_temporary`'s `main`, and
-    `print(first(False))` over `def first[*Ts: Writable](*args: *Ts) ->
-    ref[args.origin] Ts[0]` (`refuses_what_it_does_not_build`).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack).
-  - Model: Opus, Not Planned.
-
-- [ ] **R3443 A folded constant's parameter member as a pack element
-  differs from the lowering**
-
-  The emitter refuses a pack element that is a `ParamMember` of a
-  `ParamConstant` (a member of an applied compile-time alias).
-  - The lowering anchors that element in a `$call_result_tmp_r<N>` slot,
-    where the emitter binds it to a `$pack_element_r<N>` slot.
-  - Decide which follows upstream's IREmitter, and fix the lowering first
-    if it is the one that diverges.
-  - Label: `collector.mlir_result` (1 body), at
-    `Emitter::reads_mlir_result` (`calls.rs`).
-  - Probe: `origin_unsafe_mut_cast`'s `main`.
-  - Done when the probe's ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack).
-  - Model: Opus, Not Planned.
-
-### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Operand Residue
-
-Track: `waist-w4b-operands`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`: operand shapes the
-R3417 census reached once `print`'s pack was emitted, where the emitter's
-ops differ from the lowering's and the emitter now refuses them. Each
-entry first decides which side follows upstream. The `waist` track's
-intro holds the stage's rules.
-
-- [ ] **R3444 The truthiness of a materialized parameter value differs
-  from the lowering**
-
-  The emitter refuses a `__bool__` call whose by-value operand is a
-  temporary the check materialized.
-  - The lowering loads that value twice, once for the materialization
-    and once for the call, where the emitter loads it once.
-  - Label: `truthiness.materialized` (1 body), in `Emitter::bool_call`
-    (`methods.rs`).
-  - Probe: `parameter_value_consuming_receiver`'s `run_count`.
-  - Done when the probe's ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3445 A `ref` over an owned subscript result differs from the
-  lowering**
-
-  The emitter refuses a `ref` binding over a materialized `Index` or
-  `MultiIndex` result.
-  - The lowering adds loans of the index's projection to the binding,
-    which the emitter does not build.
-  - Label: `ref.materialized_subscript` (1 body), in
-    `Emitter::materialized_binding` (`stmts.rs`).
-  - Probe: `ref_binding_owned_subscript_result`'s `main`.
-  - Done when the probe's ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3446 A method's reference result on a temporary receiver, read by
-  value, differs from the lowering**
-
-  The emitter refuses a by-value argument that reads a method's reference
-  result whose receiver chain is rooted at a temporary.
-  - The lowering's `setup_reference` awaits that read to the consumer's
-    setup, after the other reads, where the emitter reads it in place.
-  - Label: `arg.temporary_receiver_reference` (1 body), in
-    `Emitter::call_operand` (`calls.rs`).
-  - Probe: `reflection_source_location`'s `main`.
-  - Done when the probe's ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3447 A keyword subscript whose index reads a method's reference
-  differs from the lowering**
-
-  The emitter refuses a keyword subscript (`p[i=x.get()]`) whose index
-  expression reads the reference a method call returns.
-  - The lowering reads that reference at the subscript's setup, where the
-    emitter reads it as it builds the index.
-  - Label: `access.keyword_reference_index` (1 body), at
-    `Emitter::reads_method_reference` (`subscripts.rs`).
-  - Probe: `pointer_write_repr`'s `prefix`.
-  - Done when the probe's ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-### Move The Waist: Lower The Checked Program To `lit`, Part 3
-
-Track: `waist-w4c`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
-`waist-w4b`: the ops only the library spells are emitted, the passes and
-the elaborator stop reading MIR, and MIR is retired. The `waist` track's
-intro holds the stage's rules.
-
-- [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
-  the library spells are never checked**
-
-  `tests/emit_test.rs` and `tests/heavy/emit.rs` emit a program's own
-  bodies only. Every library body is a package unit lowered when
-  elaboration reaches it (`PackageBodies::lower`), so nothing compares
-  the emitter with the lowering on the atomics, `pop.global_constant`,
-  `kgen.source_loc`, `kgen.struct.extract`, the ownership marks,
-  `__VariantStorage`'s ops, or most address builtins.
-  - Factor out of `PackageBodies::lower`
-    (`crates/mojito-mir/src/mir/text/package.rs`) the decoded
-    `UnitProgram` of a function row with the package view's
-    declarations, which `lower` keeps using.
-  - `tests/heavy/emit.rs` gains a sweep over every package unit: each
-    emitted through `emit_unit` with that program, those declarations,
-    and `locations::package_locate`, compared with
-    `lower_package_unit`'s text, under a `LIBRARY_EMITTED` ratchet.
-  - Record the library's first refusals in the pivot plan's W4.5a row.
-  - Done when the sweep runs over the library with no body differing.
-  - Depends on nothing.
+  - Depends on R3412.
   - Model: Opus, Planned.
 
 - [ ] **R3402 Inline MLIR ops are not emitted**
@@ -2184,10 +2141,17 @@ intro holds the stage's rules.
   - A format 1 artifact (MIR text) reaches ops only through `load_artifact`
     and the import. Keep that pair as its reader, or retire format 1 in
     `docs/non-goals.md` with `mojito opt` as the upgrade.
+  - Probe: `target/probes/r3416x/truthy2.mojo`, `if make(0, "a") or
+    make(1, "b"):` and `if make(0, "a") if c else make(2, "b"):` over a
+    memory-only struct, prints `1 0 1` at the pin. The lowering passes
+    `__bool__` that result by value, which the MIR check rejects, where
+    the emitter passes its slot's address (was R3431). Add it to
+    `assets/ok` once the emitter is the pipeline.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3398, R3401,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
-    R3457, R3458.
+    R3457, R3458, R3424, R3418, R3426, R3427, R3428, R3429, R3432, R3436,
+    R3437, R3438, R3439, R3440, R3441, R3463, R3464.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -4449,21 +4413,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     stored, and a non-raising context rejects.
   - Found while planning R1136 (2026-10-20).
   - Depends on R1374.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1231 A lambda called in an augmented assignment's value is a
-  compiler invariant violation**
-
-  Problem: `total += (lambda -> Int: 1)()` stops with "compiler invariant
-  violated: lambda reached inference before scoped checking", where the
-  pin prints `1`.
-  - The same lambda in a plain assignment (`total = total + (lambda ...)()`)
-    runs, so the augmented assignment's check infers its value before the
-    statement-root registration that checks a lambda's hidden `def`
-    (`Checker::check_lambda`) has run over it.
-  - Probe: `conformance/probes/augmented_lambda_value.mojo`.
-  - Found while planning R1138 (2026-10-20).
-  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R1242 Dead regions after an always-completing case, condition, or

@@ -5,7 +5,7 @@
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_hir::hir::VarId;
+use mojito_hir::hir::{SHADOW_SLOT_TAG, VarId};
 
 /// The name prefix of a call-result slot, upstream's synthesized
 /// `__call_result_tmp__`.
@@ -65,11 +65,14 @@ pub const VIEW_SLOT: &str = "$conv_view_r";
 pub const BINDING_SLOT_TAG: &str = "$binding";
 
 /// The source spelling of the binding a slot named `slot` holds: the name
-/// without its [`BINDING_SLOT_TAG`] suffix.
+/// without its [`BINDING_SLOT_TAG`] or HIR's [`SHADOW_SLOT_TAG`] suffix.
 pub fn binding_slot_spelling(slot: &str) -> &str {
-    slot.rsplit_once(BINDING_SLOT_TAG)
-        .filter(|(spelling, owner)| {
-            !spelling.is_empty() && !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_digit())
+    [BINDING_SLOT_TAG, SHADOW_SLOT_TAG]
+        .into_iter()
+        .find_map(|tag| {
+            slot.rsplit_once(tag).filter(|(spelling, id)| {
+                !spelling.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+            })
         })
         .map_or(slot, |(spelling, _)| spelling)
 }

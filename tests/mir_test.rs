@@ -4051,13 +4051,13 @@ fn comprehension_binders_receive_distinct_mir_slots_from_outer_locals() {
         .find(|(name, _)| name == "main")
         .expect("main function");
     assert!(function.1.var_names.iter().any(|name| name == "x"));
-    // Each comprehension binder is a bind pattern's slot of its own,
-    // `x$binding<id>`, apart from the outer `x`.
+    // Each clause's target is declared by HIR in a scope of its own, so it is
+    // a slot apart from the outer `x`.
     let binders = function
         .1
         .var_names
         .iter()
-        .filter(|name| name.starts_with("x$binding"))
+        .filter(|name| name.starts_with("x$shadow"))
         .collect::<Vec<_>>();
     assert_eq!(binders.len(), 2, "{:?}", function.1.var_names);
     assert_ne!(binders[0], binders[1]);
