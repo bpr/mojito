@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3485**.
+Next free ID: **R3486**.
 
 ## Ordered Work
 
@@ -1426,30 +1426,9 @@ R3450 (2026-12-23), by the rule MIR's lowering applies
 `__call__` witness are emitted beside the method since R3451 (2026-12-23,
 `crates/mojito-emit/src/storage_members.rs`), and a function inflated where
 it binds a `def(...)` bound since R3452 (2026-12-23), so no closure
-construct is left out. The R3284 census is `target/probes/r3284x/c2.tsv`.
-
-- [ ] **R3453 Nested functions and closure storages are declared while
-  bodies lower**
-
-  `nested.rs`'s `lower_nested_node` declares each lifted body, its
-  defaults' `$default$` thunks, and a closure's storage struct, members,
-  conformances, and `__call__` witness while the enclosing body lowers,
-  where upstream declares them before any body; the emitter reads them
-  only because `CompiledProgram::declarations` is MIR's.
-  - Move those declarations into `mojito_ir::declare`'s
-    `declare_program`, over `mojito_ir::closures`, with the declaration
-    half of `own_storage_binders`; the lowering then reads them, as
-    R3393 made it read unit frames.
-  - Keep reading `initializer_byref_result` before the storage is
-    declared: R3393 found a package unit's scratch declarations sensitive
-    to that order.
-  - Probe: `nested_callable_parameter_symbol`, where the emitter lists a
-    lambda before its sibling `def` and the lowering after it, each with
-    the same text. `optional_owning_api`, `lambda_generic_comptime`, and
-    `maybe_uninit_write` list theirs in a different order too.
-  - Done when `emit-mir` of every `assets` fixture is byte-identical.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+construct is left out. Each closure and storage is declared before any body
+since R3453 (2026-12-23, `mojito_ir::declare::nested`). The R3284 census is
+`target/probes/r3284x/c2.tsv`.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
 
@@ -5837,6 +5816,27 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Lever: bisect from R2218's commit (`148df7eed`) for the change that
     types or folds an operand more than once.
   - Found while landing R3366 (2026-12-20).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3485 A call of a capture-free lambda that leaves out a defaulted
+  argument stops in the VM**
+
+  `(lambda (x: Int = 4) -> Int: x + 1)()` checks, then stops at run time
+  with "`kgen.call` of `main$$lambda$…`, binding 0 operands to 1
+  parameters", where the pin prints 5.
+  - The call goes through `emit_indirect_invocation`
+    (`mir/lower_expr/expr_call.rs`), which passes only the written
+    arguments.
+  - A capturing lambda, a nested `def`, and a local bound to a module-level
+    `def` all fill the default in and print 5.
+  - Lever: call the lambda's lifted body directly, as
+    `lower_direct_nested_call` does for a capturing lambda.
+  - Probe: `var g = lambda (x: Int = 4) -> Int: x + 1`, then `print(g())`,
+    fails the same way, where the pin prints 5.
+  - Probe: `comptime c = (lambda (x: Int = 4) -> Int: x + 1)()` fails the
+    same way during compile-time evaluation, where the pin prints 5.
+  - Found while landing R3453 (2026-12-23), which did not cause it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

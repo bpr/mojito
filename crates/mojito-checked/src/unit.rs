@@ -358,6 +358,27 @@ impl CheckedProgram {
         units
     }
 
+    /// The statement nodes of the module initializer: the program's
+    /// top-level statements but its declarations.
+    pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
+        self.tables()
+            .roots()
+            .iter()
+            .copied()
+            .filter(|root| {
+                self.tables().statement(*root).is_some_and(|statement| {
+                    !matches!(
+                        statement.op,
+                        CheckedStmtOp::Def(_)
+                            | CheckedStmtOp::Struct(_)
+                            | CheckedStmtOp::Trait(_)
+                            | CheckedStmtOp::Comptime { .. }
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Each lowering unit's checked nodes and site facts, in
     /// [`Self::lowering_units`]' order.
     ///

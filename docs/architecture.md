@@ -141,7 +141,9 @@ they capture (`CallTail`, `CallCaptures`). A function passed where a
 `def(...)` bound is wanted is the empty `kgen.struct_create` of its
 inflated type (`Emitter::inflated_value`), a temporary the call's operand
 rules then place. A closure the walk never evaluates, a lambda
-in a compile-time argument, is emitted once the walk ends. A unit's
+in a compile-time argument, is emitted once the walk ends, and a body's
+closures are returned in declaration order wherever the walk reached each,
+so the emitter lists a unit's functions as the lowering does. A unit's
 emission is every function it lowers to (`emit_unit`): its body, or the
 fieldwise constructor and lifecycle members the compiler synthesizes for a
 struct, built field by field, with the functions lifted for its
@@ -211,7 +213,7 @@ Vec<Stmt>
   -> source validation
   -> comptime elaboration
   -> check
-  -> declarations (mojito_ir::declare::declare_program)
+  -> declarations, every one (mojito_ir::declare::declare_program)
   -> HIR region tree
   -> MIR
   -> lower-semantic-cf (on the imported generators: each `finally` copied)
@@ -1045,7 +1047,12 @@ policy or data-model responsibilities to focused children:
   `mir/nested.rs` owns nested-function lifting, over the analysis of a
   body's closures below MIR (`mojito_ir::closures`: its nested
   declarations, their captures and storages, and the registry a body
-  resolves a closure through), which the emitter reads too. A
+  resolves a closure through), which the emitter reads too. It declares
+  nothing: the declaration pass declares each lifted body, default's or
+  compile-time expression's function, and closure storage before any body
+  is lowered (`mojito_ir::declare::nested`), as upstream declares a
+  closure's storage before it emits its body, so the lowering takes the
+  program's declarations by shared reference. A
   lifted function without storage (a capture-free `def`) is a generator over its enclosing declarations'
   binders: its declaration names the declaration it is nested in
   (`MirFunctionDeclaration::enclosing`), whose binders the verifier's scope
@@ -1109,28 +1116,32 @@ policy or data-model responsibilities to focused children:
   to them and `liftClosure` declares them, reusing their spellings,
   which the check does too (`CheckedClosureUses::parameters`, over
   `reown_as_own_parameters`, followed by the origin binder each reference
-  field refers through, `CheckedClosureStorage::origin_parameters`): once the closure is lowered,
-  `nested::own_storage_binders`, by the rule it shares with the emitter
-  (`mojito_ir::storage_binders::StorageBinders`),
-  moves every reference in its fields, its members, and its method's
-  body (with the bodies nested in it) to the struct's binders, while the
+  field refers through, `CheckedClosureStorage::origin_parameters`). The
+  declaration pass declares the storage, its members, its method, and
+  everything nested in it over the struct's binders at once
+  (`declare::nested::own_storage_binders`), and once the closure is
+  lowered, `mir/nested.rs`'s `own_storage_binders`, by the rule both share
+  with the emitter (`mojito_ir::storage_binders::StorageBinders`),
+  moves every reference in those bodies to them, while the
   declaration names the storage at the enclosing binders and passes them
   to the `__init__` as its compile-time arguments. The struct
   is register-passable (and
   trivially so) by the meet over its captures, a reference capture
   contributing its referent's, as upstream's `ClosureEmitter::emitClosure`
   decides: the check computes the meet once, and both the value's type
-  and MIR's lowering read it. MIR lowering synthesizes the struct's declaration, its
+  and the declaration pass read it. That pass synthesizes the struct's declaration, its
   fieldwise `__init__`, which the declaration calls with the captures,
   and, unless it is trivially register-passable, its fieldwise
   `__deinit__`, `__moveinit__`, and (when every capture is copyable,
   upstream's `allCopyable`) `__copyinit__`, with the matching `Copyable`,
   `ImplicitlyCopyable`, and `IsTrivially*` conformances
-  (`nested::lower_closure_storage`), as upstream's `liftClosure` does. It
-  also synthesizes the storage's `__call__` witness, an always-inline
+  (`declare::nested::declare_storage`), as upstream's `liftClosure` does. It
+  also declares the storage's `__call__` witness, an always-inline
   method forwarding to the closure's method
-  (`nested::lower_storage_call_witness`, upstream's
-  `emitStorageCallWitness`), so the storage conforms to its closure trait. The lifted body is the storage's
+  (`declare::nested::declare_call_witness`, upstream's
+  `emitStorageCallWitness`), so the storage conforms to its closure trait.
+  MIR lowering builds the bodies of each (`nested::{lower_storage_members,
+  lower_storage_call_witness}`). The lifted body is the storage's
   method `<lifted>$__storage.<name>` (`symbol::closure_method_name`), as
   upstream's `liftClosureIntoMethod` nests it in `fn::__storage`: its
   declaration has a `read` receiver, only its own parameters, and no
@@ -1626,7 +1637,8 @@ lifts is found once, before any op of it is built
 checked nodes with `CheckedTables::walk` and skips a nested declaration's
 body and every statement no path reaches: an untaken `comptime if` arm, the
 statements after a `return`), over the narrowest scope that
-declares its binders. MIR's lowering and the emitter both build those
+declares its binders. The declaration pass declares those functions by
+the same walk before any body has its HIR (`ComptimeThunks::declared`). MIR's lowering and the emitter both build those
 functions, and read the expression as that application wherever
 it denotes one (`ComptimeThunks::application`). Every other position
 reads the constant as its value too, lowered as any parameter constant

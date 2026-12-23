@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Everything a body nests is now declared before any body is lowered, as
+  upstream declares a closure's storage before it emits its body: each
+  nested `def` and lambda, a capturing one's storage with its members and
+  `__call__`, and the functions its defaults and compile-time expressions
+  lift. The MIR lowering declares nothing, and the emitter
+  (`mojito-emit`) lists a body's closures in declaration order. Compiled
+  programs are unchanged (R3453).
+
 - The emitter (`mojito-emit`) now builds a function or nested `def` passed
   where a `def(...)` bound is wanted (`apply(dbl)`, `f=dbl`,
   `init_with=make`): the empty value of its inflated type, held in a hidden

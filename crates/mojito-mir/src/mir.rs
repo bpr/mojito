@@ -21,7 +21,6 @@
 
 use mojito_ast::ast::DeclaredParam;
 use mojito_ast::ast::{ArgConvention, InfixOp, ParamKind, PrefixOp};
-use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
     ResultConvention,
@@ -49,8 +48,8 @@ use mojito_ir::closures::{
 use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
 pub use mojito_ir::declare::{Declared, declare_program};
 use mojito_ir::declare::{
-    DefaultSite, FieldwiseParameter, ParameterDefault, StructMember, SynthesizedMember, UnitFrame,
-    declared_argument_ty, fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
+    DefaultSite, FieldwiseParameter, LiftedThunk, ParameterDefault, StructMember,
+    SynthesizedMember, UnitFrame,
 };
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, ScalarConversion};
@@ -58,7 +57,7 @@ use mojito_types::mlir::{PopOp, SimdReduction};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg};
+use mojito_types::types::{ParamDecl, Ty, TyArg};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub mod core;
@@ -488,9 +487,7 @@ pub fn lower_checked_program(checked: &CheckedProgram) -> MirProgram {
 ///
 /// A declaration the package compiled is not lowered again. The package's
 /// functions stay out of the result; a consumer reaches them through the
-/// package. The result's declarations are `declared`'s, with what the
-/// lowering lifts: nested `def`s, closure storages, and compile-time
-/// expression functions.
+/// package. The result's declarations are `declared`'s.
 ///
 /// # Panics
 ///
@@ -515,16 +512,15 @@ pub fn lower_checked_program_units(
 /// Lower one lowering `unit` of `checked`, pushing the functions it lowers
 /// to onto `functions`.
 ///
-/// Its frame and its parameter defaults' functions
-/// are read from `declarations`, which declared them before any body
-/// ([`mojito_ir::declare::declare_unit`]); what the body lifts, it
-/// declares there as it lowers. A function another unit lifts first is
-/// not lowered again.
+/// Its frame, its parameter defaults' functions, and what its body nests
+/// or lifts are read from `declarations`, which declared them before any
+/// body ([`mojito_ir::declare::declare_unit`]). A function another unit
+/// lifts first is not lowered again.
 pub fn lower_unit(
     unit: LoweringUnit<'_>,
     checked: &CheckedProgram,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let overloads = checked.overloads();
@@ -658,7 +654,7 @@ pub fn lower_package_unit(
         lowering,
         unit.program(),
         &mut functions,
-        &mut own,
+        &own,
         &mut invariant_errors,
     );
     fill_omitted_arguments(&mut functions, declarations, &mut invariant_errors);
@@ -762,15 +758,15 @@ fn lower_program(
 ) -> (MirProgram, Vec<std::ops::Range<usize>>) {
     let mut functions = Vec::new();
     let Declared {
-        mut declarations,
+        declarations,
         mut invariant_errors,
     } = declared;
     let overloads = checked.overloads();
     let units = checked.lowering_units();
     let mut ranges = Vec::with_capacity(units.len());
-    let mut lowered = |unit, functions: &mut Vec<_>, declarations: &mut _, errors: &mut _| {
+    let mut lowered = |unit, functions: &mut Vec<_>, errors: &mut _| {
         let start = functions.len();
-        lower_unit(unit, checked, functions, declarations, errors);
+        lower_unit(unit, checked, functions, &declarations, errors);
         ranges.push(start..functions.len());
     };
     let constants = units
@@ -778,30 +774,9 @@ fn lower_program(
         .position(|unit| matches!(unit, LoweringUnit::Constant { .. }))
         .unwrap_or(units.len());
     for unit in &units[..constants] {
-        lowered(
-            *unit,
-            &mut functions,
-            &mut declarations,
-            &mut invariant_errors,
-        );
+        lowered(*unit, &mut functions, &mut invariant_errors);
     }
-    let toplevel: Vec<CheckedStmtId> = checked
-        .tables()
-        .roots()
-        .iter()
-        .copied()
-        .filter(|root| {
-            checked.tables().statement(*root).is_some_and(|statement| {
-                !matches!(
-                    statement.op,
-                    CheckedStmtOp::Def(_)
-                        | CheckedStmtOp::Struct(_)
-                        | CheckedStmtOp::Trait(_)
-                        | CheckedStmtOp::Comptime { .. }
-                )
-            })
-        })
-        .collect();
+    let toplevel = checked.module_initializer();
     let toplevel_fn = {
         let _toplevel = timing::span("toplevel");
         let cfg = Cfg::build_checked_fn(checked, &[], &toplevel);
@@ -826,18 +801,13 @@ fn lower_program(
             (&thunks, &HashMap::new()),
             (checked, overloads),
             &mut functions,
-            &mut declarations,
+            &declarations,
             &mut invariant_errors,
         );
         function
     };
     for unit in &units[constants..] {
-        lowered(
-            *unit,
-            &mut functions,
-            &mut declarations,
-            &mut invariant_errors,
-        );
+        lowered(*unit, &mut functions, &mut invariant_errors);
     }
     functions.push(("__toplevel__".to_string(), toplevel_fn));
     fill_omitted_arguments(&mut functions, &declarations, &mut invariant_errors);
@@ -1179,7 +1149,7 @@ fn lower_function(
     def: &mojito_checked::checked::CheckedDef,
     checked: &CheckedProgram,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let mojito_checked::checked::CheckedDef {
@@ -1256,7 +1226,6 @@ fn lower_function(
                 binders: &enclosing_binders,
                 ty: signature.default_param(*param),
             },
-            overloads,
             functions,
             declarations,
             invariant_errors,
@@ -1297,7 +1266,7 @@ fn lower_struct_member<P: DeclaredParam>(
     structure: &StructLowering<'_>,
     m: &StructMember<'_, P>,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let StructLowering {
@@ -1336,7 +1305,6 @@ fn lower_struct_member<P: DeclaredParam>(
                 binders: &enclosing_binders,
                 ty: signature.default_param(*position),
             },
-            overloads,
             functions,
             declarations,
             invariant_errors,
@@ -1456,7 +1424,7 @@ fn lower_requirement_defaults(
     (checked, name): (&CheckedProgram, &str),
     m: &mojito_checked::checked::CheckedTraitMethod,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let binders = mojito_ir::declare::requirement_binders(name, m);
@@ -1477,7 +1445,6 @@ fn lower_requirement_defaults(
                 binders: &binders,
                 ty: ty.as_ref(),
             },
-            checked.overloads(),
             functions,
             declarations,
             invariant_errors,
@@ -1485,40 +1452,53 @@ fn lower_requirement_defaults(
     }
 }
 
-/// The default at `site` ([`ParameterDefault::of`]), lowering the
-/// zero-parameter function `$default$<owner>$<parameter>` an evaluated one
-/// lifts, whose compile-time application a call leaving the slot out
-/// materializes. A default naming a binder in scope (`Self.n * 2`, an
-/// enclosing `n`) reads it as the function's own: the function declares
-/// those binders, and the elaborator instantiates it with its owner
-/// instance's arguments. The caller declares the function, unless the
-/// program's declarations already do.
+/// Lower the zero-parameter function `$default$<owner>$<parameter>` the
+/// default at `site` lifts when it is an evaluated one
+/// ([`ParameterDefault::of`]), whose compile-time application a call
+/// leaving the slot out materializes. A default naming a binder in scope
+/// (`Self.n * 2`, an enclosing `n`) reads it as the function's own: the
+/// function declares those binders, and the elaborator instantiates it with
+/// its owner instance's arguments.
 fn lower_default(
     site: DefaultSite<'_>,
-    overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
-) -> Option<ParameterDefault> {
-    let default = ParameterDefault::of(site)?;
-    if let ParameterDefault::Evaluated(thunk) = &default {
-        lower_expression_thunk(
-            ExpressionThunk {
-                checked: site.checked,
-                overloads,
-                name: &thunk.name,
-                prologue: &[],
-                node: thunk.node,
-                binders: &thunk.binders,
-                ty: &thunk.ty,
-                callables: &HashMap::new(),
-            },
+) {
+    if let Some(ParameterDefault::Evaluated(thunk)) = ParameterDefault::of(site) {
+        lower_default_thunk(
+            site.checked,
+            &thunk,
             functions,
             declarations,
             invariant_errors,
         );
     }
-    Some(default)
+}
+
+/// Lower the function `thunk` an evaluated parameter default lifts.
+fn lower_default_thunk(
+    checked: &CheckedProgram,
+    thunk: &LiftedThunk,
+    functions: &mut Vec<(String, MirFunction)>,
+    declarations: &MirDeclarations,
+    invariant_errors: &mut Vec<String>,
+) {
+    lower_expression_thunk(
+        ExpressionThunk {
+            checked,
+            overloads: checked.overloads(),
+            name: &thunk.name,
+            prologue: &[],
+            node: thunk.node,
+            binders: &thunk.binders,
+            ty: &thunk.ty,
+            callables: &HashMap::new(),
+        },
+        functions,
+        declarations,
+        invariant_errors,
+    );
 }
 
 /// A zero-parameter function returning one checked expression over the
@@ -1542,12 +1522,12 @@ struct ExpressionThunk<'a> {
 
 /// Lower `<prologue>; return <node>` as the function `name`, whose
 /// compile-time parameters are the binders and whose value binders are frame
-/// locals ([`mojito_ir::declare::expression_thunk_declaration`]). HIR lowers
+/// locals ([`mojito_ir::declare::LiftedThunk`]). HIR lowers
 /// the returned value from its node.
 fn lower_expression_thunk(
     thunk: ExpressionThunk<'_>,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let ExpressionThunk {
@@ -1618,17 +1598,16 @@ fn lower_thunks(
         &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     ),
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let callables = thunk_callables(registry);
     for request in thunks.requests() {
         // A function the check named is lifted by the first owner that
         // spells its expression.
-        if declarations
-            .functions
+        if functions
             .iter()
-            .any(|declared| declared.lowered_name == request.name)
+            .any(|(lowered, _)| *lowered == request.name)
         {
             continue;
         }
@@ -1647,13 +1626,6 @@ fn lower_thunks(
             declarations,
             invariant_errors,
         );
-        declarations
-            .functions
-            .push(mojito_ir::declare::expression_thunk_declaration(
-                &request.name,
-                &request.binders,
-                &request.ty,
-            ));
     }
 }
 

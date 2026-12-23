@@ -324,23 +324,7 @@ impl CheckedProgram {
             for unit in self.lowering_units() {
                 self.collect_unit(unit, &mut collector);
             }
-            let toplevel: Vec<CheckedStmtId> = self
-                .tables()
-                .roots()
-                .iter()
-                .copied()
-                .filter(|root| {
-                    self.tables().statement(*root).is_some_and(|statement| {
-                        !matches!(
-                            statement.op,
-                            CheckedStmtOp::Def(_)
-                                | CheckedStmtOp::Struct(_)
-                                | CheckedStmtOp::Trait(_)
-                                | CheckedStmtOp::Comptime { .. }
-                        )
-                    })
-                })
-                .collect();
+            let toplevel = self.module_initializer();
             collector.body(
                 &toplevel,
                 mojito_symbol::symbol::MODULE_INITIALIZER,

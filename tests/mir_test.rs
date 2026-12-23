@@ -3022,6 +3022,69 @@ fn program_driver_makes_a_function_per_def_and_method() {
     );
 }
 
+/// What a body nests is declared before any body is lowered, as upstream
+/// declares a closure's storage before it emits its body: each nested
+/// `def` and lambda, a capturing one's storage with its members and
+/// `__call__`, over the storage's own parameters, and the functions its
+/// defaults and compile-time expressions lift, with the lambdas in them.
+#[test]
+fn a_program_declares_what_its_bodies_nest_before_lowering_any() {
+    let compiled = Compiler::default()
+        .compile_source(
+            r"
+def twice(x: Int) -> Int:
+    return x * 2
+
+def outer[n: Int](k: Int) -> Int:
+    comptime c = (lambda (x: Int) -> Int: x + n)(4)
+
+    def plain(x: Int = twice(n)) -> Int:
+        return x + n
+
+    def cap(x: Int = twice(n)) {var k} -> Int:
+        def inner(y: Int) -> Int:
+            return y + n
+
+        return inner(x) + k
+
+    return plain() + cap() + c
+
+def main():
+    print(outer[4](5))
+",
+            Path::new("nested.mojo"),
+        )
+        .expect("the program compiles");
+    let declared = mojito::mir::declare_program(compiled.checked(), None);
+    assert_eq!(declared.invariant_errors, Vec::<String>::new());
+    let declarations = declared.declarations;
+    for (name, _) in &compiled.mir().functions {
+        assert!(
+            name == "__toplevel__" || declarations.function(name).is_some(),
+            "`{name}` is lowered undeclared"
+        );
+    }
+    let storage = declarations
+        .structure("outer$cap$__storage")
+        .expect("the closure's storage is declared");
+    let members: Vec<&str> = storage
+        .members
+        .iter()
+        .map(|entry| entry.member.as_str())
+        .collect();
+    assert_eq!(members, ["__call__"]);
+    // Everything lifted under the storage names the storage's parameter, and
+    // everything else the enclosing declaration's.
+    let binder = |name: &str| {
+        let declaration = declarations.function(name).expect("the function declares");
+        declaration.param_decls[0].id().clone()
+    };
+    let own = storage.param_decls[0].id();
+    assert_ne!(*own, binder("outer"));
+    assert_eq!(binder("$default$outer$cap$__storage.cap$x"), *own);
+    assert_eq!(binder("$default$outer$plain$x"), binder("outer"));
+}
+
 #[test]
 fn checked_lowering_owns_typed_declarations_and_normalized_defaults() {
     let program = parse("def f(x: UInt = 3):\n    pass\n").expect("parse");

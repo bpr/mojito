@@ -6054,6 +6054,50 @@ def main():
     );
 }
 
+/// A closure's functions stand at its declaration's place, not where the
+/// walk evaluates it: a lambda a statement reads after two nested `def`s,
+/// lambdas an argument reaches before a compile-time argument's, and the
+/// closures nested in a closure.
+#[test]
+fn emits_functions_in_declaration_order() {
+    let source = r"
+def g[f: def() thin -> Int]() -> Int:
+    return f()
+
+def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:
+    return f(x)
+
+def outer[n: Int](k: Int) -> Int:
+    def ten() -> Int:
+        return n * 10
+
+    def cap(x: Int) {var k} -> Int:
+        def inner(y: Int) -> Int:
+            return y + n
+
+        return apply(lambda (y: Int) -> Int: y + 1, x) + inner(k)
+
+    var total = g[ten]() + g[lambda -> Int: n + 3]()
+    return total + apply(lambda (x: Int) -> Int: x + n, 2) + cap(1)
+
+def main():
+    print(outer[4](5))
+";
+    for source in [
+        source,
+        include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
+    ] {
+        let compiled = compile(source);
+        let lowered: Vec<&String> = compiled
+            .mir()
+            .functions
+            .iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(emitted_names(&compiled).iter().collect::<Vec<_>>(), lowered);
+    }
+}
+
 #[test]
 fn emits_closure_storage_methods() {
     emits_as_lowered(
@@ -7498,6 +7542,27 @@ fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<
     let (name, function, _) = export_body(ctx, &ExportContext::default(), op)
         .unwrap_or_else(|error| panic!("`{body}` does not export: {}", error.disp(ctx)));
     Ok(body_text(compiled, name, function))
+}
+
+/// Every function `compiled` lowers to, by name, as its units and then its
+/// module initializer emit them.
+fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
+    let locate = |span: &SourceSpan| compiled.source_point(span);
+    let input = EmitInput {
+        checked: compiled.checked(),
+        declarations: compiled.declarations(),
+        locate: &locate,
+    };
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let mut functions: Vec<_> = compiled
+        .checked()
+        .lowering_units()
+        .into_iter()
+        .flat_map(|unit| emit_unit(&mut ctx, &input, unit))
+        .collect();
+    functions.extend(emit_module_initializer(&mut ctx, &input));
+    functions.into_iter().map(|(name, _)| name).collect()
 }
 
 /// The text of `function`, named `name`, among `compiled`'s declarations.

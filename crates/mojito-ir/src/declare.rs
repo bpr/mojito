@@ -4,12 +4,13 @@
 //!
 //! [`declare_program`] declares every struct the program spells or a
 //! function type inflates to, every frame a lowering unit lowers to, and
-//! every `$default$` function a frame's parameter default lifts; it links
-//! an imported package's declarations, adopts each trait default
-//! wrapper's member defaults, and records each struct's lifecycle members.
-//! A body's lowering reads its frame from the result and declares only
-//! what it lifts as it lowers: nested `def`s, closure storages with their
-//! members, and compile-time expression functions.
+//! every `$default$` function a frame's parameter default lifts, then what
+//! each body nests ([`nested`]): the functions its compile-time expressions
+//! lift, and its nested `def`s and lambdas, with each closure storage and
+//! its members. It links an imported package's declarations, adopts each
+//! trait default wrapper's member defaults, and records each struct's
+//! lifecycle members. A body's lowering reads every declaration from the
+//! result and makes none.
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
@@ -33,6 +34,10 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+pub mod nested;
+
+use nested::{declare_body, declare_module_thunks, declare_thunk};
 
 use crate::binders::{EnclosingBinders, value_and_type_binders};
 use crate::slots::returns_out_self;
@@ -72,8 +77,24 @@ pub fn declare_program(
             .or_else(|| package?.structure(name))
             .map(|declaration| declaration.param_decls.as_slice())
     });
-    for unit in checked.lowering_units() {
-        declare_unit(unit, checked, &mut declarations, &mut invariant_errors);
+    let units = checked.lowering_units();
+    let (units, constants) = units.split_at(
+        units
+            .iter()
+            .position(|unit| matches!(unit, LoweringUnit::Constant { .. }))
+            .unwrap_or(units.len()),
+    );
+    for unit in units {
+        declare_unit(*unit, checked, &mut declarations, &mut invariant_errors);
+    }
+    declare_module_thunks(
+        checked,
+        &checked.module_initializer(),
+        &mut declarations,
+        &mut invariant_errors,
+    );
+    for unit in constants {
+        declare_unit(*unit, checked, &mut declarations, &mut invariant_errors);
     }
     if let Some(package) = package {
         link_declarations(&mut declarations, package);
@@ -86,11 +107,13 @@ pub fn declare_program(
     }
 }
 
-/// Declare the frame the lowering `unit` of `checked` lowers to.
+/// Declare the frame the lowering `unit` of `checked` lowers to, then what
+/// its body nests ([`nested`]).
 ///
 /// The `$default$` function of each of its parameter defaults that is not
 /// a constant is declared first. A bodiless trait requirement's defaults
-/// are written onto its trait's declaration instead.
+/// are written onto its trait's declaration instead, and a module
+/// constant declares only what its value lifts.
 pub fn declare_unit(
     unit: LoweringUnit<'_>,
     checked: &CheckedProgram,
@@ -98,7 +121,10 @@ pub fn declare_unit(
     invariant_errors: &mut Vec<String>,
 ) {
     match UnitFrame::of(unit, checked) {
-        None | Some(UnitFrame::Constant(_)) => {}
+        None => {}
+        Some(UnitFrame::Constant(root)) => {
+            declare_module_thunks(checked, &[root], declarations, invariant_errors);
+        }
         Some(UnitFrame::Function(def)) => {
             declare_function(def, checked, declarations, invariant_errors);
         }
@@ -465,7 +491,7 @@ pub enum ParameterDefault {
     /// A folded literal, or a recorded conversion of one.
     Constant(CheckedConst),
     /// Any other default: the zero-parameter function lifted from it.
-    Evaluated(DefaultThunk),
+    Evaluated(LiftedThunk),
 }
 
 impl ParameterDefault {
@@ -476,7 +502,7 @@ impl ParameterDefault {
         if let Some(constant) = default_constant(site.checked, node) {
             return Some(Self::Constant(constant));
         }
-        Some(Self::Evaluated(DefaultThunk {
+        Some(Self::Evaluated(LiftedThunk {
             name: mojito_symbol::symbol::lifted_default_name(site.owner, site.parameter),
             node,
             binders: site.binders.read_by(site.checked.tables(), node),
@@ -498,23 +524,54 @@ impl ParameterDefault {
     }
 }
 
-/// The function `$default$<owner>$<parameter>` lifted from an evaluated
-/// parameter default.
+/// A zero-parameter function lifted for one checked expression.
 ///
-/// It holds its name, the node of the expression it returns at `ty`, and
+/// It is an evaluated parameter default's (`$default$<owner>$<parameter>`),
+/// or a compile-time expression's (`$comptime$…`,
+/// [`crate::comptime_thunks::ComptimeThunks::declared`]). It holds its name, the node of the expression it returns at `ty`, and
 /// the binders the expression reads, which it declares as its own and the
 /// elaborator instantiates with its owner instance's arguments.
-pub struct DefaultThunk {
+pub struct LiftedThunk {
     pub name: String,
     pub node: CheckedNodeId,
     pub binders: EnclosingBinders,
     pub ty: Ty,
 }
 
-impl DefaultThunk {
-    /// Its declaration.
+impl LiftedThunk {
+    /// Its declaration, whose compile-time parameters are the binders it
+    /// reads.
     pub fn declaration(&self) -> FunctionDeclaration {
-        expression_thunk_declaration(&self.name, &self.binders, &self.ty)
+        FunctionDeclaration {
+            lowered_name: self.name.clone(),
+            param_names: Vec::new(),
+            param_types: Vec::new(),
+            defaults: Vec::new(),
+            required: Vec::new(),
+            variadic: None,
+            variadic_convention: None,
+            variadic_index: None,
+            kw_variadic: None,
+            kw_variadic_convention: None,
+            positional_only: None,
+            keyword_only: None,
+            param_decls: self.binders.declarations.clone(),
+            has_receiver: false,
+            receiver_convention: None,
+            param_conventions: Vec::new(),
+            ret_ty: self.ty.clone(),
+            returns_reference: false,
+            result_convention: ResultConvention::Direct,
+            raises: false,
+            error_ty: None,
+            ref_params: Vec::new(),
+            receiver_ref: None,
+            availability: Vec::new(),
+            enclosing: None,
+            region_binders: Vec::new(),
+            inline: InlineLevel::Automatic,
+            provenance: FunctionProvenance::Source,
+        }
     }
 }
 
@@ -651,49 +708,6 @@ pub fn synthesized_declaration(
     }
 }
 
-/// The declaration of a zero-parameter function `name` returning one
-/// checked expression at `ty`.
-///
-/// It is an evaluated default (`$default$…`), or a compile-time expression
-/// the elaborator runs (`$comptime$…`), whose compile-time parameters are
-/// the `binders` it reads.
-pub fn expression_thunk_declaration(
-    name: &str,
-    binders: &EnclosingBinders,
-    ty: &Ty,
-) -> FunctionDeclaration {
-    FunctionDeclaration {
-        lowered_name: name.to_string(),
-        param_names: Vec::new(),
-        param_types: Vec::new(),
-        defaults: Vec::new(),
-        required: Vec::new(),
-        variadic: None,
-        variadic_convention: None,
-        variadic_index: None,
-        kw_variadic: None,
-        kw_variadic_convention: None,
-        positional_only: None,
-        keyword_only: None,
-        param_decls: binders.declarations.clone(),
-        has_receiver: false,
-        receiver_convention: None,
-        param_conventions: Vec::new(),
-        ret_ty: ty.clone(),
-        returns_reference: false,
-        result_convention: ResultConvention::Direct,
-        raises: false,
-        error_ty: None,
-        ref_params: Vec::new(),
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: InlineLevel::Automatic,
-        provenance: FunctionProvenance::Source,
-    }
-}
-
 /// The type a declaration declares a runtime argument of checked type `ty`
 /// at: a `ref` argument's `!lit.ref` type `reference` over it, as upstream
 /// types the argument, every other one's `ty`.
@@ -770,10 +784,20 @@ fn checked_or_record(ty: Option<&Ty>, description: &str, invariant_errors: &mut 
 
 /// The declaration attribute of the default at `site`, declaring the
 /// function an evaluated one is lifted to.
-fn declare_default(site: DefaultSite<'_>, declarations: &mut Declarations) -> Option<CheckedConst> {
+fn declare_default(
+    site: DefaultSite<'_>,
+    declarations: &mut Declarations,
+    invariant_errors: &mut Vec<String>,
+) -> Option<CheckedConst> {
     let default = ParameterDefault::of(site)?;
     if let ParameterDefault::Evaluated(thunk) = &default {
-        declarations.functions.push(thunk.declaration());
+        declare_thunk(
+            site.checked,
+            thunk,
+            &HashMap::new(),
+            declarations,
+            invariant_errors,
+        );
     }
     Some(default.constant())
 }
@@ -791,7 +815,8 @@ fn effect_or_record(
     })
 }
 
-/// Declare the module `def` `def` and its parameter defaults.
+/// Declare the module `def` `def`, its parameter defaults, and what its
+/// body nests.
 fn declare_function(
     def: &CheckedDef,
     checked: &CheckedProgram,
@@ -806,6 +831,7 @@ fn declare_function(
         positional_only,
         keyword_only,
         inline,
+        body,
         ..
     } = def;
     let binders = function_binders(signature);
@@ -843,6 +869,7 @@ fn declare_function(
                     ty: signature.default_param(position(p)),
                 },
                 declarations,
+                invariant_errors,
             )
         })
         .collect();
@@ -902,10 +929,17 @@ fn declare_function(
         inline: *inline,
         provenance: FunctionProvenance::Source,
     });
+    declare_body(
+        checked,
+        (lowered_name, body),
+        &binders,
+        declarations,
+        invariant_errors,
+    );
 }
 
-/// Declare the member `m` of the struct or trait `owner` and its parameter
-/// defaults.
+/// Declare the member `m` of the struct or trait `owner`, its parameter
+/// defaults, and what its body nests.
 fn declare_member<P: DeclaredParam>(
     checked: &CheckedProgram,
     owner: MemberOwner<'_>,
@@ -981,6 +1015,7 @@ fn declare_member<P: DeclaredParam>(
                     ty: signature.default_param(position),
                 },
                 declarations,
+                invariant_errors,
             )
         })
         .collect();
@@ -1058,6 +1093,13 @@ fn declare_member<P: DeclaredParam>(
         inline: m.inline,
         provenance: FunctionProvenance::Source,
     });
+    declare_body(
+        checked,
+        (m.lowered, m.statements),
+        &binders,
+        declarations,
+        invariant_errors,
+    );
 }
 
 /// Declare the parameter defaults of `m`, the bodiless `index`-th method of
@@ -1102,6 +1144,7 @@ fn declare_requirement_defaults(
                     ty: ty.as_ref(),
                 },
                 declarations,
+                invariant_errors,
             )
         })
         .collect();

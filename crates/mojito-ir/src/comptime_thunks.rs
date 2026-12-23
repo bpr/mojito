@@ -6,7 +6,9 @@
 //! generator it applies. Here the check names each expression it lifts
 //! (`$comptime$<owner>$c<k>`), and the owner's lowering builds the function
 //! that name applies. Both MIR's lowering and the emitter read the rule,
-//! once per body, before either builds an op of it ([`ComptimeThunks::of`]).
+//! once per body, before either builds an op of it ([`ComptimeThunks::of`]),
+//! and the declaration pass, before either builds any body
+//! ([`ComptimeThunks::declared`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +26,7 @@ use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{ParamDecl, Ty, is_simd_length, simd_length_image, simd_slots};
 
 use crate::binders::{EnclosingBinders, comptime_binding_value};
+use crate::declare::LiftedThunk;
 
 /// What one body's compile-time expressions denote, and the functions the
 /// body lifts for them, each under the name the check gave it and over the
@@ -105,12 +108,35 @@ impl ComptimeThunks {
     /// A display whose sequence is no application over the binders in scope,
     /// which the check never records.
     pub fn of(cfg: &Cfg, owner: &str, binders: &EnclosingBinders) -> Result<Self, String> {
-        let mut thunks = Self::of_expression(owner);
-        thunks.enter_scope(binders);
-        let mut live = HashSet::new();
-        thunks.bind(cfg, &cfg.body, binders, &mut live)?;
-        thunks.request_applications(&cfg.checked, &cfg.body, &live);
-        Ok(thunks)
+        Self::over((&cfg.checked, Some(cfg)), &cfg.body, owner, binders)
+    }
+
+    /// The functions the body of the function `owner`, whose statements are
+    /// `body` and whose declaration binds `binders`, lifts, in the order of
+    /// [`Self::requests`]: what a declaration made before any body is
+    /// lowered takes of each. What a local binding denotes, which the
+    /// body's HIR names, no declaration reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::of`].
+    pub fn declared(
+        tables: &CheckedTables,
+        body: &[CheckedStmtId],
+        owner: &str,
+        binders: &EnclosingBinders,
+    ) -> Result<Vec<LiftedThunk>, String> {
+        let thunks = Self::over((tables, None), body, owner, binders)?;
+        Ok(thunks
+            .requests
+            .into_iter()
+            .map(|request| LiftedThunk {
+                name: request.name,
+                node: request.node,
+                binders: request.binders,
+                ty: request.ty,
+            })
+            .collect())
     }
 
     /// Those of the function `owner` lifted for one expression, which lifts
@@ -202,6 +228,23 @@ impl ComptimeThunks {
         self.operation(cfg, node, Some(value), binders)
     }
 
+    /// The bindings and lifted functions of the body `body` of `tables`
+    /// ([`Self::of`]), what each binding denotes only when the body's HIR,
+    /// `cfg`, is given.
+    fn over(
+        (tables, cfg): (&CheckedTables, Option<&Cfg>),
+        body: &[CheckedStmtId],
+        owner: &str,
+        binders: &EnclosingBinders,
+    ) -> Result<Self, String> {
+        let mut thunks = Self::of_expression(owner);
+        thunks.enter_scope(binders);
+        let mut live = HashSet::new();
+        thunks.bind((tables, cfg), body, binders, &mut live)?;
+        thunks.request_applications(tables, body, &live);
+        Ok(thunks)
+    }
+
     /// Record what each `comptime` binding of the live `statements` is, in
     /// the order they are lowered, the binders each nested loop's body
     /// sees, and in `live` every statement lowered.
@@ -210,12 +253,11 @@ impl ComptimeThunks {
     /// does, as an ordinary value ([`EnclosingBinders::lifted`]).
     fn bind(
         &mut self,
-        cfg: &Cfg,
+        (tables, cfg): (&CheckedTables, Option<&Cfg>),
         statements: &[CheckedStmtId],
         binders: &EnclosingBinders,
         live: &mut HashSet<CheckedStmtId>,
     ) -> Result<(), String> {
-        let tables = &cfg.checked;
         for id in tables.live_statements(statements) {
             live.insert(*id);
             let Some(statement) = tables.statement(*id) else {
@@ -224,7 +266,9 @@ impl ComptimeThunks {
             match &statement.op {
                 CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
                 CheckedStmtOp::Comptime { .. } if binders.lifted => {}
-                CheckedStmtOp::Comptime { .. } => self.bind_comptime(cfg, statement, binders)?,
+                CheckedStmtOp::Comptime { .. } => {
+                    self.bind_comptime((tables, cfg), statement, binders)?;
+                }
                 CheckedStmtOp::ComptimeFor {
                     iteration: Some(iteration),
                     body,
@@ -240,11 +284,11 @@ impl ComptimeThunks {
                     let index = LoopIndex::of(iteration, statement.binding);
                     let inner = binders.with_loops(&[index]);
                     self.enter_scope(&inner);
-                    self.bind(cfg, body, &inner, live)?;
+                    self.bind((tables, cfg), body, &inner, live)?;
                 }
                 op => {
                     for body in op.lowered_bodies() {
-                        self.bind(cfg, body, binders, live)?;
+                        self.bind((tables, cfg), body, binders, live)?;
                     }
                 }
             }
@@ -262,11 +306,10 @@ impl ComptimeThunks {
     /// lifted function that reads it.
     fn bind_comptime(
         &mut self,
-        cfg: &Cfg,
+        (tables, cfg): (&CheckedTables, Option<&Cfg>),
         statement: &CheckedStmt,
         binders: &EnclosingBinders,
     ) -> Result<(), String> {
-        let tables = &cfg.checked;
         let CheckedStmtOp::Comptime {
             name,
             value,
@@ -307,6 +350,9 @@ impl ComptimeThunks {
         if matches!(node.op, CheckedOp::Identifier(..)) && self.display(owner).is_some() {
             return Ok(());
         }
+        let Some(cfg) = cfg else {
+            return Ok(());
+        };
         match denotes
             .clone()
             .or_else(|| self.bound_expression(cfg, node, binders))

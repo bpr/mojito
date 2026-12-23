@@ -142,7 +142,7 @@ pub fn refused(body: &str, construct: &str) -> EmitError {
 /// A body's come after those its compile-time expressions lift: each
 /// evaluated default of its parameters, then each of its own
 /// ([`crate::thunks`]). The closures it declares follow it, each with its
-/// own likewise, first those the walk reached. A trait's requirement and a
+/// own likewise, in declaration order. A trait's requirement and a
 /// module constant have no body, only the functions lifted from them, and a
 /// member the compiler synthesizes is a body of its own
 /// ([`crate::synthesized`]).
@@ -162,23 +162,7 @@ pub fn emit_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_
 /// declarations, with the functions lifted from it and the closures it
 /// declares, as [`emit_unit`] orders them.
 pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
-    let tables = input.checked.tables();
-    let statements: Vec<CheckedStmtId> = tables
-        .roots()
-        .iter()
-        .copied()
-        .filter(|root| {
-            tables.statement(*root).is_some_and(|statement| {
-                !matches!(
-                    statement.op,
-                    CheckedStmtOp::Def(_)
-                        | CheckedStmtOp::Struct(_)
-                        | CheckedStmtOp::Trait(_)
-                        | CheckedStmtOp::Comptime { .. }
-                )
-            })
-        })
-        .collect();
+    let statements = input.checked.module_initializer();
     let scope = match ClosureScope::of_unit(input.checked, &statements, EnclosingBinders::default())
     {
         Ok(scope) => scope,
@@ -249,9 +233,10 @@ pub struct Emitter<'a> {
     pub program: &'a CheckedProgram,
     /// The closures in scope and those of the body's own not emitted yet.
     pub scope: ClosureScope,
-    /// The generator of each closure the walk emitted, or why it was not
-    /// emitted, returned beside the body's.
-    pub closures: Vec<(String, Result<Ptr<Operation>, EmitError>)>,
+    /// The functions of each closure the walk emitted, with its place
+    /// among the body's declarations, whose order they are returned in
+    /// beside the body's own.
+    pub closures: Vec<(usize, Vec<Emitted>)>,
     /// Each slot's name, by its `VarId`: HIR's, then the error slot's,
     /// then each slot the walk interns ([`Self::intern_slot`]).
     pub vars: Vec<String>,
@@ -1234,7 +1219,8 @@ impl Frame {
                 }
             });
             emitter.emit_unreached_closures(ctx);
-            closures.append(&mut emitter.closures);
+            emitter.closures.sort_by_key(|(place, _)| *place);
+            closures.extend(emitter.closures.drain(..).flat_map(|(_, emitted)| emitted));
             walked?;
             emitter.number_pending(ctx, op)?;
             for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {

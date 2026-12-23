@@ -63,8 +63,8 @@ pub struct ClosureScope {
     /// it ([`scope_registry`]).
     pub registry: HashMap<OwnerId, NestedInfo>,
     /// Each of the body's own closure declarations the walk has not
-    /// reached yet, in declaration order.
-    children: Vec<NestedNode>,
+    /// reached yet, in declaration order, with its place among them all.
+    children: Vec<(usize, NestedNode)>,
 }
 
 impl ClosureScope {
@@ -122,7 +122,7 @@ impl ClosureScope {
         Ok(Self {
             binders,
             registry,
-            children,
+            children: children.into_iter().enumerate().collect(),
         })
     }
 }
@@ -150,12 +150,12 @@ impl Emitter<'_> {
             .scope
             .children
             .iter()
-            .position(|child| child.node == declaration)
+            .position(|(_, child)| child.node == declaration)
         else {
             return;
         };
-        let node = self.scope.children.remove(position);
-        self.emit_declared(ctx, node);
+        let declared = self.scope.children.remove(position);
+        self.emit_declared(ctx, declared);
     }
 
     /// Emit each closure of the body the walk did not reach, in
@@ -163,8 +163,8 @@ impl Emitter<'_> {
     /// argument, whose expression the walk never evaluates, and each
     /// closure past a construct the walk refused.
     pub fn emit_unreached_closures(&mut self, ctx: &mut Context) {
-        for node in std::mem::take(&mut self.scope.children) {
-            self.emit_declared(ctx, node);
+        for declared in std::mem::take(&mut self.scope.children) {
+            self.emit_declared(ctx, declared);
         }
     }
 
@@ -378,8 +378,9 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Emit the closure `node` declares ([`Self::emit_closure`]).
-    fn emit_declared(&mut self, ctx: &mut Context, node: NestedNode) {
+    /// Emit the closure `node` declares, the body's closure at `place`
+    /// ([`Self::emit_closure`]).
+    fn emit_declared(&mut self, ctx: &mut Context, (place, node): (usize, NestedNode)) {
         let Some(info) = self.scope.registry.get(&node.binding).cloned() else {
             return;
         };
@@ -407,10 +408,10 @@ impl Emitter<'_> {
                 ty: def.signature.param(index),
             });
         if info.storage.is_none() && !info.captures.is_empty() {
-            let functions = emit_defaults(ctx, &input, sites);
+            let mut functions = emit_defaults(ctx, &input, sites);
             let construct = refused(&info.mangled, "closure.captures_without_storage");
-            self.closures.extend(functions);
-            self.closures.push((info.mangled, Err(construct)));
+            functions.push((info.mangled, Err(construct)));
+            self.closures.push((place, functions));
             return;
         }
         let statement = self.tables.statement(node.node);
@@ -447,7 +448,7 @@ impl Emitter<'_> {
         if let Some(storage) = info.storage.as_ref().filter(|it| it.moves_binders()) {
             self.own_storage_binders(ctx, storage, &mut functions);
         }
-        self.closures.extend(functions);
+        self.closures.push((place, functions));
     }
 
     /// Move the enclosing binders `storage` declares as its own in each of

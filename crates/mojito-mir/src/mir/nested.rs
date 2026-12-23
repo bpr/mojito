@@ -1,9 +1,12 @@
 //! The MIR lifting of a body's nested declarations and their closure
-//! storages, over the analysis `mojito_ir::closures` makes of them.
+//! storages, over the analysis `mojito_ir::closures` makes of them and
+//! what the declaration pass declared each
+//! (`mojito_ir::declare::nested`).
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ir::closures::{ForwardedArgument, forwarded_reference};
+use mojito_ir::declare::nested::{nested_binders, nested_defaults};
 use mojito_ir::storage_binders::StorageBinders;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -64,7 +67,7 @@ pub(super) struct FunctionLowering<'a> {
 pub(super) fn lower_fn_nested(
     request: FunctionLowering<'_>,
     out: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
     let FunctionLowering {
@@ -89,8 +92,7 @@ pub(super) fn lower_fn_nested(
         callables,
     } = request;
     let byref_result = result_convention == ResultConvention::Slot;
-    let starts = LoweredFrom::at(out, declarations);
-    let closures = ClosureLowering::default();
+    let start = out.len();
     let children = analyze_root_children(checked, statements, returned);
     let registry = scope_registry(&children, callables, invariant_errors);
 
@@ -152,8 +154,9 @@ pub(super) fn lower_fn_nested(
     }
     out.push((name.to_string(), f));
 
+    let mut moved = HashSet::new();
     for child in children {
-        lower_nested_node(
+        moved.extend(lower_nested_node(
             checked,
             child,
             overloads,
@@ -161,20 +164,12 @@ pub(super) fn lower_fn_nested(
             declarations,
             invariant_errors,
             Enclosing {
-                name,
                 registry: &registry,
                 binders: &enclosing_binders,
-                closures: &closures,
             },
-        );
+        ));
     }
-    let moved: HashSet<String> = closures
-        .storage_scopes
-        .into_inner()
-        .iter()
-        .flat_map(|scope| own_storage_binders(scope, out, declarations))
-        .collect();
-    follow_moved_contracts(&moved, &mut out[starts.functions..], declarations);
+    follow_moved_contracts(&moved, &mut out[start..], declarations);
 }
 
 /// Give each call of `functions` that carries its callee's argument view,
@@ -298,126 +293,34 @@ pub(super) fn upgrade_instantiated_arguments(
     }
 }
 
-/// Where one [`lower_fn_nested`] began pushing: the functions, function
-/// declarations, and struct declarations it lowers lie past these.
-#[derive(Clone, Copy)]
-struct LoweredFrom {
-    functions: usize,
-    declarations: usize,
-    structs: usize,
-}
-
-impl LoweredFrom {
-    /// The end of what has been pushed to `out` and `declarations` so far.
-    const fn at(out: &[(String, MirFunction)], declarations: &MirDeclarations) -> Self {
-        Self {
-            functions: out.len(),
-            declarations: declarations.functions.len(),
-            structs: declarations.structs.len(),
-        }
-    }
-}
-
-/// A closure storage struct whose binders its lowering declared as the
-/// enclosing declarations', with the range of what was lowered under it
-/// (`from` up to `to`): its struct declaration and synthesized members,
-/// and, when the body is its method, the method and everything nested in
-/// it. [`own_storage_binders`] declares them as the struct's own.
-struct StorageScope {
-    storage: String,
-    /// The struct's own parameters, as the check declared them
-    /// ([`mojito_checked::checked::CheckedClosureUses::parameters`]).
-    parameters: Vec<ParamDecl>,
-    from: LoweredFrom,
-    to: LoweredFrom,
-}
-
-/// What lowering the closures declared in one [`lower_fn_nested`]
-/// collects for it to resolve once they are all lowered.
-#[derive(Default)]
-struct ClosureLowering {
-    /// The storage scopes it lowered, innermost first.
-    storage_scopes: std::cell::RefCell<Vec<StorageScope>>,
-}
-
-impl ClosureLowering {
-    /// Record `scope`, a storage's own lowering, extended to `method_end`
-    /// when its body is its method, which owns everything lowered under
-    /// it; a storage whose body is not owns its members alone.
-    fn push_storage_scope(&self, scope: Option<StorageScope>, method_end: Option<LoweredFrom>) {
-        if let Some(mut scope) = scope {
-            if let Some(end) = method_end {
-                scope.to = end;
-            }
-            self.storage_scopes.borrow_mut().push(scope);
-        }
-    }
-}
-
-/// Declare the binders of the closure storage `scope` names as the
-/// struct's own, as upstream's `liftClosure` declares its storage's
-/// parameters, reusing their spellings: each reference to one in what
-/// was lowered under the storage moves to the struct's binder, a
-/// declaration copying one (a synthesized member's, a compile-time
-/// thunk's) declares the struct's instead, and a reference to a binder
-/// typed by one is retyped. The storage type the enclosing body spells
-/// keeps the enclosing binders as its arguments. Returns the
-/// declarations moved, whose call sites [`follow_moved_contracts`]
-/// updates.
+/// Move the references `functions`, those lowered under the closure
+/// storage `storage`, make to the enclosing binders it names to the
+/// struct's own, as upstream's `liftClosure` replaces them once the body is
+/// emitted: every type and parameter expression, and one to a parameter
+/// such a binder types. Their declarations took that form before any body
+/// (`mojito_ir::declare::nested`), and the storages declared among them
+/// moved theirs already. The storage type the enclosing body spells keeps
+/// the enclosing binders as its arguments.
 fn own_storage_binders(
-    scope: &StorageScope,
-    out: &mut [(String, MirFunction)],
-    declarations: &mut MirDeclarations,
-) -> Vec<String> {
-    let structs = &mut declarations.structs[scope.from.structs..scope.to.structs];
-    let Some(storage) = structs
-        .iter_mut()
-        .find(|declaration| declaration.name == scope.storage)
-    else {
-        return Vec::new();
-    };
-    if storage.param_decls.is_empty() {
-        return Vec::new();
-    }
-    let decls = scope.parameters.clone();
-    let mut binders = StorageBinders::new(&storage.param_decls, &decls);
-    storage.param_decls = decls;
-    let moved = &mut declarations.functions[scope.from.declarations..scope.to.declarations];
-    binders.retype(moved.iter().flat_map(|declaration| {
-        declaration
-            .param_decls
+    storage: &ClosureStorage,
+    functions: &mut [(String, MirFunction)],
+    declarations: &MirDeclarations,
+) {
+    let mut binders = StorageBinders::new(&storage.param_decls, &storage.parameters);
+    binders.retype(
+        functions
             .iter()
-            .chain(&declaration.region_binders)
-    }));
-    for declaration in structs {
-        for (_, ty) in &mut declaration.fields {
-            *ty = binders.moved(ty);
-        }
-    }
-    for (_, function) in &mut out[scope.from.functions..scope.to.functions] {
+            .filter_map(|(name, _)| declarations.function(name))
+            .flat_map(|declaration| {
+                declaration
+                    .param_decls
+                    .iter()
+                    .chain(&declaration.region_binders)
+            }),
+    );
+    for (_, function) in functions {
         let Ok(()) = crate::mir::visit::walk_function_mut(&mut binders, function);
     }
-    for declaration in moved.iter_mut() {
-        for ty in declaration
-            .param_types
-            .iter_mut()
-            .chain(std::iter::once(&mut declaration.ret_ty))
-            .chain(declaration.variadic.as_mut())
-            .chain(declaration.kw_variadic.as_mut())
-            .chain(declaration.error_ty.as_mut())
-        {
-            *ty = binders.moved(ty);
-        }
-        binders.move_decls(&mut declaration.param_decls);
-        binders.move_decls(&mut declaration.region_binders);
-        for constraint in &mut declaration.availability {
-            binders.move_constraint(constraint);
-        }
-    }
-    moved
-        .iter()
-        .map(|declaration| declaration.lowered_name.clone())
-        .collect()
 }
 
 /// Copy into each method call in `functions` of one of the `moved`
@@ -547,167 +450,44 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
     }
 }
 
-/// Push the declaration of the storage struct `storage`, if any, of the
-/// closure `node`, whose captures its fields hold, and its synthesized
-/// members: the fieldwise `__init__` the declaration statement calls, as
-/// upstream's `ClosureEmitter` synthesizes it, reading a `var` capture,
-/// taking a moved one, and storing a reference to a reference capture's
-/// referent,
-/// and, unless the storage is trivially register-passable, its fieldwise
-/// `__deinit__`, `__moveinit__`, and (when every capture is copyable)
-/// `__copyinit__`, as upstream's `liftClosure` synthesizes them; its
-/// conformances follow (`Copyable` and `ImplicitlyCopyable` by
-/// `allCopyable`, the `IsTrivially*` markers by triviality). A body that
-/// is its method, declared under the closure's name, and owns a moved
-/// capture writes its `self`: the struct lists it among the methods
-/// writing `self`, so a call on the storage's place leaves the call's
-/// `self` in it, as
-/// upstream's call by address writes it in place. The members' ops are
-/// at the closure's declaration, as `checked` locates it. Returns the scope of what it
-/// lowered, `None` for a closure without storage.
-fn lower_closure_storage(
-    (storage, checked): (
-        Option<&ClosureStorage>,
-        &mojito_checked::checked::CheckedProgram,
-    ),
-    node: &NestedNode,
+/// Lower the members synthesized for `storage`, the storage struct of the
+/// closure `node` ([`mojito_ir::declare::nested`] declares each): its
+/// fieldwise `__init__`, then its lifecycle members
+/// ([`ClosureStorage::lifecycle_members`]). The members' ops are at the
+/// closure's declaration, as `checked` locates it.
+fn lower_storage_members(
+    checked: &mojito_checked::checked::CheckedProgram,
+    (storage, node): (&ClosureStorage, &NestedNode),
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
-) -> Option<StorageScope> {
-    let storage = storage?;
+    declarations: &MirDeclarations,
+    invariant_errors: &mut Vec<String>,
+) {
     let location = checked
         .tables()
         .statement(node.node)
         .map(|statement| statement.location().without_syntax());
-    let loc = location.as_ref();
-    let captures = &node.captures;
-    let from = LoweredFrom::at(functions, declarations);
-    let copyable = storage.declared.copyable;
-    let Some((name, _)) = storage.ty.kind().as_non_simd_struct() else {
-        unreachable!("a closure's storage is a struct")
-    };
-    let parameters = storage.initializer_parameters(captures);
-    // The storage's initializers are declared before the storage itself,
-    // whose register-passability none of them reads.
-    let byref_result = declarations.initializer_byref_result(name, false);
-    declarations.functions.push(fieldwise_declaration(
-        name,
-        &storage.param_decls,
-        &parameters,
-        byref_result,
-    ));
-    lower_fieldwise_members(
-        (name, &storage.param_decls, loc),
-        &parameters,
-        byref_result,
-        functions,
+    let frame = (
+        storage.declared.name.as_str(),
+        storage.param_decls.as_slice(),
+        location.as_ref(),
     );
-    let synthesized = storage.lifecycle_members();
-    for &member in synthesized {
-        let byref_result = member.is_initializer() && byref_result;
-        declarations.functions.push(synthesized_declaration(
-            name,
-            &storage.param_decls,
-            member,
-            byref_result,
-        ));
-        lower_synthesized_member(
-            (name, &storage.param_decls, loc),
-            &storage.fields,
-            member,
-            byref_result,
-            functions,
-        );
-    }
-    declarations.structs.push(MirStructDeclaration {
-        name: name.to_string(),
-        module: String::new(),
-        fields: storage.fields.clone(),
-        param_decls: storage.param_decls.clone(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: [
-            ("Copyable", copyable),
-            ("ImplicitlyCopyable", copyable),
-            ("Movable", true),
-            ("Deinitable", true),
-            (
-                "IsTriviallyCopyable",
-                storage.declared.trivially_register_passable(),
-            ),
-            (
-                "IsTriviallyMovable",
-                storage.declared.trivially_register_passable(),
-            ),
-            (
-                "IsTriviallyDeinitable",
-                storage.declared.trivially_register_passable(),
-            ),
-        ]
-        .into_iter()
-        .map(
-            |(trait_name, holds)| mojito_checked::checked::StructConformance {
-                trait_name: trait_name.to_string(),
-                conditions: holds
-                    .then_some(GenericConstraint::Bool(true))
-                    .into_iter()
-                    .collect(),
-            },
+    let mut byref_result = |member: &str| {
+        declared_frame(
+            declarations,
+            &format!("{}.{member}", storage.declared.name),
+            invariant_errors,
         )
-        .collect(),
-        declared: ["Movable", "Deinitable"]
-            .into_iter()
-            .chain(
-                copyable
-                    .then_some(["Copyable", "ImplicitlyCopyable"])
-                    .into_iter()
-                    .flatten(),
-            )
-            .map(|trait_name| mojito_checked::checked::StructConformance {
-                trait_name: trait_name.to_string(),
-                conditions: vec![GenericConstraint::Bool(true)],
-            })
-            .chain(
-                [
-                    (
-                        storage.declared.trivially_register_passable(),
-                        mojito_ast::lang_items::LangItem::TrivialRegisterPassable,
-                    ),
-                    (
-                        storage.declared.register_passable(),
-                        mojito_ast::lang_items::LangItem::RegisterPassable,
-                    ),
-                ]
-                .into_iter()
-                .filter(|(holds, _)| *holds)
-                .map(|(_, item)| mojito_checked::checked::StructConformance {
-                    trait_name: item.linked().to_string(),
-                    conditions: vec![GenericConstraint::Bool(true)],
-                }),
-            )
-            .collect(),
-        register_passable: storage.declared.trivially_register_passable()
-            || storage.declared.register_passable(),
-        transparent_wrapper: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        witness_tables: Vec::new(),
-        members: Vec::new(),
-    });
-    if let Some(declaration) = declarations.structs.last_mut() {
-        for member in synthesized {
-            declaration.record_member(member.member(), &member.symbol(name));
+        .map(MirFunctionDeclaration::byref_result)
+    };
+    if let Some(byref_result) = byref_result("__init__") {
+        let parameters = storage.initializer_parameters(&node.captures);
+        lower_fieldwise_members(frame, &parameters, byref_result, functions);
+    }
+    for &member in storage.lifecycle_members() {
+        if let Some(byref_result) = byref_result(member.member()) {
+            lower_synthesized_member(frame, &storage.fields, member, byref_result, functions);
         }
     }
-    Some(StorageScope {
-        storage: name.to_string(),
-        parameters: storage.parameters.clone(),
-        from,
-        to: LoweredFrom::at(functions, declarations),
-    })
 }
 
 /// Push upstream's `__call__` witness of the closure storage `storage`
@@ -731,16 +511,12 @@ fn lower_storage_call_witness(
     parameters: &[(String, Ty, Option<ArgConvention>)],
     writes_self: bool,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
 ) {
-    let (Some((name, _)), Some(method)) = (
-        storage.ty.kind().as_non_simd_struct(),
-        declarations.function(&storage.method).cloned(),
-    ) else {
+    let Some(method) = declarations.function(&storage.method) else {
         return;
     };
-    let method = &method;
-    let symbol = format!("{name}.__call__");
+    let symbol = format!("{}.__call__", storage.declared.name);
     let mut reg_types = HashMap::new();
     let mut register = |ty: &Ty| {
         let reg = Reg(reg_types.len() as u32);
@@ -850,22 +626,6 @@ fn lower_storage_call_witness(
         });
     }
     let returned = (method.ret_ty != TyKind::None).then_some(dest);
-    if let Some(declaration) = declarations
-        .structs
-        .iter_mut()
-        .find(|declaration| declaration.name == *name)
-    {
-        declaration.record_member("__call__", &symbol);
-        declaration
-            .witness_tables
-            .extend(closure_trait_witness_table(method, &symbol));
-    }
-    let mut witness = method.clone();
-    witness.lowered_name.clone_from(&symbol);
-    witness.inline = mojito_checked::declaration::InlineLevel::Always;
-    witness.provenance = mojito_checked::declaration::FunctionProvenance::Synthesized;
-    witness.enclosing = None;
-    declarations.functions.push(witness);
     let param_types: Vec<Ty> = std::iter::once(storage.ty.clone())
         .chain(parameters.iter().map(|(_, ty, _)| ty.clone()))
         .collect();
@@ -899,41 +659,6 @@ fn lower_storage_call_witness(
     ));
 }
 
-/// The storage's conformance to its closure trait, the function type of
-/// the closure's `method`: its one requirement, `__call__`, answered by the
-/// witness `symbol`, as a declared `def(...)` conformance records it.
-fn closure_trait_witness_table(
-    method: &MirFunctionDeclaration,
-    symbol: &str,
-) -> Option<mojito_checked::declaration::WitnessTable> {
-    let arity = method.param_types.len();
-    let closure_trait = Ty::new(TyKind::Func(Box::new(mojito_types::types::FuncTy {
-        environment: mojito_types::origin::CallableEnvironment::Default,
-        params: method.value_types(),
-        names: method.param_names.clone(),
-        ret: method.ret_ty.clone(),
-        required: vec![true; arity],
-        variadic: method.variadic.clone(),
-        kw_variadic: method.kw_variadic.clone(),
-        positional_only: None,
-        keyword_only: method.keyword_only,
-        raises: method.raises,
-        error: method.error_ty.clone(),
-        conventions: method.param_conventions.clone(),
-        ref_params: vec![None; arity],
-        ref_return: None,
-        transfers: mojito_types::types::TransferSet::default(),
-    })));
-    let requirement = mojito_symbol::symbol::callable_contract_target(&closure_trait)?;
-    Some(mojito_checked::declaration::WitnessTable {
-        trait_name: closure_trait.to_string(),
-        witnesses: vec![mojito_checked::declaration::Witness {
-            requirement,
-            member: symbol.to_string(),
-        }],
-    })
-}
-
 /// The source name of the closure method `method`, its symbol's last
 /// segment.
 fn method_name(method: &mojito_checked::declaration::FunctionDeclaration) -> String {
@@ -941,47 +666,55 @@ fn method_name(method: &mojito_checked::declaration::FunctionDeclaration) -> Str
         .map_or_else(|| method.lowered_name.clone(), |(_, name)| name.to_string())
 }
 
-/// The declaration a nested function is lowered inside: its lowered name,
-/// the nested `def`s registered in its scope, the binders in scope there,
-/// and its closures.
+/// The declaration a nested function is lowered inside: the nested `def`s
+/// registered in its scope and the binders in scope there.
 #[derive(Clone, Copy)]
 struct Enclosing<'a> {
-    name: &'a str,
     registry: &'a HashMap<mojito_types::origin::OwnerId, NestedInfo>,
     binders: &'a EnclosingBinders,
-    closures: &'a ClosureLowering,
 }
 
+/// Lower the closure `node`, nested in the body of `enclosing`, against
+/// its declaration: its storage's members, the function each evaluated
+/// default lifts, the storage's `__call__`, its lifted body, and what that
+/// body nests. Returns the functions whose declarations a storage's
+/// binders moved, whose call sites [`follow_moved_contracts`] updates.
 fn lower_nested_node(
     checked: &mojito_checked::checked::CheckedProgram,
     node: NestedNode,
     overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     out: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
+    declarations: &MirDeclarations,
     invariant_errors: &mut Vec<String>,
     enclosing: Enclosing<'_>,
-) {
+) -> Vec<String> {
+    let start = out.len();
     let def = def_of(checked, node.node);
     let dparams = &def.params;
-    let (positional_only, keyword_only) = (&def.positional_only, &def.keyword_only);
     let signature = &def.signature;
-    let param_decls = signature.parameters.clone();
     let info = enclosing.registry.get(&node.binding);
     let storage = info.and_then(|info| info.storage.clone());
     // A body that is its storage's method is lowered under the method's
     // symbol, and the declarations nested in it are named under it, as
     // those of an ordinary method are.
-    let method = storage.is_some();
-    let symbol = info.map_or_else(|| node.mangled.clone(), |info| info.mangled.clone());
-    let enclosing_binders = &enclosing
-        .binders
-        .with_loops(&node.loop_indices)
-        .with(signature.argument_binders());
+    let mangled = &info.map_or_else(|| node.mangled.clone(), |info| info.mangled.clone());
+    let Some(result) =
+        declared_frame(declarations, mangled, invariant_errors).map(DeclaredResult::of)
+    else {
+        return Vec::new();
+    };
+    let enclosing_binders = &nested_binders(enclosing.binders, &node, signature);
     let registry = scope_registry(&node.children, enclosing.registry, invariant_errors);
     let captures = &node.captures;
-    let mangled = &symbol;
-    let storage_scope =
-        lower_closure_storage((storage.as_ref(), checked), &node, out, declarations);
+    if let Some(storage) = &storage {
+        lower_storage_members(
+            checked,
+            (storage, &node),
+            out,
+            declarations,
+            invariant_errors,
+        );
+    }
     let (capture_types, capture_writes) = capture_parameters(captures, enclosing.registry);
     let named_result = dparams
         .iter()
@@ -999,12 +732,14 @@ fn lower_nested_node(
         .iter()
         .map(|capture| capture.name.clone())
         .collect();
-    let (leading_names, leading_types, leading_writes) = match &storage {
-        Some(storage) => storage_parameter(storage, captures),
-        None => (capture_names.clone(), capture_types, capture_writes.clone()),
+    let (mut names, mut ptys) = match &storage {
+        Some(storage) => {
+            let (names, types, _) = storage_parameter(storage, captures);
+            (names, types)
+        }
+        None => (capture_names.clone(), capture_types),
     };
-    let leading = leading_names.len();
-    let mut names = leading_names.clone();
+    let leading = names.len();
     names.extend(
         caller_params
             .iter()
@@ -1017,15 +752,12 @@ fn lower_nested_node(
     if storage.is_some() {
         names.extend(capture_names);
     }
-    let mut ptys = leading_types.clone();
     ptys.extend(caller_params.iter().map(|(param, p)| {
-        let ty = signature.param(*param).cloned().unwrap_or_else(|| {
-            panic!(
-                "checked type missing for parameter '{}' of nested function",
-                p.name
-            )
-        });
-        mojito_ir::declare::body_parameter_ty(p, ty, declarations.collectors.decls())
+        mojito_ir::declare::body_parameter_ty(
+            p,
+            parameter_ty(signature, *param),
+            declarations.collectors.decls(),
+        )
     }));
     // A lifted invocation only borrows its storage or its captures; it
     // must neither destroy nor duplicate them on each call.
@@ -1043,9 +775,6 @@ fn lower_nested_node(
             .iter()
             .map(|(_, parameter)| is_ref(&parameter.convention)),
     );
-    let collector_ty = |index| signature.param(index).cloned();
-    let variadic_idx = dparams.iter().position(|p| p.kind == ParamKind::Variadic);
-    let kw_variadic_idx = dparams.iter().position(|p| p.kind == ParamKind::KwVariadic);
     let regular: Vec<_> = dparams
         .iter()
         .enumerate()
@@ -1054,125 +783,15 @@ fn lower_nested_node(
                 && !matches!(parameter.convention, Some(ArgConvention::Out))
         })
         .collect();
-    // A method's declaration lists only its own parameters, its receiver
-    // apart.
-    let (leading_names, leading_types, leading_writes) = if method {
-        Default::default()
-    } else {
-        (leading_names, leading_types, leading_writes)
-    };
-    let mut declaration_names = leading_names;
-    declaration_names.extend(regular.iter().map(|(_, parameter)| parameter.name.clone()));
-    let return_ty = signature.result.clone().unwrap_or_else(Ty::none);
-    let effect = signature.effect.clone().unwrap_or_default();
-    // A capture a body without storage takes as a leading `ref` argument
-    // names its enclosing place, which no binder of the declaration does:
-    // its `!lit.ref` is untracked, as mutable as the body writes it.
-    let mut declaration_types: Vec<Ty> = leading_types
+    for default in nested_defaults(checked, (mangled, &node), enclosing_binders)
         .into_iter()
-        .zip(&leading_writes)
-        .map(|(ty, writes)| {
-            Ty::lit_ref(mojito_types::origin::RefTy {
-                referent: ty,
-                origin: mojito_types::origin::Origin::Untracked { mutable: *writes },
-                mutability: mojito_types::origin::Mutability::of(*writes),
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            })
-        })
-        .collect();
-    declaration_types.extend(
-        regular
-            .iter()
-            .enumerate()
-            .map(|(position, (index, parameter))| {
-                let ty = signature.param(*index).cloned().unwrap_or_else(|| {
-                    panic!(
-                        "checked type missing for parameter '{}' of nested function",
-                        parameter.name
-                    )
-                });
-                declared_argument_ty(ty, effect.ref_arguments.get(position).cloned().flatten())
-            }),
-    );
-    let capture_count = if method { 0 } else { leading };
-    let binders = enclosing_binders.with(signature.argument_binders());
-    let defaults: Vec<_> = std::iter::repeat_n(None, capture_count)
-        .chain(regular.iter().enumerate().map(|(slot, (i, parameter))| {
-            let default = lower_default(
-                DefaultSite {
-                    checked,
-                    owner: mangled,
-                    parameter: &parameter.name,
-                    default: node.default(*i),
-                    binders: &binders,
-                    ty: declaration_types.get(capture_count + slot),
-                },
-                overloads,
-                out,
-                declarations,
-                invariant_errors,
-            )?;
-            if let ParameterDefault::Evaluated(thunk) = &default {
-                declarations.functions.push(thunk.declaration());
-            }
-            Some(default.constant())
-        }))
-        .collect();
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: mangled.clone(),
-        param_names: declaration_names,
-        param_types: declaration_types,
-        defaults,
-        required: std::iter::repeat_n(true, capture_count)
-            .chain(
-                regular
-                    .iter()
-                    .map(|(_, parameter)| parameter.default.is_none()),
-            )
-            .collect(),
-        variadic: variadic_idx.map(|index| collector_ty(index).unwrap_or_else(Ty::none)),
-        variadic_convention: variadic_idx.and_then(|index| dparams[index].convention),
-        variadic_index: runtime_variadic_index(dparams, variadic_idx)
-            .map(|index| capture_count + index),
-        kw_variadic: kw_variadic_idx.map(|index| collector_ty(index).unwrap_or_else(Ty::none)),
-        kw_variadic_convention: kw_variadic_idx.and_then(|index| dparams[index].convention),
-        positional_only: regular_marker_index(dparams, *positional_only)
-            .map(|index| capture_count + index),
-        keyword_only: effective_keyword_only_index(dparams, *keyword_only, variadic_idx)
-            .map(|index| capture_count + index),
-        param_decls,
-        has_receiver: method,
-        receiver_convention: None,
-        param_conventions: std::iter::repeat_n(
-            storage.is_none().then_some(ArgConvention::Ref),
-            capture_count,
-        )
-        .chain(regular.iter().map(|(_, parameter)| parameter.convention))
-        .collect(),
-        ret_ty: return_ty,
-        returns_reference: effect.returns_reference,
-        result_convention: ResultConvention::Direct,
-        raises: effect.raises,
-        error_ty: effect.error,
-        ref_params: std::iter::repeat_n(storage.is_none(), capture_count)
-            .chain(
-                regular
-                    .iter()
-                    .map(|(_, parameter)| is_ref(&parameter.convention)),
-            )
-            .collect(),
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: (!method).then(|| enclosing.name.to_string()),
-        region_binders: if method {
-            Vec::new()
-        } else {
-            node.region_binders()
-        },
-        inline: def.inline,
-        provenance: mojito_checked::declaration::FunctionProvenance::Source,
-    });
-    if let Some(storage) = storage.as_ref().filter(|_| method) {
+        .flatten()
+    {
+        if let ParameterDefault::Evaluated(thunk) = default {
+            lower_default_thunk(checked, &thunk, out, declarations, invariant_errors);
+        }
+    }
+    if let Some(storage) = &storage {
         let parameters: Vec<_> = caller_params
             .iter()
             .zip(&ptys[leading..])
@@ -1203,6 +822,9 @@ fn lower_nested_node(
             .expect("a nested def names a node of its tables")
             .location(),
     );
+    // The error type the body raises is spelled over the enclosing binders,
+    // as its other types are until they move.
+    let effect = signature.effect.clone().unwrap_or_default();
     let handle_binders =
         nested_handle_binders(leading, &caller_params, &regular, &effect.ref_arguments);
     let thunks = body_thunks(&ncfg, mangled, enclosing_binders, invariant_errors);
@@ -1211,18 +833,16 @@ fn lower_nested_node(
         declared,
         &registry,
         overloads,
-        effect.returns_reference,
+        result.returns_reference,
         &refp2,
         &handle_binders,
         &owned2,
         &capture_slots,
         enclosing_binders,
         &thunks,
-        signature
-            .effect
-            .as_ref()
-            .filter(|effect| effect.raises)
-            .map(|effect| effect.error.clone().unwrap_or_else(Ty::error)),
+        result
+            .raises
+            .then(|| effect.error.unwrap_or_else(Ty::error)),
         None,
     );
     lower_thunks(
@@ -1240,8 +860,9 @@ fn lower_nested_node(
         materialize_named_result_return(&mut nf, &result.name);
     }
     out.push((mangled.clone(), nf));
+    let mut moved = Vec::new();
     for child in node.children {
-        lower_nested_node(
+        moved.extend(lower_nested_node(
             checked,
             child,
             overloads,
@@ -1249,17 +870,18 @@ fn lower_nested_node(
             declarations,
             invariant_errors,
             Enclosing {
-                name: mangled,
                 registry: &registry,
                 binders: enclosing_binders,
-                closures: enclosing.closures,
             },
-        );
+        ));
     }
-    let method_end = method.then(|| LoweredFrom::at(out, declarations));
-    enclosing
-        .closures
-        .push_storage_scope(storage_scope, method_end);
+    if let Some(storage) = storage.filter(|storage| !storage.param_decls.is_empty()) {
+        if storage.moves_binders() {
+            own_storage_binders(&storage, &mut out[start..], declarations);
+        }
+        moved.extend(out[start..].iter().map(|(name, _)| name.clone()));
+    }
+    moved
 }
 
 /// Return the named `out` result at every exit that returns nothing else:
