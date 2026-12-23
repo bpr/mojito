@@ -27,17 +27,22 @@
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::irbuild::IRStatus;
 use pliron::operation::Operation;
+use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
+use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::ExportContext;
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::error::OwnershipError;
 use mojito_ir::Const;
@@ -56,6 +61,44 @@ pub(crate) mod region_walk;
 pub mod register_ends;
 pub mod register_loans;
 pub mod values;
+
+/// The pass's name, upstream's `CheckLifetimes`'s argument.
+pub const PASS_NAME: &str = "check-lifetimes";
+
+/// Upstream's `CheckLifetimes` as a pass over a `builtin.module`:
+/// [`check_module`], then [`elaborate_drops`], over the declarations the
+/// module holds.
+///
+/// A package the module links is one its context has loaded.
+pub struct CheckLifetimesPass;
+
+impl Pass for CheckLifetimesPass {
+    fn name(&self) -> &str {
+        PASS_NAME
+    }
+
+    fn run(
+        &mut self,
+        op: Ptr<Operation>,
+        ctx: &mut Context,
+        _analyses: &mut AnalysisManager,
+    ) -> Result<PassResult> {
+        let Some(module) = Operation::get_op::<ModuleOp>(op, ctx) else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "`{PASS_NAME}` runs on a `builtin.module`"
+            );
+        };
+        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
+        if let Err(violation) = check_module(ctx, module, &declarations)? {
+            return input_err!(op.deref(ctx).loc(), "{violation}");
+        }
+        elaborate_drops(ctx, module, &declarations)?;
+        let mut result = PassResult::default();
+        result.ir_changed = IRStatus::Changed;
+        Ok(result)
+    }
+}
 
 /// The function whose body is a module's statements, which the
 /// module-scope refill check reads.

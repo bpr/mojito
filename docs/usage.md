@@ -44,7 +44,7 @@ scripts/smoke --bless         # record the VM's output as each golden
 `--suites` adds what a session's own testing never reaches, about a minute
 more: `cargo check --tests` over the workspace, one failure per target whose
 tests do not compile, and each `suite <target>` line's root test target run
-whole, one failure per failing test (the MIR and dialect pass cases, the MIR text
+whole, one failure per failing test (the dialect pass cases, the MIR text
 snapshots and schema, and the Pliron backend's own tests).
 
 It exits 1 when a fixture fails and 2 when the build does, and keeps the
@@ -128,10 +128,11 @@ Commands:
 | `own` | `check`, naming an ownership error's source byte range |
 | `run` | compile and execute on the register VM |
 | `emit-mir` | compile and print the program's artifact: its dialect module, verified and versioned (`docs/artifact-format.md`) |
+| `import-mojo` | compile as `check` does and print the module the passes begin from, before `lower-semantic-cf` and `check-lifetimes`, after upstream's `kgen-translate -import-mojo`: plain dialect text, for `opt`, which `exec` refuses since its drops are not elaborated |
 | `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute an artifact: the dialect module `emit-mir` prints, or a format 1 MIR text artifact |
-| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text that is no artifact (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over an artifact, the dialect module `emit-mir` prints or a format 1 MIR text artifact, its leading artifact passes (`elaborate-drops`, `lower-lit`, each run on the dialects over the artifact's imported bodies), printing an artifact (so `opt FILE` with no pass upgrades MIR text to the module), then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
+| `opt` | run each `--pass NAME` in order, verifying after each, and print the result; no pass runs unasked. The input is dialect text (`emit-dialect`'s or `import-mojo`'s form, `tests/dialect_passes`) or an artifact, the dialect module `emit-mir` prints or a format 1 MIR text artifact. An artifact prints as an artifact, so `opt FILE` with no pass upgrades MIR text to the module; `--emit-dialect` prints it as plain dialect text. An artifact whose bodies keep their slots needs `--pass lower-lit` before a later pass, and one every function of which is concrete is read as `kgen.func`s, and printed as dialect text, when every pass runs over them |
 
 `run` and `exec` instantiate every reachable generic body before execution,
 as the native backend does: the VM runs the elaborator's `kgen.func` ops,

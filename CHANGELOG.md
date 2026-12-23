@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `mojito opt` now runs upstream's `check-lifetimes` and `lower-lit` as it
+  runs every other pass, over the module it is given, and runs no pass it
+  is not given. `check-lifetimes` replaces `elaborate-drops`: it checks a
+  module's ownership before it inserts destructors. An artifact's passes
+  run on its module in place, keeping its source positions. The new
+  `mojito import-mojo` prints a program's module before those passes. Their
+  test cases are now dialect text, and compiled programs are unchanged
+  (R3454).
+
 - The elaborator no longer reads MIR bodies to decide an instance. It is
   built over the module of generators it clones and the program's
   declarations, reads what it needs of a callee off the callee's

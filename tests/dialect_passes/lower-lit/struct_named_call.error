@@ -1,0 +1,2 @@
+[fused[?, ?]] Compilation error: verification failed.
+`kgen.call` names `Wrap`, which neither the module nor a package it links defines

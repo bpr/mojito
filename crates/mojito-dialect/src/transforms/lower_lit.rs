@@ -9,11 +9,16 @@
 //! the op phase leaves.
 
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::irbuild::IRStatus;
+use pliron::operation::Operation;
+use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
 use mojito_checked::declarations::Declarations;
 
+use crate::export::export_declarations;
 use crate::kgen::ops::Signature;
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_ops::lower_function_ops;
@@ -21,6 +26,41 @@ use crate::transforms::lower_lit_types::{
     function_bindings, lower_function_types, module_functions,
 };
 use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::ExportContext;
+
+/// The pass's name, upstream's `LowerLIT`'s argument.
+pub const PASS_NAME: &str = "lower-lit";
+
+/// [`lower_lit`] as a pass over a `builtin.module`, over the declarations
+/// the module holds.
+///
+/// A package the module links is one its context has loaded.
+pub struct LowerLitPass;
+
+impl Pass for LowerLitPass {
+    fn name(&self) -> &str {
+        PASS_NAME
+    }
+
+    fn run(
+        &mut self,
+        op: Ptr<Operation>,
+        ctx: &mut Context,
+        _analyses: &mut AnalysisManager,
+    ) -> Result<PassResult> {
+        let Some(module) = Operation::get_op::<ModuleOp>(op, ctx) else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "`{PASS_NAME}` runs on a `builtin.module`"
+            );
+        };
+        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
+        let changed = lower_lit(ctx, module, &declarations)?;
+        let mut result = PassResult::default();
+        result.ir_changed = IRStatus::from(!changed.is_empty());
+        Ok(result)
+    }
+}
 
 /// `lower-lit` over each body of `module`, whose declarations are
 /// `declarations`. Returns the symbol of each function it changed, in the

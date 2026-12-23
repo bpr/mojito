@@ -1,3 +1,0 @@
-2 artifact error(s) in lower-lit/inflated_nested_callee_result.mir
-  MIR function 'outer': indirect-call result has type __mlir_type.`!kgen.string`, contract returns Int
-  MIR function 'outer': return of __mlir_type.`!kgen.string` from a function returning Int

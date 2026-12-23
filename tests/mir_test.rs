@@ -3,12 +3,20 @@
 //! produces one function per `def` / method.
 
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect;
+use mojito::dialect::export::export_program;
+use mojito::dialect::import::import_parametric_program;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::transforms::check_lifetimes::elaborate_drops;
+use mojito::dialect::transforms::lower_semantic_cf::lower_semantic_cf;
+use mojito::dialect::types::ExportContext;
 use mojito::hir::Cfg;
 use mojito::lang_items::LangItem;
 use mojito::mir::BodySignature;
 use mojito::mir::{
     LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm,
-    Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program, nested_instructions,
+    Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program, nested_instructions, trim_registers,
 };
 use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
@@ -1014,9 +1022,28 @@ fn driver_mir(source: &str) -> mojito::mir::MirProgram {
 /// [`mojito::compiler::CompiledProgram::elaborated_mir`] has lowered to
 /// stack allocations, loads, and stores.
 fn drop_elaborated(compiled: &mojito::compiler::CompiledProgram) -> MirProgram {
-    use mojito::dialect::transforms::artifact_passes::{ArtifactPass, run_artifact_passes};
-    run_artifact_passes(compiled.mir().clone(), &[ArtifactPass::ElaborateDrops])
-        .unwrap_or_else(|error| panic!("drop elaboration: {error}"))
+    let mut program = compiled.mir().clone();
+    for (_, function) in &mut program.functions {
+        trim_registers(function);
+    }
+    let ctx = &mut Context::new();
+    dialect::register(ctx).expect("the dialects register");
+    let module = import_parametric_program(ctx, &program, &|_| None)
+        .unwrap_or_else(|error| panic!("import: {}", error.disp(ctx)));
+    lower_semantic_cf(ctx, module);
+    elaborate_drops(ctx, module, &program.declarations)
+        .unwrap_or_else(|error| panic!("drop elaboration: {}", error.disp(ctx)));
+    let imported = program.declarations.imported.clone();
+    let mut elaborated = export_program(ctx, &ExportContext::default(), module, &|_| {
+        imported.clone()
+    })
+    .unwrap_or_else(|error| panic!("export: {}", error.disp(ctx)));
+    for (_, function) in &mut elaborated.functions {
+        trim_registers(function);
+    }
+    let findings = mojito::mir::verify::verify(&elaborated);
+    assert!(findings.is_empty(), "{findings:?}");
+    elaborated
 }
 
 /// The MIR function `mir` lowers for `name`.

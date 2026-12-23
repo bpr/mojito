@@ -1794,21 +1794,6 @@ refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3454 The `elaborate-drops` and `lower-lit` pass goldens are MIR
-  text, which nothing prints since artifacts became modules**
-
-  The 39 cases under `tests/mir_passes` are format 1 artifacts, and
-  `tests/mir_pass_test.rs` compares MIR text after each pass.
-  - `emit-mir` and `mojito opt` print an artifact module since R3285, so a
-    new case can only be copied from an old one
-    (`tests/mir_passes/README.md`).
-  - Register both passes in `transforms::pass_named`, reading the module's
-    declarations, and move the cases to `tests/dialect_passes` as W2.6
-    moved the others (`scripts/trim-artifact` cuts a case from a compile).
-  - Done when `tests/mir_pass_test.rs` is gone.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3286 MIR has no user left but the import**
 
   Slice W4.11 of `docs/pliron-backend-pivot-plan.md`.
@@ -1816,6 +1801,15 @@ intro holds the stage's rules.
     reader, and the dialects' import and export.
   - Move the rules of `crates/mojito-mir/src/mir/verify` no op's verifier
     holds yet first, as a list made before any is moved.
+  - Probe: rules the dialects accept breaking today, each pinned in
+    `tests/verify_test.rs`: a value destroyed twice, a default
+    constructing by its struct's name
+    (`verifier_rejects_a_default_naming_a_struct`), and a call's result
+    typed unlike its contract
+    (`verifier_checks_a_def_bound_requirement_call`).
+  - Not tried on the dialects: a requirement call passing by value a
+    receiver taken by address
+    (`verifier_requires_a_reference_at_a_requirement_operand`).
   - Update `docs/architecture.md`, `docs/symbol-map.md`, and the crate list
     in `AGENTS.md`.
   - The check of lifetimes (`check_lifetimes::check_program`, at the
@@ -11479,7 +11473,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - R3381 is its copy elision twin, and the two land together or in
     either order.
   - Since R3275 deleted MIR's copy, the insertion's output may change.
-  - Probe: the `elaborate-drops` goldens and the fixtures of
+  - Probe: the `check-lifetimes` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275.
   - Model: Opus, Not Planned.
@@ -11514,7 +11508,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   (`check_lifetimes/constructor_calls.rs`).
   - Fix: lower each copy to its constructor's call where W4 lowers the
     checked program to `lit`, and make copy elision retarget the call.
-  - Probe: the `elaborate-drops` goldens and the fixtures of
+  - Probe: the `check-lifetimes` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275, R3381.
   - Model: Opus, Not Planned.
@@ -12009,7 +12003,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     its callers in `analysis.rs`, `specializer.rs`, and the dialects'
     `refine_packs` (`check_lifetimes/destructor_calls.rs`). The
     `RuntimePack` path stays.
-  - The `elaborate-drops` golden `pack_drop_refined` spells an owned
+  - The `check-lifetimes` golden `pack_drop_refined` spells an owned
     collector's tuple, so it is respelled or removed with that branch.
   - `verify_pack_spread` (`verify/calls.rs`) drops its `VariadicPack(_)`
     and `Tuple(_)` admissions.
@@ -12019,7 +12013,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     longer admits: with it gone, remove `MirInstr::MakeTuple`, its name in
     each backend's verifier-bypass arm, and its text form (bump the MIR text version), and
     rewrite the `tuple.make` lines of the `inline-parametric` and
-    `elaborate-drops` pass cases as `struct.create`.
+    `check-lifetimes` pass cases as `struct.create`.
   - Audit the remaining owned-collector cases of `TyKind::VariadicPack`
     (checker indexing and iteration, `mir/facts.rs`'s `VariadicStorage`,
     `mono/spread.rs`, `mono/infer.rs`). If `VariadicStorage` loses its last
@@ -14292,7 +14286,7 @@ follow-ups the landed producer stages filed come last.
   - Sites-first: the census reports none since R3101, so the sites are
     the hand-built MIR the corpus cannot reach, which `scripts/smoke
     --suites` lists (`tests/verify_test.rs`, `tests/mir_test.rs`,
-    `mono/tests.rs`, `tests/mir_passes/**/*.mir`).
+    `mono/tests.rs`).
   - The import refusal then names the rule, not this entry.
   - Add a negative test in `tests/verify_test.rs`: a read of a register
     nothing defines, and one before its instruction.
@@ -17206,10 +17200,10 @@ Track: `tooling`.
     `Decoder::required` reports one.
   - The same spelling stands at some twenty sites under `mir/text/parse/`.
     Keep it only where a missing field is an older form.
-  - Probe: delete the `register_types` line of `markers` in
-    `tests/mir_passes/lower-lit/markers_erased.mir`.
-  - Done when that input fails with a located diagnostic, pinned as an
-    `.error` case.
+  - Probe: delete a function's `register_types` line in
+    `tests/snapshots/mir/frozen_walrus.mir`.
+  - Done when that input fails with a located diagnostic, pinned in
+    `tests/mir_assembler_test.rs`.
   - Found while landing R3226 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -17254,12 +17248,13 @@ Track: `tooling`.
   `variadic_pack(struct_type { name: Token) }` (a `)` where the record's
   `}` belongs) never returns, where it should report the malformed type.
   - Reproduce by truncating a `reg_type` in any
-    `tests/mir_passes/*/*.mir` case that way and running `mojito opt` on it.
+    `tests/snapshots/mir/frozen_*.mir` that way and running `mojito opt` on
+    it.
   - Where it loops is not yet located.
   - The type grammar is read in
     `crates/mojito-mir/src/mir/text/parse/types.rs`.
   - Done when that input fails with a located diagnostic, pinned as an
-    error case in `tests/mir_passes/`.
+    error case in `tests/mir_assembler_test.rs`.
   - Found while landing R1102 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.

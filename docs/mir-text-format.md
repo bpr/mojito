@@ -6,8 +6,8 @@ the dialects' module (`docs/artifact-format.md`): nothing writes a format 1
 artifact, and its minor stays 1.291. `exec` and `opt` still read one
 (`dialect::artifact::read_artifact`), and `mojito opt FILE` upgrades it. The
 text below stays the normative description of what they read, and of the
-MIR text the pass goldens (`tests/mir_passes`) and the package format's
-bodies spell. The Rust data model in `crates/mojito-mir/src/mir.rs` and
+MIR text the package format's bodies spell. The Rust data model in
+`crates/mojito-mir/src/mir.rs` and
 `crates/mojito-mir/src/mir/ir.rs` remains the in-memory authority; this format
 is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and

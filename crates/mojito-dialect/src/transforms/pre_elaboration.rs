@@ -315,7 +315,7 @@ pub fn lower_lit_pipeline(
         let _drops = mojito_common::timing::span("drops.elaborate");
         crate::transforms::check_lifetimes::elaborate_drops(ctx, module, declarations)?;
     }
-    let findings = verified(ctx, module, "check-lifetimes");
+    let findings = verified(ctx, module, crate::transforms::check_lifetimes::PASS_NAME);
     if !findings.is_empty() {
         return Ok(findings);
     }
@@ -341,11 +341,15 @@ pub fn lower_lit_module(
         let _lower = mojito_common::timing::span("lower-lit");
         crate::transforms::lower_lit::lower_lit(ctx, module, declarations)?;
     }
-    Ok(verified(ctx, module, "lower-lit"))
+    Ok(verified(
+        ctx,
+        module,
+        crate::transforms::lower_lit::PASS_NAME,
+    ))
 }
 
-/// `program`, an artifact `exec` runs or `opt` reads, with its unlowered
-/// bodies lowered by `lower-lit`.
+/// `program`, a MIR text artifact `exec` runs, with its unlowered bodies
+/// lowered by `lower-lit`.
 ///
 /// A body not yet lowered ([`MirFunction::is_lowered`]) goes through
 /// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]), then
@@ -774,12 +778,14 @@ mod tests {
 
     #[test]
     fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
-        let input = include_bytes!(
-            "../../../../tests/mir_passes/elaborate-drops/destructor_closes_cycle.mir"
+        let input = include_str!(
+            "../../../../tests/dialect_passes/check-lifetimes/destructor_closes_cycle.mlir"
         );
-        let program = mojito_mir::mir::text::load_artifact(input, "destructor_closes_cycle.mir")
-            .expect("the case loads")
-            .program;
+        let ctx = &mut Context::new();
+        crate::register(ctx).expect("the dialects register");
+        let module = crate::print::parse_module(ctx, input).expect("the case parses");
+        let program = export_program(ctx, &ExportContext::default(), module, &|_| None)
+            .expect("the case exports");
         let declarations = &program.declarations;
         let lowered = |name: &str| {
             program

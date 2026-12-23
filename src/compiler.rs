@@ -426,6 +426,20 @@ impl CompiledProgram {
             .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
+    /// This program as the lowering built it ([`Self::mir`]), as text: the
+    /// dialects' module `lower-semantic-cf` and `check-lifetimes` read, its
+    /// bodies keeping their slots, holding no drop, after upstream's
+    /// `kgen-translate -import-mojo`. It is no artifact, so `exec` refuses
+    /// it ([`crate::dialect::artifact::write_module`]).
+    ///
+    /// # Errors
+    ///
+    /// When the module does not import or verify.
+    pub fn import_mojo(&self) -> Result<String, CompilerError> {
+        crate::dialect::artifact::write_module(&self.mir, &|span| self.source_point(span))
+            .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
+    }
+
     /// Refuse a program whose own bodies failed verification.
     fn refuse_unverified(&self) -> Result<(), CompilerError> {
         let findings = &self.elaborated_mir().invariant_errors;

@@ -14,12 +14,19 @@ generators' bodies alone and turns every other generator into its
 another by quoting its `mojito_symbol`. Each path in the location aliases
 becomes its bare file name.
 
-The result is artifact text, keeping the location aliases its ops use:
+`--extern SYMBOL`, repeatable, keeps the function SYMBOL, which no kept op
+names, as its `kgen.extern_generator`: before `check-lifetimes` no op names
+the destructor, copy, or move constructor that pass calls. The script reads
+the module `mojito import-mojo` prints too, which that pass runs on.
+
+The result is the module's text, keeping the location aliases its ops use:
 pipe it through `mojito opt -`, which verifies it and reprints it
 (`tests/dialect_passes/README.md`, "Adding a case").
 
-  scripts/trim-artifact program.mir [FUNCTION...] | mojito opt - > case.mir
+  scripts/trim-artifact program.mir [FUNCTION...] [--extern SYMBOL]... |
+    mojito opt - > case.mir
 """
+import argparse
 import re
 import sys
 
@@ -104,10 +111,15 @@ def extern(op):
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    text = open(sys.argv[1]).read()
-    keep = set(sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('artifact')
+    parser.add_argument('functions', nargs='*', metavar='FUNCTION')
+    parser.add_argument('--extern', action='append', default=[], metavar='SYMBOL')
+    options = parser.parse_intermixed_args()
+    text = open(options.artifact).read()
+    keep = set(options.functions)
+    externs = set(options.extern)
     head, ops, tail = split_module(text)
     entries = []
     for op in ops:
@@ -122,11 +134,20 @@ def main():
     missing = keep - generators
     if missing:
         sys.exit('trim-artifact: no generator named ' + ', '.join(sorted(missing)))
+    functions = generators | {symbol for symbol, op in entries
+                              if op[0].startswith('    kgen.extern_generator ')}
+    missing = externs - functions
+    if missing:
+        sys.exit('trim-artifact: no function named ' + ', '.join(sorted(missing)))
+    if keep & externs:
+        sys.exit('trim-artifact: both kept and extern: '
+                 + ', '.join(sorted(keep & externs)))
+    bodies = keep or generators - externs
     for entry in entries:
         symbol, op = entry
-        if symbol in generators and keep and symbol not in keep:
+        if symbol in generators - bodies:
             entry[1] = extern(op)
-    roots = keep or generators
+    roots = bodies | externs
     kept = set(roots)
     named = set()
     work = [op for symbol, op in entries if symbol in roots]

@@ -343,10 +343,8 @@ step, directly after `check-pliron`. Put a new whole-corpus sweep there, not in 
 `tests/dialect_passes/<pass>/` holds the pass tests of the passes over the
 dialects, dialect text in and the printed module out, run by
 `tests/dialect_pass_test.rs`; a new pass adds its cases there
-(`tests/dialect_passes/README.md`). `tests/mir_passes/<pass>/` holds those
-of the two passes `mojito opt` runs over a MIR artifact, drop elaboration
-and `lower-lit`, each on the dialects, run by `tests/mir_pass_test.rs`
-(`tests/mir_passes/README.md`).
+(`tests/dialect_passes/README.md`). A rule only MIR's verifier holds is
+tested in `tests/verify_test.rs`.
 
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for

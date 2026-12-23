@@ -172,10 +172,6 @@ name = "artifact_conformance_test"
 harness = false
 
 [[test]]
-name = "mir_pass_test"
-harness = false
-
-[[test]]
 name = "dialect_pass_test"
 harness = false
 

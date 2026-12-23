@@ -118,34 +118,18 @@ impl fmt::Debug for ModuleArtifact {
     }
 }
 
-/// `program`'s artifact module in `ctx`, verified and carrying
-/// [`ARTIFACT_VERSION`].
-///
-/// Its locations are placed by `locate`, and its declarations
-/// materialized, so it links no package. Each body counts the registers it
-/// names and no more: a lowered body is a `kgen.generator`, and a body
-/// keeping its slots one holding them ([`import_parametric_program`]).
+/// `program`'s artifact module in `ctx`: its module ([`program_module`]),
+/// carrying [`ARTIFACT_VERSION`].
 ///
 /// # Errors
 ///
-/// A program with an invariant error, a refusal of the import, and a
-/// module a verifier rejects.
+/// Every refusal of [`program_module`].
 pub fn artifact_module(
     ctx: &mut Context,
     program: &MirProgram,
     locate: Locate<'_>,
 ) -> Result<ModuleOp, ArtifactError> {
-    let mut materialized = MirProgram {
-        functions: program.functions.clone(),
-        declarations: program.declarations.materialized(),
-        invariant_errors: program.invariant_errors.clone(),
-    };
-    for (_, function) in &mut materialized.functions {
-        trim_registers(function);
-    }
-    let module = import_parametric_program(ctx, &materialized, locate)
-        .map_err(|error| refused(ctx, "the artifact's import refused", &error))?;
-    verify_module(ctx, module)?;
+    let module = program_module(ctx, program, locate)?;
     let (major, minor) = ARTIFACT_VERSION;
     module.get_operation().deref_mut(ctx).attributes.set(
         ATTR_KEY_MOJITO_ARTIFACT_VERSION.clone(),
@@ -164,6 +148,21 @@ pub fn write_artifact(program: &MirProgram, locate: Locate<'_>) -> Result<String
     let mut ctx = context()?;
     let module = artifact_module(&mut ctx, program, locate)?;
     named_text(&ctx, module).map_err(|error| refused(&ctx, "the artifact's print failed", &error))
+}
+
+/// `program`'s module ([`program_module`]) as text, printed once in a
+/// fresh context.
+///
+/// It carries no artifact version, so `exec` refuses it: an artifact's
+/// bodies come with their drops elaborated, which `program`'s need not be.
+///
+/// # Errors
+///
+/// Every refusal of [`program_module`], and a failure of the print.
+pub fn write_module(program: &MirProgram, locate: Locate<'_>) -> Result<String, ArtifactError> {
+    let mut ctx = context()?;
+    let module = program_module(&mut ctx, program, locate)?;
+    named_text(&ctx, module).map_err(|error| refused(&ctx, "the module's print failed", &error))
 }
 
 /// The artifact `input` spells, `source_name` naming it: MIR text, loaded
@@ -208,6 +207,17 @@ pub fn artifact_version(ctx: &Context, module: ModuleOp) -> Option<(u64, u64)> {
         .attributes
         .get::<ArtifactVersionAttr>(&ATTR_KEY_MOJITO_ARTIFACT_VERSION)
         .map(|version| (version.major, version.minor))
+}
+
+/// Take the version off the artifact `module`, leaving plain dialect text's
+/// module.
+pub fn clear_artifact_version(ctx: &Context, module: ModuleOp) {
+    module
+        .get_operation()
+        .deref_mut(ctx)
+        .attributes
+        .0
+        .remove(&ATTR_KEY_MOJITO_ARTIFACT_VERSION);
 }
 
 /// The program the artifact `module` stands for: its version checked, the
@@ -255,6 +265,36 @@ pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Artifa
             findings.join("; ")
         )))
     }
+}
+
+/// `program`'s module in `ctx`, verified.
+///
+/// Its locations are placed by `locate`, and its declarations
+/// materialized, so it links no package. Each body counts the registers it
+/// names and no more: a lowered body is a `kgen.generator`, and a body
+/// keeping its slots one holding them ([`import_parametric_program`]).
+///
+/// # Errors
+///
+/// A program with an invariant error, a refusal of the import, and a
+/// module a verifier rejects.
+fn program_module(
+    ctx: &mut Context,
+    program: &MirProgram,
+    locate: Locate<'_>,
+) -> Result<ModuleOp, ArtifactError> {
+    let mut materialized = MirProgram {
+        functions: program.functions.clone(),
+        declarations: program.declarations.materialized(),
+        invariant_errors: program.invariant_errors.clone(),
+    };
+    for (_, function) in &mut materialized.functions {
+        trim_registers(function);
+    }
+    let module = import_parametric_program(ctx, &materialized, locate)
+        .map_err(|error| refused(ctx, "the artifact's import refused", &error))?;
+    verify_module(ctx, module)?;
+    Ok(module)
 }
 
 /// A fresh context with every dialect registered.

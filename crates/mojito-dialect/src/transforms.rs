@@ -14,7 +14,6 @@
 //! A pass upstream nests on a function runs on each `kgen.generator` and
 //! `kgen.func` alike ([`on_each_function`]).
 
-pub mod artifact_passes;
 pub mod automatic_inline;
 pub mod callee_reads;
 pub mod callees;
@@ -75,6 +74,7 @@ use crate::kgen::ops::{FunctionLikeInterface, Signature};
 use automatic_inline::AutomaticInlinePass;
 use callees::Callees;
 use canonicalize::CanonicalizePass;
+use check_lifetimes::CheckLifetimesPass;
 use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
@@ -82,6 +82,7 @@ use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use inline_parametric::InlineParametricPass;
 use lower_arg_conventions::LowerArgConventionsPass;
+use lower_lit::LowerLitPass;
 use lower_semantic_cf::LowerSemanticCfPass;
 use mem_2_reg::Mem2RegPass;
 use remove_unused_params::RemoveUnusedParamsPass;
@@ -187,6 +188,12 @@ const REGISTERED: &[RegisteredPass] = &[
         concrete: true,
     },
     RegisteredPass {
+        name: check_lifetimes::PASS_NAME,
+        build: |_| Box::new(CheckLifetimesPass),
+        generators: true,
+        concrete: false,
+    },
+    RegisteredPass {
         name: cse::PASS_NAME,
         build: |_| Box::new(on_each_function(CsePass)),
         generators: true,
@@ -233,6 +240,12 @@ const REGISTERED: &[RegisteredPass] = &[
         build: |_| Box::new(on_each_function(LowerArgConventionsPass)),
         generators: false,
         concrete: true,
+    },
+    RegisteredPass {
+        name: lower_lit::PASS_NAME,
+        build: |_| Box::new(LowerLitPass),
+        generators: true,
+        concrete: false,
     },
     RegisteredPass {
         name: lower_semantic_cf::PASS_NAME,

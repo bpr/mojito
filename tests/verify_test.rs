@@ -7,6 +7,7 @@
 //! class.
 
 use mojito::check_program;
+use mojito::checked::CheckedConst;
 use mojito::mir::verify::{verify, verify_function_in};
 use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
@@ -4066,6 +4067,31 @@ fn verifier_rejects_a_vector_bound_to_its_storage_slot() {
     expect_finding(&program(f), "binding of Int32 to a slot of type");
 }
 
+/// A default constructs its value through the `__init__` its check
+/// selected, never through the struct's name.
+#[test]
+fn verifier_rejects_a_default_naming_a_struct() {
+    let source = "struct Wrap:\n    var v: Int\n\n    @implicit\n    def __init__(out self, v: Int):\n        self.v = v\n\ndef peek(w: Wrap = 3) -> Int:\n    return w.v\n\ndef main():\n    print(peek())\n";
+    let mut program = lower_linked_source(source);
+    assert_eq!(verify(&program), Vec::<String>::new());
+    let target = program
+        .declarations
+        .functions
+        .iter_mut()
+        .filter(|declaration| declaration.lowered_name == "peek")
+        .flat_map(|declaration| declaration.defaults.iter_mut().flatten())
+        .find_map(|default| match default {
+            CheckedConst::Construct { target, .. } => Some(target),
+            _ => None,
+        })
+        .expect("peek's default constructs a `Wrap`");
+    *target = SymbolRef::new("Wrap");
+    expect_finding(
+        &program,
+        "MIR declaration 'peek' default constructs by struct name 'Wrap'",
+    );
+}
+
 const DEF_BOUND_APPLY: &str = "
 def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:
     return f(x)
@@ -4141,6 +4167,17 @@ fn verifier_checks_a_def_bound_requirement_call() {
             .iter()
             .any(|error| error.contains("takes its receiver `read`"))
     );
+
+    let mut mistyped = program.clone();
+    let result = match bound_call(&mut mistyped) {
+        MirInstr::MethodCall { dest, .. } => Some(*dest),
+        _ => None,
+    }
+    .expect("the bound call is a method call");
+    function_named(&mut mistyped, "apply")
+        .reg_types
+        .insert(result.0, Ty::string_literal_of("s"));
+    expect_finding(&mistyped, "indirect-call result has type");
 
     let mut indirect = program;
     let call = bound_call(&mut indirect);

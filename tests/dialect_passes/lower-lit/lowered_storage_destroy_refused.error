@@ -1,0 +1,2 @@
+[fused[?, ?]] Compilation error: verification failed.
+`mojito.pointer_destroy` in a lowered body, which `lower-lit` lowers

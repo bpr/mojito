@@ -17,10 +17,10 @@ cargo nextest run --test dialect_pass_test
 A case holds `kgen.func` ops, the elaborator's concrete output, or
 `kgen.generator` ops, the program before elaboration. A pass of the
 pre-elaboration pipeline alone (`remove-unused-params`, `inline-parametric`,
-`eliminate-dead-symbols`) reads generators, and so does
-`lower-semantic-cf`, which reads them before `lower-lit`, keeping their
-slots; a pass of the concrete
-pipeline alone (`automatic-inline`, `always-inline`,
+`eliminate-dead-symbols`) reads generators, and so do the passes of
+upstream's `buildLowerLITPipeline`, `lower-semantic-cf`,
+`check-lifetimes`, and `lower-lit`, which read them keeping their slots; a
+pass of the concrete pipeline alone (`automatic-inline`, `always-inline`,
 `dead-argument-elimination`, `eliminate-dead-concrete-symbols`,
 `eliminate-duplicate-functions`, `lower-arg-conventions`) reads funcs; a
 pass upstream nests on either reads the case's own form. Values keep the
@@ -40,13 +40,30 @@ undecorated callee's call in place. A case pinning the splice of a generic
 callee belongs under `inline-parametric`, since `automatic-inline` splices
 concrete bodies alone.
 
+`check-lifetimes` is upstream's `CheckLifetimes`: it checks initialization,
+moves, origins, and loans, then inserts each destructor. It reads a body
+after `lower-semantic-cf`, so its case holds no `finally` left to copy, and
+it finds a destructor, copy, or move constructor in the module's
+declarations, so a case declares each one its deaths call. The module
+initializer is elaborated as production elaborates it: the drops at its
+stores, its destructor calls, and the lowering of its copies and moves
+alone. A memory-only value a borrowing callee reads is passed by the
+address of its slot, so a case about a register's death borrows a
+register-passable struct, which stays in its register
+(`check-lifetimes/register_drop_named.mlir`). A `lower-lit` case needs the
+markers that pass erases, so it holds a module `check-lifetimes` left.
+
 ## Error cases
 
 A case with a `<case>.error` file beside it expects failure, after
 `mlir-opt -verify-diagnostics`: reading the text, the verifier before or
 after the pass, or the pass itself refuses it, and the report is compared
-with `<case>.error`. A MIR input the MIR verifier refuses is a `lower-lit`
-error case under `tests/mir_passes`, since `opt` refuses it as it loads.
+with `<case>.error`. A `check-lifetimes` error case is a compile's module
+with an operand edited by hand, since `import-mojo` prints a program only
+once its ownership is checked; its `<case>.mojo` says which
+(`check-lifetimes/use_after_move.mojo`). A rule only MIR's verifier holds,
+which no op's verifier does yet (R3286), is tested in
+`tests/verify_test.rs`.
 
 ## Adding a case
 
@@ -65,13 +82,11 @@ Write it from a real compile, keeping what the case pins:
    dropped unless a kept op names them). The script also shortens every
    path in the location aliases to a bare file name, and `opt` verifies
    the cut.
-3. Import it: `mojito opt --emit-dialect case.mir > <pass>/<case>.mlir`.
-   A body that keeps its slots is lowered by `lower-lit` first, as the
-   pipeline lowers every body before the dialects read it. The import
-   refuses a shape the pipeline never makes, such as a call of a function
-   the module does not declare. A case about a later run of the pass,
+3. Print it as dialect text: `mojito opt --emit-dialect case.mir >
+   <pass>/<case>.mlir`, which refuses a shape the pipeline never makes,
+   such as a call of a function the module does not declare. A case about a later run of the pass,
    which reads bodies earlier passes changed, holds the module as that run
-   reads it: run the passes before it over the import
+   reads it: run the passes before it over that text
    (`mojito opt --pass remove-unused-params …`) and keep their output as
    the `.mlir`, naming them in a comment atop `<case>.mojo`
    (`inline-parametric/transparent_wrapper_priced.mojo`).
@@ -80,13 +95,24 @@ Write it from a real compile, keeping what the case pins:
    dialect_pass_test`, then read it and check it shows what the case is
    about.
 
-A `lower-semantic-cf` case reads a body before `lower-lit`, which step 3
-would run, so its `.mlir` is the module the parametric import makes of
-the trimmed program (`mojito::dialect::import::import_parametric_program`,
-as `check-lifetimes` imports a compile's bodies), its `traits` list
-emptied, passed once through `mojito opt` to print as it reads. The MIR
-of step 1 is then the program's lowering, before drop elaboration
-(`CompiledProgram::mir`). Its `finally_in_a_func` error case is
+A `lower-semantic-cf`, `check-lifetimes`, or `lower-lit` case reads a body
+before it is lowered, which `emit-mir` never prints. Start from
+`mojito import-mojo prog.mojo > prog.mlir`, the module the passes begin
+from, in place of step 1, and skip step 3, since it is dialect text
+already:
+
+```sh
+scripts/trim-artifact prog.mlir FUNCTION... --extern S.__deinit__ |
+  mojito opt --pass lower-semantic-cf - > check-lifetimes/<case>.mlir
+```
+
+`--extern SYMBOL` keeps a function no kept op names: before
+`check-lifetimes` no op names a dying value's destructor, and the pass
+refuses a death whose destructor the module does not declare. Give `opt`
+the passes before the case's own: none for `lower-semantic-cf`, and
+`check-lifetimes` too for `lower-lit`.
+
+`lower-semantic-cf`'s `finally_in_a_func` error case is
 `simplify-cf/try_with_raise_kept`'s `kgen.func` with its `finally`
 region ending in `lit.try_yield`.
 

@@ -578,9 +578,9 @@ The symbol passes and the translation check follow. Each pass in turn:
      path's does. Only a value no LLVM type holds reads otherwise: it names
      its op, as upstream does, where MIR names a register.
 
-Each ported pass runs the MIR pass's cases under `tests/mir_passes`
-(`tests/mir_pass_test.rs`, `dialect_pass::*`), over generators too when
-upstream nests it on them.
+Each pass's cases are modules in dialect text under
+`tests/dialect_passes/<pass>/` (`tests/dialect_pass_test.rs`), over
+generators too when upstream nests it on them.
 
 A `kgen.source_loc` that crosses is converted by `lower-kgen-to-llvm`, as
 upstream's `ConvertKGENSourceLoc` converts one its fold left.
@@ -1170,7 +1170,7 @@ the import there sits directly behind `sroa`.
 - **The two copies leave the same text** for each function of 392 programs
   staged just above the pass, every eighth fixture on the optimizing
   pipeline and every sixteenth on the mandatory one, as for the 36 cases
-  under `tests/mir_passes/mem-2-reg`, through `kgen.func` and
+  under `tests/dialect_passes/mem-2-reg`, through `kgen.func` and
   `kgen.generator` alike.
 - **The import for the lowering names a `lit.try` handler's error slot**,
   as it names the function's. Without the name the pass took the slot of a
@@ -1216,7 +1216,7 @@ Medians of five runs of a release build, in ms:
   staged above each `sroa`: every eighth fixture above the first and
   above the second on the optimizing pipeline, and every sixteenth above
   the one on the mandatory pipeline, as for the 24 cases under
-  `tests/mir_passes/sroa` that reach the pass, through `kgen.func` and
+  `tests/dialect_passes/sroa` that reach the pass, through `kgen.func` and
   `kgen.generator` alike.
 - **Those 24 cases are now ones the dialects can import.** Eighteen of
   them were rewritten: each `+` or `*` on the `Int` struct now computes on
@@ -1285,7 +1285,7 @@ the move and not before:
   first, does not; without it a self-recursive `@always_inline` function
   no longer overflows the compiler's stack (R925).
 - **`canonicalize` no longer panics** on a chain of conversions through
-  two references (`tests/mir_passes/canonicalize/conversion_chain_through_two_references`):
+  two references (`tests/dialect_passes/canonicalize/conversion_chain_through_two_references`):
   a fold whose target `retype_reference_readers` replaced now targets the
   `mojito.pointer_convert` that replaced it. It hit 14 programs with the
   pre-elaboration passes off.

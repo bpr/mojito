@@ -69,8 +69,7 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 `AttrTypeWalker`, and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. The dialects take from `mojito-mir` only what
 the program seams import and export (`pre_elaboration`,
-`artifact_passes`, `check_lifetimes::check_program`, `print`, `measure`,
-`inventory`), which R3286 deletes. The root,
+`check_lifetimes::check_program`, `print`, `measure`, `inventory`), which R3286 deletes. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -667,9 +666,9 @@ keeping their slots (`import_parametric_program`), elaborates their drops
 pre-elaboration pipeline then runs on: the program seam in
 `CompiledProgram::pre_elaborate_generators`, the package seam at the start
 of each body's finish (`finish_package_body`, or `lower_package_body` with
-the pipeline off). `lower_lit_artifact` lowers what `exec` and `opt` load,
-whose bodies come with their drops elaborated. The
-slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
+the pipeline off). `lower_lit_artifact` lowers the MIR text `exec` loads,
+and `lower_artifact_module` a module artifact in place, whose bodies come
+with their drops elaborated. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
 slots, untouched by those passes, until the concrete pipelines lower each
@@ -6060,7 +6059,8 @@ it into `lit.try`'s `finally` region. The dialects' `lower-semantic-cf`
 copies it, at the head of upstream's `buildCheckLITPipeline`: wherever a
 compile imports the MIR lowering's bodies before `check-lifetimes`
 (`check_lifetimes::check_program`, `pre_elaboration::lower_lit_pipeline`,
-`lower_lit_artifact`, and `mojito opt`'s artifact passes). It lowers each
+`lower_artifact_module`), or where `mojito opt --pass lower-semantic-cf`
+asks. It lowers each
 `lit.try` after those it holds, so an inner `finally` stands first, and
 copies the `finally` before every terminator of the body, handlers, and
 `else` whose parent node is a proper ancestor of the op, then before the
@@ -7477,8 +7477,8 @@ loans of places, and drop elaboration run on the dialects,
   10th `assets/ok` fixture and every fixture holding a store or receiver
   drop (W3.11). `elaborate_drops` runs it in production, with copy
   elision, the destructor calls, and the copies and moves after it; the
-  `elaborate-drops` goldens run the same pass
-  (`tests/mir_passes/README.md`).
+  `check-lifetimes` goldens run the same pass after the check
+  (`tests/dialect_passes/README.md`).
 - `check_lifetimes/copy_destroys.rs` is copy elision, upstream's
   `optimizeCopyDestroys` (`LifetimeCheck::optimize_copy_destroys`), over the body
   `insert_destructors` left. It reads a block's ops that stand for MIR
@@ -10613,23 +10613,24 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
   analog, runs the named passes over a module in dialect text
   (`dialect::print::parse_module`), verifying after each, and prints it
-  (`print::named_text`); given an artifact (`dialect::artifact`: the
-  module `emit-mir` prints, or format 1 MIR text), it reads it, runs its
-  leading artifact passes, and prints an artifact, so `opt` with no pass
-  upgrades MIR text, or, with a pass over the dialects after them,
-  imports it first (`--emit-dialect` prints the import alone). `tests/dialect_pass_test.rs`
-  pins each case under `tests/dialect_passes/<pass>/`, a module in dialect
-  text, by the whole module the pass leaves. The passes `mojito opt` runs
-  over a MIR artifact, drop elaboration (`elaborate-drops`, whose output
-  is structured, as `lower-lit` reads it) and `lower-lit`, are registered
-  by `dialect::transforms::artifact_passes::artifact_pass_named` and run by
-  its `opt`, which loads a MIR artifact, verifying it, so a body that is
-  not structured fails at load, imports every body keeping its slots, runs
-  them on the dialects, verifying the module after each, and exports and
-  verifies the program; `tests/mir_pass_test.rs` pins each of their cases
-  under `tests/mir_passes/<pass>/` by its `functions:` section
-  (`mir::text::disassemble_functions`), so a format bump breaks no expected
-  file.
+  (`print::named_text`); no pass runs unasked. Given an artifact
+  (`dialect::artifact`: the module `emit-mir` prints, or format 1 MIR text,
+  which is imported first), it runs the passes on the artifact's module in
+  place and prints an artifact, so `opt` with no pass upgrades MIR text;
+  `--emit-dialect` takes the version off. An artifact every function of
+  which is concrete is imported as `kgen.func`s when it is given only
+  passes that run over them. `tests/dialect_pass_test.rs` pins each case
+  under `tests/dialect_passes/<pass>/`, a module in dialect text, by the
+  whole module the pass leaves. The passes of upstream's
+  `buildLowerLITPipeline` are registered with the others:
+  `lower-semantic-cf`, `check-lifetimes` (`check_module`, then
+  `elaborate_drops`), and `lower-lit`, the last two over the declarations
+  the module holds (`export::export_declarations`), where the production
+  seams call the same functions with the declarations they hold. The module
+  they begin from is what `mojito import-mojo` prints
+  (`CompiledProgram::import_mojo`), after upstream's `kgen-translate
+  -import-mojo`: plain dialect text, no artifact, since its drops are not
+  elaborated and `exec` elaborates none.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` turns the pipeline off, and
   `Compiler::with_pre_elaboration(bool)` sets it whatever the environment
   says. The bundled package is imported once per setting

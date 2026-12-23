@@ -27,8 +27,10 @@ key `mojito_artifact_version`) is the format's version. Major 1 is MIR
 text, so the module format starts at 2. A reader refuses a module without
 the attribute ("not an artifact"), another major, or a newer minor, as the
 format 1 reader refuses a newer minor. A module without the attribute is
-plain dialect text, the form `mojito emit-dialect` prints and the pass
-goldens under `tests/dialect_passes` hold.
+plain dialect text, the form `mojito emit-dialect` and `mojito import-mojo`
+print and the pass goldens under `tests/dialect_passes` hold. `import-mojo`
+prints bodies whose drops are not elaborated, which `exec` would run
+without a destructor, so its module is no artifact.
 
 ## Content
 
@@ -41,9 +43,8 @@ what its entry points reach.
   module links no package and carries no `dependencies` attribute.
 - The import is `import::import_parametric_program`: each lowered body is
   a `kgen.generator`, a body keeping its variable slots holds them (only
-  `mojito opt` writes one, from a format 1 artifact or after
-  `elaborate-drops`), and each bodiless declaration is a
-  `kgen.extern_generator`. Each body counts the registers it names and no
+  `mojito opt` writes one, from a format 1 artifact), and each bodiless
+  declaration is a `kgen.extern_generator`. Each body counts the registers it names and no
   more.
 - The module is verified before it is printed: each op's verifier, then
   each call's callee against the module's symbols (`verify_symbol_uses`,
