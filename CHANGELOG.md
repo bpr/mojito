@@ -8,6 +8,24 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A nested `def` can now spread the `*args` pack it captures (`n(*args)`,
+  `n(0, *args)` under `{imm}` or `{args}`), as at the pin. Before, it
+  failed with "invalid checked program".
+
+- Capturing a read-only value by move (`{s^}` over a `read` argument or
+  pack) is now an error, as at the pin, and so is moving a value out from
+  behind a reference. Before, both compiled, and the second could read
+  uninitialized memory. A `{x^}` capture of an `Int` read through a
+  reference (`for ref x in xs`) now copies it rather than its address.
+
+- Spreading a moved-in pack out of its closure (`{args^}` then `f(*args^)`)
+  now reports "'args' is uninitialized at return" rather than an internal
+  verifier error (R1620).
+
+- The emitter (`mojito-emit`) now builds a call that spreads a pack,
+  forwarded whole or concatenated with other arguments. Over the corpus 66
+  more functions emit identically, and 20 more of the library's (R3439).
+
 - A chained comparison's computed middle (`m > k + 50 < 1000`,
   `a < f() < b`) is now passed to its next link as a value when its type is
   register-passable, as a lone comparison passes it and as Mojo does.

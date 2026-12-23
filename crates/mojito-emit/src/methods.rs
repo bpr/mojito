@@ -306,8 +306,12 @@ impl<'a> Emitter<'a> {
         let by_value = reads_receiver_by_value(Some(contract));
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
+        let segments = collected
+            .as_ref()
+            .and_then(|(callee, _)| self.concatenates(args, &filled, *callee));
+        let positional = (args, segments);
         let built = if reflected {
-            self.call_operands_into(ctx, (expression, node), args, &mut setup)
+            self.call_operands_into(ctx, (expression, node), positional, &mut setup)
                 .and_then(|operands| {
                     let receiver = self.setup_receiver(
                         ctx,
@@ -326,7 +330,7 @@ impl<'a> Emitter<'a> {
             )
             .and_then(|receiver| {
                 let operands =
-                    self.call_operands_into(ctx, (expression, node), args, &mut setup)?;
+                    self.call_operands_into(ctx, (expression, node), positional, &mut setup)?;
                 Ok((receiver, operands))
             })
         };
@@ -482,7 +486,8 @@ impl<'a> Emitter<'a> {
         let lends_immutably = self.method_lends(&target, contract, (1, false))?;
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
-        let operands = self.call_operands_into(ctx, (expression, node), &[*value], &mut setup);
+        let operands =
+            self.call_operands_into(ctx, (expression, node), (&[*value], None), &mut setup);
         self.anchors_allowed = anchors;
         let operands = operands?;
         self.close_setup(ctx, node, setup);

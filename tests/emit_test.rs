@@ -36,7 +36,8 @@
 //! displays a body reads; and the constructions displays and initializer
 //! lists are, built where their consumer reads them; and the `VariadicPack` or `VariadicList` a
 //! call or a subscript passes its callee's `*args`, borrowed or owned, a
-//! tuple display's among them; and calls of a function value, named, a
+//! tuple display's among them, and the packs a call unpacks into it; and
+//! calls of a function value, named, a
 //! field, or any other expression, through a `def(...)` bound included; and
 //! a function inflated where it binds such a bound; and
 //! the names a `match` case's unrun declarations alias to another slot; and
@@ -72,7 +73,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2225;
+const LIBRARY_EMITTED: usize = 2245;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -5756,12 +5757,6 @@ fn refuses_what_it_does_not_build() {
         "call_value.keywords",
     );
     refuses(
-        "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\
-         def main():\n    inner(1, \"a\")\n",
-        "inner",
-        "call.variadic.spread",
-    );
-    refuses(
         "def named(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\n\
          def main():\n    _ = named(a=1, b=2)\n",
         "main",
@@ -5779,6 +5774,144 @@ fn refuses_what_it_does_not_build() {
          def main():\n    print(both(\"a\", \"\"))\n",
         "both",
         "receiver.short_circuit",
+    );
+}
+
+/// Calls unpacking packs among their arguments: forwarded whole, an owned
+/// one rebuilt for its callee's trait, and concatenated with places,
+/// temporaries, and register-passable parameters; through a method, a
+/// `mut self` one, a static one, a trait bound, and a nested `def`; and out
+/// of a capture.
+const SPREADS: &str = r#"
+struct Counted(Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def show[*Ts: Writable](self, *args: *Ts, end: String = "\n"):
+        print(args.__len__(), self.n, end=end)
+
+    def put[*Ts: Writable](mut self, k: Int, *args: *Ts) raises -> Int:
+        self.n += k + args.__len__()
+        if k == 9:
+            raise Error("nine")
+        return self.n
+
+    @staticmethod
+    def total[*Ts: Writable](k: Int, *args: *Ts) -> Int:
+        return k + args.__len__()
+
+    def relay[*Ts: Writable](mut self, *args: *Ts) raises:
+        self.show(*args)
+        self.show("<", *args, ">", end="!\n")
+        print(self.put(1, *args), self.put(3, 0, *args))
+        print(Self.total(1, *args), Counted.total(1, *args, 2))
+
+
+trait Shower:
+    def show[*Ts: Writable](self, *args: *Ts):
+        ...
+
+
+struct Pair(Movable):
+    var a: String
+    var b: String
+
+    def __init__(out self):
+        self.a = "a"
+        self.b = "b"
+
+
+def show[*Ts: Writable](*args: *Ts, sep: String = " "):
+    print(args.__len__(), end=sep)
+
+
+def lone[*Ts: Writable](*args: *Ts):
+    show(*args)
+    show(*args, sep="|")
+
+
+def ends[*Ts: Writable](n: Int, *args: *Ts):
+    var p = Pair()
+    show(n, *args)
+    show(p.a, *args, String("t") + p.b, n, *args, sep=",")
+
+
+def bound[T: Shower, *Ts: Writable](shower: T, *args: *Ts):
+    shower.show(*args)
+    shower.show(1, *args, "z")
+
+
+def nested[*Ts: Writable](*args: *Ts) -> Int:
+    var base = 100
+
+    def count[*Us: Writable](k: Int, *xs: *Us) {var base} -> Int:
+        return base + k + xs.__len__()
+
+    return count(1, *args) + count(1, 2, *args)
+
+
+def captured[*Ts: Writable](*args: *Ts):
+    def held() {imm}:
+        show(*args)
+        show(0, *args)
+
+    held()
+
+
+def take[*Ts: Movable & Deinitable](var *args: *Ts) -> Int:
+    return args.__len__()
+
+
+def same[*Ts: Movable & Deinitable](var *args: *Ts) -> Int:
+    return take(*args^)
+
+
+def refined[*Ts: Movable & Deinitable & Writable](var *args: *Ts) -> Int:
+    return take(*args^)
+
+
+def boxed[*Ts: Movable & Deinitable & Copyable](var *args: *Ts):
+    var t = Tuple(*args^)
+    _ = t^
+
+
+def main() raises:
+    var counted = Counted(1)
+    counted.relay(1, "a")
+    lone(1, "a")
+    ends(4, "s")
+    print(nested(1, "b"))
+    captured(1, "b")
+    print(same(1), refined("x", 2))
+    boxed(1, 2)
+"#;
+
+#[test]
+fn emits_spread_arguments() {
+    emits_as_lowered(
+        SPREADS,
+        &[
+            "Counted.relay",
+            "lone",
+            "ends",
+            "bound",
+            "nested",
+            "captured",
+            "captured$held$__storage.held",
+            "same",
+            "refined",
+            "boxed",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pack_concat_call.mojo"),
+        &["total_with_ends"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/static_method_pack_spread.mojo"),
+        &["fwd", "outer"],
     );
 }
 

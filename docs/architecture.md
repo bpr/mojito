@@ -3552,7 +3552,13 @@ A call that mixes plain arguments and unpacked packs in one collector
 (`mir::variadics::build_concatenated_pack`, from the private
 `concatenated_collector`): a `!lit.ref.pack` per run of plain operands,
 each unpacked pack's `_value`, and their `lit.ref.pack.concat`
-(`MirInstr::ConcatRefPack`). `lower-lit` makes that a
+(`MirInstr::ConcatRefPack`). The segments, each `_value`'s type, and the
+type an owned pack forwarded whole is rebuilt at are rules the emitter
+shares (`mojito_ir::collectors::{Concatenation, pack_value_type,
+converted_pack_type}`); its `Emitter::{concatenated_pack, converted_pack}`
+build the same ops. The name under a spread is a read of its binding like
+any other, so a nested function captures the pack it spreads and loads it
+through the reference its capture holds (`Checker::record_unpacked`). `lower-lit` makes that a
 `kgen.struct.concat` (`MirInstr::StructConcat`), and the elaborator's
 `expand_pack_spreads` expands it, once the operands are closed, into
 `struct.extract`s and one `struct.create`, as

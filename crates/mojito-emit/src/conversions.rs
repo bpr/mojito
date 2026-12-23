@@ -58,6 +58,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind};
 
 use crate::calls::{CallTarget, CollectorOperand};
+use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::{Uses, callable_value};
 use crate::places::read_origin;
@@ -605,7 +606,11 @@ impl Emitter<'_> {
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
         let collector = match (collected, filled.collector_position()) {
             (Some(bindings), Some(position)) => {
-                let elements = [(argument, None)];
+                let elements = [Gathered {
+                    value: argument,
+                    ty: None,
+                    unpacked: false,
+                }];
                 let (pack, postlude) =
                     self.collector(ctx, (&callee.shape(), &bindings), &elements, location)?;
                 defaults.push(pack);

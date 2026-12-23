@@ -57,8 +57,11 @@
 //! converts to its context's error type raises through a slot of its own,
 //! and its error region converts the error into the nearest error slot
 //! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a
-//! raised value to its error slot's type. A `**kwargs` callee and a spread
-//! argument are refused by label. A call records the accesses it makes to
+//! raised value to its error slot's type. A pack a call unpacks among its
+//! arguments (`show(0, *args)`) is read where it is written
+//! ([`Emitter::unpacked_operand`]) and becomes its callee's collector, or
+//! a segment of it ([`crate::collectors`]). A `**kwargs` callee is refused
+//! by label. A call records the accesses it makes to
 //! the owners the closures it reaches capture
 //! ([`crate::closure_storage`]).
 
@@ -103,13 +106,14 @@ use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::ShapedCallee;
 use mojito_ir::closures::NestedInfo;
+use mojito_ir::collectors::pack_value_type;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_ir::value::MirWitness;
 use mojito_ir::{
-    Const, MirPlace, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
+    Const, MirPlace, Proj, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
     place_value_ty, stored_handle,
 };
 use mojito_symbol::symbol::OverloadLookup;
@@ -117,7 +121,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
 use crate::closure_storage::CallCaptures;
-use crate::collectors::Postlude;
+use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
@@ -544,7 +548,9 @@ impl Emitter<'_> {
         let collected = filled.collected.as_ref().map(|_| bindings());
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
-        let positional = self.call_operands_into(ctx, (expression, node), args, &mut setup);
+        let segments = self.concatenates(args, &filled, callee);
+        let positional =
+            self.call_operands_into(ctx, (expression, node), (args, segments), &mut setup);
         self.anchors_allowed = anchors;
         let mut operands = positional?;
         operands.extend(self.keyword_operands(
@@ -631,7 +637,8 @@ impl Emitter<'_> {
     /// The collector of the `*args` a call of `callee`, under `bindings`,
     /// gathers out of `operands`, the operands of its `written` arguments,
     /// which `expression` evaluates, as `filled` places them: each gathered
-    /// operand with its checked type, built at `location`
+    /// operand with its checked type and whether it unpacks a pack, built
+    /// at `location`
     /// ([`Emitter::collector`]), and what keeps its referents live after
     /// the call. A borrowed element reading an MLIR op's result
     /// (`collector.mlir_result`) or the `Bool` reference a call returns
@@ -646,15 +653,18 @@ impl Emitter<'_> {
         let Some(gathered) = &filled.collected else {
             return self.refuse("call.variadic");
         };
-        let elements: Vec<(Value, Option<Ty>)> = gathered
+        let elements: Vec<Gathered> = gathered
             .operands
             .iter()
             .map(|&index| {
-                let checked = written
-                    .get(index)
-                    .and_then(|argument| self.tables.expression(*argument))
-                    .and_then(|argument| argument.ty.clone());
-                (operands[index], checked)
+                let argument = written.get(index).copied();
+                Gathered {
+                    value: operands[index],
+                    ty: argument
+                        .and_then(|argument| self.tables.expression(argument))
+                        .and_then(|argument| argument.ty.clone()),
+                    unpacked: argument.is_some_and(|argument| self.unpacks(argument)),
+                }
             })
             .collect();
         let gathered_arguments = || {
@@ -1541,7 +1551,7 @@ impl Emitter<'_> {
     }
 
     /// Refuse the call `node` when another slice builds it: a reference
-    /// result its call is not typed as (`result`), and a spread argument.
+    /// result its call is not typed as (`result`).
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
@@ -1554,15 +1564,6 @@ impl Emitter<'_> {
                 .is_some_and(|contract| contract.reference_result.is_some())
         {
             return self.refuse("call.reference_result");
-        }
-        if let Some((args, _)) = node.op.call_arguments()
-            && args.iter().any(|argument| {
-                self.tables
-                    .expression(self.tables.held(*argument))
-                    .is_some_and(|argument| matches!(argument.op, CheckedOp::Spread(_)))
-            })
-        {
-            return self.refuse("call.variadic.spread");
         }
         Ok(())
     }
@@ -1579,19 +1580,23 @@ impl Emitter<'_> {
         args: &[CheckedNodeId],
     ) -> Result<Vec<Value>, EmitError> {
         let mut setup = CallSetup::default();
-        let operands = self.call_operands_into(ctx, (expression, node), args, &mut setup)?;
+        let operands =
+            self.call_operands_into(ctx, (expression, node), (args, None), &mut setup)?;
         self.close_setup(ctx, node, setup);
         Ok(operands)
     }
 
     /// The operands of call `node`, which `expression` evaluates, its
     /// arguments `args`, built in source order into `setup`, each as the
-    /// parameter it binds takes it ([`Self::call_operand`]).
+    /// parameter it binds takes it ([`Self::call_operand`]); a pack one
+    /// unpacks is read where it is written, outside the setup
+    /// ([`Self::unpacked_operand`]), as a segment at mutability `segments`
+    /// when the call concatenates it ([`Self::concatenates`]).
     pub fn call_operands_into(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        args: &[CheckedNodeId],
+        (args, segments): (&[CheckedNodeId], Option<Mutability>),
         setup: &mut CallSetup,
     ) -> Result<Vec<Value>, EmitError> {
         let mut operands = Vec::new();
@@ -1599,6 +1604,10 @@ impl Emitter<'_> {
             let Some(operand) = child(expression, *argument) else {
                 return self.refuse("call.operand");
             };
+            if self.unpacks(*argument) {
+                operands.push(self.unpacked_operand(ctx, operand, segments.clone())?);
+                continue;
+            }
             let source = CheckedCallArgumentSource::Positional(position);
             setup.serve(Some(source));
             let built = self.bound_operand(ctx, setup, operand, binding(node, source));
@@ -1606,6 +1615,21 @@ impl Emitter<'_> {
             operands.push(built?);
         }
         Ok(operands)
+    }
+
+    /// The mutability a call of `callee` over the positional `args`, placed
+    /// as `filled`, holds its elements at when it concatenates the packs
+    /// `args` unpack with its other operands; `None` for a call that
+    /// unpacks none, or forwards one whole.
+    pub fn concatenates(
+        &self,
+        args: &[CheckedNodeId],
+        filled: &FilledCall,
+        callee: ShapedCallee<'_>,
+    ) -> Option<Mutability> {
+        let gathered = filled.collected.as_ref()?;
+        (gathered.operands.len() > 1 && args.iter().any(|argument| self.unpacks(*argument)))
+            .then(|| Mutability::of(callee.shape().variadic_convention == Some(ArgConvention::Mut)))
     }
 
     /// Close call `node`'s setup `setup`, its reads, then its forwards,
@@ -1628,6 +1652,58 @@ impl Emitter<'_> {
             setup.rank(contract);
         }
         setup.close(self, ctx);
+    }
+
+    /// Whether `argument` unpacks a pack (`*args`, `*args^`).
+    fn unpacks(&self, argument: CheckedNodeId) -> bool {
+        self.tables
+            .expression(self.tables.held(argument))
+            .is_some_and(|argument| matches!(argument.op, CheckedOp::Spread(_)))
+    }
+
+    /// The pack the argument `spread` unpacks, as the lowering's
+    /// `lower_pack_spread_argument` reads it: an owned one moved out of its
+    /// binding (`*args^`), any other loaded, through the reference a
+    /// capture holds it by. A concatenation at mutability `segment` takes
+    /// the pack's `_value`, its `!lit.ref.pack`, in the pack's stead, as
+    /// upstream's `emitUnpackedPackSegment` reads it.
+    fn unpacked_operand(
+        &mut self,
+        ctx: &mut Context,
+        spread: &HirExpr,
+        segment: Option<Mutability>,
+    ) -> Result<Value, EmitError> {
+        let Some(pack) = self.handled(spread).children.first() else {
+            return self.refuse("call.operand");
+        };
+        let used = self.handled(pack);
+        let Some(node) = self.tables.expression(used.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if matches!(node.op, CheckedOp::Transfer { .. }) {
+            return self.value(ctx, pack);
+        }
+        let mut place = self.place(used)?;
+        if let Some(TyKind::Ref(reference)) = place.ty.as_ref().map(Ty::kind) {
+            place.ty = Some(reference.referent.clone());
+            place.through = Some(place.root);
+        }
+        if let Some(mutability) = segment {
+            let Some(value) = place
+                .ty
+                .as_ref()
+                .and_then(|pack| pack_value_type(pack, mutability))
+            else {
+                return self.refuse("collector.unpacked");
+            };
+            place.project(Proj::Field("_value".to_string()), value);
+        }
+        let Some(ty) = place.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let value = self.load_place(ctx, &place, &ty, (&node.location(), place.root))?;
+        self.value_tys.insert(value, ty);
+        Ok(value)
     }
 
     /// Whether `node` is a direct call of a declared function by name, as

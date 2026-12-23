@@ -10,19 +10,27 @@
 //! ([`CollectorKind`]), the type of each element reference
 //! ([`element_lit_ref_type`]), what a list's constructor takes
 //! ([`list_array_type`], [`array_lit_ref_type`],
-//! [`list_constructor_args`]), and the order the places it borrows are
-//! kept live after the call ([`kept_order`]) are decided here; the fill
-//! (`mojito_mir`'s `variadics`) and the emitter each build the ops.
+//! [`list_constructor_args`]), the segments a pack the call concatenates
+//! is made of ([`Concatenation`]), the type of the references a pack
+//! holds ([`pack_value_type`]) and of an owned pack rebuilt for its
+//! callee ([`converted_pack_type`]), and the order the places it borrows
+//! are kept live after the call ([`kept_order`]) are decided here; the
+//! fill (`mojito_mir`'s `variadics`) and the emitter each build the ops.
 
 use crate::call_defaults::{DefaultBindings, close_parameter_type};
 use crate::call_shape::CallShape;
 use crate::place::MirPlace;
+use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{ArgSlot, CallSlots};
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_types::param_expr::ParamKind;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, ParamDecl, Ty, TyArg, TyKind, names_binder, pack_spread,
+    AddressSpaceSlot, ArraySize, CollectorDecls, ParamDecl, Ty, TyArg, TyKind,
+    collector_pack_spread, list_spread, list_spread_elements, names_binder, pack_spread,
+    spread_variadic_pack_type, variadic_collector_type, variadic_pack_elements,
+    variadic_pack_owned,
 };
 
 /// The operands a call passes its callee's regular parameters and its
@@ -237,6 +245,146 @@ pub fn collector_type(
     }
 }
 
+/// The pack a call concatenates for its callee's `*args: *Ts` from plain
+/// operands and unpacked packs (`show(0, *args, 9)`), as upstream's
+/// `emitConcatenatedPack` reads its segments off the bound pack type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Concatenation {
+    /// The spread of the lists' concatenation the call binds the callee's
+    /// pack to.
+    pub list: Ty,
+    /// Its segments, in the operands' order.
+    pub segments: Vec<Segment>,
+}
+
+/// One segment of a [`Concatenation`], its operands by index among those
+/// the collector gathers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    /// The pack an operand unpacks.
+    Unpacked(usize),
+    /// A run of plain operands, each with its element's type.
+    Run(Vec<(usize, Ty)>),
+}
+
+impl Concatenation {
+    /// The concatenation a collector of `element` makes under the call's
+    /// `bindings`, `unpacked` telling of each operand it gathers whether it
+    /// unpacks a pack. `None` when the call binds the callee's pack to no
+    /// concatenation of as many lists, or to a run of another length.
+    pub fn of(element: &Ty, bindings: &DefaultBindings, unpacked: &[bool]) -> Option<Self> {
+        let TyKind::Param { binder, .. } = element.kind() else {
+            return None;
+        };
+        let list = bindings
+            .bound
+            .iter()
+            .find_map(|(decl, argument)| match argument {
+                TyArg::Ty(ty) if decl.id() == &binder.id && list_spread(ty).is_some() => Some(ty),
+                _ => None,
+            })?;
+        let ParamKind::ListConcat { lists } = list_spread(list)?.kind() else {
+            return None;
+        };
+        let operands: Vec<(usize, bool)> = unpacked.iter().copied().enumerate().collect();
+        let runs: Vec<&[(usize, bool)]> = operands
+            .chunk_by(|(_, left), (_, right)| !left && !right)
+            .collect();
+        if runs.len() != lists.len() {
+            return None;
+        }
+        let segments = runs
+            .into_iter()
+            .zip(lists.iter())
+            .map(|(run, list)| {
+                if let [(index, true)] = run {
+                    return Some(Segment::Unpacked(*index));
+                }
+                let types = list_spread_elements(list).ok()?;
+                (types.len() == run.len())
+                    .then(|| Segment::Run(run.iter().map(|(index, _)| *index).zip(types).collect()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            list: list.clone(),
+            segments,
+        })
+    }
+
+    /// The type of the pack, for a callee collecting `element`s, its
+    /// references `mutable` for a `mut *args`.
+    pub fn pack_type(&self, decls: CollectorDecls<'_>, element: &Ty, mutable: bool) -> Ty {
+        spread_variadic_pack_type(
+            decls.pack,
+            element,
+            &self.list,
+            mutable,
+            element_origin(mutable),
+        )
+    }
+
+    /// The type of the `lit.ref.pack.concat` the pack is made over.
+    pub fn references_type(&self, mutable: bool) -> Ty {
+        TyKind::LitRefPack {
+            elements: vec![self.list.clone()],
+            origin: element_origin(mutable),
+            mutability: Mutability::of(mutable),
+        }
+        .into()
+    }
+}
+
+/// The type of `pack`'s `_value`, the `!lit.ref.pack` it holds.
+///
+/// It is over the pack's own elements, or their open list, and its own
+/// origin, at `mutability`. `None` for a type that is no `VariadicPack`.
+pub fn pack_value_type(pack: &Ty, mutability: Mutability) -> Option<Ty> {
+    let elements = variadic_pack_elements(pack.kind())
+        .or_else(|| collector_pack_spread(pack).map(|list| vec![list.clone()]))?;
+    let TyKind::Struct(_, arguments) = pack.kind() else {
+        return None;
+    };
+    let origin = arguments.iter().find_map(|argument| match argument {
+        TyArg::Origin(origin, ..) => Some(origin.clone()),
+        _ => None,
+    })?;
+    Some(
+        TyKind::LitRefPack {
+            elements,
+            origin,
+            mutability,
+        }
+        .into(),
+    )
+}
+
+/// The type an owned `pack` a call forwards whole (`take(*args^)`) is
+/// rebuilt at for a callee collecting `element`s: `pack` at the callee's
+/// trait. `None` when the callee takes `pack` as it is.
+pub fn converted_pack_type(pack: &Ty, element: &Ty, decls: CollectorDecls<'_>) -> Option<Ty> {
+    let trait_of = |ty: &Ty| match ty.kind() {
+        TyKind::Struct(_, arguments) => arguments
+            .iter()
+            .position(|argument| matches!(argument.as_value(), Some(CtValue::Trait(_))))
+            .map(|at| (at, arguments[at].clone())),
+        _ => None,
+    };
+    if variadic_pack_owned(pack.kind()) != Some(true) {
+        return None;
+    }
+    let callee = variadic_collector_type(decls, element.clone(), Some(ArgConvention::Var));
+    let (at, own) = trait_of(pack)?;
+    let (_, wanted) = trait_of(&callee)?;
+    let TyKind::Struct(name, arguments) = pack.kind() else {
+        return None;
+    };
+    (own != wanted).then(|| {
+        let mut converted = arguments.clone();
+        converted[at] = wanted;
+        TyKind::Struct(name.clone(), converted).into()
+    })
+}
+
 /// What keeps a pack's referents live through its call, in the order the
 /// call's postlude keeps them.
 ///
@@ -262,11 +410,13 @@ pub fn kept_order(kept: Vec<MirPlace>, slots: Vec<VarId>) -> Vec<(VarId, Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{Bound, CollectedOperands, kept_order};
+    use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
+    use crate::call_defaults::DefaultBindings;
     use crate::call_shape::CallShape;
     use crate::place::{MirPlace, Proj};
     use mojito_ast::call::CallLayout;
-    use mojito_types::types::Ty;
+    use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
+    use mojito_types::types::{DependentType, ParamDecl, Ty, TyArg, TyKind};
     use std::borrow::Cow;
 
     fn shape<'a>(
@@ -334,6 +484,82 @@ mod tests {
     fn a_regular_parameter_left_to_its_default_keeps_the_operands() {
         let params = names(&["a", "b"]);
         assert_eq!(collected(&params, &[true, false], Some(2), (1, &[])), None);
+    }
+
+    /// The element `*Ts` of a collector, and bindings of `Ts` to the
+    /// concatenation of `lists`.
+    fn concatenating(lists: &[ParamExpr]) -> (Ty, DefaultBindings) {
+        let id = ParamId::new("callee", 0);
+        let element = Ty::from(TyKind::Param {
+            binder: ParamRef {
+                id: id.clone(),
+                name: "*Ts".into(),
+            },
+            bounds: Vec::new(),
+            callable_bound: None,
+            trait_param: None,
+        });
+        let decl = ParamDecl::Type {
+            id,
+            name: "Ts".to_string(),
+            bounds: Vec::new(),
+            trait_param: None,
+            callable_bound: None,
+            default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: true,
+            constraints: Vec::new(),
+        };
+        let list = ParamContext::detached()
+            .list_concat(lists)
+            .expect("the lists concatenate");
+        let list = Ty::from(TyKind::Dependent(DependentType::Parameter(list)));
+        let bindings = DefaultBindings {
+            bound: vec![(decl, TyArg::Ty(list))],
+            self_type: None,
+        };
+        (element, bindings)
+    }
+
+    fn open_pack(owner: &str) -> ParamExpr {
+        ParamContext::detached().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list())
+    }
+
+    fn known(types: &[Ty]) -> ParamExpr {
+        ParamContext::detached().type_list(types.to_vec())
+    }
+
+    #[test]
+    fn each_run_between_unpacks_is_one_segment() {
+        let (element, bindings) = concatenating(&[
+            known(&[Ty::int(), Ty::bool()]),
+            open_pack("caller"),
+            open_pack("other"),
+            known(&[Ty::float64()]),
+        ]);
+        let concatenation =
+            Concatenation::of(&element, &bindings, &[false, false, true, true, false])
+                .expect("the call concatenates");
+        assert_eq!(
+            concatenation.segments,
+            vec![
+                Segment::Run(vec![(0, Ty::int()), (1, Ty::bool())]),
+                Segment::Unpacked(2),
+                Segment::Unpacked(3),
+                Segment::Run(vec![(4, Ty::float64())]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_binding_of_other_segments_is_no_concatenation() {
+        let (element, bindings) = concatenating(&[known(&[Ty::int()]), open_pack("caller")]);
+        let of = |unpacked: &[bool]| Concatenation::of(&element, &bindings, unpacked);
+        assert!(of(&[false, true]).is_some());
+        assert_eq!(of(&[false, false, true]), None);
+        assert_eq!(of(&[false, true, true]), None);
+        assert_eq!(of(&[true]), None);
     }
 
     #[test]

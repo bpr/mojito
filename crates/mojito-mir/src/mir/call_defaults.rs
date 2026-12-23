@@ -59,7 +59,8 @@ use mojito_ir::call_shape::{
     CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
 };
 use mojito_ir::collectors::{
-    Bound, CollectedOperands, CollectorKind, collector_type, element_lit_ref_type, element_origin,
+    Bound, CollectedOperands, CollectorKind, Concatenation, Segment, collector_type,
+    converted_pack_type, element_lit_ref_type, element_origin, pack_value_type,
 };
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
@@ -1030,7 +1031,7 @@ fn build_collector(
         let Some(built) = concatenated_collector(
             (site, shape, element),
             &operands,
-            declarations,
+            caller,
             &mut CallFrame { function, location },
             prelude,
         ) else {
@@ -1189,81 +1190,61 @@ fn place_collector(site: &mut Site, mut args: Vec<Reg>, moved: &HashSet<usize>, 
 /// The `VariadicPack` a call concatenates for its callee's `*args: *Ts`
 /// from `operands`, the collector's operands in order, each a plain value
 /// or an unpacked pack (`true`), as upstream's `emitConcatenatedPack`
-/// builds it ([`build_concatenated_pack`]). The call binds the callee's
-/// pack to the spread of the lists' concatenation, whose lists give each
-/// segment's element types, as upstream reads them off the bound pack
-/// type. An unpacked operand is the caller's pack read whole; its read
-/// becomes the read of the pack's `_value`, its `!lit.ref.pack`. `None`
+/// builds it ([`Concatenation`], [`build_concatenated_pack`]). An unpacked
+/// operand is the caller's pack read whole; its read becomes the read of
+/// the pack's `_value`, its `!lit.ref.pack`. A plain one is addressed, or
+/// bound to a slot, as an operand of a pack without unpacks is. `None`
 /// when the binding is not such a concatenation.
 fn concatenated_collector(
     (site, shape, element): (&Site, &CallShape<'_>, &Ty),
     operands: &[(Reg, bool)],
-    declarations: &MirDeclarations,
+    caller: &Caller<'_>,
     frame: &mut CallFrame<'_, '_>,
     prelude: &mut OpBuilder,
 ) -> Option<crate::mir::variadics::VariadicListConstruction> {
-    let TyKind::Param { binder, .. } = element.kind() else {
-        return None;
-    };
-    let list_ty = site
-        .bindings
-        .bound
-        .iter()
-        .find_map(|(decl, argument)| match argument {
-            TyArg::Ty(ty)
-                if decl.id() == &binder.id && mojito_types::types::list_spread(ty).is_some() =>
-            {
-                Some(ty.clone())
-            }
-            _ => None,
-        })?;
-    let ParamKind::ListConcat { lists } = mojito_types::types::list_spread(&list_ty)?.kind() else {
-        return None;
-    };
+    let unpacked: Vec<bool> = operands.iter().map(|(_, unpacked)| *unpacked).collect();
+    let concatenation = Concatenation::of(element, &site.bindings, &unpacked)?;
     let mutable = shape.variadic_convention == Some(ArgConvention::Mut);
-    let mut segments = Vec::with_capacity(lists.len());
+    let pack_ty = concatenation.pack_type(caller.declarations.collector_decls(), element, mutable);
+    let references_ty = concatenation.references_type(mutable);
+    let mut segments = Vec::with_capacity(concatenation.segments.len());
     let mut kept = Vec::new();
     let mut shallow = Vec::new();
-    let mut lists = lists.iter();
-    let mut operands = operands.iter().peekable();
-    while let Some(&(register, is_unpacked)) = operands.next() {
-        let list = lists.next()?;
-        if is_unpacked {
-            segments.push(PackSegment::Unpacked(unpacked_pack_value(
-                prelude,
-                register,
-                mutable,
-                frame.function,
-            )?));
-            continue;
-        }
-        let mut run = vec![register];
-        while let Some(&&(next, false)) = operands.peek() {
-            run.push(next);
-            operands.next();
-        }
-        let types = mojito_types::types::list_spread_elements(list).ok()?;
-        if types.len() != run.len() {
-            return None;
-        }
+    for segment in concatenation.segments {
+        let run = match segment {
+            Segment::Unpacked(index) => {
+                segments.push(PackSegment::Unpacked(unpacked_pack_value(
+                    prelude,
+                    operands[index].0,
+                    mutable,
+                    frame.function,
+                )?));
+                continue;
+            }
+            Segment::Run(run) => run,
+        };
         let mut elements = Vec::with_capacity(run.len());
-        for (register, ty) in run.into_iter().zip(types) {
-            let is_shallow = !owned_in(prelude, register);
-            let owners = if is_shallow {
+        for (index, ty) in run {
+            let register = operands[index].0;
+            let owners = if owned_in(prelude, register) {
+                Vec::new()
+            } else {
                 shallow.push(register);
                 element_owners(prelude, register, &frame.function.var_tys)
-            } else {
-                Vec::new()
             };
-            let element = pack_reference(
-                prelude,
-                register,
-                &ty,
-                mutable,
-                frame.function,
-                frame.location,
-            )
-            .unwrap_or(ListElement::Value(register));
+            let element = (!reads_value_parameter(prelude, register, frame.function, caller))
+                .then(|| {
+                    pack_reference(
+                        prelude,
+                        register,
+                        &ty,
+                        mutable,
+                        frame.function,
+                        frame.location,
+                    )
+                })
+                .flatten()
+                .unwrap_or(ListElement::Value(register));
             match &element {
                 ListElement::Borrowed { pointer, .. } => {
                     kept.extend(referenced_place(prelude, *pointer));
@@ -1274,26 +1255,9 @@ fn concatenated_collector(
         }
         segments.push(PackSegment::Run(elements));
     }
-    if lists.next().is_some() {
-        return None;
-    }
-    let origin = element_origin(mutable);
-    let pack_ty = mojito_types::types::spread_variadic_pack_type(
-        declarations.collector_decls().pack,
-        element,
-        &list_ty,
-        mutable,
-        origin.clone(),
-    );
-    let concatenated: Ty = TyKind::LitRefPack {
-        elements: vec![list_ty],
-        origin,
-        mutability: Mutability::of(mutable),
-    }
-    .into();
     Some(build_concatenated_pack(
         frame,
-        (pack_ty, concatenated),
+        (pack_ty, references_ty),
         mutable,
         segments,
         (kept, shallow),
@@ -1319,22 +1283,7 @@ fn unpacked_pack_value(
             _ => None,
         })?;
     let found = place.ty.clone()?;
-    let elements = mojito_types::types::variadic_pack_elements(found.kind()).or_else(|| {
-        mojito_types::types::collector_pack_spread(&found).map(|pack| vec![pack.clone()])
-    })?;
-    let TyKind::Struct(_, arguments) = found.kind() else {
-        return None;
-    };
-    let origin = arguments.iter().find_map(|argument| match argument {
-        TyArg::Origin(origin, ..) => Some(origin.clone()),
-        _ => None,
-    })?;
-    let value_ty: Ty = TyKind::LitRefPack {
-        elements,
-        origin,
-        mutability: Mutability::of(mutable),
-    }
-    .into();
+    let value_ty = pack_value_type(&found, Mutability::of(mutable))?;
     place.project(Proj::Field("_value".to_string()), value_ty.clone());
     function.reg_types.insert(register.0, value_ty);
     Some(register)
@@ -1366,54 +1315,15 @@ fn convert_forwarded_pack(
                 _ => None,
             })
     });
-    let Some(found) =
-        found.filter(|found| mojito_types::types::variadic_pack_owned(found.kind()) == Some(true))
-    else {
+    let Some(found) = found else {
         return;
     };
-    let callee = mojito_types::types::variadic_collector_type(
-        declarations.collector_decls(),
-        element.clone(),
-        Some(ArgConvention::Var),
-    );
-    let trait_of = |ty: &Ty| match ty.kind() {
-        TyKind::Struct(_, arguments) => arguments
-            .iter()
-            .position(|argument| matches!(argument.as_value(), Some(CtValue::Trait(_))))
-            .map(|at| (at, arguments[at].clone())),
-        _ => None,
-    };
-    let (Some((at, found_trait)), Some((_, callee_trait))) = (trait_of(&found), trait_of(&callee))
-    else {
+    let (Some(expected), Some(value_ty)) = (
+        converted_pack_type(&found, element, declarations.collector_decls()),
+        pack_value_type(&found, Mutability::Mutable),
+    ) else {
         return;
     };
-    if found_trait == callee_trait {
-        return;
-    }
-    let TyKind::Struct(name, arguments) = found.kind() else {
-        return;
-    };
-    let mut converted_arguments = arguments.clone();
-    converted_arguments[at] = callee_trait;
-    let expected: Ty = TyKind::Struct(name.clone(), converted_arguments).into();
-    // The pack's `_value`, its `!lit.ref.pack` over its elements' list
-    // under its origin, mutable as an owned pack's elements are.
-    let elements = mojito_types::types::variadic_pack_elements(found.kind()).or_else(|| {
-        mojito_types::types::collector_pack_spread(&found).map(|pack| vec![pack.clone()])
-    });
-    let origin = arguments.iter().find_map(|argument| match argument {
-        TyArg::Origin(origin, ..) => Some(origin.clone()),
-        _ => None,
-    });
-    let (Some(elements), Some(origin)) = (elements, origin) else {
-        return;
-    };
-    let value_ty: Ty = TyKind::LitRefPack {
-        elements,
-        origin,
-        mutability: Mutability::Mutable,
-    }
-    .into();
     let slot = frame.fresh_slot(format!("$forwarded_pack_r{}", moved.0), found.clone());
     prelude.push(MirInstr::DefVar {
         var: slot,

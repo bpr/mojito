@@ -894,6 +894,7 @@ assets/ok/module_reference_result_reads.mojo	main	exe-differential	sanitized
 assets/ok/module_type_alias_reads.mojo	main	exe-differential	sanitized
 assets/ok/movable_where_false_explicit_destroy.mojo	main	exe-differential	sanitized
 assets/ok/move_after_last_raise_in_try.mojo	main	exe-differential	sanitized
+assets/ok/move_capture_of_value_bindings.mojo	main	exe-differential	sanitized
 assets/ok/mut_callable_parameter_write_back.mojo	main	exe-differential	sanitized
 assets/ok/mut_origin_binder_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/mut_owned_params.mojo	main	exe-differential	sanitized
@@ -1092,6 +1093,7 @@ assets/ok/pack_overload_method_arity.mojo	main	exe-differential	sanitized
 assets/ok/pack_overload_sibling_forward.mojo	main	exe-differential	sanitized
 assets/ok/pack_overload_variadic_position.mojo	main	exe-differential	sanitized
 assets/ok/pack_reverse_concat_types.mojo	main	exe-differential	sanitized
+assets/ok/pack_spread_captured.mojo	main	exe-differential	sanitized
 assets/ok/pack_spread_into_writer_write.mojo	main	exe-differential	sanitized
 assets/ok/pack_spread_result_overloaded_init_served.mojo	main	exe-differential	sanitized
 assets/ok/pack_struct_element_alias_condition.mojo	main	exe-differential	sanitized

@@ -6323,8 +6323,24 @@ impl Checker {
                 "cannot unpack a pack of '{declared}' into a pack of '{expected}'"
             )));
         }
-        self.record_at(argument.source_span()).ty = Some(forwarded.pack.clone());
+        self.record_unpacked(argument, forwarded)?;
         Ok(forwarded.pack.clone())
+    }
+
+    /// Type the unpack `argument` as the pack `forwarded` it spreads, and
+    /// record the binding its name reads, as any other read of a name
+    /// does: a nested function reading an outer pack captures it.
+    fn record_unpacked(&self, argument: &Expr, forwarded: &ForwardedPack) -> Result<(), TypeError> {
+        self.check_capture_access(&forwarded.binding, false)?;
+        self.record_at(argument.source_span()).ty = Some(forwarded.pack.clone());
+        if let ExprKind::Spread(spread) = &argument.kind {
+            let source = match &spread.kind {
+                ExprKind::Transfer(inner) => inner,
+                _ => spread,
+            };
+            self.record_at(source.source_span()).binding = self.lookup_owner(&forwarded.binding);
+        }
+        Ok(())
     }
 
     /// What an unpacked pack must share with the collector it goes to,
@@ -6422,7 +6438,7 @@ impl Checker {
                 ),
             });
         }
-        self.record_at(argument.source_span()).ty = Some(forwarded.pack.clone());
+        self.record_unpacked(argument, forwarded)?;
         Ok(forwarded.pack.clone())
     }
 

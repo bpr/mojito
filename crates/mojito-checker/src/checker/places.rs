@@ -394,7 +394,6 @@ impl Checker {
         source: &Expr,
         ty: &Ty,
     ) -> Result<TransferVerdict, TypeError> {
-        use mojito_ast::ast::CaptureKind;
         if self.is_parameter_read(source) {
             return Err(TypeError::ParameterTransfer);
         }
@@ -427,25 +426,10 @@ impl Checker {
         if self.lookup(root).is_none() {
             return Ok(TransferVerdict::PassThrough);
         }
-        if self.lookup_ref_binding(root).is_some()
-            || self
-                .lookup_owner(root)
-                .is_some_and(|owner| self.reference_binders.contains(&owner))
-        {
+        if self.binds_reference(root) {
             return Err(TypeError::UntrackedTransfer);
         }
-        let (mutable, indirect) = match self.capture_kind(root) {
-            Some(CaptureKind::Copy | CaptureKind::Move) => (true, false),
-            Some(CaptureKind::Imm) => (false, true),
-            Some(CaptureKind::Mut | CaptureKind::Ref) => (self.is_binding_mutable(root), true),
-            None => (
-                self.is_binding_mutable(root)
-                    || self
-                        .lookup_owner(root)
-                        .is_some_and(|owner| self.owned_value_binders.contains(&owner)),
-                false,
-            ),
-        };
+        let (mutable, indirect) = self.binding_access(root);
         if !mutable {
             return Err(TypeError::ImmutableTransfer(root.to_string()));
         }
@@ -453,6 +437,34 @@ impl Checker {
             return Err(TypeError::IndirectTransfer);
         }
         Ok(TransferVerdict::PlaceMove)
+    }
+
+    /// Whether a nested function's capture list may take binding `name` by
+    /// move (`{name^}`): it must be writable, or own an immutably bound
+    /// value, and unless its value is a trivial register one, which is
+    /// copied, no reference may stand between the name and its storage. A
+    /// nested function's declaration owns its storage, which moves out of
+    /// it.
+    pub(super) fn check_move_capture(&self, name: &str) -> Result<(), TypeError> {
+        let Some(ty) = self.lookup(name) else {
+            return Ok(());
+        };
+        if super::is_closure_storage(ty) {
+            return Ok(());
+        }
+        let (mutable, indirect) = self.binding_access(name);
+        if !mutable {
+            return Err(TypeError::Unsupported(format!(
+                "cannot capture '{name}' by move because the value is read only"
+            )));
+        }
+        let ty = self
+            .lookup_ref_binding(name)
+            .map_or(ty, |reference| &reference.referent);
+        if (indirect || self.binds_reference(name)) && !self.is_trivial_register_passable(ty) {
+            return Err(TypeError::IndirectTransfer);
+        }
+        Ok(())
     }
 
     /// Whether `expr` reads a compile-time binding (a value parameter, a
@@ -534,6 +546,33 @@ impl Checker {
                 .as_ref()
                 .is_some_and(|call| call.reference_result.is_none())
         })
+    }
+
+    /// Whether binding `name` holds a reference its reads go through.
+    fn binds_reference(&self, name: &str) -> bool {
+        self.lookup_ref_binding(name).is_some()
+            || self
+                .lookup_owner(name)
+                .is_some_and(|owner| self.reference_binders.contains(&owner))
+    }
+
+    /// Whether binding `name`, read where the check stands, may give up its
+    /// value, being writable or owning an immutably bound value, and
+    /// whether a capture holds it by reference.
+    fn binding_access(&self, name: &str) -> (bool, bool) {
+        use mojito_ast::ast::CaptureKind;
+        match self.capture_kind(name) {
+            Some(CaptureKind::Copy | CaptureKind::Move) => (true, false),
+            Some(CaptureKind::Imm) => (false, true),
+            Some(CaptureKind::Mut | CaptureKind::Ref) => (self.is_binding_mutable(name), true),
+            None => (
+                self.is_binding_mutable(name)
+                    || self
+                        .lookup_owner(name)
+                        .is_some_and(|owner| self.owned_value_binders.contains(&owner)),
+                false,
+            ),
+        }
     }
 }
 

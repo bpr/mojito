@@ -366,7 +366,7 @@ impl Emitter<'_> {
         }
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
-        let operands = self.call_operands_into(ctx, (expression, node), args, &mut setup);
+        let operands = self.call_operands_into(ctx, (expression, node), (args, None), &mut setup);
         self.anchors_allowed = anchors;
         let operands = operands?;
         self.close_setup(ctx, node, setup);

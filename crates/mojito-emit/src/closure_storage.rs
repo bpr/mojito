@@ -126,7 +126,7 @@ impl Emitter<'_> {
     /// the lowering's `build_closure_storage` builds it: a call of the
     /// storage's `__init__` with one argument per capture, in capture order:
     /// a reference capture's place lent, as mutable as its field; a moved
-    /// one's storage forwarded; and a `var` capture's place read, or lent
+    /// one's storage forwarded, or read when a reference reaches it; and a `var` capture's place read, or lent
     /// where the parameter copying it takes it by address.
     pub fn closure_storage(
         &mut self,
@@ -150,7 +150,7 @@ impl Emitter<'_> {
                     let handle_ty = self.place_handle_ty(&place, reference.mutability.clone())?;
                     self.place_reference(ctx, &place, &handle_ty, origin)?
                 }
-                _ if moved => self.slot_forward(ctx, place.root, at)?,
+                _ if moved && place.through.is_none() => self.slot_forward(ctx, place.root, at)?,
                 _ if declared.by_address => self.addressed_place(ctx, &place, at)?,
                 _ => {
                     let value = self.load_place(ctx, &place, field, origin)?;

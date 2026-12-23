@@ -349,6 +349,74 @@ fn occurrence_keys_preserve_public_lookup_from_unique_input_syntax() {
 }
 
 #[test]
+fn an_unpacked_pack_reads_and_captures_its_binding() {
+    let source = "def count[*Ts: Writable](*args: *Ts) -> Int:\n    return args.__len__()\n\ndef outer[*Ts: Writable](*args: *Ts) -> Int:\n    def held() {imm} -> Int:\n        return count(*args) + count(0, *args)\n    return held()\n\ndef main():\n    print(outer(1))\n";
+    let checked = checked_with_std(source).expect("check");
+    let held = checked
+        .tables()
+        .statements
+        .iter()
+        .find_map(|node| match &node.op {
+            mojito::checked::CheckedStmtOp::Def(def) if def.name == "held" => Some(def),
+            _ => None,
+        })
+        .expect("nested def");
+    let [capture] = held.captures.as_slice() else {
+        panic!("`held` captures `args` alone: {:?}", held.captures);
+    };
+    let reads: Vec<_> = own_expressions(&checked)
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::Spread(operand) => {
+                Some(checked.expression(*operand).expect("a spread operand"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), 2);
+    assert!(
+        reads
+            .iter()
+            .all(|read| read.binding == Some(capture.binding))
+    );
+
+    let uncaptured = source.replace("{imm} ", "");
+    assert!(matches!(
+        checked_with_std(&uncaptured),
+        Err(error) if error.to_string().contains("capture convention of the captured value args")
+    ));
+}
+
+#[test]
+fn a_move_capture_takes_what_its_binding_gives_up() {
+    let read_only = [
+        "def f(s: String):\n    def h() {s^}:\n        pass\n",
+        "def f(n: Int):\n    def h() {n^}:\n        pass\n",
+        "def f(xs: List[String]):\n    for x in xs:\n        def h() {x^}:\n            pass\n",
+        "def f[*Ts: Writable](*args: *Ts):\n    def h() {args^}:\n        pass\n",
+        "def f(var s: String):\n    def g() {imm s}:\n        def h() {s^}:\n            pass\n",
+    ];
+    for source in read_only {
+        let error = err_std(source).to_string();
+        assert!(error.contains("because the value is read only"), "{error}");
+    }
+    let indirect = [
+        "def f(mut xs: List[String]):\n    for ref x in xs:\n        def h() {x^}:\n            pass\n",
+        "def f(var s: String):\n    def g() {mut s}:\n        def h() {s^}:\n            pass\n",
+    ];
+    for source in indirect {
+        assert_eq!(err_std(source), TypeError::IndirectTransfer, "{source}");
+    }
+    ok_std("def f(var s: String):\n    def h() {s^}:\n        pass\n");
+    ok_std(
+        "def f():\n    for i in range(2):\n        def h() {i^} -> Int:\n            return i\n        print(h())\n",
+    );
+    // A trivial register value is copied through a reference.
+    ok_std(
+        "def f(mut xs: List[Int]):\n    for ref x in xs:\n        def h() {x^}:\n            pass\n",
+    );
+}
+
+#[test]
 fn copied_capture_requires_implicit_copy_capability() {
     let explicit = err(
         "@fieldwise_init\nstruct Item:\n    var value: Int\n\ndef main():\n    var item = Item(42)\n    def read() {var item} -> Int:\n        return item.value\n    print(read())\n",

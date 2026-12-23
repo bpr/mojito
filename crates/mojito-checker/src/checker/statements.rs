@@ -3454,6 +3454,12 @@ impl Checker {
                         self.pop_param_scope();
                         return Err(TypeError::ImmutableBinding(capture.name.clone()));
                     }
+                    if capture.kind == mojito_ast::ast::CaptureKind::Move
+                        && let Err(error) = self.check_move_capture(&capture.name)
+                    {
+                        self.pop_param_scope();
+                        return Err(error);
+                    }
                     if let Err(error) = self.check_capture_capability(&capture.name, capture.kind) {
                         self.pop_param_scope();
                         return Err(error);

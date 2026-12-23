@@ -26,6 +26,16 @@
 //! slot of the call's, marked destroyed once the pack is built, since the
 //! callee's pack destroys it, and nothing is kept live after the call.
 //!
+//! A pack the call unpacks alone (`show(*args)`, `take(*args^)`) is the
+//! collector itself, an owned one rebuilt over the references it holds
+//! when its callee bounds it by another trait
+//! ([`Emitter::converted_pack`]). Packs unpacked among other operands
+//! (`show(0, *args, 9)`) are concatenated, as upstream's
+//! `emitConcatenatedPack` concatenates them: each run of plain operands is
+//! the `!lit.ref.pack` of its references, each unpacked pack the one it
+//! holds, and the pack is over their `lit.ref.pack.concat`
+//! ([`Emitter::concatenated_pack`]).
+//!
 //! A list's element references are gathered in an array in the caller's
 //! frame (`__passed_varargs__`), whose reference the list's `@implicit`
 //! constructor (`VariadicList.__init__`) is called on
@@ -50,7 +60,7 @@ use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
-use mojito_dialect::lit::pack::RefPackCreateOp;
+use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::location::{RegSpan, span_location};
 use mojito_dialect::mojito::call::{CallAttr, import_spread};
@@ -63,17 +73,27 @@ use mojito_hir::hir::VarId;
 use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::CallShape;
 use mojito_ir::collectors::{
-    CollectorKind, array_lit_ref_type, collector_type, element_lit_ref_type, element_origin,
-    kept_order, list_array_type, list_constructor_args,
+    CollectorKind, Concatenation, Segment, array_lit_ref_type, collector_type, converted_pack_type,
+    element_lit_ref_type, element_origin, kept_order, list_array_type, list_constructor_args,
+    pack_value_type,
 };
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{MirPlace, UseMode};
+use mojito_ir::{MirPlace, Proj, UseMode};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{
     Ty, TyKind, bound_variadic_pack_type, default_literal, variadic_list_type,
 };
 
 use crate::emitter::{EmitError, Emitter, SlotName};
+
+/// An operand a call's `*args` gathers ([`Emitter::collector`]).
+pub struct Gathered {
+    pub value: Value,
+    /// The type the check gave it.
+    pub ty: Option<Ty>,
+    /// Whether it is a pack the call unpacks (`*args`).
+    pub unpacked: bool,
+}
 
 /// What keeps a collector's referents live through its call, built right after
 /// the call op ([`Emitter::postlude`]): each slot a whole root kept alive
@@ -84,31 +104,56 @@ pub struct Postlude(Vec<(VarId, Option<MirPlace>)>);
 
 impl Emitter<'_> {
     /// The collector of `shape`'s `*args` over the collected operands
-    /// `elements`, each with its checked type, under the call's
-    /// `bindings`, built at the call at `location`, and what keeps its
-    /// referents live after the call.
+    /// `elements`, under the call's `bindings`, built at the call at
+    /// `location`, and what keeps its referents live after the call: a
+    /// pack unpacked alone, which its caller keeps, a concatenation of
+    /// those unpacked among other operands, else the list or pack of
+    /// the operands.
     pub fn collector(
         &mut self,
         ctx: &mut Context,
         (shape, bindings): (&CallShape<'_>, &DefaultBindings),
-        elements: &[(Value, Option<Ty>)],
+        elements: &[Gathered],
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
         self.begin_fill();
         let Some(element) = shape.variadic else {
             return self.refuse("call.variadic");
         };
+        let owned = shape.variadic_convention == Some(ArgConvention::Var);
+        let mutable = owned || shape.variadic_convention == Some(ArgConvention::Mut);
+        if let [
+            Gathered {
+                value,
+                unpacked: true,
+                ..
+            },
+        ] = elements
+        {
+            let pack = if owned {
+                self.at(Some(location.clone()), |this| {
+                    this.converted_pack(ctx, *value, element, location)
+                })?
+            } else {
+                *value
+            };
+            return Ok((pack, Postlude::default()));
+        }
+        if elements.iter().any(|element| element.unpacked) {
+            return self.at(Some(location.clone()), |this| {
+                this.concatenated_pack(ctx, (element, bindings, mutable), elements, location)
+            });
+        }
         let operand_types = || {
             elements
                 .iter()
-                .map(|(value, checked)| self.operand_type(ctx, *value, checked.as_ref()))
+                .map(|operand| self.operand_type(ctx, operand.value, operand.ty.as_ref()))
                 .collect()
         };
         let kind = collector_type(&shape.param_decls, element, bindings, operand_types)
             .as_ref()
             .and_then(CollectorKind::of);
-        let values: Vec<Value> = elements.iter().map(|(value, _)| *value).collect();
-        let owned = shape.variadic_convention == Some(ArgConvention::Var);
+        let values: Vec<Value> = elements.iter().map(|element| element.value).collect();
         let element_types = match kind {
             Some(CollectorKind::Pack(element_types)) => element_types,
             Some(CollectorKind::List(element)) => {
@@ -121,7 +166,6 @@ impl Emitter<'_> {
         if element_types.len() != elements.len() {
             return self.refuse("call.variadic.unbound");
         }
-        let mutable = owned || shape.variadic_convention == Some(ArgConvention::Mut);
         let pack_ty = bound_variadic_pack_type(
             self.declarations.collector_decls().pack,
             element,
@@ -250,7 +294,7 @@ impl Emitter<'_> {
                     if temporary {
                         kept.push(slot);
                     } else {
-                        ended.push((slot, element));
+                        ended.push((slot, element.clone()));
                     }
                 }
             }
@@ -329,95 +373,257 @@ impl Emitter<'_> {
         (pack_ty, element_types, passed): (&Ty, &[Ty], PackPassing),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
-        let PackPassing { owned, mutable } = passed;
-        let shallow: Vec<bool> = values
+        let elements = self.addressed_elements(ctx, values, element_types, passed, location)?;
+        let mut referents = Referents::default();
+        let references =
+            self.references(ctx, elements, passed.mutable, location, &mut referents)?;
+        self.pack_over(ctx, references, pack_ty, referents, location)
+    }
+
+    /// The pack a call concatenates for a callee collecting `element`s,
+    /// its references `mutable` for a `mut *args`, from `operands`, plain
+    /// values and unpacked packs' `!lit.ref.pack`s, under `bindings`
+    /// ([`Concatenation`]), as the lowering's `build_concatenated_pack`
+    /// builds it: every plain operand addressed, the references of each
+    /// run, the `lit.ref.pack.concat` of the segments, and the pack over
+    /// it; with what keeps the plain operands' referents live through the
+    /// call. A call that binds the callee's pack to no such concatenation
+    /// is refused (`collector.concat`).
+    fn concatenated_pack(
+        &mut self,
+        ctx: &mut Context,
+        (element, bindings, mutable): (&Ty, &DefaultBindings, bool),
+        operands: &[Gathered],
+        location: &SourceSpan,
+    ) -> Result<(Value, Postlude), EmitError> {
+        let unpacked: Vec<bool> = operands.iter().map(|operand| operand.unpacked).collect();
+        let Some(concatenation) = Concatenation::of(element, bindings, &unpacked) else {
+            return self.refuse("collector.concat");
+        };
+        let passed = PackPassing {
+            owned: false,
+            mutable,
+        };
+        let addressed = concatenation
+            .segments
             .iter()
-            .map(|value| owned || !self.owns_value(ctx, *value))
-            .collect();
-        let owners = values
-            .iter()
-            .zip(&shallow)
-            .map(|(value, shallow)| {
-                if *shallow && !owned {
-                    self.element_owners(ctx, *value)
-                } else {
-                    Ok(Vec::new())
+            .map(|segment| match segment {
+                Segment::Unpacked(index) => Ok(Err(operands[*index].value)),
+                Segment::Run(run) => {
+                    let (values, types): (Vec<Value>, Vec<Ty>) = run
+                        .iter()
+                        .map(|(index, ty)| (operands[*index].value, ty.clone()))
+                        .unzip();
+                    self.addressed_elements(ctx, &values, &types, passed, location)
+                        .map(Ok)
                 }
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<Result<Vec<PackElement>, Value>>, EmitError>>()?;
+        let mut referents = Referents::default();
+        let mut packs = Vec::with_capacity(addressed.len());
+        for segment in addressed {
+            packs.push(match segment {
+                Ok(run) => self.references(ctx, run, mutable, location, &mut referents)?,
+                Err(pack) => pack,
+            });
+        }
+        let references_ty = concatenation.references_type(mutable);
+        let references = self.reserve_filled(location);
+        let handle = import_type(ctx, &references_ty).map_err(|error| self.failed(&error))?;
+        let op = RefPackConcatOp::new(ctx, packs, handle).get_operation();
+        self.define_filled(ctx, op, &[references]);
+        let references = op.deref(ctx).get_result(0);
+        self.value_tys.insert(references, references_ty);
+        let pack_ty =
+            concatenation.pack_type(self.declarations.collector_decls(), element, mutable);
+        self.pack_over(ctx, references, &pack_ty, referents, location)
+    }
+
+    /// The owned pack `moved` a call forwards whole to a callee collecting
+    /// `element`s, rebuilt at the callee's trait when it bounds the pack by
+    /// another ([`converted_pack_type`]), as the lowering's
+    /// `convert_forwarded_pack` rebuilds it: `moved` stored in a slot
+    /// (`$forwarded_pack_r<N>`), its `_value` loaded, the slot marked
+    /// destroyed, and the callee's pack made over the loaded references.
+    fn converted_pack(
+        &mut self,
+        ctx: &mut Context,
+        moved: Value,
+        element: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let Some(found) = self.value_tys.get(&moved).cloned().or_else(|| {
+            let slot = defining_op(moved)?.deref(ctx).get_operand(0);
+            self.slot_tys.get(&self.slot_var(slot)?).cloned()
+        }) else {
+            return self.refuse("collector.forwarded");
+        };
+        let decls = self.declarations.collector_decls();
+        let Some(expected) = converted_pack_type(&found, element, decls) else {
+            return Ok(moved);
+        };
+        let (Some(value_ty), Some(register)) = (
+            pack_value_type(&found, Mutability::Mutable),
+            self.value_regs.get(&moved).copied(),
+        ) else {
+            return self.refuse("collector.forwarded");
+        };
+        let name = SlotName::Element {
+            prefix: "$forwarded_pack_r",
+            register,
+        };
+        let slot = self.stored_in_slot(ctx, (moved, name), &found)?;
+        let mut place = MirPlace::root(slot, Some(found.clone()));
+        place.project(Proj::Field("_value".to_string()), value_ty.clone());
+        let references = self.reserve_filled(location);
+        let (root, attr, steps) = self.place_operand(ctx, &place)?;
+        let handle = import_type(ctx, &value_ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), handle).get_operation();
+        self.place_steps(ctx, steps);
+        self.define_filled(ctx, op, &[references]);
+        let references = op.deref(ctx).get_result(0);
+        self.value_tys.insert(references, value_ty);
+        self.mark_ended(ctx, vec![(slot, found)])?;
+        self.created_pack(ctx, references, &expected, location)
+    }
+
+    /// Each of `values`, elements of types `element_types` of a pack passed
+    /// as `passed`, addressed where it lies when it has a place
+    /// ([`Self::pack_reference`]), with what the pack must know of a value
+    /// it binds to a slot instead.
+    fn addressed_elements(
+        &mut self,
+        ctx: &mut Context,
+        values: &[Value],
+        element_types: &[Ty],
+        PackPassing { owned, mutable }: PackPassing,
+        location: &SourceSpan,
+    ) -> Result<Vec<PackElement>, EmitError> {
+        let held = values
+            .iter()
+            .map(|value| {
+                let shallow = owned || !self.owns_value(ctx, *value);
+                let owners = if shallow && !owned {
+                    self.element_owners(ctx, *value)?
+                } else {
+                    Vec::new()
+                };
+                Ok((shallow, owners))
+            })
+            .collect::<Result<Vec<_>, EmitError>>()?;
         let mut elements = Vec::with_capacity(values.len());
-        for (value, element) in values.iter().zip(element_types) {
+        for ((value, ty), (shallow, owners)) in values.iter().zip(element_types).zip(held) {
             let borrowed = if owned || self.reads_value_parameter(ctx, *value) {
                 None
             } else {
-                self.pack_reference(ctx, *value, (element, mutable), location)?
+                self.pack_reference(ctx, *value, (ty, mutable), location)?
             };
-            elements.push(borrowed.ok_or(*value));
+            elements.push(PackElement {
+                referent: borrowed.ok_or(*value),
+                ty: ty.clone(),
+                shallow,
+                owners,
+            });
         }
-        for borrowed in elements.iter().flatten() {
+        for borrowed in elements.iter().flat_map(|element| &element.referent) {
             if borrowed.late {
                 self.number_late(borrowed.pointer);
             }
         }
+        Ok(elements)
+    }
+
+    /// The `!lit.ref.pack` of references to `elements`, `mutable` or not
+    /// (`lit.ref.pack.create`), each value among them bound to a slot of
+    /// the call's; what the references point into is added to `referents`.
+    fn references(
+        &mut self,
+        ctx: &mut Context,
+        elements: Vec<PackElement>,
+        mutable: bool,
+        location: &SourceSpan,
+        referents: &mut Referents,
+    ) -> Result<Value, EmitError> {
         let mut references = Vec::with_capacity(elements.len());
-        let mut kept = Vec::new();
-        let mut ended = Vec::new();
-        let mut slots = Vec::new();
-        for (((element, ty), shallow), owners) in elements
-            .into_iter()
-            .zip(element_types)
-            .zip(shallow)
-            .zip(owners)
-        {
-            match element {
+        let mut types = Vec::with_capacity(elements.len());
+        for element in elements {
+            types.push(element.ty.clone());
+            match element.referent {
                 Ok(borrowed) => {
                     references.push(borrowed.pointer);
-                    kept.extend(borrowed.kept);
+                    referents.kept.extend(borrowed.kept);
                 }
                 Err(value) => {
                     let (pointer, slot) = self.bind_element(
                         ctx,
                         (value, "$pack_element_r"),
-                        (ty, mutable),
+                        (&element.ty, mutable),
                         location,
                     )?;
                     references.push(pointer);
-                    kept.extend(owners);
-                    if shallow {
-                        ended.push((slot, ty));
+                    referents.kept.extend(element.owners);
+                    if element.shallow {
+                        referents.ended.push((slot, element.ty));
                     } else {
-                        slots.push(slot);
+                        referents.slots.push(slot);
                     }
                 }
             }
         }
-        let refs_ty: Ty = TyKind::LitRefPack {
-            elements: element_types.to_vec(),
+        let ty: Ty = TyKind::LitRefPack {
+            elements: types,
             origin: element_origin(mutable),
             mutability: Mutability::of(mutable),
         }
         .into();
-        let refs = self.reserve_filled(location);
-        let handle = import_type(ctx, &refs_ty).map_err(|error| self.failed(&error))?;
+        let result = self.reserve_filled(location);
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let op = RefPackCreateOp::new(ctx, references, handle).get_operation();
-        self.define_filled(ctx, op, &[refs]);
-        let refs = op.deref(ctx).get_result(0);
-        self.value_tys.insert(refs, refs_ty);
-        let pack = self.reserve_filled(location);
-        let handle = import_type(ctx, pack_ty).map_err(|error| self.failed(&error))?;
-        let op = StructCreateOp::new(ctx, vec![refs], handle).get_operation();
-        self.define_filled(ctx, op, &[pack]);
-        let pack = op.deref(ctx).get_result(0);
-        self.value_tys.insert(pack, pack_ty.clone());
+        self.define_filled(ctx, op, &[result]);
+        let result = op.deref(ctx).get_result(0);
+        self.value_tys.insert(result, ty);
+        Ok(result)
+    }
+
+    /// The pack of type `pack_ty` over `references`, then the slots
+    /// `referents` ends marked destroyed; with what keeps its other
+    /// referents live through the call.
+    fn pack_over(
+        &mut self,
+        ctx: &mut Context,
+        references: Value,
+        pack_ty: &Ty,
+        Referents { kept, ended, slots }: Referents,
+        location: &SourceSpan,
+    ) -> Result<(Value, Postlude), EmitError> {
+        let pack = self.created_pack(ctx, references, pack_ty, location)?;
         self.mark_ended(ctx, ended)?;
         Ok((pack, Postlude(kept_order(kept, slots))))
     }
 
+    /// The `VariadicPack` of type `pack_ty` over `references`, its
+    /// `!lit.ref.pack`.
+    fn created_pack(
+        &mut self,
+        ctx: &mut Context,
+        references: Value,
+        pack_ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let pack = self.reserve_filled(location);
+        let handle = import_type(ctx, pack_ty).map_err(|error| self.failed(&error))?;
+        let op = StructCreateOp::new(ctx, vec![references], handle).get_operation();
+        self.define_filled(ctx, op, &[pack]);
+        let pack = op.deref(ctx).get_result(0);
+        self.value_tys.insert(pack, pack_ty.clone());
+        Ok(pack)
+    }
+
     /// The `lit.ownership.mark_destroyed` of each slot `ended`, with its
     /// type, whose value the collector took or its owner keeps.
-    fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<(VarId, &Ty)>) -> Result<(), EmitError> {
+    fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<(VarId, Ty)>) -> Result<(), EmitError> {
         for (slot, ty) in ended {
-            let place = MirPlace::root(slot, Some(ty.clone()));
+            let place = MirPlace::root(slot, Some(ty));
             let (reference, attr, steps) = self.place_operand(ctx, &place)?;
             let op = MarkDestroyedOp::new(ctx, reference, Some(attr)).get_operation();
             self.define_after_steps(ctx, steps, op, &[]);
@@ -455,14 +661,7 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
         let result = self.reserve_filled(location);
-        let slot = self.filled_slot(ctx, ty, name)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
-            in_place: false,
-        });
-        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
-        self.define(ctx, op, &[]);
+        let slot = self.stored_in_slot(ctx, (value, name), ty)?;
         let place = MirPlace::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, &reference_ty).map_err(|error| self.failed(&error))?;
@@ -471,6 +670,25 @@ impl Emitter<'_> {
         let pointer = op.deref(ctx).get_result(0);
         self.value_tys.insert(pointer, reference_ty);
         Ok((pointer, slot))
+    }
+
+    /// The slot of the call's named `name` that `value`, of type `ty`, is
+    /// stored in by a `lit.var.store`.
+    fn stored_in_slot(
+        &mut self,
+        ctx: &mut Context,
+        (value, name): (Value, SlotName),
+        ty: &Ty,
+    ) -> Result<VarId, EmitError> {
+        let slot = self.filled_slot(ctx, ty, name)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place: false,
+        });
+        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(slot)
     }
 
     /// The reference a `read` or `mut` pack holds to its element `value`,
@@ -817,6 +1035,29 @@ struct PackPassing {
     /// Whether its references are mutable: an owned pack's or a `mut`
     /// one's.
     mutable: bool,
+}
+
+/// An element of a pack ([`Emitter::addressed_elements`]).
+struct PackElement {
+    /// Its address, or its value, which the pack binds to a slot.
+    referent: Result<Borrowed, Value>,
+    ty: Ty,
+    /// Whether a slot holding its value does not own it: the pack takes it,
+    /// or the owner it was read out of keeps it.
+    shallow: bool,
+    /// The places its value was read out of, which the call keeps live.
+    owners: Vec<MirPlace>,
+}
+
+/// What a pack's references point into ([`Emitter::references`]).
+#[derive(Default)]
+struct Referents {
+    /// The places the call keeps live.
+    kept: Vec<MirPlace>,
+    /// The slots marked destroyed once the pack is made, with their types.
+    ended: Vec<(VarId, Ty)>,
+    /// The slots owning their values, kept live as the places are.
+    slots: Vec<VarId>,
 }
 
 /// An element's address a pack holds ([`Emitter::pack_reference`]).

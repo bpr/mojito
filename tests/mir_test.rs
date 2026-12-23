@@ -8849,6 +8849,27 @@ fn chained_comparison_computed_middle_passes_by_value() {
 }
 
 #[test]
+fn a_concatenation_holds_a_value_parameter_in_its_own_slot() {
+    // A register-passable `read` parameter among a concatenation's operands
+    // lies in a slot of the call's, as one of a pack without unpacks does,
+    // never at the parameter's address.
+    let mir = checked_program_mir(
+        "def show[*Ts: Writable](*args: *Ts) -> Int:\n    return args.__len__()\n\ndef f[*Ts: Writable](n: Int, *args: *Ts) -> Int:\n    return show(n, *args)\n\ndef main():\n    print(f(4, \"s\"))\n",
+    );
+    let function = mir_function(&mir, "f");
+    assert_eq!(
+        function
+            .var_names
+            .iter()
+            .filter(|name| name.starts_with("$pack_element_r"))
+            .count(),
+        1,
+        "{:?}",
+        function.var_names
+    );
+}
+
+#[test]
 fn static_call_operand_interns_no_receiver_slot() {
     let mir = driver_mir(
         r"

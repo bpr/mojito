@@ -60,7 +60,7 @@ impl Emitter<'_> {
     /// assertions over it: a literal, a parameter constant, a literal's
     /// materialization, a truthiness test, an operator calling no dunder
     /// the check selected, a comparison chain, a function
-    /// read as a value, an inline op, and any other
+    /// read as a value, an inline op, an unpacked pack, and any other
     /// implicit operation that is not a use carry none; a slot's read, the
     /// loans its value holds, unless it is the referent read through a
     /// reference of a type holding no reference of its own; a transfer,
@@ -116,6 +116,7 @@ impl Emitter<'_> {
             | CheckedOp::IsRunInComptimeInterpreter
             | CheckedOp::ParamConstant { .. }
             | CheckedOp::Implicit { .. }
+            | CheckedOp::Spread(_)
             | CheckedOp::Comprehension { .. } => Ok(Vec::new()),
             CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {

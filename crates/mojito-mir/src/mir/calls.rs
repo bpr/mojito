@@ -1533,7 +1533,8 @@ impl<'a> Flatten<'a> {
     /// `show(*args^)`): the caller's collector, loaded as its value, as
     /// upstream passes a register-passable `read` (its elements borrowed
     /// through the pack type's origin), or moved out of its slot when
-    /// transferred.
+    /// transferred. A captured collector is loaded through the reference its
+    /// slot holds.
     /// The call records the position (`MirInstr::Call::spread`) and the
     /// elaborator expands it into the bound pack's element places. Any other
     /// operand is the unexpanded spread the expression lowering rejects.
@@ -1547,7 +1548,14 @@ impl<'a> Flatten<'a> {
         {
             return (self.transfer(operand, moved), None);
         }
-        let Some(place) = self.simple_place(operand).filter(|place| {
+        let referent = |mut place: MirPlace| {
+            if let Some(TyKind::Ref(reference)) = place.ty.as_ref().map(Ty::kind) {
+                place.ty = Some(reference.referent.clone());
+                place.through = Some(place.root);
+            }
+            place
+        };
+        let Some(place) = self.simple_place(operand).map(referent).filter(|place| {
             place.ty.as_ref().is_some_and(|ty| {
                 matches!(ty.kind(), TyKind::VariadicPack(_))
                     || mojito_types::types::variadic_pack_owned(ty.kind()).is_some()

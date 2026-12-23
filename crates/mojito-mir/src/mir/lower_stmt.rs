@@ -2484,7 +2484,8 @@ impl<'a> Flatten<'a> {
     /// `__init__` with the captures: a `var` capture's place is read, and
     /// the value passed, or its address where the check judged its `read`
     /// parameter memory-only, a moved capture's storage is handed to its `var` parameter, as an
-    /// owned argument's is, and a reference capture's place, a captured
+    /// owned argument's is, one a reference reaches (`{i^}` of a `ref i` over `Int`s) being a
+    /// trivial value read through it, and a reference capture's place, a captured
     /// sibling's storage slot included, is lent: passed as its address, as
     /// upstream passes the `!lit.ref` its storage field holds.
     pub(in crate::mir) fn build_closure_storage(
@@ -2514,7 +2515,7 @@ impl<'a> Flatten<'a> {
                 _ => field.clone(),
             };
             let dest = self.fresh_typed(at.clone(), Some(place.root), ty);
-            if capture.kind == mojito_ast::ast::CaptureKind::Move {
+            if capture.kind == mojito_ast::ast::CaptureKind::Move && place.through.is_none() {
                 self.emit(MirInstr::UseVar {
                     dest,
                     var: place.root,

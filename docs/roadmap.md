@@ -1315,24 +1315,6 @@ the lowering's fill (`mojito_ir::collectors`). The labels and counts below
 are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3439 A spread argument is not emitted**
-
-  The emitter refuses a call that spreads a pack among its arguments
-  (`f(*args)`).
-  - A `read` pack forwarded whole is passed as it is.
-  - An owned one bounded by another trait is rebuilt, as
-    `convert_forwarded_pack` does (the `$forwarded_pack_r<N>` slot).
-  - A pack spread among other operands is concatenated
-    (`concatenated_collector`, `unpacked_pack_value`,
-    `build_concatenated_pack`'s `lit.ref.pack.concat`).
-  - Label: `call.variadic.spread` (63 bodies).
-  - Probe: `refuses_what_it_does_not_build`'s `inner` in
-    `tests/emit_test.rs`, `static_method_pack_spread`'s `U.inner`, and
-    `pack_concat_call`'s `total_with_ends`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3436 (an owned pack).
-  - Model: Opus, Planned.
-
 - [ ] **R3440 A `**kwargs` keyword collector is not emitted**
 
   The emitter refuses a call whose callee takes `**kwargs`.
@@ -6676,6 +6658,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     handoff validation catches it.
   - Probe: the same over `llvm_intrinsic["llvm.fma", T,
     has_side_effect=False]` read as a value.
+  - Probe: a pack the brackets do bind stays open in the value's type too:
+    `var f = n[Int, String]` over `def n[*Ts: Writable](*args: *Ts) ->
+    Int`, then `f(1, "b")`, stops with the same message, where the pin
+    prints `2`.
+  - Probe: `var f = n[*Ts]` in a function over `*args: *Ts`, then
+    `f(*args)`, is rejected by the check ("a call spreading the unbound
+    pack among its arguments"), where the pin prints `2`.
   - Found while landing R1521 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13330,21 +13319,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1620 A moved-in pack capture forwarded whole fails MIR verification
-  instead of the ownership check**
-
-  `def relay() {args^} -> Int: return score(40, *args^)` inside a pack
-  generic is rejected by the MIR verifier after `canonicalize` ("drop.var
-  of slot $v1 ('args') that some path reaching it does not hold"), where
-  the ownership check should report "'args' is uninitialized at return",
-  as the pin rejects it.
-  - The program is rejected either way: the diagnostic and the phase are
-    wrong.
-  - Pinned by `captured_outer_pack_forwarding_must_refill_the_captured_pack`
-    in `tests/comptime_test.rs`, failing until this lands.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1621 A capture-list closure over a pack element in a `comptime for`
   fails specialized MIR verification**
 
@@ -14363,7 +14337,8 @@ follow-ups the landed producer stages filed come last.
   (`emitRebindOpIfNeeded` in `emitUnpackedPackSegment`).
   - MIR's `Rebind` is a generator's `kgen.rebind` only, so
     `unpacked_pack_value` (`mir/call_defaults.rs`) types the load at the
-    pack's own origin.
+    pack's own origin (`mojito_ir::collectors::pack_value_type`), and so
+    does the emitter's `Emitter::unpacked_operand` (`calls.rs`).
   - The `lit.ref.pack.concat` verifier (`verify_ref_pack_concat`,
     `mir/verify/instr.rs`) therefore compares its operands' mutability
     and elements but not their origins.
