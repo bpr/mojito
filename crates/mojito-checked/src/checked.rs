@@ -2212,14 +2212,34 @@ impl CheckedOp {
         }
     }
 
-    /// The positional and keyword arguments of a call, an invocation, or a
-    /// method call: `None` for any other op.
+    /// The receiver and the arguments of the dunder an operator calls, as
+    /// upstream's `emitBinOpCall` and `UnaryOpNode::emitArith` spell the
+    /// operator as its method call: `a + b` is `a.__add__(b)`, a reflected
+    /// `1 + m` is `m.__radd__(1)`, `x in c` is `c.__contains__(x)`, and
+    /// `-v` is `v.__neg__()`. `None` for any other op, and for an operator
+    /// the check selected no call for.
+    pub fn operator_call(&self) -> Option<(CheckedNodeId, &[CheckedNodeId])> {
+        self.selected_call()?;
+        match self {
+            Self::Prefix(_, operand, ..) => Some((*operand, &[])),
+            Self::Infix(InfixOp::In | InfixOp::NotIn, value, container, ..) => {
+                Some((*container, std::slice::from_ref(value)))
+            }
+            Self::Infix(_, left, right, ..) => Some((*left, std::slice::from_ref(right))),
+            Self::Reflected(_, left, right, ..) => Some((*right, std::slice::from_ref(left))),
+            _ => None,
+        }
+    }
+
+    /// The positional and keyword arguments of a call, an invocation, a
+    /// method call, or the dunder call an operator is
+    /// ([`Self::operator_call`]): `None` for any other op.
     pub fn call_arguments(&self) -> Option<(&[CheckedNodeId], &[CheckedKwArg])> {
         match self {
             Self::Call { args, kwargs, .. }
             | Self::Invoke { args, kwargs, .. }
             | Self::MethodCall { args, kwargs, .. } => Some((args, kwargs)),
-            _ => None,
+            _ => self.operator_call().map(|(_, args)| (args, &[][..])),
         }
     }
 
@@ -5273,7 +5293,8 @@ impl CheckedTables {
     /// The receiver of method call `op` ([`CheckedOp::is_method_call`]), a
     /// type for a static method's: its object, or, when it is called at
     /// explicit compile-time parameters, the object of the member it
-    /// invokes. `None` for any other op.
+    /// invokes; or that of the dunder call an operator is
+    /// ([`CheckedOp::operator_call`]). `None` for any other op.
     pub fn method_receiver(&self, op: &CheckedOp) -> Option<CheckedNodeId> {
         match op {
             CheckedOp::MethodCall { object, .. } => Some(*object),
@@ -5283,7 +5304,7 @@ impl CheckedTables {
                     _ => None,
                 }
             }
-            _ => None,
+            _ => op.operator_call().map(|(receiver, _)| receiver),
         }
     }
 

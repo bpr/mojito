@@ -58,7 +58,8 @@ impl Emitter<'_> {
     /// stored in, as the lowering's `aggregate_borrows` finds them of the
     /// leaves the emitter builds, under the uses, temporaries, and
     /// assertions over it: a literal, a parameter constant, a literal's
-    /// materialization, a truthiness test, a built-in operator, a function
+    /// materialization, a truthiness test, an operator calling no dunder
+    /// the check selected, a comparison chain, a function
     /// read as a value, an inline op, and any other
     /// implicit operation that is not a use carry none; a slot's read, the
     /// loans its value holds, unless it is the referent read through a
@@ -67,7 +68,8 @@ impl Emitter<'_> {
     /// reference; a conditional expression or a value-returning `and`/`or`
     /// whose type can, both arms'; a call's, its result's
     /// ([`Self::call_loans`]), an invoked value's those of the pointer its
-    /// contract returns; a subscript's, its view's
+    /// contract returns; an operator's, those of the dunder call it is
+    /// ([`Self::method_loans`]); a subscript's, its view's
     /// ([`Self::subscript_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
     /// borrows, else its source's; and a materialized temporary, a loan of
@@ -114,13 +116,11 @@ impl Emitter<'_> {
             | CheckedOp::IsRunInComptimeInterpreter
             | CheckedOp::ParamConstant { .. }
             | CheckedOp::Implicit { .. }
-            | CheckedOp::Comprehension { .. }
-            | CheckedOp::Prefix(..) => Ok(Vec::new()),
-            CheckedOp::Infix(..) | CheckedOp::IfExpr { .. } => {
+            | CheckedOp::Comprehension { .. } => Ok(Vec::new()),
+            CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {
-                    CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) => &used.children[..],
                     CheckedOp::IfExpr { .. } => used.children.get(1..).unwrap_or_default(),
-                    _ => &[],
+                    _ => &used.children[..],
                 };
                 if !holds_references {
                     return Ok(Vec::new());
@@ -165,7 +165,12 @@ impl Emitter<'_> {
                 Ok(Vec::new())
             }
             CheckedOp::Call { .. } => self.call_loans(used, node),
-            op if op.is_method_call() => self.method_loans(used, node),
+            op if op.is_method_call() || op.operator_call().is_some() => {
+                self.method_loans(used, node)
+            }
+            CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..) => {
+                Ok(Vec::new())
+            }
             CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
                 match child(used, *object) {
@@ -444,9 +449,9 @@ impl Emitter<'_> {
         )
     }
 
-    /// The loans the result of method call `node`, which `expression`
-    /// evaluates, carries, as the method arm of the lowering's
-    /// `aggregate_borrows` finds them: a value of its receiver's own type,
+    /// The loans the result of method call `node`, an operator's call of its
+    /// dunder included, which `expression` evaluates, carries, as the
+    /// method arm of the lowering's `aggregate_borrows` finds them: a value of its receiver's own type,
     /// the loans its receiver's value holds; an origin-bearing pointer's,
     /// the places its origin names; a view's, its receiver's and each
     /// place argument's it lends ([`Self::lent_to_view`]); any other,

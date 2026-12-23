@@ -1368,7 +1368,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`InfixOp::right_operand_dunder`; `Checker::record_reflected_operator`,
   read back by `Checker::is_reflected_operator`; per chain link
   `CheckedCompareLink::reflected`), which MIR's `Flatten::infix_op` and
-  `Flatten::compare_chain` lower with the left operand first, and `CheckedOp::ParamConstant {
+  `Flatten::compare_chain` lower with the left operand first (the receiver
+  and argument of the dunder call any operator is are
+  `CheckedOp::operator_call`, which `CheckedOp::call_arguments`,
+  `CheckedTables::method_receiver`, and MIR's `Node::call_receiver` answer
+  through), and `CheckedOp::ParamConstant {
   value, literal_target, applications }`, upstream's
   `kgen.param.constant`: a compile-time value read at run time
   (`Checker::record_param_read`, `origins/actuals.rs`, read back through

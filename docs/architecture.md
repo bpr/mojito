@@ -4687,8 +4687,11 @@ leading-dot operand there is built as that parameter's type. MIR lowers it
 through the spelled call's own lowering (`ordinary_method_call`; a reflected
 one through `reflected_operator_call`, which lowers the left operand, its
 argument, before its receiver, in source order), so every pass that reads
-calls reads it as one, a `var`/`deinit self` dunder included, and its
-operands' owners die at the call. A tuple is the bundled `Tuple` struct, so
+calls reads it as one, a `var`/`deinit self` dunder included. Its result
+lends what the method's does (`CheckedOp::operator_call` names its receiver
+and argument for the loan rules): an operand a view or pointer result
+borrows lives as long as the result, and any other operand's owner dies at
+the call. A tuple is the bundled `Tuple` struct, so
 its comparison is the call of `Tuple`'s dunder under the dunder's `where
 conforms_to` clause; neither the checker nor the VM orders tuples
 structurally. A comparison over a type parameter bounded by

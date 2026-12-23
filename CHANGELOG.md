@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An operator whose dunder returns a view or a pointer of its operand (`b +
+  1`, `1 + b`, `-b` over `def __add__(self, k: Int) -> View[origin_of(self)]`)
+  now keeps that operand alive, as the method call it stands for does and as
+  at the pin. Before, the operand was destroyed right after the operator, so
+  the result read a destroyed value, and moving the operand or appending to
+  the list it lies in was accepted while the result was live.
+
+- The emitter (`mojito-emit`) now builds a binding, an argument, and a
+  return of an operator's result, a reflected one's included. Over the
+  corpus 26 more functions emit identically, and 10 more of the library's
+  (R3429).
+
 - An implicit conversion that borrows its source (`view(s)` where `View`
   has an `@implicit` initializer over `ref src: String`) no longer runs the
   converted type's move initializer when its result is passed to a

@@ -979,6 +979,7 @@ assets/ok/numeric_operation_traits.mojo	main	exe-differential	sanitized
 assets/ok/numeric_truthiness_condition.mojo	main	exe-differential	sanitized
 assets/ok/one_field_register_struct_value.mojo	main	exe-differential	sanitized
 assets/ok/operator_operand_borrow.mojo	main	exe-differential	sanitized
+assets/ok/operator_result_borrows_operand.mojo	main	exe-differential	sanitized
 assets/ok/optional_dict_keys.mojo	main	exe-differential	sanitized
 assets/ok/optional_is_none.mojo	main	exe-differential	sanitized
 assets/ok/optional_owning_api.mojo	main	exe-differential	sanitized

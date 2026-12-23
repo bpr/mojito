@@ -1574,8 +1574,12 @@ impl<'a> Flatten<'a> {
             // place; an interior-generation tail becomes the loan's interior
             // domain so container mutation stales it without ordinary reads
             // conflicting.
-            CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. } => {
-                let method_object = node.object();
+            // An operator is the call of its dunder, so its result lends
+            // what that method's does.
+            op if matches!(op, CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. })
+                || op.operator_call().is_some() =>
+            {
+                let method_object = node.call_receiver();
                 // A static call binding `ref [Self.o]` arguments (the checker
                 // recorded them, as for a view construction) lends what its
                 // result type's origins name, as a construction does.

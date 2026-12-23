@@ -2302,9 +2302,10 @@ impl Emitter<'_> {
     /// The anchor of `value`, the temporary call operand `expression`
     /// evaluated, when it borrows caller storage, as the lowering's
     /// `anchor_temporary_argument` and `anchor_borrowing_argument` hold
-    /// it: a call's, an address builtin's, or a variant storage op's
-    /// struct result (when the call being built anchors its arguments), or
-    /// a subscript's view, carrying loans no conversion's slot holds. One
+    /// it: a call's, an operator's calling its dunder, an address
+    /// builtin's, or a variant storage op's struct result (when the call
+    /// being built anchors its arguments), or a subscript's view, carrying
+    /// loans no conversion's slot holds. One
     /// returned through memory is bound to its call-result slot, which
     /// holds the loans; any other is stored in a hidden `$arg_loan_r<N>`
     /// slot holding them, read back as the operand, or passed as the
@@ -2339,6 +2340,7 @@ impl Emitter<'_> {
         );
         let call_temporary = self.anchors_allowed
             && (core.op.is_method_call()
+                || core.op.operator_call().is_some()
                 || matches!(
                     core.op,
                     CheckedOp::Call { .. }

@@ -72,7 +72,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2215;
+const LIBRARY_EMITTED: usize = 2225;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -7288,6 +7288,49 @@ def main():
             "Row.through",
             "main",
         ],
+    );
+}
+
+/// An operator's result carries the loans of the dunder call it is, a
+/// reflected one's receiver its right operand.
+#[test]
+fn emits_loans_of_operator_results() {
+    emits_as_lowered(
+        include_str!("../assets/ok/operator_result_borrows_operand.mojo"),
+        &[
+            "plain",
+            "reflected",
+            "prefix",
+            "over_views",
+            "arguments",
+            "bound_origin",
+            "element",
+            "iterated",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/simd_arithmetic_dunders.mojo"),
+        &["scaled"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/bound_operator_requirement_call.mojo"),
+        &["arith"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_reflected_operator.mojo"),
+        &["Gauge.doubled"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/raise_borrowed_string_parameter.mojo"),
+        &["boom"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_struct_calls.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/string_span_methods.mojo"),
+        &["main"],
     );
 }
 

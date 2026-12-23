@@ -1858,6 +1858,50 @@ fn conversion_result_is_used_in_its_slot() {
     );
 }
 
+/// An operator's result that borrows an operand keeps it alive as its
+/// dunder's method call does.
+#[test]
+fn operator_result_keeps_its_operand_alive() {
+    assert_eq!(
+        output(include_str!(
+            "../assets/ok/operator_result_borrows_operand.mojo"
+        )),
+        concat!(
+            "plain\n",
+            "del 1\n",
+            "2\n",
+            "reflected\n",
+            "del 2\n",
+            "12\n",
+            "prefix\n",
+            "del 3\n",
+            "2\n",
+            "views\n",
+            "del 4\n",
+            "-8\n",
+            "take\n",
+            "del 5\n",
+            "6\n",
+            "take\n",
+            "del 6\n",
+            "16\n",
+            "take\n",
+            "del 7\n",
+            "6\n",
+            "bound\n",
+            "del 8\n",
+            "10\n",
+            "element\n",
+            "del 9\n",
+            "19\n",
+            "1\n",
+            "2\n",
+            "3\n",
+            "del cells\n",
+        )
+    );
+}
+
 #[test]
 fn unsafe_pointer_provenance_arithmetic_and_deallocation() {
     assert_eq!(

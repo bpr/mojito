@@ -1299,31 +1299,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3429 A reflected operator's result has no loans the emitter
-  finds**
-
-  `aggregate_borrows` (`crates/mojito-emit/src/loans.rs`) has no arm for
-  a reflected operator (`2 * v`, `CheckedOp::Reflected`), so a binding
-  of its result is refused.
-  - Counterpart: the lowering's `aggregate_borrows`
-    (`crates/mojito-mir/src/mir/facts.rs`), whose fallback gives such a
-    result no loans.
-  - Label: `bind.aggregate_borrow` (the match's fallback).
-  - Probe: `simd_arithmetic_dunders`' `scaled`,
-    `bound_operator_requirement_call`'s `arith`, and
-    `template_method_reflected_operator`'s `Gauge.doubled`.
-  - Probe: `raise_borrowed_string_parameter`'s `boom`,
-    `comptime_value_materialized_without_constructor`'s `check`, and
-    `raising_iter_call_edge`'s `Bag.__iter__$ov$SelfRef`, each passing
-    `"…" + s` (`String.__radd__`) to `Error`'s initializer.
-  - Probe: `always_inline_nodebug_struct_calls`' `main`, passing
-    `"n" + String(i)` to a struct's initializer.
-  - Probe: `string_span_methods`' `main` (`"[" + view.ascii_rjust(7) +
-    "]"`), which stops here since R3427.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Closures
 
 Track: `waist-w4b-closures`.
@@ -12123,6 +12098,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `pointer_origin_arg` has no such path.
   - Probe: the union form `-> Pointer[Int, origin_of(a, b)]` fails the
     same way.
+  - Probe: the lenient struct spelling over a parameter's field rejects a
+    method's result. With `def span(self) -> Span[Int, origin_of(self.l)]`
+    on `Box`, `def fwd(b: Box) -> Span[Int, origin_of(b.l)]: return
+    b.span()` fails with "cannot implicitly convert" between two types
+    that print alike, where the pin runs it (found landing R3429,
+    2026-12-23).
   - Probe: the lenient struct spelling runs to a wrong value. Over
     `struct Cursor[mut: Bool, //, o: Origin[mut=mut]]` holding a `Pointer[Int,
     Self.o]`, `def r(ref x: Int) -> Cursor[origin_of(x)]: return

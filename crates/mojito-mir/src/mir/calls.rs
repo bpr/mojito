@@ -2762,8 +2762,8 @@ impl<'a> Flatten<'a> {
     /// reference/pointer handles stay unanchored: a `LoadPlace` read out of
     /// the hidden slot would dereference the handle.
     /// Scope: only a plain `Call` or method-call temporary (a view result
-    /// such as `s.strip()`) in a call's argument list or an operator's
-    /// operands anchors (see `allow_argument_anchors`) — every other consumer
+    /// such as `s.strip()`, an operator's dunder call included) in a call's
+    /// argument list or an operator's operands anchors (see `allow_argument_anchors`) — every other consumer
     /// carries the temporary's loans through its own channel, and an extra
     /// anchor is a conflicting duplicate borrow.
     /// A subscript view temporary (`s[byte=a:b]`, a `Span` slice) borrows its
@@ -2787,7 +2787,7 @@ impl<'a> Flatten<'a> {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
         ) || source.variant_projection().is_some();
         let call_temporary = self.allow_argument_anchors
-            && (source.op().is_method_call()
+            && (source.call_receiver().is_some()
                 || matches!(
                     source.op(),
                     CheckedOp::Call { .. }

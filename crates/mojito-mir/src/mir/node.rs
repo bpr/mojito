@@ -269,9 +269,18 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// The receiver of a method call, or of the dunder call an operator is
+    /// ([`CheckedOp::operator_call`]).
+    pub(super) fn call_receiver(self) -> Option<Self> {
+        match self.op().operator_call() {
+            Some((receiver, _)) => self.operand_of(receiver),
+            None => self.op().is_method_call().then(|| self.object()).flatten(),
+        }
+    }
+
     /// The positional arguments of a call, invocation, or method call, or
-    /// the operands of a builtin MLIR op, an address builtin, or a variant
-    /// storage op.
+    /// of the dunder call an operator is, or the operands of a builtin MLIR
+    /// op, an address builtin, or a variant storage op.
     pub(super) fn args(self) -> Vec<Self> {
         match self.op() {
             CheckedOp::Call { args, .. }
@@ -283,7 +292,12 @@ impl<'a> Node<'a> {
                 .iter()
                 .filter_map(|argument| self.operand_of(*argument))
                 .collect(),
-            _ => Vec::new(),
+            op => op
+                .operator_call()
+                .into_iter()
+                .flat_map(|(_, args)| args)
+                .filter_map(|argument| self.operand_of(*argument))
+                .collect(),
         }
     }
 
