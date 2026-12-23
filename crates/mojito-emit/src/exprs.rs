@@ -356,9 +356,9 @@ impl<'a> Emitter<'a> {
     /// `local_binding_var` finds it: the slot its binding was bound to,
     /// or a parameter's, which its first read binds, found by HIR's
     /// resolution of the name, else, in a statement HIR keeps whole, by
-    /// its spelling. A name no local
-    /// binding names, one a compile-time binding denotes, and one another
-    /// slot aliases are refused.
+    /// its spelling. A `match` case's declaration HIR did not run names the
+    /// slot that holds its value (`Cfg::aliases`). A name no local
+    /// binding names and one a compile-time binding denotes are refused.
     pub fn local_slot(&mut self, node: &CheckedExpr) -> Result<VarId, EmitError> {
         let Some(binding) = node.binding else {
             return self.refuse("expr.name");
@@ -371,9 +371,6 @@ impl<'a> Emitter<'a> {
             || self.binders.comptime_value(binding).is_some()
         {
             return self.refuse("expr.comptime_name");
-        }
-        if self.cfg.aliases.contains_key(&binding) {
-            return self.refuse("expr.name");
         }
         // An opaque statement's names are resolved by their binding, and
         // a parameter's first by its spelling.

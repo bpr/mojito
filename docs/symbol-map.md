@@ -431,7 +431,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `materializeBindings`: each command first makes its read chain through a
   `PatternState` (`path_reads`, upstream's `getPathValue` memo: a path the
   state holds names its slot by `alias_declaration`, recorded in
-  `Cfg::aliases`, which MIR's `owner_vars` is seeded with), a test
+  `Cfg::aliases`, which seeds MIR's `owner_vars` and the emitter's
+  `owner_slots`), a test
   (`Equal`, `ListLength`, `EnumTag` after its discriminant) lowers to a
   conditional whose else advances, `Alternatives` to an inner `hlcf.match`
   whose alternatives start from copies of the state and whose else region

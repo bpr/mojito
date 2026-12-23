@@ -1263,22 +1263,8 @@ control flow, assignments,
 expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into four tracks so each loop run lands in a day.
-
-- [ ] **R3424 A name a `match` aliases to another slot is not emitted**
-
-  The emitter's `local_slot` (`crates/mojito-emit/src/exprs.rs`) refuses
-  a read of a binding in `Cfg::aliases`: a `match` case's declaration the
-  HIR did not run (`alias_declaration`), whose value another case's read
-  of the same path or a cluster's discriminant holds.
-  - Counterpart: the lowering seeds its `owner_vars` with `cfg.aliases`
-    (`crates/mojito-mir/src/mir.rs`), so such a name reads the aliased
-    slot.
-  - Label: `expr.name` (24 corpus bodies).
-  - Probe: `match_sequence_as_register_element`'s `main` (a case's `as`
-    binding), and `match_enum_cases_optional`'s `describe`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+Its last entry, the names a `match` aliases to another slot, landed as R3424
+(2026-12-23).
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2a: Method Calls
 
@@ -1631,6 +1617,13 @@ intro holds the stage's rules.
     - The same rule places a keyword argument (`call_value.keywords`, no
       body of its own) and gathers `*args` (`call_value.variadic`, which
       R3474 keeps from being reached).
+  - Probe: `expr.name` (1), a module `comptime` over a mixed `IntLiteral`
+    and `FloatLiteral` operation (`comptime tau = 2 * pi`), which nothing
+    folds as it does `2.0 * 3.5` or `2 * 3`: `std_numerics_nan_classes`'
+    `main`.
+    - The lowering reads a slot named `tau` that no op declares or stores.
+      Only its `FloatLiteral` type's value reaches the elaborator. Upstream
+      reads the constant, so fold the declaration first.
   - Library bodies `library_bodies_emit_as_they_lower`
     (`tests/emit_test.rs`) prints at labels above:
     `eval.ParamConstant` (9) and `arg.read_unreached` (9).

@@ -39,6 +39,7 @@
 //! tuple display's among them; and calls of a function value, named, a
 //! field, or any other expression, through a `def(...)` bound included; and
 //! a function inflated where it binds such a bound; and
+//! the names a `match` case's unrun declarations alias to another slot; and
 //! inline `__mlir_op`s, the assertions ahead of a folded builtin, and the
 //! rebinds of a conditional type.
 //!
@@ -71,7 +72,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2185;
+const LIBRARY_EMITTED: usize = 2187;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -5608,6 +5609,129 @@ fn emits_comprehensions() {
 #[test]
 fn emits_tests_of_references() {
     emits_as_lowered(TESTED_REFERENCES, &["loops", "parameters", "bindings"]);
+}
+
+/// A `match` case's declaration HIR does not run, its name another slot's:
+/// an earlier case's read of the same path or a cluster's discriminant, read
+/// as a value, written through, captured, moved out of a copy, and tested
+/// under a `|`.
+const MATCH_ALIASES: &str = r#"
+# A later case's payload names the first case's read.
+def payload(o: Optional[Int]) -> Int:
+    match o:
+        case .some(0):
+            return 0
+        case .some(x) if x > 10:
+            return x - 10
+        case .some(var y):
+            y += 1
+            return y
+        case .none:
+            return -1
+
+# The aliased slot is a `ref` binding, written through.
+def bump(mut o: Optional[String]):
+    match o:
+        case .some("a"):
+            print("a")
+        case .some(ref s):
+            s += "!"
+        case .none:
+            pass
+
+def elements(xs: List[Int]) -> Int:
+    match xs:
+        case [1 as a, _]:
+            return a
+        case [(2 | 3) as b, c]:
+            return b * c
+        case [_ as d, *_]:
+            return d
+        case _:
+            return 0
+
+def nested(o: Optional[Optional[Int]]) -> Int:
+    match o:
+        case .some(.some(1)):
+            return 1
+        case .some(.some(x)):
+            return x * 2
+        case .some(.none):
+            return -1
+        case _:
+            return -2
+
+def captured(o: Optional[Int]) -> Int:
+    match o:
+        case .some(0):
+            return 0
+        case .some(x):
+            def add(n: Int) {var x} -> Int:
+                return n + x
+
+            return add(1)
+        case .none:
+            return -1
+
+def either(o: Optional[Int]) -> Int:
+    match o:
+        case .some(1 | 2):
+            return 12
+        case .some((3 | 4) as x):
+            return x
+        case .some(x):
+            return -x
+        case .none:
+            return 0
+
+def pairs(p: Tuple[String, Int]) -> String:
+    match p:
+        case ("a", n):
+            return String(n)
+        case (s, 1):
+            return s.copy()
+        case (var s, n):
+            return s^
+
+def views(xs: List[String]) -> Int:
+    match xs:
+        case ["a", *_]:
+            return 1
+        case [ref s, "b"]:
+            return s.byte_length()
+        case [s, t]:
+            return s.byte_length() + t.byte_length()
+        case _:
+            return 0
+
+def main():
+    print(payload(Optional(4)))
+    var o = Optional(String("b"))
+    bump(o)
+    print(elements([1, 2]))
+    print(nested(Optional(Optional(1))))
+    print(captured(Optional(5)))
+    print(either(Optional(2)))
+    print(pairs(("a", 3)))
+    print(views(["a"]))
+"#;
+
+#[test]
+fn emits_names_a_match_aliases() {
+    emits_as_lowered(
+        MATCH_ALIASES,
+        &[
+            "payload", "bump", "elements", "nested", "captured", "either", "pairs", "views", "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_sequence_as_register_element.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_enum_cases_optional.mojo"),
+        &["describe", "refine", "main"],
+    );
 }
 
 #[test]

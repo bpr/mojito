@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a read of a name a `match` aliases
+  to another slot: a case's binding whose value an earlier case's read of
+  the same path, or its cluster's discriminant, already holds (`case
+  .some(x)` after `case .some(0)`). Over the corpus 29 more functions emit
+  identically, and 2 more of the library's. Compiled programs are unchanged
+  (R3424).
+
 - Everything a body nests is now declared before any body is lowered, as
   upstream declares a closure's storage before it emits its body: each
   nested `def` and lambda, a capturing one's storage with its members and
