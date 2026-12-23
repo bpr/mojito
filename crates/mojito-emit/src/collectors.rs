@@ -94,6 +94,7 @@ impl Emitter<'_> {
         elements: &[(Value, Option<Ty>)],
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
+        self.begin_fill();
         let Some(element) = shape.variadic else {
             return self.refuse("call.variadic");
         };
@@ -159,6 +160,7 @@ impl Emitter<'_> {
         Postlude(kept): Postlude,
         (span, location): (&SourceSpan, Option<SourceSpan>),
     ) -> Result<Vec<Ptr<Operation>>, EmitError> {
+        self.begin_fill();
         self.at(location, |this| {
             let mut ops = Vec::with_capacity(kept.len());
             for (var, place) in kept {

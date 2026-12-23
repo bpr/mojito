@@ -117,14 +117,14 @@ impl<'a> Emitter<'a> {
     /// judges the chain: no object it reads through is a temporary the
     /// check materialized, and its root, when it has one, is a place.
     pub fn chain_root_reads_place(&mut self, call: &HirExpr) -> bool {
-        let chain = self.place_chain(call);
-        if chain
-            .iter()
-            .any(|object| self.tables.materialized_temporary(object.node).is_some())
+        if self
+            .chain_objects(call)
+            .any(|object| self.uses_materialized(object))
         {
             return false;
         }
-        chain.last().is_none_or(|root| self.place(root).is_ok())
+        let root = self.place_chain(call).last().copied();
+        root.is_none_or(|root| self.place(root).is_ok())
     }
 
     /// Whether the accessor chain `call` is rooted at a temporary rather
@@ -487,39 +487,53 @@ impl<'a> Emitter<'a> {
     }
 
     /// The objects the accessor chain `call` reads through, innermost last,
-    /// each under its uses, as the lowering's `place_chain` walks them: a
-    /// static call's receiver is a type, so it ends the chain.
+    /// each under its uses, as the lowering's `place_chain` walks them.
     fn place_chain<'e>(&self, call: &'e HirExpr) -> Vec<&'e HirExpr> {
-        let mut chain = Vec::new();
-        let mut current = call;
-        while let Some(node) = self.tables.expression(current.node) {
-            let object = match &node.op {
-                CheckedOp::Member { object, .. }
-                | CheckedOp::Index { object, .. }
-                | CheckedOp::MultiIndex { object, .. }
-                | CheckedOp::MethodCall { object, .. } => *object,
-                CheckedOp::Variant {
-                    op: VariantOp::Project { .. },
-                    operands,
-                    ..
-                } => match operands.first() {
-                    Some(operand) => *operand,
-                    None => break,
-                },
-                _ => break,
-            };
-            let Some(object) = child(current, object) else {
-                break;
-            };
-            if matches!(node.op, CheckedOp::MethodCall { .. })
-                && self.type_receiver(object).is_some()
-            {
-                break;
-            }
-            current = self.handled(object);
-            chain.push(current);
-        }
-        chain
+        self.chain_objects(call)
+            .map(|object| self.handled(object))
+            .collect()
+    }
+
+    /// The objects the accessor chain `call` reads through, innermost last,
+    /// each with the uses over it.
+    fn chain_objects<'e>(&self, call: &'e HirExpr) -> impl Iterator<Item = &'e HirExpr> {
+        std::iter::successors(self.chain_object(call), |object| {
+            self.chain_object(self.handled(object))
+        })
+    }
+
+    /// The object `call` reads through; `None` for a call that ends its
+    /// chain, a free one or a static one, whose receiver is a type.
+    fn chain_object<'e>(&self, call: &'e HirExpr) -> Option<&'e HirExpr> {
+        let node = self.tables.expression(call.node)?;
+        let object = match &node.op {
+            CheckedOp::Member { object, .. }
+            | CheckedOp::Index { object, .. }
+            | CheckedOp::MultiIndex { object, .. }
+            | CheckedOp::MethodCall { object, .. } => *object,
+            CheckedOp::Variant {
+                op: VariantOp::Project { .. },
+                operands,
+                ..
+            } => *operands.first()?,
+            _ => return None,
+        };
+        let object = child(call, object)?;
+        let ends =
+            matches!(node.op, CheckedOp::MethodCall { .. }) && self.type_receiver(object).is_some();
+        (!ends).then_some(object)
+    }
+
+    /// Whether the check materialized `expression`, or its value under one
+    /// of the uses over it, into a temporary.
+    fn uses_materialized(&self, expression: &HirExpr) -> bool {
+        let handled = self.handled(expression).node;
+        std::iter::successors(Some(expression), |used| {
+            (used.node != handled)
+                .then(|| used.children.first())
+                .flatten()
+        })
+        .any(|used| self.tables.materialized_temporary(used.node).is_some())
     }
 
     /// Whether method call `node`'s reference result has an origin rooted

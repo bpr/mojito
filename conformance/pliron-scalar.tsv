@@ -205,6 +205,7 @@ assets/ok/comptime_assert_proves_conformance.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/comptime_assert_proves_proposition.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_assert_static_string_message.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_body_type_by_value.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_brace_binding_read_once.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_call_callee_shapes.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_call_function_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_call_signature.mojo	-	ineligible	no-scalar-entry-shape

@@ -206,6 +206,7 @@ assets/ok/comptime_assert_proves_conformance.mojo	main	exe-differential	sanitize
 assets/ok/comptime_assert_proves_proposition.mojo	main	exe-differential	sanitized
 assets/ok/comptime_assert_static_string_message.mojo	main	exe-differential	sanitized
 assets/ok/comptime_body_type_by_value.mojo	main	exe-differential	sanitized
+assets/ok/comptime_brace_binding_read_once.mojo	main	exe-differential	sanitized
 assets/ok/comptime_call_callee_shapes.mojo	main	exe-differential	sanitized
 assets/ok/comptime_call_function_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_call_signature.mojo	main	exe-differential	sanitized

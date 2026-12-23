@@ -3051,7 +3051,11 @@ fill shares with the emitter (`mojito_ir::call_defaults`); the emitter
 builds each default right before its call op, as upstream fills it while
 it emits the call, its values numbered after the body's and the exits'
 and its slot declared after every other, as the fill numbers and
-declares them once the body is lowered.
+declares them once the body is lowered. The emitter numbers what each
+call's defaults, collector, and postlude define by where they lie in the
+finished body (`Emitter::fill_places`), since a call built early can be
+placed late: a display at its consumer's setup, or a `try`'s re-raising
+handler.
 
 A call argument the checker bound to a `mut` or `ref` parameter
 (`RetainCallPlace`) is lowered as its place's address, a `ref.make`, as
@@ -8784,7 +8788,10 @@ current Mojo:
   receiver among them, and only what follows the slot — the `LoadPlace`,
   copy, conversion, and temporary binding — moves into the frame. A static
   call's receiver is a type, never a root, so a static call ends its chain
-  as a free call does (`place_chain`). A frame
+  as a free call does (`place_chain`). A chain reading through a value the
+  check materialized (`w[0]` over a local `comptime w: W = {n, n * 2}`) has
+  no named root: it is read where written, and its place is never probed,
+  since the probe would build the value once more. A frame
   belongs only to its own call's immediate operands (`argument_depth`); a
   `mut`/`ref` place, a retained shared read, an accessor chain over a
   temporary, or a read that split the block stays where written. So
@@ -8820,7 +8827,10 @@ current Mojo:
   `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A
   tuple display, a comprehension, a display used as a receiver or operator
   operand (`lower_setup_operand`'s `bound` is false), and a display inside a
-  nested call keep their natural types and are built where written.
+  nested call keep their natural types and are built where written. The
+  emitter keeps the same rule: `Emitter::bound_operand` defers a display
+  (`Emitter::setup_display`) for an argument and a subscript's index, and
+  receivers and operator operands go through `Emitter::call_operand`.
 - An element read out of pack storage (an intrinsic `TupleStorage` or
   `VariadicStorage` `Index` with a retained base place; a literal struct's
   `struct.extract` reads a value and retains nothing) is the same shallow

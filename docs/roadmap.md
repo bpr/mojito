@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3471**.
+Next free ID: **R3472**.
 
 ## Ordered Work
 
@@ -1763,25 +1763,6 @@ refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3438 A display construction is not emitted**
-
-  The emitter refuses a list display and a brace initializer list.
-  - A list display's `__list_literal__` initializer builds an owned
-    `VariadicList`.
-  - A brace initializer list (`{n, kw=n + 1}`, `{}`) builds its
-    constructor's call.
-  - A display bound as an argument is built at its consumer's setup, as
-    the lowering's `setup_display` defers its element reads, its
-    construction, and its binding.
-  - Label: `call.display` (583 functions, 252 of them functions lifted for
-    compile-time expressions and defaults).
-  - Probe: `[1, 2, 3]` bound to a `List[Int]`,
-    `initializer_list_keyword_entries`'s `make` and `pair`, and
-    `match_sequence_fixed_length`'s `main`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3437 (the owned `VariadicList`).
-  - Model: Opus, Planned.
-
 - [ ] **R3418 Parameterized method calls are not emitted**
 
   The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
@@ -1910,6 +1891,9 @@ intro holds the stage's rules.
     `walrus_place_targets`' `P.bump`;
     `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers
     `__VariantStorage`'s bodies.
+  - Probe: a walrus whose destination an operand reaches as a place
+    (`place.Named`, 2 bodies): `walrus_reference_destination`'s `main` and
+    `walrus_destination_borrowed`'s `main`.
   - Probe: the library's `store.uninit_lvalue` (5 bodies: `Pointer.write`
     and `unsafe_write`), the store through
     `__get_address_as_uninit_lvalue`, and `expr.Index` (6: `Tuple.__eq__`
@@ -9290,10 +9274,34 @@ Track: `divergences`.
     it alike.
   - Probe: `var a = xs` is rejected as an implicit copy of a variable,
     where the pin names the materialization.
+  - Probe: a local binding of a struct is the same crossing: `w[0]` over
+    `comptime w: W = {n, n * 2}`, with `W` only `Copyable`, runs, where the
+    pin rejects it.
   - The compile-time reads (`comptime n = len(xs)`, `comptime for x in
     xs`) run, as at the pin
     (`assets/ok/comptime_module_display_parameter_argument.mojo`).
   - Found while landing R1728 (2026-11-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3471 A local `comptime` initializer list is judged as a set display
+  before its annotation is read**
+
+  `comptime t: P = {C(1), C(2)}` in a body, over a struct `P` of two `C`
+  fields, is rejected with "type 'C' for parameter 'T' does not conform to
+  trait 'Hashable'", where the pin builds `P(C(1), C(2))` and prints `1` for
+  `t.a.v`.
+  - At the pin a brace list takes its annotation as its contextual type
+    before its entries are typed.
+  - The local binding's path (`comptime_validation.rs`, from
+    `evaluated_display_binding` on) types the list with no expected type
+    first, which makes it a set. Which step does so was not traced.
+  - Module scope passes the annotation (`requested_binding`'s `expected`,
+    `None` for `ConstantScope::Local`), so the same list runs there, as does
+    a local `var`, and a local list whose entries are `Int`s.
+  - Probe: `comptime t: Tuple[C, C] = {C(1), C(2)}` then `print(t[0].v)`
+    prints `1` at the pin.
+  - Found while landing R3438 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12849,7 +12857,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R788 A local compile-time binding of a non-application parameter expression still stores a slot**
 
   `comptime m = N + 1`, a folded `comptime n = 5`, `comptime m = f(1) + g(2)`, and an evaluated value (`comptime t = (L[0], L[1])`) each store one slot at the declaration, where Mojo's alias materializes every read.
-  - The difference cannot be observed for these types (`Int`, `Bool`, trivially destroyed values), so this is structure only.
+  - The difference cannot be observed for these types (`Int`, `Bool`, trivially destroyed values), but it can for an initializer list's struct, whose slot each read copies.
+  - Probe: `return w[0] + w[1]` over a local `comptime w: W = {n, n * 2}`, with `W` printing its copy initializer, prints one `copy`, where the pin prints none; with no declared copy initializer it prints three `del`s to the pin's two (`assets/ok/comptime_brace_binding_read_once.mojo` holds the part that matches).
   - A binding of an application, or of a field chain of one, already has no slot: `Checker::local_comptime_application` makes each read a `CheckedOp::ParamConstant`, and `CheckedStmtOp::Comptime::denotes` tells MIR.
   - The fix widens that rule to every parameter expression the binding denotes, and gives `bind_evaluated` values a per-read evaluation.
   - A binding inside a lifted thunk (`EnclosingBinders::lifted`) also keeps a dead slot today; drop it in the same change.

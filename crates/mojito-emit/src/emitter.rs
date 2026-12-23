@@ -34,6 +34,7 @@ use mojito_checked::declarations::{Declarations, Signature as BodySignature};
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
+use mojito_dialect::export::mir_ordered_ops;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
@@ -327,13 +328,18 @@ pub struct Emitter<'a> {
     /// `call_subscript_accessors` numbers each store's call once the fill
     /// and `name_constructors` have run ([`Self::define_late`]).
     pending_stores: Vec<Value>,
-    /// The values the argument fill's defaults define, by reservation
-    /// ([`Self::reserve_filled`]), in the order the fill allocates their
-    /// registers, numbered after the exits' and before the copy reads', as
-    /// the lowering's fill numbers them once the body is lowered.
-    pending_fill: Vec<Option<Value>>,
-    /// The slots the argument fill binds its defaults to, declared after
-    /// every other slot ([`Self::filled_slot`]).
+    /// The values the argument fill defines, by reservation
+    /// ([`Self::reserve_filled`]), numbered after the exits' and before the
+    /// copy reads', as the lowering's fill numbers them once the body is
+    /// lowered: call by call in the order of the body's ops, and one call's
+    /// in the order they are reserved ([`Self::begin_fill`]).
+    pending_fill: Vec<FilledValue>,
+    /// The part of the fill being built, one call's defaults, collector,
+    /// or postlude ([`Self::begin_fill`]).
+    fill_part: usize,
+    /// The slots the argument fill binds its defaults and its collected
+    /// values to, declared after every other slot in the order of the fill's
+    /// values ([`Self::filled_slot`]).
     pending_slots: Vec<PendingSlot>,
     /// Whether the call whose operands are being built anchors a
     /// loan-carrying temporary argument, as the lowering's
@@ -456,53 +462,29 @@ impl Emitter<'_> {
             value: decl.deref(ctx).get_result(0),
             ty: ty.clone(),
             named_by,
+            part: self.fill_part,
         });
         Ok(slot)
+    }
+
+    /// Begin a part of the argument fill: what one call's fill reserves
+    /// from now on is numbered together, where the part's last op lies in
+    /// the body once it is built ([`Self::fill_places`]).
+    pub const fn begin_fill(&mut self) {
+        self.fill_part += 1;
     }
 
     /// Reserve a value the argument fill defines at `span`, with no
     /// origin, numbered once the body is built ([`Self::pending_fill`]).
     pub fn reserve_filled(&mut self, span: &SourceSpan) -> (usize, RegSpan) {
-        self.pending_fill.push(None);
+        self.pending_fill.push(FilledValue {
+            value: None,
+            part: self.fill_part,
+        });
         (
             self.pending_fill.len() - 1,
             (span.clone().without_syntax(), None),
         )
-    }
-
-    /// How many values the argument fill has reserved or numbered so far,
-    /// a mark for [`Self::hoist_fill`].
-    pub const fn fill_reserved(&self) -> usize {
-        self.pending_fill.len()
-    }
-
-    /// Move the fill values reserved since `from` ahead of those reserved
-    /// between `to` and `from`, renaming each call-result slot named after
-    /// one of them, as the lowering's fill numbers a region op's values in
-    /// region order, whatever order the walk builds the regions in: a
-    /// `try`'s re-raising handler, its first handler region, is built
-    /// after the `else` and the `finally`, as the lowering builds it.
-    pub fn hoist_fill(&mut self, to: usize, from: usize) {
-        let moved = self.pending_fill.split_off(from);
-        let count = moved.len();
-        let passed = self.pending_fill.split_off(to);
-        self.pending_fill.extend(moved);
-        self.pending_fill.extend(passed);
-        for slot in &mut self.pending_slots {
-            if let SlotName::CallResult(reservation) = &mut slot.named_by {
-                if *reservation >= from {
-                    *reservation -= from - to;
-                } else if *reservation >= to {
-                    *reservation += count;
-                }
-            }
-        }
-    }
-
-    /// How many slots the argument fill has bound so far
-    /// ([`Self::filled_slot`]).
-    pub const fn filled_slots(&self) -> usize {
-        self.pending_slots.len()
     }
 
     /// Number `value`, an op's result built already, with the argument
@@ -510,7 +492,10 @@ impl Emitter<'_> {
     /// lowering's fill numbers a collector's element address it makes of a
     /// read the body built.
     pub fn number_late(&mut self, value: Value) {
-        self.pending_fill.push(Some(value));
+        self.pending_fill.push(FilledValue {
+            value: Some(value),
+            part: self.fill_part,
+        });
     }
 
     /// A result whose register [`Self::define_late`] numbers after every
@@ -701,7 +686,7 @@ impl Emitter<'_> {
         results: &[(usize, RegSpan)],
     ) {
         for (index, (reservation, _)) in results.iter().enumerate() {
-            self.pending_fill[*reservation] = Some(op.deref(ctx).get_result(index));
+            self.pending_fill[*reservation].value = Some(op.deref(ctx).get_result(index));
         }
         let spans: Vec<&RegSpan> = results.iter().map(|(_, span)| span).collect();
         self.append_defined(ctx, op, &spans);
@@ -862,16 +847,21 @@ impl Emitter<'_> {
     /// reads', as the lowering numbers them after its body; then declare
     /// the fill's slots after every other, each named after its value's
     /// register.
-    fn number_pending(&mut self, ctx: &Context) -> Result<(), EmitError> {
+    fn number_pending(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<(), EmitError> {
         for value in std::mem::take(&mut self.pending_exits) {
             self.number(ctx, value);
         }
-        let mut filled = Vec::with_capacity(self.pending_fill.len());
-        for value in std::mem::take(&mut self.pending_fill) {
-            let Some(value) = value else {
+        let places = self.fill_places(ctx, op);
+        let place = |part: &usize| places.get(part).copied();
+        let fill = std::mem::take(&mut self.pending_fill);
+        let mut order: Vec<usize> = (0..fill.len()).collect();
+        order.sort_by_key(|reservation| place(&fill[*reservation].part));
+        let mut filled = vec![0; fill.len()];
+        for reservation in order {
+            let Some(value) = fill[reservation].value else {
                 return self.refuse("fill.undefined");
             };
-            filled.push(self.number(ctx, value));
+            filled[reservation] = self.number(ctx, value);
         }
         for value in std::mem::take(&mut self.pending_reads) {
             self.number(ctx, value);
@@ -879,7 +869,15 @@ impl Emitter<'_> {
         for value in std::mem::take(&mut self.pending_stores) {
             self.number(ctx, value);
         }
-        for pending in std::mem::take(&mut self.pending_slots) {
+        let mut slots = std::mem::take(&mut self.pending_slots);
+        slots.sort_by_key(|slot| place(&slot.part));
+        for pending in slots {
+            pending.decl.unlink(ctx);
+            match self.last_decl {
+                Some(last) => pending.decl.insert_after(ctx, last),
+                None => pending.decl.insert_at_front(self.entry, ctx),
+            }
+            self.last_decl = Some(pending.decl);
             let slot = self.vars.len() as VarId;
             let name = match pending.named_by {
                 SlotName::CallResult(reservation) => {
@@ -905,6 +903,30 @@ impl Emitter<'_> {
             self.slot_tys.insert(slot, pending.ty);
         }
         Ok(())
+    }
+
+    /// Where each part of the argument fill lies in the body built as `op`,
+    /// the position of its last op, in the order the lowering's fill visits
+    /// the body's calls: a display built at its consumer's setup lies after
+    /// the operands built past it, and a `try`'s re-raising handler ahead of
+    /// its `else` and `finally`.
+    fn fill_places(&self, ctx: &Context, op: Ptr<Operation>) -> HashMap<usize, usize> {
+        let parts: HashMap<Ptr<Operation>, usize> = self
+            .pending_fill
+            .iter()
+            .filter_map(|filled| match filled.value?.defining_entity() {
+                DefiningEntity::Op(op) => Some((op, filled.part)),
+                DefiningEntity::Block(_) => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            return HashMap::new();
+        }
+        mir_ordered_ops(ctx, op)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(place, op)| Some((*parts.get(&op)?, place)))
+            .collect()
     }
 
     /// Name `value` after the next register, and return that register.
@@ -1141,6 +1163,7 @@ impl Frame {
                 pending_reads: Vec::new(),
                 pending_stores: Vec::new(),
                 pending_fill: Vec::new(),
+                fill_part: 0,
                 pending_slots: Vec::new(),
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
@@ -1168,7 +1191,7 @@ impl Frame {
             emitter.emit_unreached_closures(ctx);
             closures.append(&mut emitter.closures);
             walked?;
-            emitter.number_pending(ctx)?;
+            emitter.number_pending(ctx, op)?;
             for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {
                 let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
                     return emitter.refuse("slot.untyped");
@@ -1231,13 +1254,22 @@ pub struct NamedResult {
     pub receiver: bool,
 }
 
+/// A value the argument fill defines, once its op is built, and the part
+/// of the fill reserving it ([`Emitter::begin_fill`]).
+struct FilledValue {
+    value: Option<Value>,
+    part: usize,
+}
+
 /// A slot the argument fill binds, declared by `decl`, whose reference is
-/// `value`, typed `ty`, and named by `named_by` ([`Emitter::filled_slot`]).
+/// `value`, typed `ty`, named by `named_by`, and bound by the part `part`
+/// of the fill ([`Emitter::filled_slot`]).
 struct PendingSlot {
     decl: Ptr<Operation>,
     value: Value,
     ty: Ty,
     named_by: SlotName,
+    part: usize,
 }
 
 /// The first `VarId` of the slots the argument fill binds, which are

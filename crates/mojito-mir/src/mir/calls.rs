@@ -445,22 +445,16 @@ impl<'a> Flatten<'a> {
     }
 
     /// Whether `expression` is a temporary the checker materialized into a
-    /// hidden slot, or reads through a compile-time constant so
-    /// materialized: a struct value the check could not fold a field out
-    /// of, since an initializer of its own built it (`FLAG.n` over
-    /// `comptime FLAG: W = True`, through `W`'s `@implicit` `__init__`).
-    /// Such a chain is read
-    /// where written, and its place is never probed: probing a materialized
-    /// constant root stores it in its slot, so a probe whose instructions
-    /// the setup then moves would leave later reads of the slot ahead of
-    /// its definition.
+    /// hidden slot, or an accessor chain reading through one: a compile-time
+    /// value whose accessor call no fold replaces (`t[0]` over a local
+    /// `comptime t: Tuple[Int, Int] = {n, n * 2}`, or `FLAG.n` over a
+    /// constant an initializer built). Such a chain is read where written,
+    /// and its place is never probed: probing a materialized root stores it
+    /// in its slot, so the read would build it again, and later reads of the
+    /// slot could lie ahead of a definition the setup moved.
     fn reads_materialized_temporary(&self, expression: Node<'a>) -> bool {
         let materialized = |node: Node<'a>| node.materialized_owner().is_some();
-        materialized(expression)
-            || self.place_chain(expression).into_iter().any(|node| {
-                materialized(node)
-                    && (node.constant_param_value() || node.recorded_value().is_some())
-            })
+        materialized(expression) || self.place_chain(expression).into_iter().any(materialized)
     }
 
     /// Whether `expression` is a by-value place whose read belongs to call

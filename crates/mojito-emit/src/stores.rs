@@ -182,7 +182,7 @@ impl<'a> Emitter<'a> {
             let Some(operand) = child(target, *index) else {
                 return self.refuse("call.operand");
             };
-            written.push(self.call_operand(ctx, &mut setup, operand, binding(node, *source))?);
+            written.push(self.bound_operand(ctx, &mut setup, operand, binding(node, *source))?);
         }
         let evaluated = between(self, ctx, contract, value_source)?;
         self.close_setup(ctx, node, setup);

@@ -9208,3 +9208,23 @@ fn comptime_name_operand_declares_no_slot() {
         function.var_names
     );
 }
+
+#[test]
+fn materialized_accessor_root_is_built_once_per_read() {
+    // `t` is a value the check materialized, so each `t[i]` builds it where
+    // the read is written, and the setup's probe of the chain's root builds
+    // none of its own.
+    let mir = driver_mir(
+        "def twice[n: Int]() -> Int:\n    comptime t: Tuple[Int, Int] = {n, n * 2}\n    \
+         return t[0] + t[1]\n\ndef main():\n    print(twice[5]())\n",
+    );
+    let twice = mir_function(&mir, "twice");
+    let binding = twice.var_names.iter().position(|name| name == "t");
+    let reads = nested_instructions(&twice.body)
+        .into_iter()
+        .filter(
+            |instr| matches!(instr, MirInstr::UseVar { var, .. } if Some(*var as usize) == binding),
+        )
+        .count();
+    assert_eq!(reads, 2, "{twice:#?}");
+}

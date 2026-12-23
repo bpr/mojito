@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits list, set, and dictionary displays and
+  initializer lists (`[1, 2, 3]`, `{n, kw=n + 1}`, `{}`), each its
+  constructor's call. One bound to a parameter is built at its consumer's
+  setup, so `take([x, 2], bump(x))` reads `x` after `bump` writes it. Over the
+  corpus 552 more functions emit identically, and 70 more of the library's
+  (R3438).
+
+- Reading an element of a local `comptime` initializer list (`w[0]` over
+  `comptime w: W = {n, n * 2}`) no longer builds the value twice, which ran
+  its copy initializer and destructor once too often.
+
 - The emitter (`mojito-emit`) now emits the `VariadicList` a call or a
   subscript passes a callee's homogeneous `*xs: T`: the element references
   gathered in an array in the caller's frame, and the list's constructor

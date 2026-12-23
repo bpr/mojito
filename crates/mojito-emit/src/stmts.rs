@@ -12,11 +12,12 @@
 //! regions are built in the lowering's order (an `if`'s arm, each `elif`'s
 //! test and arm, then its `else`; a `try`'s body, handlers, `else`, and
 //! `finally`), which numbers their values, and placed by the op's region
-//! order; a `try`'s re-raising handler, built after its `finally` as the
-//! lowering builds it, has the argument fill values it makes numbered
-//! ahead of the `else`'s and the `finally`'s, in region order
-//! ([`Emitter::hoist_fill`]). A frame's exits inside a `try` part stay as they are, as the
-//! lowering rewrites no exit inside a `Try` region. The argument anchors
+//! order; what the argument fill makes in them is numbered in the
+//! finished body's order instead, so a `try`'s re-raising handler, built
+//! after its `finally` as the lowering builds it, comes ahead of the `else`
+//! and the `finally` ([`Emitter::begin_fill`]). A frame's exits inside a
+//! `try` part stay as they are, as the lowering rewrites no exit inside a
+//! `Try` region. The argument anchors
 //! an instruction's calls make are kept alive at its end, before its
 //! store, after its condition, and after a terminator's operand, as the
 //! lowering's `flush_argument_anchors` keeps them.
@@ -1398,7 +1399,6 @@ impl Emitter<'_> {
             for (index, except) in handlers.iter().enumerate() {
                 self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), &except.body)?;
             }
-            let before_else = self.fill_reserved();
             match orelse {
                 Some(orelse) => self.try_part(ctx, (op, ELSE_REGION), orelse)?,
                 None => self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION)),
@@ -1411,7 +1411,6 @@ impl Emitter<'_> {
                 return Ok(());
             }
             let reraises = finalbody.is_some() && raises_to(ctx, op, label);
-            let (before_handler, slots_before) = (self.fill_reserved(), self.filled_slots());
             self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
                 if reraises {
                     return this.reraising_handler(ctx, slots[0], conversion);
@@ -1419,12 +1418,7 @@ impl Emitter<'_> {
                 let unreachable = terminator_op::<UnreachableOp>(ctx);
                 this.terminate(ctx, unreachable);
                 Ok(())
-            })?;
-            if self.filled_slots() != slots_before {
-                return self.refuse("try.reraise_slot");
-            }
-            self.hoist_fill(before_else, before_handler);
-            Ok(())
+            })
         })();
         self.try_depth -= 1;
         built?;

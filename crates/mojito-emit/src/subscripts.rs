@@ -481,7 +481,7 @@ impl<'a> Emitter<'a> {
                 return self.refuse("call.operand");
             };
             let bound = binding(node, *source);
-            written.push(self.call_operand(ctx, &mut setup, operand, bound)?);
+            written.push(self.bound_operand(ctx, &mut setup, operand, bound)?);
         }
         self.close_setup(ctx, node, setup);
         let Some(ty) = result.or_else(|| node.ty.clone()) else {

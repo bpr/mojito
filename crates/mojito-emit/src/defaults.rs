@@ -334,6 +334,7 @@ impl Emitter<'_> {
         defaults: &[Omitted],
         span: &SourceSpan,
     ) -> Result<Vec<Value>, EmitError> {
+        self.begin_fill();
         let mut operands = Vec::with_capacity(defaults.len());
         for default in defaults {
             let (value, reservation) = self.evaluate_default(ctx, default, span)?;

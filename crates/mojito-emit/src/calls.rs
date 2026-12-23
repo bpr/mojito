@@ -34,9 +34,14 @@
 //! [`crate::references`] holds; a reference result read as a value is
 //! read at its consumer's setup, after the setup's other reads
 //! ([`AwaitedSetup`]), and a place below one is retained or passed by
-//! address through its handle. A call's transfers of its arguments' loans
-//! into a destination follow its `kgen.call`, before its error region
-//! ([`Emitter::call_op`]).
+//! address through its handle. A display or an initializer list bound to a
+//! parameter is typed by it, so it is built as the argument's conversion,
+//! at its consumer's setup: its elements' lvalue work where written, then
+//! its element reads, its construction, and its temporary's binding and
+//! forward at the setup ([`Emitter::bound_operand`]); one a receiver or an
+//! operator takes is built where written. A call's transfers of its
+//! arguments' loans into a destination follow its `kgen.call`, before its
+//! error region ([`Emitter::call_op`]).
 //!
 //! A call's written arguments are evaluated in source order, a keyword
 //! one after the positional ones, and passed one per declared parameter
@@ -399,9 +404,6 @@ impl Emitter<'_> {
         if name == "__RuntimeTuple" && kwargs.is_empty() && !self.overloads.is_function(name) {
             return self.refuse("call.runtime_tuple");
         }
-        if callee.is_some_and(|callee| callee.display) {
-            return self.refuse("call.display");
-        }
         let constructs_itself = node.ty.as_ref().is_some_and(
             |ty| matches!(ty.kind(), TyKind::Struct(constructed, _) if constructed == name),
         );
@@ -630,7 +632,7 @@ impl Emitter<'_> {
             };
             let source = CheckedCallArgumentSource::Keyword(index);
             setup.serve(Some(source));
-            let built = self.call_operand(ctx, setup, operand, binding(node, source));
+            let built = self.bound_operand(ctx, setup, operand, binding(node, source));
             setup.serve(None);
             operands.push(built?);
         }
@@ -1449,7 +1451,7 @@ impl Emitter<'_> {
             };
             let source = CheckedCallArgumentSource::Positional(position);
             setup.serve(Some(source));
-            let built = self.call_operand(ctx, setup, operand, binding(node, source));
+            let built = self.bound_operand(ctx, setup, operand, binding(node, source));
             setup.serve(None);
             operands.push(built?);
         }
@@ -1539,14 +1541,77 @@ impl Emitter<'_> {
         let Some(call) = self.setup_reference(operand, binding) else {
             return self.call_operand_at(ctx, setup, operand, binding);
         };
-        let (value, start) = self.awaiting_setup(call, |this| {
-            this.call_operand_at(ctx, setup, operand, binding)
-        })?;
-        match start {
-            AwaitedStart::Unbuilt => {}
-            AwaitedStart::Head => setup.defer_after(self, ctx, None),
-            AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
+        self.awaited_operand(ctx, setup, (operand, call), binding)
+    }
+
+    /// The operand `operand` a parameter of `binding` binds, as
+    /// [`Self::call_operand`] builds it, a display's construction built at
+    /// the call's setup ([`Self::setup_display`]).
+    pub fn bound_operand(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        operand: &HirExpr,
+        binding: Option<OperandBinding>,
+    ) -> Result<Value, EmitError> {
+        match self.setup_display(operand) {
+            Some(call) => self.awaited_operand(ctx, setup, (operand, call), binding),
+            None => self.call_operand(ctx, setup, operand, binding),
         }
+    }
+
+    /// The construction the check spelled a display or an initializer list
+    /// as, when `operand` is one its consumer's parameter types, which the
+    /// consumer's setup builds, as the lowering's `setup_display` decides:
+    /// under an `@implicit` conversion its source's, and none the check
+    /// materialized or retains.
+    fn setup_display(&self, operand: &HirExpr) -> Option<CheckedNodeId> {
+        let source = match self.converted(operand) {
+            Some((_, source)) => source,
+            None if self.tables.materialized_temporary(operand.node).is_some() => return None,
+            None => operand,
+        };
+        if self.retains(operand) {
+            return None;
+        }
+        let (used, _) = self.used(source, "arg").ok()?;
+        let node = self.tables.expression(used.node)?;
+        node.op
+            .callee()
+            .is_some_and(|callee| callee.display)
+            .then_some(node.id)
+    }
+
+    /// The operand `operand`, whose read its call's setup awaits from
+    /// where `call` begins it: what is built from there on, `operand`'s
+    /// own reads and forwards among it, moves to `setup` as one read. A
+    /// `call` that never begins one, an initializer's witness, leaves them
+    /// to `setup`.
+    fn awaited_operand(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        (operand, call): (&HirExpr, CheckedNodeId),
+        binding: Option<OperandBinding>,
+    ) -> Result<Value, EmitError> {
+        let mut own = CallSetup {
+            serving: setup.serving,
+            ..CallSetup::default()
+        };
+        let (value, start) = self.awaiting_setup(call, |this| {
+            this.call_operand_at(ctx, &mut own, operand, binding)
+        })?;
+        let after = match start {
+            AwaitedStart::Unbuilt => {
+                setup.reads.append(&mut own.reads);
+                setup.forwards.append(&mut own.forwards);
+                return Ok(value);
+            }
+            AwaitedStart::Head => None,
+            AwaitedStart::After(after) => Some(after),
+        };
+        own.close(self, ctx);
+        setup.defer_after(self, ctx, after);
         Ok(value)
     }
 
@@ -1698,10 +1763,6 @@ impl Emitter<'_> {
                 op: ImplicitOp::MaterializeTemporary(_),
                 ..
             } => self.refuse("arg.materialized"),
-            CheckedOp::Implicit {
-                op: ImplicitOp::ReadReference { .. },
-                ..
-            } => self.refuse("arg.reference_result"),
             _ if self.call_setup_read(operand) => {
                 let before = self.block().deref(ctx).iter(ctx).count();
                 let value = self.value(ctx, operand)?;
@@ -1920,9 +1981,11 @@ impl Emitter<'_> {
         binding: Option<OperandBinding>,
         by_address: bool,
     ) -> Result<Value, EmitError> {
-        let source_read = self
-            .converted(value)
-            .is_some_and(|(_, source)| self.call_setup_read(source));
+        let source = match self.converted(value) {
+            Some((_, source)) => Some(source),
+            None => self.materialized_literal(value),
+        };
+        let source_read = source.is_some_and(|source| self.call_setup_read(source));
         if !source_read {
             return self.temporary_operand_at(ctx, setup, (operand, value), binding, by_address);
         }
@@ -2292,12 +2355,27 @@ impl Emitter<'_> {
     /// local or a field chain over one, read as a value, which no
     /// reference reaches.
     pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
+        let operand = self.materialized_literal(operand).unwrap_or(operand);
         let denoted = self
             .used(unrebound(self.tables, operand), "arg")
             .ok()
             .and_then(|(used, _)| self.tables.expression(used.node))
             .is_some_and(|node| self.denoted_name(node).is_some());
         !denoted && self.place_setup_read(operand)
+    }
+
+    /// The literal `operand` materializes at its parameter's type, which the
+    /// call's setup reads where it lies, as the lowering's `setup_read`
+    /// looks through a literal's materialization.
+    fn materialized_literal<'e>(&self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
+        let handled = self.handled(operand);
+        match self.tables.expression(handled.node)?.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { .. },
+                ..
+            } => handled.children.first(),
+            _ => None,
+        }
     }
 
     /// [`Self::call_setup_read`] of an operand its callee takes by address,

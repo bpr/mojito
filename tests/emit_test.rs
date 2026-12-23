@@ -33,7 +33,8 @@
 //! comprehensions, their clauses, filters, and insertions; and the members
 //! synthesized for a struct; and the functions lifted for a parameter's
 //! default or a compile-time expression, and the `comptime` bindings and
-//! displays a body reads; and the `VariadicPack` or `VariadicList` a
+//! displays a body reads; and the constructions displays and initializer
+//! lists are, built where their consumer reads them; and the `VariadicPack` or `VariadicList` a
 //! call or a subscript passes its callee's `*args`, borrowed or owned, a
 //! tuple display's among them.
 //!
@@ -65,7 +66,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1701;
+const LIBRARY_EMITTED: usize = 1771;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -4042,6 +4043,343 @@ fn emits_consumed_and_converted_operands_beside_tuples() {
     );
 }
 
+/// Displays bound to parameters beside operands evaluated where written:
+/// positional, by reordered keywords, nested, a dictionary's of tuples, of
+/// `in`, and of a setter and a method, whose assigned value is built where
+/// written.
+const DISPLAY_ORDER: &str = r#"
+def both(a: List[Int], b: Tuple[Int, Int], c: List[Int]) -> Int:
+    return a[0] + b[0] + c[0]
+
+
+def nest(a: List[List[Int]], b: Tuple[Int, Int], c: Dict[Int, Tuple[Int, Int]]) -> Int:
+    return len(a) + b[0] + len(c)
+
+
+def bump(mut x: Int) -> Int:
+    x += 1
+    return x
+
+
+def s1() -> Int:
+    var x = 1
+    return both([x, 2], (bump(x), 4), [x, bump(x)])
+
+
+def s2() -> Int:
+    var x = 1
+    return both(c=[x, 2], b=(bump(x), 4), a=[x, bump(x)])
+
+
+def s3() -> Int:
+    var x = 1
+    return nest([[x], [2, 3]], (x, 1), {x: (bump(x), 3), 4: (x, 6)})
+
+
+def s4() -> Int:
+    var x = 1
+    var d: Dict[Int, Tuple[Int, Int]] = {x: (bump(x), 3), 4: (x, 6)}
+    return len(d)
+
+
+def s5() -> Bool:
+    var x = 1
+    var l: List[List[Int]] = [[x, 2], [3]]
+    return [x, 2] in l and [3] == l[1]
+
+
+def s6():
+    var l: List[List[Int]] = [[1, 2], [3]]
+    l[0] = [4, 5]
+    l.append([7])
+    l = [[8]]
+    l += [[9]]
+
+
+def main():
+    print(s1(), s2(), s3(), s4(), s5())
+    s6()
+"#;
+
+/// Empty displays, an initializer list's keyword and `copy=` entries, one
+/// at a type parameter, a raising callee with a default, and a receiver's
+/// display.
+const DISPLAY_SHAPES: &str = r#"
+from std.collections import Set
+
+
+@fieldwise_init
+struct P(ImplicitlyCopyable, Movable):
+    var a: Int
+    var b: Int
+
+
+def take(p: P, xs: List[Int], *, tag: Int = 3) raises -> Int:
+    if tag == 9:
+        raise Error("nine")
+    return p.a + xs[0] + tag
+
+
+def empty() -> Int:
+    var d: Dict[Int, Int] = {}
+    var s: Set[Int] = {}
+    var l: List[Int] = []
+    return len(d) + len(s) + len(l)
+
+
+def copied(p: P) -> P:
+    return {copy=p}
+
+
+def make[T: Defaultable & Movable]() -> T:
+    return {}
+
+
+def raising(x: Int) raises -> Int:
+    return take({x, 2}, [x, 4]) + take(tag=9, xs=[x], p={1, x})
+
+
+def lens(n: Int) -> Int:
+    return len([n, 2, 3]) + len({n, 1})
+
+
+def main():
+    print(empty(), copied({4, 5}).a, make[Int](), lens(7))
+    try:
+        print(raising(1))
+    except e:
+        print(e)
+"#;
+
+/// Reads of a compile-time tuple the check materialized, each an accessor
+/// call over a value built where the read is written.
+const MATERIALIZED_READS: &str = r#"
+def one[n: Int]() -> Int:
+    comptime t: Tuple[Int, Int] = {n, n * 2}
+    return t[0]
+
+
+def two[n: Int]() -> Int:
+    comptime t: Tuple[Int, Int] = {n, n * 2}
+    return t[0] + t[1]
+
+
+def tup[n: Int]() -> Int:
+    comptime t = (n, n * 2)
+    return t[0] + t[1]
+
+
+def take(a: Int, b: Int) -> Int:
+    return a + b
+
+
+def args[n: Int]() -> Int:
+    comptime t = (n, n * 2)
+    return take(t[0], t[1])
+
+
+def main():
+    print(one[1](), two[2](), tup[3](), args[4]())
+"#;
+
+/// Defaults and collectors a call's fill builds at an operator's, a
+/// comparison chain's, or a display's setup, and in the parts of a `try`.
+const FILLED_OPERANDS: &str = r#"
+@fieldwise_init
+struct Box(Copyable, Movable):
+    var v: Int
+
+
+def pick(ref l: Box, i: Int = 0) -> ref[l.v] Int:
+    return l.v
+
+
+def add(x: Int, by: Int = 7) -> Int:
+    return x + by
+
+
+def many(*xs: Int) -> Int:
+    return xs[0]
+
+
+def take(a: List[Int], b: Int, c: List[Int]) -> Int:
+    return a[0] + b + c[0]
+
+
+def chain(mut l: Box) -> Bool:
+    return pick(l) < add(l.v) < many(add(3), 20) + 100
+
+
+def arith(mut l: Box) -> Int:
+    return pick(l) + add(1) * many(4, add(2))
+
+
+def mixed(mut l: Box) -> Int:
+    return take([add(1), 2], pick(l) + add(2), [many(5, 6)]) + take(c=[add(9)], a=[pick(l)], b=add(3))
+
+
+def member(l: List[List[Int]]) -> Bool:
+    return [add(1), 2] in l
+
+
+def tried(mut l: Box) raises -> Int:
+    var r = 0
+    try:
+        r = take([add(1)], pick(l), [2])
+        if r > 100:
+            raise Error("big")
+    except e:
+        r = take([1], 2, [add(3)])
+    else:
+        r += take([add(2)], many(1, add(2)), [3])
+    finally:
+        r += take([4], add(5), [many(6)])
+    return r
+
+
+def main() raises:
+    var l = Box(1)
+    print(chain(l), arith(l), mixed(l), member([[8, 2]]), tried(l))
+"#;
+
+/// Elements read out of a call's reference result.
+const REFERENCE_ELEMENTS: &str = r#"
+@fieldwise_init
+struct Box(Copyable, Movable):
+    var v: Int
+
+
+def pick(ref l: Box, i: Int = 0) -> ref[l.v] Int:
+    return l.v
+
+
+def one(a: List[Int]) -> Int:
+    return a[0]
+
+
+def add(x: Int, by: Int = 7) -> Int:
+    return x + by
+
+
+def two(a: Int, b: Int) -> Int:
+    return a + b
+
+
+def elem(mut l: Box) -> Int:
+    return one([pick(l)])
+
+
+def plus(mut l: Box) -> Int:
+    return one([pick(l) + add(2)])
+
+
+def arg(mut l: Box) -> Int:
+    return two(pick(l) + add(2), 1)
+
+
+def tup(mut l: Box) -> Int:
+    return (pick(l), 2)[0]
+
+
+def bound(mut l: Box) -> Int:
+    var xs: List[Int] = [pick(l), 2]
+    return xs[0]
+
+
+def main():
+    var b = Box(1)
+    print(elem(b), plus(b), arg(b), tup(b), bound(b))
+
+
+@fieldwise_init
+struct S(Copyable, Movable):
+    var s: String
+
+
+def name(ref l: S, i: Int = 0) -> ref[l.s] String:
+    return l.s
+
+
+def names(l: S) -> Int:
+    var xs: List[String] = [name(l), "b"]
+    var t = (name(l), 3)
+    return xs[0].byte_length() + t[1]
+"#;
+
+/// Reads of literal variables beside an operand evaluated where written.
+const LITERAL_READS: &str = r#"
+def add(a: Int, b: Int) -> Int:
+    return a + b
+
+
+def reads() -> Int:
+    var a: IntLiteral[(7).value] = 7
+    var b: IntLiteral[(2).value] = 2
+    return add(a, Int(b) + 1) + add(a, b)
+
+
+def main():
+    print(reads())
+"#;
+
+#[test]
+fn emits_display_constructions() {
+    emits_as_lowered(
+        "def main():\n    var xs: List[Int] = [1, 2, 3]\n    print(len(xs))\n",
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/initializer_list_keyword_entries.mojo"),
+        &[
+            "make",
+            "pair",
+            "twice",
+            "Pair.swapped",
+            "Holder.view",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(DISPLAY_ORDER, &["s1", "s2", "s3", "s4", "s5", "s6", "main"]);
+    emits_as_lowered(
+        DISPLAY_SHAPES,
+        &["empty", "copied", "make", "raising", "lens", "main"],
+    );
+    emits_as_lowered(MATERIALIZED_READS, &["one", "two", "tup", "args"]);
+    emits_as_lowered(
+        REFERENCE_ELEMENTS,
+        &["elem", "plus", "arg", "tup", "bound", "names"],
+    );
+}
+
+/// The values and slots a call's fill makes are numbered in the order the
+/// finished body lays its calls out, whatever setup builds them.
+#[test]
+fn emits_filled_operands_at_every_setup() {
+    emits_as_lowered(
+        FILLED_OPERANDS,
+        &["chain", "arith", "mixed", "member", "tried", "main"],
+    );
+}
+
+/// A literal variable materialized at its parameter's type is read at the
+/// call's setup.
+#[test]
+fn emits_literal_reads_at_the_setup() {
+    emits_as_lowered(LITERAL_READS, &["reads"]);
+    for source in [
+        include_str!("../assets/ok/int_literal_construction_copy.mojo"),
+        include_str!("../assets/ok/int_literal_pow_dunder.mojo"),
+        include_str!("../assets/ok/int_literal_value_type.mojo"),
+        include_str!("../assets/ok/literal_operator_dunders.mojo"),
+    ] {
+        emits_as_lowered(source, &["main"]);
+    }
+}
+
 const CONVERTING_RAISES: &str = "\
 @fieldwise_init
 struct MyErr(Writable):
@@ -5013,11 +5351,6 @@ fn refuses_places_and_call_bound_statements() {
         "via",
         "method.parameterized",
     );
-    refuses(
-        include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
-        "main",
-        "call.display",
-    );
 }
 
 #[test]
@@ -5260,12 +5593,10 @@ def main():
         .map(|(name, _)| name.as_str())
         .filter(|name| name.starts_with("$comptime$"))
         .collect();
-    let (displays, thunks): (Vec<&str>, Vec<&str>) = thunks
-        .into_iter()
-        .partition(|name| *name == "$comptime$looped$c0");
-    assert_eq!(displays.len(), 1, "a list display is lifted once");
-    assert!(!thunks.is_empty(), "each other expression lifts a function");
-    refuses(source, displays[0], "call.display");
+    assert!(
+        thunks.contains(&"$comptime$looped$c0"),
+        "a list display is lifted"
+    );
     emits_as_lowered(source, &thunks);
     emits_as_lowered(source, &["bound", "looped", "crossed", "temporary", "main"]);
 }
