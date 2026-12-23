@@ -51,7 +51,7 @@ use mojito_ir::call_bindings::lends_parameter_immutably;
 use mojito_ir::declare::body_parameter_ty;
 use mojito_ir::origin_loans::TransferDomains;
 use mojito_ir::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
-use mojito_ir::{MirLoan, MirLoc, TryLabel};
+use mojito_ir::{LoopLabel, MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
@@ -338,6 +338,8 @@ pub struct Emitter<'a> {
     pub error_slot: Option<VarId>,
     /// The next `try`'s number.
     pub next_try: u32,
+    /// The label of the next loop the walk adds, after HIR's.
+    next_label: u32,
     /// The `try` whose body is being built, which a raise enters.
     pub raise_target: Option<TryTarget>,
     /// How many `try`s a part being built is inside, where a frame's exits
@@ -659,6 +661,12 @@ impl Emitter<'_> {
         }
         self.ref_bindings.insert(var);
         Ok(())
+    }
+
+    /// A fresh label for a loop the walk adds, unique beside HIR's.
+    pub const fn loop_label(&mut self) -> LoopLabel {
+        self.next_label += 1;
+        LoopLabel(self.next_label - 1)
     }
 
     /// The block ops are appended to.
@@ -1328,6 +1336,7 @@ impl Frame {
                 first_stores: HashMap::new(),
                 error_slot,
                 next_try: 0,
+                next_label: cfg.labels,
                 raise_target: None,
                 try_depth: 0,
                 receiver_result: named_result

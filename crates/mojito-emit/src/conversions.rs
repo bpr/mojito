@@ -88,8 +88,8 @@ pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
 
 /// Whether `node` evaluates to a fresh owned temporary, as the lowering's
 /// `Node::is_fresh_temporary` decides of the ops the emitter builds: a
-/// call's result, an operator's, a conditional expression's, or an MLIR
-/// op's.
+/// call's result, an operator's, a conditional expression's, a
+/// comprehension's, or an MLIR op's.
 pub const fn fresh_temporary(node: &CheckedExpr) -> bool {
     matches!(
         node.op,
@@ -100,6 +100,7 @@ pub const fn fresh_temporary(node: &CheckedExpr) -> bool {
             | CheckedOp::Reflected(..)
             | CheckedOp::Prefix(..)
             | CheckedOp::IfExpr { .. }
+            | CheckedOp::Comprehension { .. }
             | CheckedOp::Mlir {
                 result: Some(_),
                 ..

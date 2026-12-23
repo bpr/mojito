@@ -46,10 +46,10 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::value::Value;
 
-use mojito_ast::ast::{ArgConvention, PrefixOp};
+use mojito_ast::ast::{ArgConvention, InfixOp, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
-    CheckedTruthinessCall, ImplicitOp,
+    CheckedTruthinessCall, ImplicitOp, ResultConvention,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::func::import_generator;
@@ -807,8 +807,9 @@ impl<'a> Emitter<'a> {
     /// The truthiness test `truthiness` of `operand`, node `node`, the
     /// call `operand.__bool__()` the check recorded, as the lowering's
     /// `truthiness_test` builds it over `truthiness_operand`'s receiver:
-    /// the receiver built as any method's ([`Self::receiver`]), then the
-    /// call ([`Self::bool_call_on`]).
+    /// a name a reference reaches read as a `read` argument is
+    /// ([`Self::place_read`]), any other receiver built as any method's
+    /// ([`Self::receiver`]), then the call ([`Self::bool_call_on`]).
     pub fn bool_call(
         &mut self,
         ctx: &mut Context,
@@ -840,11 +841,22 @@ impl<'a> Emitter<'a> {
         }
         let callee = self.method_callee(&contract.target)?;
         let lends_immutably = self.method_lends(&callee, contract, (0, false))?;
-        let receiver = self.receiver(ctx, contract, operand, lends_immutably)?;
         let location = self
             .tables
             .expression(self.tables.held(operand.node))
             .map_or_else(|| node.location(), CheckedExpr::location);
+        let by_address = receiver_by_address(contract, by_value);
+        let receiver = match self.reached_name(operand) {
+            Some(read) if by_address != Some(Mutability::Mutable) => {
+                let by_address = by_address.is_some();
+                let bound = (by_address, Some(by_address));
+                let mut setup = CallSetup::default();
+                let receiver = self.place_read(ctx, &mut setup, (operand, read), bound)?;
+                setup.close(self, ctx);
+                receiver
+            }
+            _ => self.receiver(ctx, contract, operand, lends_immutably)?,
+        };
         self.bool_call_on(ctx, truthiness, (callee, receiver), &location)
     }
 
@@ -1119,7 +1131,7 @@ impl<'a> Emitter<'a> {
     /// ([`Self::addressed_value`]). A conditional expression with a result
     /// slot of its own ([`Self::conditional_result_slot`]) is received as
     /// that slot's place, as the lowering's receiver over `operand_expr_c`
-    /// receives it.
+    /// receives it. A value-result `and` or `or` with one is refused.
     fn temporary_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1133,6 +1145,13 @@ impl<'a> Emitter<'a> {
             .is_some_and(|contract| contract.reference_result.is_some())
         {
             return self.refuse("receiver.reference");
+        }
+        if matches!(
+            core_node.op,
+            CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..)
+        ) && core_node.op.result() == Some(ResultConvention::Slot)
+        {
+            return self.refuse("receiver.short_circuit");
         }
         let location = core_node.location();
         if let Some(slot) = self.conditional_result_slot(ctx, core)? {

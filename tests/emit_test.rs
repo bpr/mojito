@@ -29,7 +29,8 @@
 //! and the binding of each element; and augmented assignments, their
 //! in-place dunder called on the place, and subscript stores, plain and
 //! augmented, through a getter's reference or a value getter and a setter;
-//! and destructuring assignments, their elements borrowed or taken.
+//! and destructuring assignments, their elements borrowed or taken; and
+//! comprehensions, their clauses, filters, and insertions.
 
 use std::path::Path;
 
@@ -4196,6 +4197,255 @@ fn emits_destructuring() {
     );
 }
 
+/// Comprehensions: a list, a set, and a dictionary one, filtered, over two
+/// clauses, and nested; a bare, `ref`, `var`, and transferred target, and a
+/// destructuring one; a source borrowed, owned, and temporary; and the
+/// collection returned, bound, passed, received, indexed, iterated, and
+/// discarded.
+const COMPREHENSIONS: &str = "\
+struct Pair(Copyable):
+    var x: Int
+    var s: String
+
+    def __init__(out self, x: Int):
+        self.x = x
+        self.s = \"p\"
+
+
+def plain(l: List[Int]) -> List[Int]:
+    return [x for x in l]
+
+
+def filtered(l: List[Int]) -> List[Int]:
+    return [x for x in l if x > 1]
+
+
+def dictionary(l: List[Int]) -> Dict[Int, Int]:
+    return {k: k * k for k in l}
+
+
+def distinct(l: List[String]) -> Int:
+    var s = {x for x in l if x}
+    return len(s)
+
+
+def product(l: List[Int], m: List[Int]) -> List[Int]:
+    return [x + y for x in l if x > 1 for y in m if y != x]
+
+
+def nested(l: List[Int]) -> List[List[Int]]:
+    return [[x + y for y in l] for x in l]
+
+
+def ranged(n: Int) -> List[String]:
+    return [String(i) for i in range(n)]
+
+
+def refs(l: List[String]) -> List[String]:
+    return [x + \"!\" for ref x in l]
+
+
+def variables(l: List[String]) -> List[String]:
+    return [x for var x in l]
+
+
+def moved(var l: List[String]) -> List[String]:
+    return [x^ for x in l^]
+
+
+def fields(l: List[Pair]) -> List[String]:
+    return [p.s for p in l if p.x > 0]
+
+
+def entries(l: List[Tuple[Int, String]]) -> Dict[Int, String]:
+    return {a: b for a, b in l}
+
+
+def leaves(l: List[Tuple[Int, Tuple[Int, Int]]]) -> List[Int]:
+    return [a + b + c for a, (b, c) in l]
+
+
+def argument(l: List[Int]) -> Int:
+    return len([x for x in l])
+
+
+def receiver(l: List[Int]) -> Int:
+    return [x + 1 for x in l].copy()[1]
+
+
+def element(l: List[Int]) -> Int:
+    return [x + 1 for x in l][0]
+
+
+def looped(l: List[Int]) -> Int:
+    var n = 0
+    for x in [v + 1 for v in l]:
+        n += x
+    return n
+
+
+def tried(l: List[Int]) -> Int:
+    try:
+        var v = [x for x in l]
+        return len(v)
+    except:
+        return 0
+
+
+def boxed(l: List[Int]) -> List[Int]:
+    var r: List[Int]
+    r = [x for x in l]
+    return r^
+
+
+def discarded(l: List[Int]):
+    _ = [x for x in l]
+
+
+def arms(c: Bool, l: List[Int]) -> List[Int]:
+    return [x for x in l] if c else [x + 1 for x in l]
+
+
+def shadowed(x: List[Int]) -> List[Int]:
+    return [x for x in x]
+
+
+def inwhile(l: List[Int]) -> Int:
+    var n = 0
+    while n < 5:
+        n += len([x for x in l]) + 1
+    return n
+
+
+def named(l: List[Int], out r: List[Int]):
+    r = [x for x in l]
+
+
+def closures(l: List[Int]) -> List[Int]:
+    def add(x: Int) -> Int:
+        return x + 1
+
+    return [add(x) for x in l]
+
+
+def views(l: List[String]) -> List[Int]:
+    return [len(s.codepoints()) for s in l]
+
+
+def main() raises:
+    var l: List[Int] = [1, 2, 3]
+    print(plain(l), filtered(l), dictionary(l)[2])
+    print(distinct([\"a\", \"\", \"a\"]), product(l, l), nested(l), ranged(3))
+    print(refs([\"a\"]), variables([\"b\"]), moved([\"c\"]), fields([Pair(1)]))
+    print(entries([(1, \"e\")])[1], leaves([(1, (2, 3))]))
+    print(argument(l), receiver(l), element(l), looped(l), tried(l), boxed(l))
+    discarded(l)
+    print(arms(True, l), arms(False, l), shadowed(l), inwhile(l), named(l))
+    print(closures(l), views([\"ab\"]))
+";
+
+/// Truthiness tests of a value no reference or a reference reaches: a loop
+/// target, a parameter, and a `ref` binding of a place or of a getter's
+/// result.
+const TESTED_REFERENCES: &str = "\
+def loops(l: List[String]) -> Int:
+    var n = 0
+    for x in l:
+        if x:
+            n += 1
+    for ref x in l:
+        if not x:
+            n += 1
+    return n
+
+
+def parameters(s: String, mut t: String, ref u: String) -> Int:
+    if s:
+        return 1
+    if t:
+        return 2
+    if u:
+        return 3
+    return 0
+
+
+def bindings(l: List[String], o: Optional[Int]) -> Int:
+    ref r = l[0]
+    if r:
+        return 1
+    var s = String(\"a\")
+    ref t = s
+    if t:
+        return 2
+    ref p = o
+    if p:
+        return 3
+    return 0
+
+
+def main():
+    var t = String(\"t\")
+    var u = String(\"u\")
+    var l: List[String] = [\"a\"]
+    print(loops(l), parameters(\"s\", t, u), bindings(l, 1))
+";
+
+#[test]
+fn emits_comprehensions() {
+    emits_as_lowered(
+        COMPREHENSIONS,
+        &[
+            "plain",
+            "filtered",
+            "dictionary",
+            "distinct",
+            "product",
+            "nested",
+            "ranged",
+            "refs",
+            "variables",
+            "moved",
+            "fields",
+            "entries",
+            "leaves",
+            "argument",
+            "receiver",
+            "element",
+            "looped",
+            "tried",
+            "boxed",
+            "discarded",
+            "arms",
+            "shadowed",
+            "inwhile",
+            "named",
+            "closures",
+            "views",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_comprehension.mojo"),
+        &["Bag.paired", "Bag.grid", "Bag.drained"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/raising_iter_call_edge.mojo"),
+        &["comprehension"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/comprehension_temporary_source_drop.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/variadic_collector_forwarded_and_borrowed.mojo"),
+        &["comprehension"],
+    );
+}
+
+#[test]
+fn emits_tests_of_references() {
+    emits_as_lowered(TESTED_REFERENCES, &["loops", "parameters", "bindings"]);
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -4244,6 +4494,12 @@ fn refuses_what_it_does_not_build() {
          def main():\n    bool_ref()\n",
         "bool_ref",
         "collector.bool_reference",
+    );
+    refuses(
+        "def both(a: String, b: String) -> Int:\n    if a and b:\n        return 1\n    return 0\n\n\
+         def main():\n    print(both(\"a\", \"\"))\n",
+        "both",
+        "receiver.short_circuit",
     );
 }
 

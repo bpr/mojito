@@ -785,6 +785,9 @@ impl<'a> Emitter<'a> {
             },
             CheckedOp::Reflected(..) => self.operator_call(ctx, expression, node),
             CheckedOp::Compare { .. } => self.compare_chain(ctx, expression, node),
+            CheckedOp::Comprehension { clauses, .. } => {
+                self.comprehension(ctx, expression, node, clauses)
+            }
             CheckedOp::IfExpr { comptime, .. } => match expression.children.as_slice() {
                 [cond, then, orelse] => {
                     self.conditional(ctx, node, (cond, comptime.as_ref()), (then, orelse))

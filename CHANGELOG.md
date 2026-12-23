@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits list, set, and dictionary
+  comprehensions as upstream's `emitComprehension` builds them: the
+  collection built empty in a hidden slot, each `for` clause from the `for`
+  loop's own steps, a destructuring target included, each filter an
+  `hlcf.if`, and the element inserted inside them all. A truthiness test of
+  a name that a `for` or `ref` binding reaches (`if x:` over a `String`
+  element) now reads it as the lowering does. Over the corpus 13,082 bodies
+  emit identically (R3457).
+
 - A comprehension clause's target may shadow a parameter: `[r + 1 for r in
   l]` beside a parameter `r` ran into a compiler panic. HIR now declares
   each clause's target, a destructuring one's leaves included, in a scope

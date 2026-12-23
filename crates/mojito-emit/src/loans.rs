@@ -102,6 +102,7 @@ impl Emitter<'_> {
             | CheckedOp::IsRunInComptimeInterpreter
             | CheckedOp::ParamConstant { .. }
             | CheckedOp::Implicit { .. }
+            | CheckedOp::Comprehension { .. }
             | CheckedOp::Prefix(..) => Ok(Vec::new()),
             CheckedOp::Infix(..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {

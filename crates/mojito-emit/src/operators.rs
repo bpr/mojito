@@ -1591,7 +1591,6 @@ fn fresh_operand(node: &CheckedExpr) -> bool {
                 | CheckedOp::ListLit(..)
                 | CheckedOp::BraceLit(..)
                 | CheckedOp::TupleLit(..)
-                | CheckedOp::Comprehension { .. }
         )
         || (matches!(
             node.op,

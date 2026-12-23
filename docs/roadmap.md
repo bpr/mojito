@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3465**.
+Next free ID: **R3466**.
 
 ## Ordered Work
 
@@ -1402,35 +1402,9 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
 omitted arguments, converting raises, and nested functions are emitted
 (closure storages are the `waist-w4b-closures` track's),
 `.mir` artifacts end, and then the statements and expressions built on
-those calls (comprehensions, write-backs, synthesized members). No entry here
+those calls (write-backs, synthesized members). No entry here
 depends on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3457 A comprehension is not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses `expr.Comprehension` (15
-  corpus bodies): each clause's `__iter__` and `__next__` calls, the
-  collection's construction and insertion, and its move out.
-  - Counterpart of `comprehension`, `comprehension_clauses`, and
-    `raising_next_try` in `crates/mojito-mir/src/mir/lower_expr/ctrl.rs`,
-    with `begin_nominal_collection`, `insert_nominal_collection`, and
-    `finish_nominal_collection`.
-  - Upstream's `emitComprehensionsAnd` emits each clause as
-    `emitForStmt`, so a clause is built from the `for` loop's helpers in
-    `crates/mojito-emit/src/iteration.rs`, not a second copy.
-  - Probe: `[x for x in l]` over a `List[Int]` parameter.
-  - Probe: a filtered `[x for x in l if x > 1]`.
-  - Probe: a dictionary comprehension.
-  - A destructuring clause is built by `Emitter::destructure`
-    (`crates/mojito-emit/src/destructuring.rs`), as `lower_destructure`
-    lowers it.
-  - R1227 (a comprehension lowered as nested `for` statements through
-    HIR) would move it onto the statement path; it is related, not a
-    prerequisite.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on R3461 (HIR's slots for a clause's bindings).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3458 A written-back subscript is not emitted**
 
@@ -1745,6 +1719,32 @@ intro holds the stage's rules.
     `origin_unsafe_mut_cast`'s `main`.
   - Merges R3442 to R3447 (2026-12-22).
   - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3465 A memory-only `and`/`or` received by address passes its value,
+  not its result slot**
+
+  Problem: `(a or b).byte_length()` over two `String`s stops with "invalid
+  checked program: receiver of 'String.byte_length' is received by address
+  but passes a String value", where the pin runs it.
+  - Cause: `short_circuit_into_slot`
+    (`crates/mojito-mir/src/mir/lower_expr/ctrl.rs`) moves the chosen
+    operand into a result slot and forwards it, and a by-address receiver
+    takes the forward. `conditional_result_slot`
+    (`crates/mojito-mir/src/mir/call_results.rs`) finds the slot of a
+    conditional expression only.
+  - The emitter has the same gap, in `Emitter::temporary_receiver`
+    (`crates/mojito-emit/src/methods.rs`), and refuses it as
+    `receiver.short_circuit` (1 corpus body).
+  - Fix the lowering first, then emit it, as R3463 does.
+  - Probe: `def recv(a: String, b: String) -> Int: return (a or
+    b).byte_length()`, which prints `1` at the pin for `"a", "b"`.
+  - Probe: `if a and b:` over `String`s, which runs, and which only the
+    emitter refuses: `and_or_value_operands`' `main`.
+  - Found while landing R3457 (2026-12-22).
+  - Done when the first probe runs as the pin does and both export to the
+    lowering's text (`tests/emit_test.rs`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2151,7 +2151,7 @@ intro holds the stage's rules.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3398, R3401,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
     R3457, R3458, R3424, R3418, R3426, R3427, R3428, R3429, R3432, R3436,
-    R3437, R3438, R3439, R3440, R3441, R3463, R3464.
+    R3437, R3438, R3439, R3440, R3441, R3463, R3464, R3465.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -14227,7 +14227,8 @@ follow-ups the landed producer stages filed come last.
     are.
   - Lever: lower a comprehension as a nest of `for` statements through
     HIR, so a clause target is the `for` statement's desugar.
-  - The emitter's comprehension (R3457) would then be the `for`
+  - The emitter's comprehension
+    (`crates/mojito-emit/src/comprehensions.rs`) would then be the `for`
     statement's.
   - Probe: `conformance/probes/comprehension_sequence_target.mojo`.
   - Probe: `[k + 1 for k in d.keys()]` over a `var d: Dict[Int, Int]`

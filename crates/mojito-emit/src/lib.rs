@@ -54,8 +54,11 @@
 //! getter and its setter, the setter's call numbered after the body's
 //! values; the destructuring assignments ([`destructuring`]), built as
 //! upstream's tuple unpacking, each element read through the tuple's
-//! accessor and copied, taken, or bound by reference; the loans a value carries into its storage
-//! ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
+//! accessor and copied, taken, or bound by reference; the comprehensions
+//! ([`comprehensions`]), built as upstream's `emitComprehension`: the
+//! collection built empty in a hidden slot, each clause a `for` loop or an
+//! `hlcf.if` around the ones after it, and the element inserted inside
+//! them all; the loans a value carries into its storage ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
 //! a method's, and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
 //! call, a view's result held with its loan, and the hidden slot a
@@ -79,6 +82,7 @@
 mod calls;
 mod closures;
 mod collectors;
+mod comprehensions;
 mod conversions;
 mod defaults;
 mod destructuring;

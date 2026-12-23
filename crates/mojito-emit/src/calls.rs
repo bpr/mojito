@@ -1088,6 +1088,7 @@ impl Emitter<'_> {
                 | CheckedOp::Infix(..)
                 | CheckedOp::Reflected(..)
                 | CheckedOp::Prefix(..)
+                | CheckedOp::Comprehension { .. }
                 | CheckedOp::Mlir {
                     result: Some(_),
                     ..
@@ -1764,6 +1765,19 @@ impl Emitter<'_> {
         self.place_reference(ctx, place, &handle_ty, (location, read_origin(place)))
     }
 
+    /// The name `operand` reads under the uses over it, when a reference
+    /// reaches the place it names ([`Self::reference_reaches`]).
+    pub fn reached_name<'e>(&mut self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
+        let read = self.handled(operand);
+        let name = matches!(
+            self.tables.expression(read.node)?.op,
+            CheckedOp::Identifier(..)
+        );
+        (name && !self.unplaced_constant(read)).then_some(())?;
+        let place = self.place(read).ok()?;
+        self.reference_reaches(&place).then_some(read)
+    }
+
     /// Whether a reference reaches `place`: a `ref` binding it is reached
     /// through, or a root that is a `ref` binding or a reference
     /// parameter.
@@ -1787,7 +1801,7 @@ impl Emitter<'_> {
     /// read by address away from the setup, are refused. `bound` is the
     /// callee's binding of the operand, by address or not, when it binds
     /// it as a read.
-    fn place_read(
+    pub fn place_read(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,

@@ -283,6 +283,35 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(0))
     }
 
+    /// The error slot of handler `index` of `try` `label`, declared here:
+    /// `binding`, the `except`'s own, else a fresh `$try_error<N>`, as the
+    /// lowering's `try_error_slot` finds it.
+    pub fn try_error_slot(
+        &mut self,
+        ctx: &mut Context,
+        label: TryLabel,
+        binding: Option<VarId>,
+        index: usize,
+    ) -> Result<VarId, EmitError> {
+        let slot = match binding {
+            Some(slot) => slot,
+            None if index == 0 => self.intern_slot(ctx, &format!("$try_error{}", label.0))?,
+            None => self.intern_slot(ctx, &format!("$try_error{}_{index}", label.0))?,
+        };
+        let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(slot)
+    }
+
+    /// Region `region` as a block holding the terminator `T` alone, as a
+    /// `lit.try` without an `else` or a `finally` has it.
+    pub fn terminated_region<T: Op>(&mut self, ctx: &mut Context, region: (Ptr<Operation>, usize)) {
+        self.in_region(ctx, region, |this, ctx| {
+            let terminator = terminator_op::<T>(ctx);
+            this.terminate(ctx, terminator);
+        });
+    }
+
     /// The ops of `instruction`, of checked statement `statement`, at its
     /// location.
     fn instruction(
@@ -647,10 +676,7 @@ impl Emitter<'_> {
             this.terminate(ctx, unreachable);
             Ok(())
         })?;
-        self.in_region(ctx, (op, 1), |this, ctx| {
-            let unreachable = terminator_op::<UnreachableOp>(ctx);
-            this.terminate(ctx, unreachable);
-        });
+        self.terminated_region::<UnreachableOp>(ctx, (op, 1));
         self.define(ctx, op, &[]);
         Ok(())
     }
@@ -1285,14 +1311,8 @@ impl Emitter<'_> {
         self.next_try += 1;
         let mut slots = Vec::new();
         for index in 0..handlers.len().max(1) {
-            let slot = match handlers.get(index).and_then(|except| except.slot) {
-                Some(slot) => slot,
-                None if index == 0 => self.intern_slot(ctx, &format!("$try_error{}", label.0))?,
-                None => self.intern_slot(ctx, &format!("$try_error{}_{index}", label.0))?,
-            };
-            let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
-            self.define(ctx, op, &[]);
-            slots.push(slot);
+            let binding = handlers.get(index).and_then(|except| except.slot);
+            slots.push(self.try_error_slot(ctx, label, binding, index)?);
         }
         for (slot, except) in slots.iter().zip(handlers) {
             if let Some(ty) = &except.error_ty {
@@ -1329,17 +1349,11 @@ impl Emitter<'_> {
             let before_else = self.fill_reserved();
             match orelse {
                 Some(orelse) => self.try_part(ctx, (op, ELSE_REGION), orelse)?,
-                None => self.in_region(ctx, (op, ELSE_REGION), |this, ctx| {
-                    let pass_on = terminator_op::<TryYieldOp>(ctx);
-                    this.terminate(ctx, pass_on);
-                }),
+                None => self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION)),
             }
             match finalbody {
                 Some(finalbody) => self.try_part(ctx, (op, FINALLY_REGION), finalbody)?,
-                None => self.in_region(ctx, (op, FINALLY_REGION), |this, ctx| {
-                    let unreachable = terminator_op::<UnreachableOp>(ctx);
-                    this.terminate(ctx, unreachable);
-                }),
+                None => self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION)),
             }
             if !handlers.is_empty() {
                 return Ok(());
@@ -1422,7 +1436,7 @@ impl Emitter<'_> {
 }
 
 /// A terminator of `T` with no operands.
-fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
+pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
     new_op::<T>(ctx, Vec::new(), Vec::new(), 0).get_operation()
 }
 
