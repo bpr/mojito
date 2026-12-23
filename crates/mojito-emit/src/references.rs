@@ -96,13 +96,19 @@ impl<'a> Emitter<'a> {
             return self.refuse("reference.nested");
         }
         let handle_ty = Some(Ty::new(TyKind::Ref(reference.clone())));
-        self.at(Some(node.location()), |this| match &node.op {
-            CheckedOp::Call { name, .. } => this.call_returning(ctx, call, node, (name, handle_ty)),
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
-                this.subscript_call_returning(ctx, call, node, handle_ty)
-            }
-            CheckedOp::MethodCall { .. } => this.method_call_returning(ctx, call, node, handle_ty),
-            _ => this.refuse(&producer_label(node)),
+        self.at(Some(node.location()), |this| {
+            this.with_write_backs(ctx, |this, ctx| match &node.op {
+                CheckedOp::Call { name, .. } => {
+                    this.call_returning(ctx, call, node, (name, handle_ty))
+                }
+                CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                    this.subscript_call_returning(ctx, call, node, handle_ty)
+                }
+                CheckedOp::MethodCall { .. } => {
+                    this.method_call_returning(ctx, call, node, handle_ty)
+                }
+                _ => this.refuse(&producer_label(node)),
+            })
         })
     }
 

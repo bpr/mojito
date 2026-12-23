@@ -1,0 +1,103 @@
+//! Written-back subscripts, the counterpart of upstream's `SubscriptDLValue`
+//! used as a mutable place: a value `__getitem__`'s result, loaded into a
+//! temporary the operation works on, then stored through `__setitem__` once
+//! the operation returns.
+
+use pliron::context::Context;
+
+use mojito_checked::checked::{
+    CheckedExpr, CheckedNodeId, CheckedSubscriptLValue, CheckedSubscriptWriteBack,
+};
+use mojito_hir::hir::HirExpr;
+use mojito_ir::MirPlace;
+
+use crate::emitter::{EmitError, Emitter};
+use crate::stores::SubscriptDLValue;
+
+/// One written-back subscript whose store awaits the end of the operation
+/// using it: the subscript `target`, whose core is `node`, its accessor
+/// `plan`, its formed `lvalue`, and the `element` its getter loaded.
+pub struct PendingWriteBack<'a> {
+    target: HirExpr,
+    node: &'a CheckedExpr,
+    plan: &'a CheckedSubscriptWriteBack,
+    lvalue: SubscriptDLValue,
+    element: MirPlace,
+}
+
+/// The accessors subscript `node` is written back through, when the check
+/// planned its write-back.
+pub fn write_back(node: &CheckedExpr) -> Option<&CheckedSubscriptWriteBack> {
+    match node.op.subscript_lvalue()? {
+        CheckedSubscriptLValue::WriteBack(plan) => Some(plan),
+        CheckedSubscriptLValue::Store(_) | CheckedSubscriptLValue::Set { .. } => None,
+    }
+}
+
+impl Emitter<'_> {
+    /// The place of written-back subscript `target`: the element its getter
+    /// loads, whose store is pending until the enclosing operation ends
+    /// ([`Self::with_write_backs`]). The receiver and the indexes are
+    /// evaluated where written; the getter runs at the setup of the call
+    /// awaiting it, when `target` is one of its operands.
+    pub fn write_back_place(
+        &mut self,
+        ctx: &mut Context,
+        target: &HirExpr,
+    ) -> Result<MirPlace, EmitError> {
+        let tables = self.tables;
+        let Some((node, plan)) = tables
+            .expression(target.node)
+            .and_then(|node| Some((node, write_back(node)?)))
+        else {
+            return self.refuse("access.write_back");
+        };
+        let accessors = (&plan.getter, &plan.setter);
+        let lvalue = self.subscript_dlvalue(ctx, (target, node), accessors)?;
+        self.begin_awaited_setup_read(ctx, node.id);
+        let element =
+            self.load_subscript(ctx, (target, node), &lvalue, (&plan.getter, &plan.element))?;
+        self.pending_write_backs.push(PendingWriteBack {
+            target: target.clone(),
+            node,
+            plan,
+            lvalue,
+            element: element.clone(),
+        });
+        Ok(element)
+    }
+
+    /// The subscript `expression` is, under the uses over it, when it is
+    /// written back: its getter runs at the setup of the call it is an
+    /// operand of, as upstream loads a `SubscriptDLValue` where the call
+    /// uses it.
+    pub fn written_back(&self, expression: &HirExpr) -> Option<CheckedNodeId> {
+        let node = self.tables.expression(self.handled(expression).node)?;
+        write_back(node).map(|_| node.id)
+    }
+
+    /// Build what `build` builds, an operation that may use written-back
+    /// subscripts, then store each back, innermost first, as upstream stores
+    /// a `SubscriptDLValue` once the operation through it returns.
+    pub fn with_write_backs<R>(
+        &mut self,
+        ctx: &mut Context,
+        build: impl FnOnce(&mut Self, &mut Context) -> Result<R, EmitError>,
+    ) -> Result<R, EmitError> {
+        let enclosing = std::mem::take(&mut self.pending_write_backs);
+        let built = build(self, ctx).and_then(|built| {
+            while let Some(pending) = self.pending_write_backs.pop() {
+                self.store_subscript(
+                    ctx,
+                    (&pending.target, pending.node),
+                    &pending.lvalue,
+                    (&pending.plan.getter, &pending.plan.setter),
+                    &pending.element,
+                )?;
+            }
+            Ok(built)
+        });
+        self.pending_write_backs = enclosing;
+        built
+    }
+}

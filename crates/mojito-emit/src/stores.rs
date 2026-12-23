@@ -57,6 +57,16 @@ pub struct OpenSetter<'e, 'n> {
     call: AccessorCall<'n>,
 }
 
+/// A subscript a value getter loads and a setter stores, as upstream's
+/// `SubscriptDLValue` holds it ([`Emitter::subscript_dlvalue`]): the
+/// receiver and each index, by its node and the source it serves, evaluated
+/// once for both accessors, and the place the receiver was read from.
+pub struct SubscriptDLValue {
+    receiver: Value,
+    place: Option<MirPlace>,
+    indexes: Vec<(CheckedNodeId, CheckedCallArgumentSource, Value, Held)>,
+}
+
 impl Emitter<'_> {
     /// The augmented assignment `place OP= value`, its in-place dunder
     /// `inplace` when the check selected one.
@@ -100,7 +110,7 @@ impl Emitter<'_> {
                     self.augmented_setter(ctx, (core, core_node), (plan, setter, contract), value)
                 }
             },
-            Some(CheckedSubscriptLValue::WriteBack(_)) => self.refuse("access.write_back"),
+            Some(CheckedSubscriptLValue::WriteBack(_)) => self.refuse("aug.write_back"),
             Some(CheckedSubscriptLValue::Set { .. }) => self.refuse("aug.subscript"),
         }
     }
@@ -218,6 +228,144 @@ impl Emitter<'_> {
             StoredElement::Value(value),
         )?;
         self.close_setter(ctx, setter, (stored, None))
+    }
+
+    /// The lvalue subscript `target`, whose core is `node`, forms over its
+    /// value `getter` and `setter`, as upstream forms a `SubscriptDLValue`:
+    /// the receiver as the getter takes it, then each raw index, each
+    /// evaluated once for both accessors.
+    pub fn subscript_dlvalue(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&HirExpr, &CheckedExpr),
+        (getter, setter): (&CheckedCallContract, &CheckedCallContract),
+    ) -> Result<SubscriptDLValue, EmitError> {
+        let (object, indexes, sources) = self.subscript_operands(node)?;
+        let Some(object) = child(target, object) else {
+            return self.refuse("call.operand");
+        };
+        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
+        let lends = self.method_lends(&callee, getter, (filled.placed.len(), false))?;
+        let receiver = self.receiver(ctx, getter, object, lends)?;
+        let place = self.value_places.get(&receiver).cloned();
+        let raw = self.raw_indexes(
+            ctx,
+            target,
+            (&indexes, &sources),
+            [Some(getter), Some(setter)],
+            true,
+        )?;
+        Ok(SubscriptDLValue {
+            receiver,
+            place,
+            indexes: raw
+                .into_iter()
+                .zip(sources)
+                .map(|((operand, value, held), source)| (operand.node, source, value, held))
+                .collect(),
+        })
+    }
+
+    /// The element of `lvalue`, subscript `target`'s, whose core is `node`,
+    /// loaded, as upstream's `SubscriptDLValue::emitLoad` loads it: the
+    /// indexes as `getter` takes them, its call, and its result, typed
+    /// `element`, in a `$call_result_tmp_r<N>` slot, whose place it is.
+    pub fn load_subscript(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&HirExpr, &CheckedExpr),
+        lvalue: &SubscriptDLValue,
+        (getter, element): (&CheckedCallContract, &Ty),
+    ) -> Result<MirPlace, EmitError> {
+        let (written, sources) = self.adapted_indexes(ctx, target, lvalue, getter)?;
+        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
+        let call = AccessorCall {
+            contract: getter,
+            callee,
+            filled,
+            receiver: lvalue.receiver,
+            written,
+            edge: AccessorEdge::AtCall,
+        };
+        let location = node.location();
+        let current = self.accessor(
+            ctx,
+            node,
+            call,
+            (ResultRegister::Bounded, getter.result_ty.clone()),
+            |this, ctx| this.call_boundary(ctx, getter, &location),
+        )?;
+        let Some(reg) = self.value_regs.get(&current).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let slot = self.call_result_slot(ctx, current, (reg, element))?;
+        Ok(MirPlace::root(slot, Some(element.clone())))
+    }
+
+    /// Store `element` back into `lvalue`, subscript `target`'s, whose core
+    /// is `node`, as upstream's `SubscriptDLValue::emitStore` stores it: the
+    /// receiver as `getter` left it, the indexes as `setter` takes them,
+    /// the element as it takes its value
+    /// ([`Self::augmented_setter_value`]), and its call, its result
+    /// numbered after the body's values.
+    pub fn store_subscript(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&HirExpr, &CheckedExpr),
+        lvalue: &SubscriptDLValue,
+        (getter, setter): (&CheckedCallContract, &CheckedCallContract),
+        element: &MirPlace,
+    ) -> Result<(), EmitError> {
+        let (object, ..) = self.subscript_operands(node)?;
+        let Some(object) = child(target, object) else {
+            return self.refuse("call.operand");
+        };
+        let getter_mutates = matches!(
+            getter.receiver_convention,
+            Some(ArgConvention::Mut | ArgConvention::Ref)
+        );
+        let receiver = self.setter_receiver(
+            ctx,
+            setter,
+            object,
+            (lvalue.receiver, lvalue.place.as_ref()),
+            getter_mutates,
+        )?;
+        let (mut written, mut sources) = self.adapted_indexes(ctx, target, lvalue, setter)?;
+        let keywords = sources
+            .iter()
+            .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
+            .count();
+        let value_source = CheckedCallArgumentSource::Keyword(keywords);
+        sources.push(value_source);
+        written.push(self.augmented_setter_value(
+            ctx,
+            node,
+            (setter, value_source),
+            StoredElement::Slot(element),
+        )?);
+        let (callee, filled) = self.accessor_shape(target, (node, setter), &sources)?;
+        let location = node.location();
+        let span = self
+            .value_spans
+            .get(&receiver)
+            .map_or_else(|| location.clone(), |(span, _)| span.clone());
+        let call = AccessorCall {
+            contract: setter,
+            callee,
+            filled,
+            receiver,
+            written,
+            edge: AccessorEdge::AtCall,
+        };
+        self.accessor(
+            ctx,
+            node,
+            call,
+            (ResultRegister::Late(span), Ty::none()),
+            |this, ctx| this.call_boundary(ctx, setter, &location),
+        )?;
+        Ok(())
     }
 
     /// Destroy the `element` the reference `handle` addresses before a
@@ -417,101 +565,27 @@ impl Emitter<'_> {
         ),
         value: &HirExpr,
     ) -> Result<(), EmitError> {
-        let getter = &plan.getter;
         let location = node.location();
-        let (object, indexes, mut sources) = self.subscript_operands(node)?;
-        let Some(receiver_expr) = child(target, object) else {
-            return self.refuse("call.operand");
-        };
-        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
-        let lends = self.method_lends(&callee, getter, (filled.placed.len(), false))?;
-        let receiver = self.receiver(ctx, getter, receiver_expr, lends)?;
-        let receiver_place = self.value_places.get(&receiver).cloned();
-        let raw = self.raw_indexes(
-            ctx,
-            target,
-            (&indexes, &sources),
-            [Some(getter), Some(setter)],
-            true,
-        )?;
+        let lvalue = self.subscript_dlvalue(ctx, (target, node), (&plan.getter, setter))?;
         let operand = self.in_place_operand(ctx, inplace, value)?;
-        let mut written = Vec::new();
-        for (&(operand, value, held), source) in raw.iter().zip(&sources) {
-            written.push(self.adapted_index(ctx, getter, *source, (operand, value), held)?);
-        }
-        let call = AccessorCall {
-            contract: getter,
-            callee,
-            filled,
-            receiver,
-            written,
-            edge: AccessorEdge::AtCall,
-        };
-        let current = self.accessor(
+        let element = self.load_subscript(
             ctx,
-            node,
-            call,
-            (ResultRegister::Bounded, getter.result_ty.clone()),
-            |this, ctx| this.call_boundary(ctx, getter, &location),
+            (target, node),
+            &lvalue,
+            (&plan.getter, &plan.operand_ty),
         )?;
-        let Some(reg) = self.value_regs.get(&current).copied() else {
-            return self.refuse("expr.unnumbered");
-        };
-        let slot = self.call_result_slot(ctx, current, (reg, &plan.operand_ty))?;
-        let slot_place = MirPlace::root(slot, Some(plan.operand_ty.clone()));
         let wanted = inplace
             .receiver_requires_place
             .then_some(Mutability::Mutable);
-        let updated = self.receiver_of_place(ctx, &slot_place, (&location, node), wanted)?;
+        let updated = self.receiver_of_place(ctx, &element, (&location, node), wanted)?;
         self.in_place_dunder(ctx, node, (updated, inplace), operand)?;
-        let getter_mutates = matches!(
-            getter.receiver_convention,
-            Some(ArgConvention::Mut | ArgConvention::Ref)
-        );
-        let receiver = self.setter_receiver(
+        self.store_subscript(
             ctx,
-            setter,
-            receiver_expr,
-            (receiver, receiver_place.as_ref()),
-            getter_mutates,
-        )?;
-        let mut written = Vec::new();
-        for (&(operand, value, held), source) in raw.iter().zip(&sources) {
-            written.push(self.adapted_index(ctx, setter, *source, (operand, value), held)?);
-        }
-        let keywords = sources
-            .iter()
-            .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
-            .count();
-        let value_source = CheckedCallArgumentSource::Keyword(keywords);
-        sources.push(value_source);
-        written.push(self.augmented_setter_value(
-            ctx,
-            node,
-            (setter, value_source),
-            StoredElement::Slot(&slot_place),
-        )?);
-        let (callee, filled) = self.accessor_shape(target, (node, setter), &sources)?;
-        let span = self
-            .value_spans
-            .get(&receiver)
-            .map_or_else(|| location.clone(), |(span, _)| span.clone());
-        let call = AccessorCall {
-            contract: setter,
-            callee,
-            filled,
-            receiver,
-            written,
-            edge: AccessorEdge::AtCall,
-        };
-        self.accessor(
-            ctx,
-            node,
-            call,
-            (ResultRegister::Late(span), Ty::none()),
-            |this, ctx| this.call_boundary(ctx, setter, &location),
-        )?;
-        Ok(())
+            (target, node),
+            &lvalue,
+            (&plan.getter, setter),
+            &element,
+        )
     }
 
     /// The stored `element` as `setter` takes it as its argument `source`,
@@ -901,6 +975,27 @@ impl Emitter<'_> {
         Ok(raw)
     }
 
+    /// The indexes of `lvalue`, subscript `target`'s, each as accessor
+    /// `contract` takes it ([`Self::adapted_index`]), and the source each
+    /// serves.
+    fn adapted_indexes(
+        &mut self,
+        ctx: &mut Context,
+        target: &HirExpr,
+        lvalue: &SubscriptDLValue,
+        contract: &CheckedCallContract,
+    ) -> Result<(Vec<Value>, Vec<CheckedCallArgumentSource>), EmitError> {
+        let (mut written, mut sources) = (Vec::new(), Vec::new());
+        for &(index, source, value, held) in &lvalue.indexes {
+            let Some(operand) = child(target, index) else {
+                return self.refuse("call.operand");
+            };
+            written.push(self.adapted_index(ctx, contract, source, (operand, value), held)?);
+            sources.push(source);
+        }
+        Ok((written, sources))
+    }
+
     /// The raw index `value` of `operand`, serving `source`, as accessor
     /// `contract` takes it, as the lowering's
     /// `apply_checked_call_value_adjustments` and `address_index_operand`
@@ -1034,7 +1129,8 @@ enum StoredElement<'p> {
     Value(Value),
 }
 
-/// How a raw subscript index is held for an augmented store's accessors
+/// How a raw subscript index is held for the getter and the setter it is
+/// evaluated once for
 /// ([`Emitter::hold_index`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Held {

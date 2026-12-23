@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3466**.
+Next free ID: **R3470**.
 
 ## Ordered Work
 
@@ -1402,37 +1402,9 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
 omitted arguments, converting raises, and nested functions are emitted
 (closure storages are the `waist-w4b-closures` track's),
 `.mir` artifacts end, and then the statements and expressions built on
-those calls (write-backs, synthesized members). No entry here
+those calls (synthesized members). No entry here
 depends on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3458 A written-back subscript is not emitted**
-
-  The emitter refuses a subscript whose value getter's result is used as
-  a mutable place (`access.write_back`, and `place.Index` over one): the
-  getter into a temporary, the operation on it, then `__setitem__`.
-  - Counterpart of `write_back.rs` (`materialize_write_back_place`,
-    `with_write_backs`, `flush_write_backs`, `emit_write_back`) in
-    `crates/mojito-mir/src/mir`, as upstream loads and stores a
-    `SubscriptDLValue`.
-  - Reached from `place`'s write-back arm (a field store's base,
-    `s[0].x = 9`, and a nested setter's receiver, `s[0][1] = 7`),
-    `lower_setup_receiver_with`'s write-back receiver (`s[0].bump()`),
-    and a call operand's (`bump(s[0])`).
-  - Pending setters flush after each statement instruction and around
-    each call, method call, inline MLIR op, address builtin, and variant
-    op, as `lower_instr` and `lower_expr` wrap them.
-  - Each setter is the accessor call `Emitter::accessor` builds with a
-    late result (`ResultRegister::Late`), as `crates/mojito-emit/src/stores.rs`'
-    setter stores are.
-  - Probe: `s[0].bump(); s[0].x = 9` over a value getter
-    (`/home/bpr/claude/probes/r3397/p2.mojo`'s `wb`).
-  - Probe: `subscript_write_back_lifecycle`'s, `sliced_subscript_write_back`'s,
-    and `inplace_subscript_value`'s `main`s.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3394 Synthesized members, fieldwise constructors, requirement
   defaults, and compile-time thunks are not emitted**
@@ -1786,6 +1758,9 @@ intro holds the stage's rules.
     `TrivialDispatch.call`.
   - Probe: `eval.ParamConstant` (1): `simd_non_power_of_two_width`'s
     `main`.
+  - Probe: `store.retained_index` (0) and `expr.Named` (0), a written-back
+    subscript whose index an accessor takes by `mut`, or is a walrus:
+    `mut_idx` and `walrus` (`/home/bpr/claude/probes/r3458/z`).
   - Done when the census refuses no corpus body at a label only this entry
     names.
   - Depends on nothing.
@@ -3301,6 +3276,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R3469 A reference read out of a value getter's result outlives
+  it**
+
+  Problem: `var y = s[0].q[0]` over a value `__getitem__` returning a struct
+  with a `List` field stops with "use after Pointer deallocation", where the
+  pin prints the element.
+  - Drop elaboration destroys both the getter's result and `s` before the
+    element is read, so the element's reference holds neither. `mk().q[0]`
+    over a function's result reads correctly.
+  - The likely lever is the owner the check names for such a temporary
+    (`temporary_owner`, `checker/origins/actuals.rs`), beside
+    `is_owned_subscript`. It is not traced further.
+  - Probe: `print(s[0].q[0])`
+    (`/home/bpr/claude/probes/r3458/y/tmp_field_index.mojo`).
+  - Found while landing R3458 (2026-12-22).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R304 A view copied out of a reference result carries no loan on the
   storage it views**
 
@@ -4157,6 +4150,20 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `o[0][0] += 3`, both levels a value getter and a setter, prints
     `get`, `get`, `inner set`, `set` at the pin, while Mojito prints one
     `get`.
+  - The same reload is missing from a plain nested write-back, `s[0, 1][2].x
+    = 7` or `s[0, 1][2].bump(7)`: the pin calls the outer getter once to
+    load the inner element and again before the inner setter stores.
+  - Probe (wrong result): `h[idx(0)].a, h[idx(1)].b = (3, 4)` over a getter
+    returning one shared `Q` prints `3 4` at the pin, which loads and stores
+    each leaf in turn. Mojito loads both first, so the second store undoes
+    the first (`3 0`).
+  - The emitter forms, loads, and stores a `SubscriptDLValue` in three steps
+    (`subscript_dlvalue`, `load_subscript`, `store_subscript` in
+    `crates/mojito-emit/src/stores.rs`), the split the lever asks for. The
+    lowering changes with it.
+  - Probes: `aug_field`, `aug_nested`, `nested_bump`, `nested_field`,
+    `strkey`, `destr` (`/home/bpr/claude/probes/r3458/x`) and `destr_same`
+    (`z`).
   - Found while landing R1503 (2026-10-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4176,7 +4183,66 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: the same store through a value getter with a setter,
     `s[idx(0)].x = rhs(5)`, prints `rhs`, `idx`, `get 0`, `set 0` where the
     pin prints `idx`, `rhs`, `get 0`, `set 0`.
+  - Probe: `s[s.w.n].x = s[2].x`, both through a value getter, calls the
+    getter for the right-hand side after the target's (`get 5`, `get 2`) at
+    the pin and before it in Mojito
+    (`/home/bpr/claude/probes/r3458/z/selfm.mojo`).
   - Found while landing R1503 (2026-10-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3466 A field of a value getter's result is no lvalue of its own**
+
+  Problem: `bumpx(s[0].x, 2)` over `def bumpx(mut x: Int, n: Int)`, `s` with
+  a value getter and a setter, stops with "invalid checked program: argument
+  0 of 'bumpx' is received by address but passes a Int value", where the pin
+  loads the field, calls `bumpx`, and stores it back.
+  - Upstream's member of a `SubscriptDLValue` is a dynamic lvalue too: its
+    load copies the field out of the loaded element, and its store writes the
+    field and then the element.
+  - Cause: `bind_mutable_subscript_arguments` (`checker/places.rs`) records a
+    write-back for an argument that is the subscript itself, not for a member
+    chain over one.
+  - Probe (accepted, the pin rejects): `s[0, 1].p.bump(7)`, `s[0, 1].p.x =
+    7`, `s[0, 1].p += 3`, and `s[0].q.append(4)`, whose field is not
+    `ImplicitlyCopyable`, are "value of type 'P' cannot be implicitly copied"
+    at the pin, since the field's load copies it.
+  - Probes: `fieldarg`, `args2`, `deep_bump`, `deep_field`, `aug_deep`, and
+    `lst` (`/home/bpr/claude/probes/r3458/x`).
+  - Found while landing R3458 (2026-12-22).
+  - Depends on R1625.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3467 A value getter's result given to a `ref` parameter is computed
+  before the later arguments**
+
+  Problem: `bumpr(s[idx(0)], rhs(1))` over `def bumpr(ref p: P, n: Int)`
+  prints `idx`, `get`, `rhs`, while the pin prints `idx`, `rhs`, `get`.
+  - Upstream loads a `SubscriptDLValue` where the call uses it, at its setup,
+    whatever the parameter's convention.
+  - Cause: the lowering's `setup_reference`
+    (`crates/mojito-mir/src/mir/calls.rs`) awaits a written-back subscript,
+    which only a `mut` argument is. The emitter's `Emitter::setup_reference`
+    follows it.
+  - Probe: `/home/bpr/claude/probes/r3458/x/refarg.mojo`.
+  - Found while landing R3458 (2026-12-22).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3468 Two written-back subscripts of one receiver are rejected as
+  aliasing**
+
+  Problem: `bump2(1, s[0], s[1])` over two `mut` parameters, `s` with a value
+  getter and a setter, is rejected with "'s' is borrowed mutably and also
+  used at the same call (a mutable borrow must be exclusive)", where the pin
+  runs it.
+  - Each argument is a temporary the getter loads, so neither call borrows
+    `s` while the other's element lives.
+  - Cause: `check_call_aliasing` (`checker/places.rs`) takes such an argument
+    for a place rooted at `s`. An owned subscript (`is_owned_subscript`) is a
+    temporary of its own.
+  - Probe: `/home/bpr/claude/probes/r3458/z/two_args.mojo`.
+  - Found while landing R3458 (2026-12-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

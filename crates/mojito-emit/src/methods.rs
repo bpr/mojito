@@ -87,6 +87,7 @@ use crate::calls::{
 };
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
+use crate::write_backs::write_back;
 
 impl<'a> Emitter<'a> {
     /// Method call `node`, which `expression` evaluates, as the lowering's
@@ -534,9 +535,11 @@ impl<'a> Emitter<'a> {
             return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
         }
         let tail = self.block().deref(ctx).get_tail();
-        let awaited = by_value
-            .then(|| self.setup_reference(receiver, None))
-            .flatten();
+        let awaited = self.written_back(receiver).or_else(|| {
+            by_value
+                .then(|| self.setup_reference(receiver, None))
+                .flatten()
+        });
         let (value, start) = match awaited {
             Some(call) => self.awaiting_setup(call, |this| {
                 this.receiver(ctx, contract, receiver, lends_immutably)
@@ -655,7 +658,14 @@ impl<'a> Emitter<'a> {
                 op: ImplicitOp::ReadReference { .. },
                 ..
             } => {
-                let place = self.reference_result_place(ctx, core, (false, false))?;
+                let place =
+                    self.reference_result_place(ctx, core, (false, uses.borrowed == Some(true)))?;
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if write_back(core_node).is_some() =>
+            {
+                let place = self.lvalue(ctx, core)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Transfer { .. } if uses.in_place => match core.children.first() {
@@ -1465,9 +1475,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The node receiver `receiver` computes under the uses over it, and
-    /// those uses: whether the check copies it, whether it reads it by
-    /// value or lends a `^` in place, and the `rebind` over it. A borrow,
-    /// a load with no copy, a consume, and an assertion over it are
+    /// those uses: the borrow over it, whether the check copies it, whether
+    /// it reads it by value or lends a `^` in place, and the `rebind` over
+    /// it. A load with no copy, a consume, and an assertion over it are
     /// refused.
     fn receiver_core<'e>(
         &self,
@@ -1493,7 +1503,9 @@ impl<'a> Emitter<'a> {
                     uses.in_place |= *in_place;
                 }
                 ImplicitOp::Retain => {}
-                ImplicitOp::Borrow { .. } => return self.refuse("receiver.borrow"),
+                ImplicitOp::Borrow { mutable } => {
+                    uses.borrowed = Some(uses.borrowed == Some(true) || *mutable);
+                }
                 ImplicitOp::LoadNoCopy => return self.refuse("receiver.load_no_copy"),
                 ImplicitOp::Consume { .. } => return self.refuse("receiver.consume"),
                 ImplicitOp::ParamAssert { .. } => return self.refuse("receiver.assert"),
@@ -1600,6 +1612,8 @@ impl Address {
 /// `rebind` over it.
 #[derive(Clone, Copy, Default)]
 struct ReceiverUses {
+    /// The borrow over it, and whether that lends it mutably.
+    borrowed: Option<bool>,
     copy: bool,
     by_value: bool,
     in_place: bool,

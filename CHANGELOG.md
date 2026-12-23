@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits a written-back subscript
+  (`s[0].bump()`, `s[0].x = 9`, `bump(s[0])`) as upstream forms, loads, and
+  stores a `SubscriptDLValue`: the value getter's result in a temporary, the
+  operation on it, then the setter. Over the corpus 13,113 bodies emit
+  identically (13,082 before). Three written-back subscripts the pin runs now
+  run in Mojito too: one whose getter raises, which destroyed its temporary
+  twice; one whose accessors raise their own error type inside a function
+  that raises another, which was an invalid program; and an operator's `mut
+  self` operand (`-s[0]`), whose change was never stored (R3458).
+
 - The emitter (`mojito-emit`) now emits list, set, and dictionary
   comprehensions as upstream's `emitComprehension` builds them: the
   collection built empty in a hidden slot, each `for` clause from the `for`

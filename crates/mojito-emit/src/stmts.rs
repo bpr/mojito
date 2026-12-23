@@ -327,7 +327,7 @@ impl Emitter<'_> {
         });
         let anchors = std::mem::take(&mut self.pending_anchors);
         let built = self.at(location, |this| {
-            this.dispatch(ctx, instruction)?;
+            this.with_write_backs(ctx, |this, ctx| this.dispatch(ctx, instruction))?;
             this.flush_anchors(ctx)
         });
         self.pending_anchors = anchors;
@@ -1116,7 +1116,8 @@ impl Emitter<'_> {
     /// `discard_result` does: its value held in its call-result slot when
     /// its call returns it through memory ([`Self::result_storage`]); a
     /// call's reference result is the reference alone, its referent
-    /// neither read nor copied. Any other expression is refused.
+    /// neither read nor copied. A subscript through a value getter is that
+    /// accessor's call. Any other expression is refused.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
@@ -1134,6 +1135,8 @@ impl Emitter<'_> {
                 node.op,
                 CheckedOp::Call { .. }
                     | CheckedOp::MethodCall { .. }
+                    | CheckedOp::Index { .. }
+                    | CheckedOp::MultiIndex { .. }
                     | CheckedOp::Mlir {
                         op: MlirOpKind::ExternalCall { .. },
                         ..

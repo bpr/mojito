@@ -52,7 +52,9 @@
 //! assignment's in-place dunder called on its place, and a subscript
 //! store, plain or augmented, through its getter's reference or a value
 //! getter and its setter, the setter's call numbered after the body's
-//! values; the destructuring assignments ([`destructuring`]), built as
+//! values; the written-back subscripts ([`write_backs`]): a value getter's
+//! result used as a mutable place, loaded into a slot the operation works
+//! on and stored through the setter once the operation returns; the destructuring assignments ([`destructuring`]), built as
 //! upstream's tuple unpacking, each element read through the tuple's
 //! accessor and copied, taken, or bound by reference; the comprehensions
 //! ([`comprehensions`]), built as upstream's `emitComprehension`: the
@@ -97,6 +99,7 @@ mod references;
 mod stmts;
 mod stores;
 mod subscripts;
+mod write_backs;
 
 pub use emitter::{
     EmitError, EmitInput, EmittedUnit, emit_module_initializer,

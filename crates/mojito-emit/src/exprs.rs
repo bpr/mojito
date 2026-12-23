@@ -66,6 +66,7 @@ use mojito_types::types::{
     simd_length_of_image, simd_storage, storage_simd,
 };
 
+use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::operators::contracted;
 
@@ -145,7 +146,9 @@ impl<'a> Emitter<'a> {
                 None => self.refuse(&format!("expr.{}", op_label(&node.op))),
             },
             _ => self.at(Some(node.location()), |this| {
-                this.located_value(ctx, expression, node, uses)
+                this.with_write_backs(ctx, |this, ctx| {
+                    this.located_value(ctx, expression, node, uses)
+                })
             }),
         }?;
         if let Some(ty) = &node.ty {
@@ -1296,10 +1299,10 @@ impl<'a> Emitter<'a> {
 
     /// The transfer `x^` node `node` is, of the operand `operand` under a
     /// `read` over it, as the lowering's `transfer` lowers it: a trivial
-    /// value's copy, which
-    /// leaves its source initialized; otherwise the whole local slot
-    /// moved out, running its type's `__moveinit__`, or forwarded with no
-    /// initializer to a consumer that owns it.
+    /// value's copy, which leaves its source initialized; a temporary's own
+    /// value; otherwise the whole local slot moved out, running its type's
+    /// `__moveinit__`, or forwarded with no initializer to a consumer that
+    /// owns it.
     fn transfer(
         &mut self,
         ctx: &mut Context,
@@ -1328,6 +1331,9 @@ impl<'a> Emitter<'a> {
             CheckedOp::Member { .. } => {
                 let place = self.place(operand)?;
                 return self.move_place(ctx, &place, node);
+            }
+            _ if fresh_temporary(transferred) => {
+                return self.value(ctx, operand);
             }
             _ => return self.refuse("expr.Transfer"),
         };

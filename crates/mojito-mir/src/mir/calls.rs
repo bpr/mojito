@@ -280,13 +280,14 @@ impl<'a> Flatten<'a> {
             reads.sort_by_key(|(source, _)| rank(source));
             forwards.sort_by_key(|(source, _)| rank(source));
         }
-        for instr in reads
-            .into_iter()
-            .chain(forwards)
-            .flat_map(|(_, instrs)| instrs)
-        {
-            self.emit_op(instr);
-        }
+        // A deferred raising call was lowered with its error region, which
+        // moves with it.
+        self.f.body.instrs.extend(
+            reads
+                .into_iter()
+                .chain(forwards)
+                .flat_map(|(_, instrs)| instrs),
+        );
     }
 
     /// Lower one operand of the innermost open call with `lower`, one

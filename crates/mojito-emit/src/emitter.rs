@@ -58,6 +58,7 @@ use mojito_types::types::Ty;
 
 use crate::calls::AwaitedSetup;
 use crate::closures::ClosureScope;
+use crate::write_backs::PendingWriteBack;
 
 /// What a body's ops are emitted from: the checked program, the
 /// program's declarations, and where a span's start is placed.
@@ -385,6 +386,9 @@ pub struct Emitter<'a> {
     /// as, at its consumer's setup: a direct call's from its call's setup
     /// on, an accessor's or a method's from after its slot's loans.
     pub awaited_setup: Option<AwaitedSetup>,
+    /// The written-back subscripts whose stores await the end of the
+    /// operation using them ([`Self::with_write_backs`]).
+    pub pending_write_backs: Vec<PendingWriteBack<'a>>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
@@ -1355,6 +1359,7 @@ impl Frame {
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
                 awaited_setup: None,
+                pending_write_backs: Vec::new(),
                 called: HashSet::new(),
                 call_sites: HashSet::new(),
                 subscript_calls: HashSet::new(),

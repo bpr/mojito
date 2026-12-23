@@ -111,9 +111,14 @@ impl<'a> Flatten<'a> {
                 ))
             })
             .collect::<Vec<_>>();
-        let getter_call = self.mir_subscript_call_contract(
+        let mut getter_call = self.mir_subscript_call_contract(
             plan.getter.clone(),
             &evaluated_indices(&indices, &operands),
+            target.location(),
+        );
+        self.convert_raised(
+            getter_call.raises.as_mut(),
+            target.raise_conversion(),
             target.location(),
         );
         let args = keywords_last(&indices, operands);
@@ -231,9 +236,14 @@ impl<'a> Flatten<'a> {
             CheckedCallArgumentSource::Keyword(keywords),
             CValue::Slot(slot),
         );
-        let setter_call = self.mir_subscript_call_contract(
+        let mut setter_call = self.mir_subscript_call_contract(
             setter.clone(),
             &evaluated_indices(&indices, &operands),
+            target.location(),
+        );
+        self.convert_raised(
+            setter_call.raises.as_mut(),
+            target.raise_conversion(),
             target.location(),
         );
         let args = keywords_last(&indices, operands);

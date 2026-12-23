@@ -6,12 +6,14 @@
 //!
 //! A place's root is a slot, a field step each `mojito.ref_struct_ger`
 //! below it. A place below a call's reference result is rooted at the
-//! hidden slot holding the result's handle, and one below an owned
-//! expression temporary at the storage holding the temporary, as upstream
-//! projects an anonymous `lit.var.decl`; both are built only where the
-//! place is built as an lvalue ([`Emitter::lvalue`]). A temporary the
-//! check materialized is its owner's slot once that slot is stored. A
-//! subscript, a variant's payload, and a `rebind` are refused by label.
+//! hidden slot holding the result's handle, one below an owned expression
+//! temporary at the storage holding the temporary, as upstream projects an
+//! anonymous `lit.var.decl`, and a written-back subscript at the slot its
+//! getter loads ([`Emitter::write_back_place`]); each is built only where
+//! the place is built as an lvalue ([`Emitter::lvalue`]). A temporary the
+//! check materialized is its owner's slot once that slot is stored. Any
+//! other subscript, a variant's payload, and a `rebind` are refused by
+//! label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -35,6 +37,7 @@ use mojito_types::types::Ty;
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
+use crate::write_backs::write_back;
 
 /// The slot a reference to `place` that stands where the place's read
 /// stood originates in, as the lowering's `address_definition` keeps the
@@ -59,7 +62,8 @@ impl Emitter<'_> {
     /// building the ops that reach it: a call's reference result, held in
     /// its hidden slot ([`Self::reference_result_place`]), is the base of
     /// the field steps below it, as the lowering's
-    /// `lower_projected_reference_place` builds it.
+    /// `lower_projected_reference_place` builds it, and so is the element a
+    /// written-back subscript loads ([`Self::write_back_place`]).
     pub fn lvalue(
         &mut self,
         ctx: &mut Context,
@@ -69,7 +73,8 @@ impl Emitter<'_> {
     }
 
     /// Whether the place `expression` designates is reached through a
-    /// call's reference result, which only [`Self::lvalue`] builds.
+    /// call's reference result or a written-back subscript's element, which
+    /// only [`Self::lvalue`] builds.
     pub fn reaches_reference_result(&self, expression: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
@@ -83,6 +88,11 @@ impl Emitter<'_> {
                 .children
                 .first()
                 .is_some_and(|object| self.reaches_reference_result(object)),
+            Some(CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }) => self
+                .tables
+                .expression(used.node)
+                .and_then(write_back)
+                .is_some(),
             _ => false,
         }
     }
@@ -323,6 +333,14 @@ impl Emitter<'_> {
                 place.project(Proj::Field(field.clone()), ty);
                 Ok(place)
             }
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if write_back(node).is_some() =>
+            {
+                match ctx {
+                    Some(ctx) => self.write_back_place(ctx, used),
+                    None => self.refuse("access.write_back"),
+                }
+            }
             op => self.refuse(&format!("place.{}", op_label(op))),
         }
     }
@@ -341,7 +359,8 @@ impl Emitter<'_> {
             return false;
         };
         self.tables.expression(used.node).is_some_and(|node| {
-            (fresh_temporary(node) || matches!(node.op, CheckedOp::ParamConstant { .. }))
+            write_back(node).is_none()
+                && (fresh_temporary(node) || matches!(node.op, CheckedOp::ParamConstant { .. }))
                 && node
                     .op
                     .selected_call()

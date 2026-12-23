@@ -89,23 +89,32 @@ pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
 /// Whether `node` evaluates to a fresh owned temporary, as the lowering's
 /// `Node::is_fresh_temporary` decides of the ops the emitter builds: a
 /// call's result, an operator's, a conditional expression's, a
-/// comprehension's, or an MLIR op's.
-pub const fn fresh_temporary(node: &CheckedExpr) -> bool {
-    matches!(
+/// comprehension's, an MLIR op's, or that of a subscript whose getter
+/// returns by value.
+pub fn fresh_temporary(node: &CheckedExpr) -> bool {
+    let returned = matches!(
         node.op,
-        CheckedOp::Call { .. }
-            | CheckedOp::Invoke { .. }
-            | CheckedOp::MethodCall { .. }
-            | CheckedOp::Infix(..)
-            | CheckedOp::Reflected(..)
-            | CheckedOp::Prefix(..)
-            | CheckedOp::IfExpr { .. }
-            | CheckedOp::Comprehension { .. }
-            | CheckedOp::Mlir {
-                result: Some(_),
-                ..
-            }
-    )
+        CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+    ) && node
+        .op
+        .selected_call()
+        .is_some_and(|contract| contract.reference_result.is_none());
+    returned
+        || matches!(
+            node.op,
+            CheckedOp::Call { .. }
+                | CheckedOp::Invoke { .. }
+                | CheckedOp::MethodCall { .. }
+                | CheckedOp::Infix(..)
+                | CheckedOp::Reflected(..)
+                | CheckedOp::Prefix(..)
+                | CheckedOp::IfExpr { .. }
+                | CheckedOp::Comprehension { .. }
+                | CheckedOp::Mlir {
+                    result: Some(_),
+                    ..
+                }
+        )
 }
 
 impl Emitter<'_> {

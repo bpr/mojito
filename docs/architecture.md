@@ -4691,8 +4691,14 @@ records both accessors, which the seal makes the subscript op's own attribute
 MIR evaluates the receiver and indices once where written, calls the getter
 into a call-result temporary at the enclosing call's setup, lowers the
 operation on the temporary, and calls `__setitem__` with it when the
-operation returns (`mir/write_back.rs`). A raising operation leaves through
-its error region before the store.
+operation returns (`mir/write_back.rs`). Every expression op and every
+statement is such an operation, an operator over a `mut self` operand
+included (`-s[0]`). A raising operation leaves through its error region before
+the store. A raising accessor has an error region of its own, which moves with
+a getter deferred to its call's setup, and its error type converts to the
+enclosing function's as any other call's does. The emitter forms, loads, and
+stores the same lvalue (`mojito-emit`'s `write_backs.rs` over `stores.rs`'
+`SubscriptDLValue`).
 
 Printing and `String()` require `Writable`. A custom `write_to` or
 `write_repr_to` receives `Some[Writer]`; `Writer` and `Writable` are the

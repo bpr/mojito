@@ -23,9 +23,9 @@
 //! `docs/roadmap.md`'s `mojo-shape` track. A keyword subscript
 //! (`s[byte=0:1]`) evaluates its arguments in source order and passes
 //! each keyword one at the parameter its contract binds it to, as the
-//! lowering's fill places it. A subscript writing its result back and a
-//! compile-time index the check recorded no argument for, which the
-//! lowering rebuilds from its binders, are refused by label.
+//! lowering's fill places it. A compile-time index the check recorded no
+//! argument for, which the lowering rebuilds from its binders, is refused
+//! by label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -34,7 +34,7 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
-    CheckedParamArg, CheckedSubscriptArg, CheckedSubscriptLValue,
+    CheckedParamArg, CheckedSubscriptArg,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::effects::would_be_trivially_dead;
@@ -99,14 +99,6 @@ pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) ->
     }
 }
 
-/// Whether subscript `node` writes its getter's result back through its
-/// setter.
-pub fn writes_back(node: &CheckedExpr) -> bool {
-    node.op
-        .subscript_lvalue()
-        .is_some_and(|lvalue| matches!(lvalue, CheckedSubscriptLValue::WriteBack(_)))
-}
-
 impl Emitter<'_> {
     /// Subscript read `node`, which `expression` evaluates, through the
     /// accessor the check selected, as the lowering's `index_expr` and
@@ -122,8 +114,7 @@ impl Emitter<'_> {
     /// taking no run-time index is passed none
     /// ([`Self::compile_time_index`]). A type-keyed read (`v[T]`, or a
     /// literal compile-time index the check closed) is
-    /// [`Self::type_keyed_read`]'s. A subscript writing its result back
-    /// (`access.write_back`) is refused.
+    /// [`Self::type_keyed_read`]'s.
     pub fn subscript_call(
         &mut self,
         ctx: &mut Context,
@@ -149,9 +140,7 @@ impl Emitter<'_> {
 
     /// The callee accessor `contract` of subscript `node`, which
     /// `expression` evaluates, calls, and where it passes the written
-    /// operands serving `sources` ([`Self::place_subscript_operands`]); a
-    /// subscript whose receiver writes its result back
-    /// (`access.write_back`) is refused.
+    /// operands serving `sources` ([`Self::place_subscript_operands`]).
     pub fn accessor_shape(
         &self,
         expression: &HirExpr,
@@ -162,13 +151,6 @@ impl Emitter<'_> {
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
-        if self
-            .tables
-            .expression(self.handled(receiver).node)
-            .is_some_and(writes_back)
-        {
-            return self.refuse("access.write_back");
-        }
         let callee = self.method_callee(&contract.target)?;
         let arguments = accessor_arguments(node, contract);
         let filled =
@@ -419,9 +401,6 @@ impl Emitter<'_> {
                 .any(|index| self.reads_method_reference(index))
         {
             return self.refuse("access.keyword_reference_index");
-        }
-        if writes_back(node) {
-            return self.refuse("access.write_back");
         }
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let (callee, filled) = self.accessor_shape(expression, (node, contract), &sources)?;

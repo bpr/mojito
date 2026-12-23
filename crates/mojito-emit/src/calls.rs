@@ -1553,6 +1553,9 @@ impl Emitter<'_> {
         operand: &HirExpr,
         binding: Option<OperandBinding>,
     ) -> Option<CheckedNodeId> {
+        if let Some(target) = self.written_back(operand) {
+            return Some(target);
+        }
         if self.tables.materialized_temporary(operand.node).is_some() {
             return None;
         }

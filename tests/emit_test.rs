@@ -4011,6 +4011,102 @@ fn emits_subscript_stores() {
     );
 }
 
+/// Written-back subscripts over a value getter and its setter: a field
+/// store's base, a nested setter's receiver, a `mut` argument, and a
+/// method's receiver, one after another.
+const WRITE_BACKS: &str = "\
+struct P(ImplicitlyCopyable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def __getitem__(self, i: Int) -> Int:
+        return self.x
+
+    def __setitem__(mut self, i: Int, v: Int):
+        self.x = v
+
+    def bump(mut self):
+        self.x += 1
+
+
+struct S(Movable):
+    var p: P
+
+    def __init__(out self):
+        self.p = P(1)
+
+    def __getitem__(self, i: Int) -> P:
+        return self.p
+
+    def __setitem__(mut self, i: Int, v: P):
+        self.p = v
+
+
+def bump(mut p: P, n: Int):
+    p.x += n
+
+
+def field(mut s: S, i: Int):
+    s[i].x = 9
+
+
+def nested(mut s: S, i: Int):
+    s[i][1] = 7
+
+
+def argument(mut s: S, i: Int):
+    bump(s[i], i + 1)
+
+
+def receiver(mut s: S):
+    s[0].bump()
+    s[0].x = 9
+
+
+def main():
+    var s = S()
+    field(s, 0)
+    nested(s, 0)
+    argument(s, 0)
+    receiver(s)
+";
+
+#[test]
+fn emits_write_backs() {
+    emits_as_lowered(WRITE_BACKS, &["field", "nested", "argument", "receiver"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/subscript_write_back_raises.mojo"),
+        &[
+            "receiver",
+            "argument",
+            "field",
+            "converted",
+            "typed",
+            "negated",
+        ],
+    );
+    for fixture in [
+        include_str!("../assets/ok/subscript_write_back.mojo"),
+        include_str!("../assets/ok/subscript_write_back_lifecycle.mojo"),
+        include_str!("../assets/ok/sliced_subscript_write_back.mojo"),
+    ] {
+        emits_as_lowered(fixture, &["main"]);
+    }
+}
+
+/// A value getter's result read, not written back, is a temporary.
+#[test]
+fn emits_value_getter_temporaries() {
+    for fixture in [
+        include_str!("../assets/ok/inplace_subscript_value.mojo"),
+        include_str!("../assets/ok/by_value_subscript_temporary_drop.mojo"),
+    ] {
+        emits_as_lowered(fixture, &["main"]);
+    }
+}
+
 /// Destructuring assignments over a tuple parameter or a call's result,
 /// none over a display, whose `VariadicPack` is not emitted: declared,
 /// assigned, and `ref` leaves, nested ones borrowed and taken, a field, a
@@ -4525,11 +4621,6 @@ fn refuses_places_and_call_bound_statements() {
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
         "main",
         "call.display",
-    );
-    refuses(
-        include_str!("../assets/ok/subscript_write_back_lifecycle.mojo"),
-        "main",
-        "access.write_back",
     );
 }
 

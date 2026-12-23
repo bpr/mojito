@@ -43,7 +43,9 @@ impl<'a> Flatten<'a> {
     /// reads its operands off the handle. `node` is no implicit operation:
     /// its consumer lowers that ([`Self::expr_with_adjustments`]).
     pub(in crate::mir) fn expr_op(&mut self, node: Node<'a>) -> Reg {
-        self.at(node.location(), |this| this.located_expr_op(node))
+        self.at(node.location(), |this| {
+            this.with_write_backs(|this| this.located_expr_op(node))
+        })
     }
 
     /// [`Self::expr_op`], its ops at `node`'s location.
@@ -550,20 +552,16 @@ impl<'a> Flatten<'a> {
     /// `None` for any other op, which another family lowers.
     fn call_family(&mut self, node: Node<'a>) -> Option<Reg> {
         Some(match node.op() {
-            CheckedOp::Call { name, .. } => self.with_write_backs(|this| this.call_op(node, name)),
-            CheckedOp::Invoke { .. } => self.with_write_backs(|this| this.invoke_expr(node)),
-            CheckedOp::MethodCall { method, .. } => {
-                self.with_write_backs(|this| this.method_call_expr(node, method))
-            }
-            CheckedOp::Mlir { op, .. } => self.with_write_backs(|this| this.mlir_expr(node, op)),
-            CheckedOp::Address { op, .. } => {
-                self.with_write_backs(|this| this.address_expr(node, op))
-            }
+            CheckedOp::Call { name, .. } => self.call_op(node, name),
+            CheckedOp::Invoke { .. } => self.invoke_expr(node),
+            CheckedOp::MethodCall { method, .. } => self.method_call_expr(node, method),
+            CheckedOp::Mlir { op, .. } => self.mlir_expr(node, op),
+            CheckedOp::Address { op, .. } => self.address_expr(node, op),
             CheckedOp::Variant {
                 op,
                 result: Some(_),
                 ..
-            } => self.with_write_backs(|this| this.variant_expr(node, op)),
+            } => self.variant_expr(node, op),
             _ => return None,
         })
     }
