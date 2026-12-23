@@ -101,11 +101,12 @@ consumer's setup reads it, through a hidden slot holding its loans, as
 the lowering's `reference_result_value` picks), and each argument a
 call leaves to its default (built right before the call op by the rules
 the lowering's argument fill shares, `mojito_ir::call_defaults`), and the
-`read` `VariadicPack` a direct call passes its callee's `*args` (each
-element's address, or a value bound to a slot of the call's, gathered in
-a `lit.ref.pack.create` right after the defaults, its referents kept live
-after the call op, by the rules the fill shares,
-`mojito_ir::collectors`), and the closures a body declares: as
+`VariadicPack` a call passes its callee's `*args` (each element's
+address, or a value bound to a slot of the call's, gathered in a
+`lit.ref.pack.create` right after the defaults, its referents kept live
+after the call op; an owned pack's every element such a value, its slot
+marked destroyed, since the callee's pack destroys it; by the rules the
+fill shares, `mojito_ir::collectors`), and the closures a body declares: as
 upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda without storage
 there, its lifted body's generator framed in the scope its declaration

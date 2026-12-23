@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits the owned `VariadicPack` a call
+  passes a callee's `var *args`, which every tuple display's constructor
+  takes: each element moved into a slot of the call's that the pack then
+  owns. It also keeps the loans a temporary carries when a consuming method
+  takes it by value (`(Pointer(to=x), 7).reverse()`), and reads an argument
+  converted from a reference result at the call's setup. Over the corpus 132
+  more functions emit identically, and 29 more of the library's (R3436).
+
 - The emitter's oracle now covers the standard library: a test emits every
   unit of the `std` package and compares each function with the MIR
   lowering. Of 2,266 functions 1,666 emit identically and none differs; the

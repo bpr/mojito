@@ -1065,7 +1065,7 @@ fn build_collector(
             .map(|register| {
                 (!owned && !reads_value_parameter(prelude, register, function, caller))
                     .then(|| {
-                        borrowed_element(prelude, register, &element, function, location)
+                        borrowed_element(prelude, register, &element, false, function, location)
                             .or_else(|| {
                                 addressed_element(
                                     prelude, register, &element, false, function, location,
@@ -1575,7 +1575,7 @@ fn pack_reference(
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
-    borrowed_element(prelude, register, element, function, location)
+    borrowed_element(prelude, register, element, mutable, function, location)
         .or_else(|| addressed_element(prelude, register, element, mutable, function, location))
         .or_else(|| borrowed_field(prelude, register, element, mutable, function, location))
         .or_else(|| read_reference(prelude, register))
@@ -1854,7 +1854,7 @@ fn borrowed_field(
     Some(ListElement::Borrowed { pointer, roots })
 }
 
-/// The element of a `read` collector the call borrows where it lies: the
+/// The element of a `read` or `mut` collector the call borrows where it lies: the
 /// place `register` loads, its `place.load` in `prelude` (no other
 /// instruction there reading it) becoming the `ref.make` of the element
 /// pointer, as upstream's call addresses a borrowed argument rather than
@@ -1864,6 +1864,7 @@ fn borrowed_element(
     prelude: &mut [MirOp],
     register: Reg,
     element: &Ty,
+    mutable: bool,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
@@ -1886,7 +1887,7 @@ fn borrowed_element(
     let pointer = element_pointer(
         function,
         register,
-        element_lit_ref_type(element, false),
+        element_lit_ref_type(element, mutable),
         location,
     );
     *prelude[at] = MirInstr::MakeRef {

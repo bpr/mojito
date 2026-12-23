@@ -60,7 +60,7 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::pop::scalar::CastToBuiltinOp;
 use mojito_dialect::types::{import_ty_args, import_type};
-use mojito_hir::hir::HirExpr;
+use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::{
     OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
     receiver_by_address,
@@ -72,7 +72,9 @@ use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
 use mojito_ir::value::MirResultAdapter;
-use mojito_ir::{MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle};
+use mojito_ir::{
+    MirLoan, MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle,
+};
 use mojito_symbol::symbol::{
     is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
 };
@@ -1175,25 +1177,7 @@ impl<'a> Emitter<'a> {
         let slot = if loans.is_empty() {
             self.result_storage(ctx, core, value)?
         } else {
-            let Some(reg) = self.value_regs.get(&value).copied() else {
-                return self.refuse("expr.unnumbered");
-            };
-            let Some(ty) = self
-                .value_tys
-                .get(&value)
-                .cloned()
-                .or_else(|| core_node.ty.clone())
-            else {
-                return self.refuse("expr.untyped");
-            };
-            let slot = if self.indirect_result(core) {
-                self.call_result_slot(ctx, value, (reg, &ty))?
-            } else {
-                self.hidden_slot(ctx, value, (&format!("{VIEW_RECEIVER_SLOT}{reg}"), &ty))?
-            };
-            self.establish_loans(ctx, slot, &loans, &location)?;
-            self.aggregate_loans.insert(slot, loans);
-            Some(slot)
+            Some(self.anchored_receiver(ctx, (core, core_node), value, loans)?)
         };
         match slot {
             Some(slot) => {
@@ -1203,6 +1187,38 @@ impl<'a> Emitter<'a> {
             }
             None => self.addressed_value(ctx, core, value, wanted),
         }
+    }
+
+    /// The slot holding `value`, the value of receiver `core`, node
+    /// `core_node`, with the `loans` it carries, as the lowering's
+    /// `lower_method_receiver` anchors it: its call-result slot when its
+    /// call returns it through memory, else a hidden `$view_recv_r<N>` one.
+    fn anchored_receiver(
+        &mut self,
+        ctx: &mut Context,
+        (core, core_node): (&HirExpr, &CheckedExpr),
+        value: Value,
+        loans: Vec<MirLoan>,
+    ) -> Result<VarId, EmitError> {
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| core_node.ty.clone())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        let slot = if self.indirect_result(core) {
+            self.call_result_slot(ctx, value, (reg, &ty))?
+        } else {
+            self.hidden_slot(ctx, value, (&format!("{VIEW_RECEIVER_SLOT}{reg}"), &ty))?
+        };
+        self.establish_loans(ctx, slot, &loans, &core_node.location())?;
+        self.aggregate_loans.insert(slot, loans);
+        Ok(slot)
     }
 
     /// The receiver `core`, node `core_node`, under `rebind[dest]` node
@@ -1295,7 +1311,9 @@ impl<'a> Emitter<'a> {
     /// reference when it is a memory-only struct owning droppable storage;
     /// a name or field, its place's mutable reference when its type is
     /// memory-only, else its value moved out of that place; a temporary,
-    /// its value, held as a memory-only temporary receiver is.
+    /// its value, held as a memory-only temporary receiver is, and one
+    /// passed by value moved out of the slot anchoring the loans it carries
+    /// ([`Self::anchored_receiver`]).
     fn consuming_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1333,7 +1351,13 @@ impl<'a> Emitter<'a> {
             CheckedOp::Identifier(..) | CheckedOp::Member { .. }
         ) {
             if by_value {
-                return self.value(ctx, expression);
+                let value = self.value(ctx, expression)?;
+                let loans = self.aggregate_borrows(receiver)?;
+                if loans.is_empty() {
+                    return Ok(value);
+                }
+                let slot = self.anchored_receiver(ctx, (expression, core_node), value, loans)?;
+                return self.slot_forward(ctx, slot, &location);
             }
             return self.temporary_receiver(
                 ctx,

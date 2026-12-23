@@ -1,5 +1,5 @@
 //! The collector a call passes its callee's positional `*args`, the
-//! counterpart of upstream's `emitRemainingPosOperands`: a `read`
+//! counterpart of upstream's `emitRemainingPosOperands`: a
 //! heterogeneous `*args: *Ts` takes a `VariadicPack` over the
 //! `!lit.ref.pack` of its operands' references (`lit.ref.pack.create`).
 //!
@@ -18,9 +18,15 @@
 //! value the collector makes is numbered after the body's, an address's
 //! read leaving its own register unused.
 //!
-//! An owned or `mut` pack (`call.variadic.owned_pack`), a homogeneous
-//! `VariadicList` (`call.variadic.list`), and a collector whose type the
-//! call does not close (`call.variadic.unbound`) are refused.
+//! A `mut` pack holds mutable references, taken as a `read` one's are. An
+//! owned pack (`var *args`), which a tuple display's constructor takes,
+//! addresses no operand where it lies: each element's value moves into a
+//! slot of the call's, marked destroyed once the pack is built, since the
+//! callee's pack destroys it, and nothing is kept live after the call.
+//!
+//! A homogeneous `VariadicList` (`call.variadic.list`) and a collector
+//! whose type the call does not close (`call.variadic.unbound`) are
+//! refused.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
@@ -75,12 +81,6 @@ impl Emitter<'_> {
         let Some(element) = shape.variadic else {
             return self.refuse("call.variadic");
         };
-        if matches!(
-            shape.variadic_convention,
-            Some(ArgConvention::Var | ArgConvention::Mut)
-        ) {
-            return self.refuse("call.variadic.owned_pack");
-        }
         let operand_types = || {
             elements
                 .iter()
@@ -98,17 +98,20 @@ impl Emitter<'_> {
         if element_types.len() != elements.len() {
             return self.refuse("call.variadic.unbound");
         }
+        let owned = shape.variadic_convention == Some(ArgConvention::Var);
+        let mutable = owned || shape.variadic_convention == Some(ArgConvention::Mut);
         let pack_ty = bound_variadic_pack_type(
             self.declarations.collector_decls().pack,
             element,
             &element_types,
-            false,
-            false,
-            element_origin(false),
+            mutable,
+            owned,
+            element_origin(mutable),
         );
         let values: Vec<Value> = elements.iter().map(|(value, _)| *value).collect();
         self.at(Some(location.clone()), |this| {
-            this.read_pack(ctx, &values, (&pack_ty, &element_types), location)
+            let passed = PackPassing { owned, mutable };
+            this.reference_pack(ctx, &values, (&pack_ty, &element_types, passed), location)
         })
     }
 
@@ -147,30 +150,34 @@ impl Emitter<'_> {
         })
     }
 
-    /// The `read` `VariadicPack` of type `pack_ty` over `values`, of types
+    /// The `VariadicPack` of type `pack_ty` over `values`, of types
     /// `element_types`, as the lowering's `build_variadic_pack` builds it:
     /// each element's reference, a value bound to a slot of the call's,
     /// the `!lit.ref.pack` of the references, the pack over it, then the
     /// slot of each value read out of storage its owner keeps marked
-    /// destroyed;
-    /// with what keeps the elements' places, the shallow values' owners,
-    /// and the value slots live through the call.
-    fn read_pack(
+    /// destroyed; with what keeps the elements' places, the shallow
+    /// values' owners, and the value slots live through the call.
+    ///
+    /// An owned pack addresses no operand where it lies: every element is a
+    /// value bound to a slot, which the pack owns from then on, so each
+    /// slot is marked destroyed and nothing is kept live.
+    fn reference_pack(
         &mut self,
         ctx: &mut Context,
         values: &[Value],
-        (pack_ty, element_types): (&Ty, &[Ty]),
+        (pack_ty, element_types, passed): (&Ty, &[Ty], PackPassing),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
+        let PackPassing { owned, mutable } = passed;
         let shallow: Vec<bool> = values
             .iter()
-            .map(|value| !self.owns_value(ctx, *value))
+            .map(|value| owned || !self.owns_value(ctx, *value))
             .collect();
         let owners = values
             .iter()
             .zip(&shallow)
             .map(|(value, shallow)| {
-                if *shallow {
+                if *shallow && !owned {
                     self.element_owners(ctx, *value)
                 } else {
                     Ok(Vec::new())
@@ -179,10 +186,10 @@ impl Emitter<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut elements = Vec::with_capacity(values.len());
         for (value, element) in values.iter().zip(element_types) {
-            let borrowed = if self.reads_value_parameter(ctx, *value) {
+            let borrowed = if owned || self.reads_value_parameter(ctx, *value) {
                 None
             } else {
-                self.pack_reference(ctx, *value, element, location)?
+                self.pack_reference(ctx, *value, (element, mutable), location)?
             };
             elements.push(borrowed.ok_or(*value));
         }
@@ -207,7 +214,7 @@ impl Emitter<'_> {
                     kept.extend(borrowed.kept);
                 }
                 Err(value) => {
-                    let (pointer, slot) = self.bind_element(ctx, value, ty, location)?;
+                    let (pointer, slot) = self.bind_element(ctx, value, (ty, mutable), location)?;
                     references.push(pointer);
                     kept.extend(owners);
                     if shallow {
@@ -220,8 +227,8 @@ impl Emitter<'_> {
         }
         let refs_ty: Ty = TyKind::LitRefPack {
             elements: element_types.to_vec(),
-            origin: element_origin(false),
-            mutability: Mutability::Immutable,
+            origin: element_origin(mutable),
+            mutability: Mutability::of(mutable),
         }
         .into();
         let refs = self.reserve_filled(location);
@@ -253,7 +260,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        ty: &Ty,
+        (ty, mutable): (&Ty, bool),
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
         let Some(register) = self.value_regs.get(&value).copied() else {
@@ -274,7 +281,7 @@ impl Emitter<'_> {
         self.define(ctx, op, &[]);
         let place = MirPlace::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
-        let reference_ty = element_lit_ref_type(ty, false);
+        let reference_ty = element_lit_ref_type(ty, mutable);
         let handle = import_type(ctx, &reference_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
         self.define_filled(ctx, op, &[result]);
@@ -283,9 +290,9 @@ impl Emitter<'_> {
         Ok((pointer, slot))
     }
 
-    /// The reference a `read` pack holds to its element `value`, of type
-    /// `element`, as upstream's call addresses each argument where it
-    /// lies and the lowering's `pack_reference` finds it: a place's read
+    /// The reference a `read` or `mut` pack holds to its element `value`,
+    /// of type `element`, as upstream's call addresses each argument where
+    /// it lies and the lowering's `pack_reference` finds it: a place's read
     /// becomes the place's address, a by-address operand's reference is
     /// retyped, a read through a reference passes that reference, and a
     /// copy of a slot or of a read value goes for the address of what it
@@ -296,7 +303,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        element: &Ty,
+        (element, mutable): (&Ty, bool),
         location: &SourceSpan,
     ) -> Result<Option<Borrowed>, EmitError> {
         let Some(found) = self.element_address(ctx, value, element, None) else {
@@ -311,7 +318,8 @@ impl Emitter<'_> {
             }
             return Ok(None);
         };
-        self.address(ctx, found, element, location).map(Some)
+        self.address(ctx, found, (element, mutable), location)
+            .map(Some)
     }
 
     /// How `value`'s read is addressed, its uses but `ignoring`'s ignored;
@@ -366,7 +374,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         found: Address,
-        element: &Ty,
+        (element, mutable): (&Ty, bool),
         location: &SourceSpan,
     ) -> Result<Borrowed, EmitError> {
         match found {
@@ -378,8 +386,13 @@ impl Emitter<'_> {
                     return self.refuse("collector.place");
                 };
                 let reference = op.deref(ctx).get_operand(0);
-                let pointer =
-                    self.readdress(ctx, (op, value), (reference, attr), element, location)?;
+                let pointer = self.readdress(
+                    ctx,
+                    (op, value),
+                    (reference, attr),
+                    (element, mutable),
+                    location,
+                )?;
                 self.value_places.insert(pointer, place.clone());
                 Ok(Borrowed {
                     pointer,
@@ -391,8 +404,13 @@ impl Emitter<'_> {
                 let declared = self.slot_tys.get(&var).cloned();
                 let place = MirPlace::root(var, declared.or_else(|| Some(element.clone())));
                 let (reference, attr, _) = self.place_operand(ctx, &place)?;
-                let pointer =
-                    self.readdress(ctx, (op, value), (reference, attr), element, location)?;
+                let pointer = self.readdress(
+                    ctx,
+                    (op, value),
+                    (reference, attr),
+                    (element, mutable),
+                    location,
+                )?;
                 self.value_places.insert(pointer, place.clone());
                 Ok(Borrowed {
                     pointer,
@@ -419,7 +437,7 @@ impl Emitter<'_> {
             Address::Copied { copy, inner } => {
                 self.forget(copy.deref(ctx).get_result(0));
                 Operation::erase(copy, ctx);
-                self.address(ctx, *inner, element, location)
+                self.address(ctx, *inner, (element, mutable), location)
             }
         }
     }
@@ -434,10 +452,10 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (op, value): (Ptr<Operation>, Value),
         (reference, attr): (Value, PlaceAttr),
-        element: &Ty,
+        (element, mutable): (&Ty, bool),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let ty = element_lit_ref_type(element, false);
+        let ty = element_lit_ref_type(element, mutable);
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let made = RefMakeOp::new(ctx, reference, attr, handle).get_operation();
         let span: RegSpan = (
@@ -606,6 +624,16 @@ impl Emitter<'_> {
             .and_then(|place| place.ty.clone());
         addressed.or_else(|| self.value_tys.get(&value).or(checked).map(default_literal))
     }
+}
+
+/// How a pack takes its elements, by its callee's `*args` convention.
+#[derive(Clone, Copy)]
+struct PackPassing {
+    /// Whether the pack owns them, a `var *args`.
+    owned: bool,
+    /// Whether its references are mutable: an owned pack's or a `mut`
+    /// one's.
+    mutable: bool,
 }
 
 /// An element's address a pack holds ([`Emitter::pack_reference`]).

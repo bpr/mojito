@@ -33,7 +33,8 @@
 //! comprehensions, their clauses, filters, and insertions; and the members
 //! synthesized for a struct; and the functions lifted for a parameter's
 //! default or a compile-time expression, and the `comptime` bindings and
-//! displays a body reads.
+//! displays a body reads; and the `VariadicPack` a call passes its
+//! callee's `*args`, borrowed or owned, a tuple display's among them.
 //!
 //! The library's own bodies are compared the same way, every unit of the
 //! `std` package ([`library_bodies_emit_as_they_lower`]), under the
@@ -63,7 +64,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1666;
+const LIBRARY_EMITTED: usize = 1695;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -3637,6 +3638,106 @@ fn emits_method_read_packs() {
     );
 }
 
+/// Owned `*args` packs: transfers, copies, literals, temporaries, and a
+/// `Bool` reference passed to one, a default filled beside one, a raising
+/// callee, a method's, and the pack a tuple display constructs with.
+const OWNED_PACKS: &str = "\
+def take[*Ts: Movable](var *args: *Ts):
+    pass
+
+def tagged[*Ts: Movable](tag: Int, var *args: *Ts, last: Int = 2):
+    pass
+
+def risky[*Ts: Movable](var *args: *Ts) raises:
+    pass
+
+def mk() -> String:
+    return \"m\"
+
+struct L(Copyable):
+    var s: String
+
+    def __init__(out self):
+        self.s = \"l\"
+
+    def take[*Ts: Movable](self, var *args: *Ts):
+        pass
+
+def moved(var s: String):
+    take(s^, 1)
+
+def copied(s: String, n: Int, l: L):
+    take(s.copy(), n, l.s.copy(), mk())
+
+def empty():
+    take()
+
+def filled(var s: String):
+    tagged(1, s^)
+
+def raising(var s: String) raises:
+    risky(s^, 1)
+
+def method(l: L, var s: String):
+    l.take(s^, mk())
+
+def element(t: Tuple[Bool, Int]):
+    take(t[0], t[1])
+
+def display(var s: String) -> Tuple[String, Int]:
+    return (s^, 1)
+
+def unpacked():
+    var a, b = (True, False)
+    _ = a
+    _ = b
+
+def main() raises:
+    moved(\"a\")
+    copied(\"b\", 1, L())
+    empty()
+    filled(\"c\")
+    raising(\"d\")
+    method(L(), \"e\")
+    element((True, 1))
+    _ = display(\"f\")
+    unpacked()
+";
+
+#[test]
+fn emits_owned_packs() {
+    emits_as_lowered(
+        OWNED_PACKS,
+        &[
+            "moved", "copied", "empty", "filled", "raising", "method", "element", "display",
+            "unpacked", "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/access_beside_live_ref_binding.mojo"),
+        &["tuple_elements"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/trait_requirement_variadic_collector.mojo"),
+        &["feed"],
+    );
+}
+
+/// A tuple holding a `Pointer`, consumed by the method called on it, keeps
+/// the loans it carries, and an argument converted from a reference result
+/// reads it at the call's setup.
+#[test]
+fn emits_consumed_and_converted_operands_beside_tuples() {
+    emits_as_lowered(
+        include_str!("../assets/ok/tuple_reverse_concat_pointer_elements.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/reference_argument_read_at_call_setup.mojo"),
+        &["main"],
+    );
+}
+
 const CONVERTING_RAISES: &str = "\
 @fieldwise_init
 struct MyErr(Writable):
@@ -4582,13 +4683,6 @@ fn refuses_what_it_does_not_build() {
         "call.variadic.list",
     );
     refuses(
-        "def take[*Ts: Movable](var *args: *Ts):\n    pass\n\n\
-         def owned_pack(var s: String):\n    take(s^, 1)\n\n\
-         def main():\n    owned_pack(\"a\")\n",
-        "owned_pack",
-        "call.variadic.owned_pack",
-    );
-    refuses(
         "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\
          def main():\n    inner(1, \"a\")\n",
         "inner",
@@ -4617,12 +4711,6 @@ fn refuses_what_it_does_not_build() {
 
 #[test]
 fn refuses_places_and_call_bound_statements() {
-    refuses(
-        "def d():\n    var a, b = (True, False)\n    _ = a\n    _ = b\n\n\
-         def main():\n    d()\n",
-        "d",
-        "call.variadic.owned_pack",
-    );
     refuses(
         include_str!("../assets/ok/getattr_param_member.mojo"),
         "via",

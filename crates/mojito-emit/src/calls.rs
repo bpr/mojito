@@ -59,6 +59,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
+use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
     CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables,
@@ -554,7 +555,7 @@ impl Emitter<'_> {
     /// which `expression` evaluates, as `filled` places them: each gathered
     /// operand with its checked type, built at `location`
     /// ([`Emitter::collector`]), and what keeps its referents live after
-    /// the call. An element reading an MLIR op's result
+    /// the call. A borrowed element reading an MLIR op's result
     /// (`collector.mlir_result`) or the `Bool` reference a call returns
     /// (`collector.bool_reference`) is refused.
     pub fn written_collector(
@@ -585,13 +586,15 @@ impl Emitter<'_> {
                     .and_then(|argument| child(expression, *argument))
             })
         };
-        if gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
+        let shape = callee.shape();
+        let borrowed = shape.variadic_convention != Some(ArgConvention::Var);
+        if borrowed && gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
             return self.refuse("collector.mlir_result");
         }
-        if gathered_arguments().any(|argument| self.reads_bool_reference(argument)) {
+        if borrowed && gathered_arguments().any(|argument| self.reads_bool_reference(argument)) {
             return self.refuse("collector.bool_reference");
         }
-        self.collector(ctx, (&callee.shape(), bindings), &elements, location)
+        self.collector(ctx, (&shape, bindings), &elements, location)
     }
 
     /// The operands of call `node`'s keyword arguments `keywords`, which
@@ -1549,7 +1552,8 @@ impl Emitter<'_> {
     /// The call, accessor, or method call whose reference result `operand`
     /// reads as a value when its call's setup reads it, as the lowering's
     /// `setup_reference` decides: not borrowed, not a temporary the check
-    /// materialized, and not an origin-bearing pointer; a direct call's
+    /// materialized, and not an origin-bearing pointer; an `@implicit`
+    /// conversion's, its source's; a direct call's
     /// not by address or retained, an accessor chain's rooted at a place
     /// ([`Self::chain_root_reads_place`]).
     pub fn setup_reference(
@@ -1562,6 +1566,11 @@ impl Emitter<'_> {
         }
         if self.tables.materialized_temporary(operand.node).is_some() {
             return None;
+        }
+        // The source is what a conversion's callee reads, whatever the
+        // callee of the operand binds.
+        if let Some((_, source)) = self.converted(operand) {
+            return self.setup_reference(source, None);
         }
         let (borrowed, borrow) = self.used(operand, "arg").ok()?;
         let (_, call) = self.read_reference(borrowed)?;

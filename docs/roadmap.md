@@ -1273,7 +1273,7 @@ into four tracks so each loop run lands in a day.
   - Counterpart: the lowering seeds its `owner_vars` with `cfg.aliases`
     (`crates/mojito-mir/src/mir.rs`), so such a name reads the aliased
     slot.
-  - Label: `expr.name` (19 corpus bodies).
+  - Label: `expr.name` (23 corpus bodies).
   - Probe: `match_sequence_as_register_element`'s `main` (a case's `as`
     binding), and `match_enum_cases_optional`'s `describe`.
   - Done when the probes' ops export to the lowering's text.
@@ -1608,7 +1608,7 @@ intro holds the stage's rules.
   - Lever: port the rest of the lowering's `element_owners`
     (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
     the op to the slots its operands read.
-  - Label: `collector.owner` (8 bodies).
+  - Label: `collector.owner` (11 bodies).
   - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
     `main`, and `truthiness_raising_bool`'s `main`.
   - Done when the probes' ops export to the lowering's text.
@@ -1652,7 +1652,8 @@ intro holds the stage's rules.
   - Probe: a pack element reading the `Bool` reference a call returns
     (`print(t[0])`, `print(first(False))`), which the lowering passes
     uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
-    in `calls.rs`, 7 bodies): `generic_struct_tuple_field`'s `main`,
+    in `calls.rs`, 21 bodies): `generic_struct_tuple_field`'s `main`,
+    `tuple_reverse_concat`'s `main`,
     `comptime_for_aggregate_binder`'s `generic`,
     `variadic_pack_origin_register_temporary`'s `main`, and
     `print(first(False))` over `def first[*Ts: Writable](*args: *Ts) ->
@@ -1719,8 +1720,9 @@ intro holds the stage's rules.
   - Probe: `arg.read_unreached` (14), a by-address operand whose place no
     reference reaches: `pointer_place_address`' `main`,
     `forwarded_capturing_callable_parameter`'s `outer`.
-  - Probe: `conversion.borrow_source` (4), a view conversion of a source
-    that is no place: `string_element_view_conversion`'s `join`.
+  - Probe: `conversion.borrow_source` (7), a view conversion of a source
+    that is no place: `string_element_view_conversion`'s `join`,
+    `tuple_elements_passed_mut`'s `main`.
   - Probe: `expr.Transfer` (2) and `eval.Transfer` (1):
     `transfer_after_closing_paren`'s `main`,
     `conditional_type_converts_to_arm`'s `eliminate_by_argument`,
@@ -1760,25 +1762,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3436 An owned or `mut` `VariadicPack` is not emitted**
-
-  The emitter refuses a collector whose `*args: *Ts` is owned (`var`) or
-  `mut`, which a tuple display's `Tuple.__init__` takes.
-  - Counterpart of `build_variadic_pack`'s owned and `mut` branch
-    (`crates/mojito-mir/src/mir/variadics.rs`).
-  - Each element's slot is taken over, a `^` transfer forwarded where the
-    lowering forwards it, and marked destroyed (`ownership.mark_destroyed`)
-    before the call, with no keep-alive after it.
-  - Label: `call.variadic.owned_pack` (158 bodies).
-  - Probe: `refuses_what_it_does_not_build`'s `owned_pack` in
-    `tests/emit_test.rs`, and `access_beside_live_ref_binding`'s
-    `tuple_elements` (`var t = (1, 2)`).
-  - Probe: `trait_requirement_variadic_collector`'s `feed`, an owned pack
-    passed through a bound's witness.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack and its postlude).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3437 A homogeneous `VariadicList` is not emitted**
 
@@ -8265,8 +8248,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     mutable loans, and its `VariadicList` instance at `elt_is_mutable=True`.
   - Probe: the program above (pin: `2 3`).
   - Probe: a heterogeneous `mut *args: *Ts` parses the same way. Past the
-    parser, `build_variadic_pack` (`mir/variadics.rs`) already builds a
-    mutable reference pack for a `mut` collector, which nothing has run.
+    parser, `build_variadic_pack` (`mir/variadics.rs`) and the emitter's
+    `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
+    already build a mutable reference pack for a `mut` collector, which
+    nothing has run.
   - `Checker::bound_origin_mutability` answers the pack origin
     (`OriginParamId::pack_binder`) `Immutable`, a `read` collector's
     `elt_is_mutable`; a `mut` collector's must answer `Mutable`.
