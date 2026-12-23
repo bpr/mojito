@@ -9187,3 +9187,24 @@ fn a_generic_loop_binds_the_iter_requirements_implicit_pair() {
     assert_eq!(arguments.len(), 2, "{arguments:?}");
     assert_eq!(compiler.execute(&compiled).unwrap().output, "1 1\n");
 }
+
+#[test]
+fn comptime_name_operand_declares_no_slot() {
+    // `k` denotes a parameter expression, which each read materializes: an
+    // operator's receiver and a call's by-value argument read no slot of it
+    // but the one its binding declares.
+    let mir = driver_mir(
+        "def f[w: SIMDLength](x: SIMD[DType.int32, w]) -> Int:\n    comptime n: Int = w\n    \
+         return n - 1\n\ndef main():\n    print(f(SIMD[DType.int32, 4](1)))\n",
+    );
+    let (_, function) = mir
+        .functions
+        .iter()
+        .find(|(name, _)| name == "f")
+        .expect("f lowered");
+    assert!(
+        !function.var_names.iter().any(|name| name == "n"),
+        "{:?}",
+        function.var_names
+    );
+}

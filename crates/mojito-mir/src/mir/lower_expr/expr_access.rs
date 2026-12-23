@@ -13,12 +13,10 @@ impl<'a> Flatten<'a> {
     /// application of its thunk; any other operand is lowered in place.
     pub(in crate::mir) fn crossing_operand(&mut self, operand: Node<'a>) -> Reg {
         if let Some(binding) = self.named_display(operand) {
-            return self.crossing_display(&binding);
+            return self.crossing_display(binding);
         }
-        match self.display_read(operand) {
-            Some((value, _)) => value,
-            None => self.expr(operand),
-        }
+        self.display_read(operand)
+            .unwrap_or_else(|| self.expr(operand))
     }
 
     /// Lower `e`'s recorded parameter value: a closed one is its constant,

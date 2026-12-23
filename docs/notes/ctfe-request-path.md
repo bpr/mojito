@@ -45,8 +45,8 @@ it). A body's read of the constant is a `CheckedOp::ParamConstant`
 (`literal_or_name`; a receiver or place position materializes it into a
 hidden slot, `param_constant_place`, `reference_handle`,
 `lower_call_receiver`), the toplevel lowers no `comptime` declaration, and
-`ComptimeThunks::request_applications` lifts the module-scope thunks from
-the declarations alone. Every display constant, a dictionary or set one
+`ComptimeThunks::of` (`mojito-ir`'s `comptime_thunks.rs`) lifts the
+module-scope thunks from the declarations alone. Every display constant, a dictionary or set one
 included, is one such application (`$comptime$<name>$module`), evaluated
 once whatever reads it: no read spells its display. A lifted constant is
 declared ahead of the first body after which its initializer types

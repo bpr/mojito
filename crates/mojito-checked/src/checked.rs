@@ -3466,6 +3466,59 @@ impl CheckedStmtOp {
         }
     }
 
+    /// The statement lists of [`Self::bodies`] lowering builds: all of them
+    /// but a `comptime if` arm no instance takes
+    /// ([`CheckedTables::comptime_arms_taken`]), a case earlier ones cover,
+    /// and a `comptime match`'s cases after the one that always matches.
+    pub fn lowered_bodies(&self) -> Vec<&[CheckedStmtId]> {
+        fn case_bodies(case: &CheckedMatchCase) -> impl Iterator<Item = &[CheckedStmtId]> {
+            case.statements()
+                .into_iter()
+                .chain(std::iter::once(case.body.as_slice()))
+        }
+        match self {
+            Self::ComptimeIf {
+                branches,
+                values,
+                orelse,
+            } => {
+                let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(values);
+                branches
+                    .iter()
+                    .zip(taken)
+                    .flat_map(|((condition, body), taken)| {
+                        condition
+                            .statements()
+                            .into_iter()
+                            .chain(taken.then_some(body.as_slice()))
+                    })
+                    .chain(orelse.as_deref().filter(|_| orelse_taken))
+                    .collect()
+            }
+            Self::Match { anchor, cases, .. } => anchor
+                .iter()
+                .map(std::slice::from_ref)
+                .chain(
+                    cases
+                        .iter()
+                        .filter(|case| !case.unreachable)
+                        .flat_map(case_bodies),
+                )
+                .collect(),
+            Self::ComptimeMatch { anchor, cases } => {
+                let mut bodies: Vec<_> = anchor.iter().map(std::slice::from_ref).collect();
+                for case in cases.iter().filter(|case| !case.unreachable) {
+                    bodies.extend(case_bodies(case));
+                    if case.condition.is_none() {
+                        break;
+                    }
+                }
+                bodies
+            }
+            _ => self.bodies(),
+        }
+    }
+
     /// The op with each node it names replaced by `map`'s, visited in the
     /// order the check's nodes are built: a statement's expressions before
     /// the bodies that follow them, each member in turn.

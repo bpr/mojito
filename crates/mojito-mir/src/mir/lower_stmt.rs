@@ -2175,11 +2175,10 @@ impl<'a> Flatten<'a> {
     }
 
     /// Lower `try` part `part` to its own block. What the part's
-    /// statements record about aliases, loans, displays, packs, and call
+    /// statements record about aliases, loans, packs, and call
     /// setup goes out of scope with it.
     fn try_part(&mut self, part: &'a hir::HirRegion) -> MirBlock {
         let aliases = self.aliases.clone();
-        let displays = self.displays.clone();
         let parameter_reads = self.parameter_reads.clone();
         let iteration_sources = self.iteration_sources.clone();
         let runtime_aliases = self.runtime_aliases.clone();
@@ -2193,7 +2192,6 @@ impl<'a> Flatten<'a> {
         let allow_argument_anchors = std::mem::replace(&mut self.allow_argument_anchors, false);
         let block = self.hir_region(part);
         self.aliases = aliases;
-        self.displays = displays;
         self.parameter_reads = parameter_reads;
         self.iteration_sources = iteration_sources;
         self.runtime_aliases = runtime_aliases;
@@ -2956,9 +2954,9 @@ impl<'a> Flatten<'a> {
                 &[value],
             ) => {
                 self.lower_comptime_binding(
-                    node,
+                    node.binding,
                     name,
-                    (denotes.as_ref(), display.as_ref()),
+                    (denotes.is_some(), display.is_some()),
                     value,
                 );
             }
@@ -3660,47 +3658,31 @@ impl<'a> Flatten<'a> {
     /// alias (`comptime U = T` over a template's binder) lives in the
     /// checker's scope alone: it records no binding and its value no type.
     /// A display the elaborator evaluates (`comptime L = [n, n + 1]`) has no
-    /// runtime form either: it is recorded here for the loops that iterate
-    /// the name and the thunks that read it, and only a thunk binds it.
-    /// `node` is the binding's statement node, `denotes` the application
-    /// the check bound it to, `display` the sequence a display binding
-    /// denotes, and `value` its value's handle.
+    /// runtime form either: its value is kept for the crossings that build
+    /// it, and only a thunk binds it. What each binding denotes, and the
+    /// functions lifted for it, are [`ComptimeThunks`]'s.
+    /// `binding` is the binding's own, `denotes` whether the check bound it
+    /// to an application, `display` whether it binds a display, and `value`
+    /// its value's handle.
     fn lower_comptime_binding(
         &mut self,
-        node: &CheckedStmt,
+        binding: Option<mojito_types::origin::OwnerId>,
         name: &str,
-        (denotes, display): (
-            Option<&mojito_types::param_expr::ParamExpr>,
-            Option<&mojito_types::param_expr::ParamExpr>,
-        ),
+        (denotes, display): (bool, bool),
         value: Node<'a>,
     ) {
-        let statement_binding = node.binding;
-        if let Some(sequence) = display.cloned()
-            && !self.enclosing_binders.lifted
-        {
-            if let Some((owner, ty)) = statement_binding.zip(value.ty()) {
-                let binding = DisplayBinding {
-                    owner,
-                    name: name.to_string(),
-                    value,
-                    ty,
-                    binders: self.enclosing_binders.clone(),
-                    preceding: self.comptime_thunks.evaluated.len(),
-                };
-                match self
-                    .comptime_thunks
-                    .bind_display(node.id, &binding, &sequence)
-                {
-                    Ok(()) => self.displays.push(binding),
-                    Err(finding) => self.emit(MirInstr::Unsupported(finding)),
-                }
+        let lifted = self.enclosing_binders.lifted;
+        if display && !lifted {
+            if let Some(owner) = binding {
+                self.displays.insert(owner, value);
             }
             return;
         }
         // An alias of a display binding (`comptime A = L`) is another name
         // of it, which the check binds to the display's own owner.
-        if value.is_name() && statement_binding.is_some_and(|owner| self.display(owner).is_some()) {
+        if value.is_name()
+            && binding.is_some_and(|owner| self.comptime_thunks.display(owner).is_some())
+        {
             return;
         }
         // A binding of an untyped attribute (`comptime f = flag._mlir_attr()`)
@@ -3708,59 +3690,21 @@ impl<'a> Flatten<'a> {
         // so is one of a raw parameter list (`comptime L = rb[…](Ts.values)`),
         // which has no run-time form: the check puts the folded list in place
         // of each read, as upstream's alias is its attribute.
-        if statement_binding.is_none()
+        if binding.is_none()
             && value
                 .ty()
                 .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred | TyKind::ParamList(_)))
         {
             return;
         }
-        // A thunk lifted after the binding reads it as the expression over
-        // the binders it denotes (`comptime k = n + 1`).
-        let mut denoted = self.node_binder_value(value);
         // A binding the check bound to an application (`comptime s =
         // label(3)`) is that application at each read, as upstream's alias
         // is: every read materializes it, so it has no slot.
-        if let Some(application) = denotes
-            && let Some(binding) = statement_binding
-            && !self.enclosing_binders.lifted
-        {
-            self.comptime_thunks
-                .bind_value(binding, application.clone());
+        if denotes && binding.is_some() && !lifted {
             return;
         }
-        let materialized = value
-            .literal_materialization()
-            .map(|(target, _)| target.clone());
-        // A literal a vector annotation splats (`comptime v: SIMD[DType.int32,
-        // 4] = 1`) is its materialized slot, never the scalar it spells.
-        if materialized.as_ref().is_some_and(|ty| {
-            mojito_types::types::simd_slots(ty)
-                .is_some_and(|(_, width)| width.known().is_none_or(|width| width > 1))
-        }) {
-            denoted = None;
-        }
-        // An `Int` or a `Bool` read off a display binding (`comptime e =
-        // L[1]`), or one the check lifted (`comptime b = n > 2`), is the
-        // application of its thunk, which later thunks read as well.
-        let src = match self.display_read(value) {
-            Some((src, applied)) => {
-                denoted = applied;
-                src
-            }
-            None => self.expr(value),
-        };
-        // A binding that denotes no parameter expression (`comptime t =
-        // (L[0], L[1])`) is evaluated again by each thunk that reads it.
-        if let Some(binding) = statement_binding
-            && !self.enclosing_binders.lifted
-        {
-            match denoted {
-                Some(denoted) => self.comptime_thunks.bind_value(binding, denoted),
-                None => self.comptime_thunks.bind_evaluated(binding, node.id),
-            }
-        }
-        self.bind_comptime_register(name, value, statement_binding, materialized, src);
+        let src = self.display_read(value).unwrap_or_else(|| self.expr(value));
+        self.bind_comptime_value(name, value, binding, src);
     }
 
     /// Bind `src`, the lowered `value` of a `comptime` binding, to the
@@ -3775,17 +3719,6 @@ impl<'a> Flatten<'a> {
         let materialized = value
             .literal_materialization()
             .map(|(target, _)| target.clone());
-        self.bind_comptime_register(name, value, statement_binding, materialized, src);
-    }
-
-    fn bind_comptime_register(
-        &mut self,
-        name: &str,
-        value: Node<'a>,
-        statement_binding: Option<mojito_types::origin::OwnerId>,
-        materialized: Option<Ty>,
-        src: Reg,
-    ) {
         let var = match statement_binding {
             Some(binding) => self.declare_binding_var(binding, name),
             None => self.var(name),
@@ -4000,6 +3933,7 @@ impl<'a> Flatten<'a> {
             return None;
         }
         let local = self
+            .cfg
             .slots
             .get(&argument.id)
             .and_then(|slot| self.vars.get(*slot as usize))
@@ -4077,13 +4011,6 @@ impl<'a> Flatten<'a> {
     ) {
         let iteration = iteration.cloned();
         let sequence = iteration.clone().map(|iteration| {
-            // The variable is an alias of the element over the iterator,
-            // which the body's parameter arguments and the thunks lifted in
-            // it read.
-            if let Some(owner) = binding {
-                self.comptime_thunks
-                    .bind_value(owner, iteration.next_value.clone());
-            }
             let source = mojito_checked::checked::ComptimeSequence {
                 initial: iteration.initial,
                 has_next: iteration.has_next,
@@ -4142,7 +4069,6 @@ impl<'a> Flatten<'a> {
     ) -> MirBlock {
         let outer = self.enclosing_binders.clone();
         self.enclosing_binders = outer.with_loops(&[LoopIndex::of(iteration, binding)]);
-        self.comptime_thunks.enter_scope(&self.enclosing_binders);
         let block = self.hir_region(body);
         self.enclosing_binders = outer;
         block

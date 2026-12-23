@@ -24,7 +24,7 @@ use mojito_ast::ast::{ArgConvention, InfixOp, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    ResultConvention, WalkResult, Walked,
+    ResultConvention,
 };
 use mojito_checked::closure_uses::LoopIndex;
 pub use mojito_checked::declaration::{
@@ -40,12 +40,13 @@ use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::timing;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
-use mojito_ir::binders::{EnclosingBinders, comptime_binding_value};
+use mojito_ir::binders::EnclosingBinders;
 use mojito_ir::closures::{
     ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_root_children,
     capture_parameters, def_of, generic_callable_param_decls, nested_handle_binders,
-    scope_registry, storage_parameter,
+    scope_registry, storage_parameter, thunk_callables,
 };
+use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
 pub use mojito_ir::declare::{Declared, declare_program};
 use mojito_ir::declare::{
     DefaultSite, FieldwiseParameter, ParameterDefault, StructMember, SynthesizedMember, UnitFrame,
@@ -233,7 +234,7 @@ pub fn lower_cfg(cfg: &Cfg) -> MirFunction {
         &[],
         &CaptureSlots::default(),
         &EnclosingBinders::default(),
-        &mut ComptimeThunks::default(),
+        &ComptimeThunks::default(),
         None,
         None,
     )
@@ -623,12 +624,12 @@ pub fn lower_unit(
         // is lifted at module scope.
         UnitFrame::Constant(root) => {
             let _toplevel = timing::span("toplevel");
-            let mut thunks = ComptimeThunks::for_owner("__toplevel__");
-            thunks.enter_scope(&EnclosingBinders::default().with_loops(&[]));
-            thunks.request_applications(checked, std::slice::from_ref(&root));
-            thunks.lower(
-                checked,
-                overloads,
+            let cfg = Cfg::build_checked_fn(checked, &[], &[root]);
+            let binders = EnclosingBinders::default();
+            let thunks = body_thunks(&cfg, MODULE_INITIALIZER, &binders, invariant_errors);
+            lower_thunks(
+                (&thunks, &HashMap::new()),
+                (checked, overloads),
                 functions,
                 declarations,
                 invariant_errors,
@@ -819,8 +820,9 @@ fn lower_program(
         .collect();
     let toplevel_fn = {
         let _toplevel = timing::span("toplevel");
-        let mut thunks = ComptimeThunks::for_owner("__toplevel__");
         let cfg = Cfg::build_checked_fn(checked, &[], &toplevel);
+        let binders = EnclosingBinders::default();
+        let thunks = body_thunks(&cfg, MODULE_INITIALIZER, &binders, &mut invariant_errors);
         let function = lower_cfg_nested(
             &cfg,
             HashMap::new(),
@@ -831,15 +833,14 @@ fn lower_program(
             &[],
             &[],
             &CaptureSlots::default(),
-            &EnclosingBinders::default(),
-            &mut thunks,
+            &binders,
+            &thunks,
             None,
             None,
         );
-        thunks.request_applications(checked, &cfg.body);
-        thunks.lower(
-            checked,
-            overloads,
+        lower_thunks(
+            (&thunks, &HashMap::new()),
+            (checked, overloads),
             &mut functions,
             &mut declarations,
             &mut invariant_errors,
@@ -1620,387 +1621,73 @@ fn lower_expression_thunk(
     );
 }
 
-/// The functions one function's lowering lifts for its compile-time
-/// expressions, each under the name the check gave it
-/// (`$comptime$<owner>$c<k>`), over the binders its application names: an
-/// expression the check lifted from a `comptime if` leaf, a type or a
-/// parameter argument, or a local `comptime` value (`h(L[0])`, `y >= 1.5`),
-/// a `comptime for`'s spelled `__iter__()` call
-/// (`ComptimeIteration::initial`), each lifted once the owner's body is
-/// lowered ([`Self::request_applications`]), and a local `comptime` binding
-/// of a display (`comptime L = [n, n + 1]`), which has no runtime form and
-/// is lifted once, under the name the check gave its sequence, for the loop
-/// headers over its name and the reads of an element or the length. A
-/// function that reads the display's name begins by binding the display.
-/// MIR names no function of its own: every branch, loop header, and
-/// parameter constant carries the check's expression, whose applications
-/// the elaborator demands and runs.
-#[derive(Default)]
-struct ComptimeThunks {
-    owner: String,
-    requests: Vec<ThunkRequest>,
-    /// The owner's local `comptime` bindings lowered so far that denote no
-    /// parameter expression, the displays among them, in declaration order
-    /// ([`Self::bind_evaluated`]): a thunk that reads one begins by binding
-    /// it.
-    evaluated: Vec<EvaluatedBinding>,
-    /// The owner's local `comptime` bindings of a parameter expression
-    /// lowered so far ([`Self::bind_value`]), which every thunk requested
-    /// after them reads ([`EnclosingBinders::comptime_bindings`]).
-    bound_values: Vec<(
-        mojito_types::origin::OwnerId,
-        mojito_types::param_expr::ParamExpr,
-    )>,
-    /// The binders in scope at each block lowered so far, one entry per
-    /// distinct set ([`Self::enter_scope`]): the owner's, and those under
-    /// each nest of `comptime for` loops.
-    scopes: Vec<EnclosingBinders>,
-    /// The owner's nested `def`s that capture nothing
-    /// ([`Self::inherit_callables`]): a thunk calls each directly, as the
-    /// generator over the binders the thunk itself declares.
-    callables: HashMap<mojito_types::origin::OwnerId, NestedInfo>,
+/// What the compile-time expressions of the body `cfg` holds denote, of
+/// the function `owner` whose declaration binds `binders`
+/// ([`ComptimeThunks::of`]).
+fn body_thunks(
+    cfg: &Cfg,
+    owner: &str,
+    binders: &EnclosingBinders,
+    invariant_errors: &mut Vec<String>,
+) -> ComptimeThunks {
+    ComptimeThunks::of(cfg, owner, binders).unwrap_or_else(|finding| {
+        invariant_errors.push(format!("`{owner}`: {finding}"));
+        ComptimeThunks::of_expression(owner)
+    })
 }
 
-/// A local `comptime` binding of a display the elaborator evaluates
-/// (`comptime L = [n, n + 1]`), which references its value's node as an SSA
-/// use names its definition.
-#[derive(Clone)]
-struct DisplayBinding<'a> {
-    owner: mojito_types::origin::OwnerId,
-    name: String,
-    /// The display's value, built in place where it crosses
-    /// (`materialize[L]()`).
-    value: Node<'a>,
-    ty: Ty,
-    /// The binders in scope where the binding is declared.
-    binders: EnclosingBinders,
-    /// How many evaluated bindings were declared before it.
-    preceding: usize,
-}
-
-/// One lifted expression: the thunk's name, the node of the expression it
-/// returns at `ty`, the binders in scope there, and the evaluated bindings
-/// declared before it.
-struct ThunkRequest {
-    name: String,
-    node: CheckedNodeId,
-    binders: EnclosingBinders,
-    ty: Ty,
-    evaluated: Vec<EvaluatedBinding>,
-}
-
-/// A local `comptime` binding that denotes no parameter expression: its
-/// owner and its statement node, which a thunk that reads the binding lowers
-/// in its prologue.
-#[derive(Clone)]
-struct EvaluatedBinding {
-    owner: mojito_types::origin::OwnerId,
-    id: CheckedStmtId,
-}
-
-impl ComptimeThunks {
-    fn for_owner(owner: &str) -> Self {
-        Self {
-            owner: owner.to_string(),
-            ..Self::default()
+/// Lower every function a body's `thunks` request, each `return
+/// <expression>` at its type over the binders its request declares, after
+/// the evaluated bindings the expression reads. Each calls the
+/// capture-free nested `def`s of the body's `registry` directly
+/// ([`thunk_callables`]).
+fn lower_thunks(
+    (thunks, registry): (
+        &ComptimeThunks,
+        &HashMap<mojito_types::origin::OwnerId, NestedInfo>,
+    ),
+    (checked, overloads): (
+        &CheckedProgram,
+        &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
+    ),
+    functions: &mut Vec<(String, MirFunction)>,
+    declarations: &mut MirDeclarations,
+    invariant_errors: &mut Vec<String>,
+) {
+    let callables = thunk_callables(registry);
+    for request in thunks.requests() {
+        // A function the check named is lifted by the first owner that
+        // spells its expression.
+        if declarations
+            .functions
+            .iter()
+            .any(|declared| declared.lowered_name == request.name)
+        {
+            continue;
         }
-    }
-
-    /// Record a local `comptime` binding of a display, declared by
-    /// statement node `id`, and lift the display as the function the check named in
-    /// `sequence`, its application to the binders in scope at the binding,
-    /// which a type or a parameter argument that reads an element or the
-    /// length carries.
-    /// The function's parameters are the binders the application names, in
-    /// its argument order.
-    fn bind_display(
-        &mut self,
-        id: CheckedStmtId,
-        binding: &DisplayBinding<'_>,
-        sequence: &mojito_types::param_expr::ParamExpr,
-    ) -> Result<(), String> {
-        let mojito_types::param_expr::ParamKind::Apply { function, args, .. } = sequence.kind()
-        else {
-            return Err(format!(
-                "comptime display `{}` denotes `{sequence}`, not an application",
-                binding.name
+        lower_expression_thunk(
+            ExpressionThunk {
+                checked,
+                overloads,
+                name: &request.name,
+                prologue: &request.prologue(checked.tables()),
+                node: request.node,
+                binders: &request.binders,
+                ty: &request.ty,
+                callables: &callables,
+            },
+            functions,
+            declarations,
+            invariant_errors,
+        );
+        declarations
+            .functions
+            .push(mojito_ir::declare::expression_thunk_declaration(
+                &request.name,
+                &request.binders,
+                &request.ty,
             ));
-        };
-        let declarations = args
-            .iter()
-            .map(|arg| {
-                arg.as_decl_ref()
-                    .and_then(|reference| {
-                        binding
-                            .binders
-                            .declarations
-                            .iter()
-                            .find(|declaration| declaration.binder().id == reference.id)
-                    })
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!(
-                            "comptime display `{}` is applied to `{arg}`, which is no binder \
-                             in scope",
-                            binding.name
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.requests.push(ThunkRequest {
-            name: function.to_string(),
-            node: binding.value.id(),
-            binders: EnclosingBinders {
-                declarations,
-                comptime_bindings: self.bound_values.clone(),
-                lifted: true,
-                ..binding.binders.clone()
-            },
-            ty: binding.ty.clone(),
-            evaluated: self.evaluated[..binding.preceding].to_vec(),
-        });
-        self.bind_evaluated(binding.owner, id);
-        Ok(())
     }
-
-    /// Record that the local `comptime` binding `owner`, declared by
-    /// statement node `id`, denotes no parameter expression: a thunk that
-    /// reads it evaluates the statement first.
-    fn bind_evaluated(&mut self, owner: mojito_types::origin::OwnerId, id: CheckedStmtId) {
-        self.evaluated.push(EvaluatedBinding { owner, id });
-    }
-
-    /// Record that the local `comptime` binding `owner` denotes `value`
-    /// (`comptime k = n + 1`), for the thunks that read it.
-    fn bind_value(
-        &mut self,
-        owner: mojito_types::origin::OwnerId,
-        value: mojito_types::param_expr::ParamExpr,
-    ) {
-        self.bound_values.push((owner, value));
-    }
-
-    /// The expression the local `comptime` binding `owner` denotes.
-    fn bound_value(
-        &self,
-        owner: mojito_types::origin::OwnerId,
-    ) -> Option<mojito_types::param_expr::ParamExpr> {
-        comptime_binding_value(&self.bound_values, owner)
-    }
-
-    /// Record the binders in scope at a block being lowered.
-    fn enter_scope(&mut self, binders: &EnclosingBinders) {
-        let known = |scope: &EnclosingBinders| {
-            scope.declarations.len() == binders.declarations.len()
-                && scope
-                    .declarations
-                    .iter()
-                    .zip(&binders.declarations)
-                    .all(|(known, entered)| known.binder().id == entered.binder().id)
-        };
-        if !self.scopes.iter().any(known) {
-            self.scopes.push(binders.clone());
-        }
-    }
-
-    /// Request the function of each expression of the owner's `body` the
-    /// check lifted by name, the operand of a parameter constant
-    /// ([`CheckedOp::ParamConstant`]'s `lifted`): a
-    /// type or a parameter argument, or a local `comptime` value, that
-    /// computes an `Int` or a `Bool` some way the parameter domain does not
-    /// express. The function's parameters are the binders the application
-    /// names, in its argument order, out of the narrowest scope that
-    /// declares them all; it reads every local `comptime` binding of the
-    /// body. An application inside a nested `def` or closure is that
-    /// declaration's, which reads the bindings of its own body.
-    fn request_applications(&mut self, checked: &CheckedProgram, body: &[CheckedStmtId]) {
-        let tables = checked.tables();
-        let mut found = Vec::new();
-        // A `comptime for`'s iterator starts with its iteration's initial
-        // application, requested where the walk reaches the construction
-        // spelled for the iterable.
-        let mut iterations = HashMap::new();
-        tables.walk(body, &mut |reached| match reached {
-            Walked::Statement(statement) => match &statement.op {
-                CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {
-                    WalkResult::SkipBodies
-                }
-                CheckedStmtOp::ComptimeFor {
-                    iter,
-                    iteration: Some(iteration),
-                    ..
-                } => {
-                    iterations.insert(tables.core(*iter), iteration.initial.clone());
-                    WalkResult::Advance
-                }
-                _ => WalkResult::Advance,
-            },
-            Walked::Expression(node) => {
-                // The lifted function returns the value of the constant's
-                // operand: the expression under its implicit operations,
-                // but for its consumer's uses over the constant.
-                if let CheckedOp::ParamConstant {
-                    value,
-                    lifted: Some(operand),
-                    ..
-                } = &node.op
-                {
-                    found.push((*operand, value.clone()));
-                }
-                found.extend(
-                    iterations
-                        .remove(&node.id)
-                        .map(|initial| (node.id, initial)),
-                );
-                WalkResult::Advance
-            }
-        });
-        for (node, application) in found {
-            let Some(node) = tables.expression(node) else {
-                continue;
-            };
-            let mojito_types::param_expr::ParamKind::Apply { function, args, .. } =
-                application.kind()
-            else {
-                continue;
-            };
-            // A call the check applied by the callee's own name lifts
-            // nothing.
-            let lifted = mojito_symbol::symbol::lifted_owner(function).is_some_and(|owner| {
-                !matches!(owner, mojito_symbol::symbol::LiftedOwner::Default { .. })
-            });
-            if !lifted
-                || self
-                    .requests
-                    .iter()
-                    .any(|request| request.name == *function)
-            {
-                continue;
-            }
-            // A display constant's function returns the display at its own
-            // type, whatever list the application denotes.
-            let Some(ty) = application.meta().as_value().or(node.ty.as_ref()).cloned() else {
-                continue;
-            };
-            // A callable binder is an argument like any other value binder:
-            // the thunk takes it as a parameter and calls its constant.
-            let declared = |scope: &EnclosingBinders| {
-                args.iter()
-                    .map(|arg| {
-                        let reference = arg.as_decl_ref()?;
-                        scope
-                            .declarations
-                            .iter()
-                            .chain(&scope.callables)
-                            .find(|declaration| declaration.binder().id == reference.id)
-                            .cloned()
-                    })
-                    .collect::<Option<Vec<_>>>()
-            };
-            let Some((scope, declarations)) = self
-                .scopes
-                .iter()
-                .filter_map(|scope| Some((scope, declared(scope)?)))
-                .min_by_key(|(scope, _)| scope.declarations.len())
-            else {
-                continue;
-            };
-            self.requests.push(ThunkRequest {
-                name: function.to_string(),
-                node: node.id,
-                binders: EnclosingBinders {
-                    declarations,
-                    comptime_bindings: self.bound_values.clone(),
-                    lifted: true,
-                    ..scope.clone()
-                },
-                ty,
-                evaluated: self.evaluated.clone(),
-            });
-        }
-    }
-
-    /// Keep the entries of the owner's nested-callable `registry` a thunk
-    /// calls directly: a `def` with neither storage nor captures. A
-    /// capturing one has no compile-time value, which the check rejects.
-    fn inherit_callables(&mut self, registry: &HashMap<mojito_types::origin::OwnerId, NestedInfo>) {
-        self.callables = registry
-            .iter()
-            .filter(|(_, info)| info.storage.is_none() && info.captures.is_empty())
-            .map(|(binding, info)| (*binding, info.clone()))
-            .collect();
-    }
-
-    /// Lower every requested thunk, each `return <expression>` at its type
-    /// over the binders its request recorded, after the evaluated bindings
-    /// the expression reads.
-    fn lower(
-        self,
-        checked: &CheckedProgram,
-        overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
-        functions: &mut Vec<(String, MirFunction)>,
-        declarations: &mut MirDeclarations,
-        invariant_errors: &mut Vec<String>,
-    ) {
-        for request in &self.requests {
-            // A function the check named is lifted by the first owner that
-            // spells its expression.
-            if declarations
-                .functions
-                .iter()
-                .any(|declared| declared.lowered_name == request.name)
-            {
-                continue;
-            }
-            let prologue = thunk_prologue(checked, request.node, &request.evaluated);
-            lower_expression_thunk(
-                ExpressionThunk {
-                    checked,
-                    overloads,
-                    name: &request.name,
-                    prologue: &prologue,
-                    node: request.node,
-                    binders: &request.binders,
-                    ty: &request.ty,
-                    callables: &self.callables,
-                },
-                functions,
-                declarations,
-                invariant_errors,
-            );
-            declarations
-                .functions
-                .push(mojito_ir::declare::expression_thunk_declaration(
-                    &request.name,
-                    &request.binders,
-                    &request.ty,
-                ));
-        }
-    }
-}
-
-/// The statement nodes of the `evaluated` bindings a thunk returning the
-/// expression of node `node` reads, in declaration order: the ones the
-/// expression names, and the ones their values name in turn.
-fn thunk_prologue(
-    checked: &CheckedProgram,
-    node: CheckedNodeId,
-    evaluated: &[EvaluatedBinding],
-) -> Vec<CheckedStmtId> {
-    let mut read = bindings_read(checked.tables(), node);
-    let mut statements = Vec::new();
-    for binding in evaluated.iter().rev() {
-        if read.contains(&binding.owner) {
-            if let Some(CheckedStmtOp::Comptime { value, .. }) =
-                checked.tables().statement(binding.id).map(|node| &node.op)
-            {
-                read.extend(bindings_read(checked.tables(), *value));
-            }
-            statements.push(binding.id);
-        }
-    }
-    statements.reverse();
-    statements
 }
 
 /// The call the check selected for an expression whose op is `op`
@@ -2028,23 +1715,6 @@ fn resolved_callable(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRe
 fn origin_bearing_pointer(ty: Option<&Ty>) -> bool {
     ty.and_then(Ty::pointer_lit_ref)
         .is_some_and(|reference| reference.origin.single_place())
-}
-
-/// The checked bindings the name nodes at and under node `node` read.
-fn bindings_read(
-    tables: &mojito_checked::checked::CheckedTables,
-    node: CheckedNodeId,
-) -> HashSet<mojito_types::origin::OwnerId> {
-    let mut owners = HashSet::new();
-    tables.walk_expression(node, &mut |reached| {
-        if let Walked::Expression(node) = reached
-            && matches!(node.op, CheckedOp::Identifier(..))
-        {
-            owners.extend(node.binding);
-        }
-        WalkResult::Advance
-    });
-    owners
 }
 
 /// A walrus over a place whose stored value is being lowered: its value
@@ -2088,14 +1758,9 @@ struct Flatten<'a> {
     /// The next loop label free in this function: a `try` part's HIR
     /// numbers its loops from here.
     next_label: u32,
-    /// The local `comptime` display bindings in the scopes enclosing the
-    /// block being lowered, in declaration order: a `try` region sees its
-    /// enclosing scopes' and its own, and its own go out of scope with it,
-    /// as the check scopes them.
-    displays: Vec<DisplayBinding<'a>>,
-    /// The slot each local-name node of the CFG being lowered reads
-    /// ([`Cfg::slots`]), which spells that name in this frame.
-    slots: HashMap<mojito_checked::checked::CheckedNodeId, VarId>,
+    /// The value of each local `comptime` display binding lowered so far,
+    /// built in place where it crosses (`materialize[L]()`).
+    displays: HashMap<mojito_types::origin::OwnerId, Node<'a>>,
     /// Local reference slot to its frozen owner place and permission.
     aliases: HashMap<VarId, MirLoan>,
     /// A borrowed loop's retained-source slot to the place it borrows, until
@@ -2188,8 +1853,9 @@ struct Flatten<'a> {
     /// expression over them, the innermost declaration winning a shared
     /// spelling.
     enclosing_binders: EnclosingBinders,
-    /// The `comptime if` conditions this function lifts as thunks.
-    comptime_thunks: ComptimeThunks,
+    /// What this body's `comptime` bindings denote, and the functions it
+    /// lifts.
+    comptime_thunks: &'a ComptimeThunks,
     /// The enclosing `comptime for` variables this function declares as
     /// compile-time parameters (a thunk lifted from a condition inside the
     /// loops), read as references to the index binders they denote.
@@ -3144,7 +2810,7 @@ impl<'a> Flatten<'a> {
         let checked_var = binding.map(|owner| self.binding_var(owner, name));
         let var = checked_var.unwrap_or_else(|| self.var(name));
         debug_assert!(
-            self.slots.get(&node.id).is_none_or(|slot| *slot == var),
+            self.cfg.slots.get(&node.id).is_none_or(|slot| *slot == var),
             "HIR's slot for a name is its binding's"
         );
         let mut place = self.var_place(var);
@@ -3169,43 +2835,23 @@ impl<'a> Flatten<'a> {
         args.iter().map(|&a| self.expr(a)).collect()
     }
 
-    /// The local display bindings of this function the expression of node
-    /// `node` reads by name, in declaration order, with the ones those
-    /// displays read in turn. Such a binding has no runtime form here.
-    fn displays_read(&self, node: CheckedNodeId) -> Vec<DisplayBinding<'a>> {
-        if self.displays.is_empty() {
-            return Vec::new();
-        }
-        let mut read = bindings_read(self.checked, node);
-        let mut found = Vec::new();
-        for display in self.displays.iter().rev() {
-            if read.contains(&display.owner) {
-                read.extend(bindings_read(self.checked, display.value.id()));
-                found.push(display.clone());
-            }
-        }
-        found.reverse();
-        found
-    }
-
     /// Lower a compile-time `expression` of this function's body that reads
     /// a local display binding, or that the check compiled to a parameter
-    /// expression that applies a function ([`Self::comptime_application`]),
-    /// with the parameter expression it denotes.
+    /// expression that applies a function ([`ComptimeThunks::application`]).
     /// An `Int` or a `Bool` (`L[0]`, `len(L) + 1`) is the expression the
     /// check compiled, which the elaborator evaluates per instance. Any
     /// other value (`(L[0], L[1])`) is computed here, where it crosses to
-    /// runtime, from the displays built in place, and denotes no parameter
-    /// expression. `None` for an expression that reads no display.
-    fn display_read(&mut self, expression: Node<'a>) -> Option<(Reg, Option<ParamExpr>)> {
-        let node = expression.id();
-        let displays = self.displays_read(node);
+    /// runtime, from the displays built in place. `None` for an expression
+    /// that reads no display.
+    fn display_read(&mut self, expression: Node<'a>) -> Option<Reg> {
         // An expression the check lifted denotes its application, which the
         // elaborator evaluates per instance.
-        if let Some(application) = self.comptime_application(expression) {
-            let value = self.param_value_register(expression, application.clone());
-            return Some((value, Some(application)));
+        if let Some(application) = self.comptime_thunks.application(expression.checked) {
+            return Some(self.param_value_register(expression, application));
         }
+        let displays = self
+            .comptime_thunks
+            .displays_read(self.checked, expression.id());
         if displays.is_empty() {
             return None;
         }
@@ -3216,186 +2862,54 @@ impl<'a> Flatten<'a> {
             for display in &displays {
                 self.build_display(display);
             }
-            return Some((self.expr(expression), None));
+            return Some(self.expr(expression));
         }
         self.emit(MirInstr::Unsupported(
             "a compile-time read of a display the check compiled no expression for".to_string(),
         ));
-        Some((self.fresh(expression.location(), None), None))
-    }
-
-    /// The parameter expression the check compiled `expression` to: the
-    /// application of the function [`ComptimeThunks::request_applications`]
-    /// lifts for it, or an expression that applies one (`lt(4, h(n))`).
-    /// `None` inside that function, which computes the expression.
-    fn comptime_application(&self, expression: Node<'a>) -> Option<ParamExpr> {
-        self.applied(expression.lifted_application())
-    }
-
-    /// The lifted `application`, unless it applies the function being
-    /// lowered.
-    fn applied(&self, application: Option<&ParamExpr>) -> Option<ParamExpr> {
-        application
-            .filter(|application| {
-                !matches!(application.kind(),
-                    mojito_types::param_expr::ParamKind::Apply { function, .. }
-                        if *function == self.comptime_thunks.owner)
-            })
-            .cloned()
+        Some(self.fresh(expression.location(), None))
     }
 
     /// Build a local display binding into its slot, for the crossing that
     /// reads it next.
-    fn build_display(&mut self, binding: &DisplayBinding<'a>) {
+    fn build_display(&mut self, binding: &DisplayBinding) {
+        let value = self.display_value(binding);
         self.with_statement_loans(|this| {
-            let built = this.expr(binding.value);
-            this.bind_comptime_value(&binding.name, binding.value, Some(binding.owner), built);
+            let built = this.expr(value);
+            this.bind_comptime_value(&binding.name, value, Some(binding.owner), built);
         });
     }
 
     /// The runtime value of a local display binding crossing whole
     /// (`materialize[L]()`): the display built where it crosses, after the
     /// displays it reads.
-    fn crossing_display(&mut self, binding: &DisplayBinding<'a>) -> Reg {
-        for read in self.displays_read(binding.value.id()) {
+    fn crossing_display(&mut self, binding: &DisplayBinding) -> Reg {
+        for read in self
+            .comptime_thunks
+            .displays_read(self.checked, binding.value)
+        {
             self.build_display(&read);
         }
-        self.with_statement_loans(|this| this.expr(binding.value))
+        let value = self.display_value(binding);
+        self.with_statement_loans(|this| this.expr(value))
+    }
+
+    /// The value of a local display binding, whose statement every read of
+    /// it follows.
+    fn display_value(&self, binding: &DisplayBinding) -> Node<'a> {
+        self.displays
+            .get(&binding.owner)
+            .copied()
+            .expect("a display is bound before an expression reads it")
     }
 
     /// The local display binding `expression` names.
-    fn named_display(&self, expression: Node<'a>) -> Option<DisplayBinding<'a>> {
+    fn named_display(&self, expression: Node<'a>) -> Option<&'a DisplayBinding> {
         expression
             .is_name()
             .then(|| expression.owner())
             .flatten()
-            .and_then(|owner| self.display(owner))
-            .cloned()
-    }
-
-    /// The display binding in scope `owner` is, if it is one.
-    fn display(&self, owner: mojito_types::origin::OwnerId) -> Option<&DisplayBinding<'a>> {
-        self.displays.iter().find(|display| display.owner == owner)
-    }
-
-    /// Node `id` over the enclosing value binders, through the shared typed
-    /// builder: names resolve here, operator semantics and canonical form
-    /// are [`ParamContext`]'s. A lifted expression's constant, under its
-    /// consumer's uses, is its expression, carrying the application.
-    fn value_binder_node(&self, id: mojito_checked::checked::CheckedNodeId) -> Option<ParamExpr> {
-        match self
-            .checked
-            .expression(self.checked.core(id))
-            .map(|node| &node.op)
-        {
-            Some(CheckedOp::ParamConstant {
-                value,
-                lifted: Some(operand),
-                ..
-            }) => self.binder_value(*operand, Some(value)),
-            _ => self.binder_value(id, None),
-        }
-    }
-
-    /// [`Self::value_binder_node`] of the expression handle `node`.
-    fn node_binder_value(&self, node: Node<'a>) -> Option<ParamExpr> {
-        self.value_binder_node(node.id())
-    }
-
-    /// [`Self::value_binder_node`] of node `id`, which the check lifted as
-    /// `lifted` when it is set.
-    fn binder_value(
-        &self,
-        id: mojito_checked::checked::CheckedNodeId,
-        lifted: Option<&ParamExpr>,
-    ) -> Option<ParamExpr> {
-        // A literal's materialization denotes the literal's value.
-        let node = self.checked.expression(self.checked.core(id))?;
-        // A compile-time query the checker recorded (`Self.Ts.length`, a
-        // `comptime for` index) is its parameter expression.
-        if let CheckedOp::ParamConstant { value, .. } = &node.op {
-            return Some(value.clone());
-        }
-        if let Some(value) = self.applied(lifted) {
-            return Some(value);
-        }
-        let context = ParamContext::detached();
-        match &node.op {
-            CheckedOp::Int(value) => context
-                .constant(mojito_types::ct::CtValue::IntLiteral(value.clone()))
-                .ok(),
-            // A binder, or a local `comptime` binding of an expression over
-            // them, which a lifted thunk's binders carry.
-            CheckedOp::Identifier(name, _) => self
-                .enclosing_binders
-                .value(&self.spelling(node, name), false)
-                .or_else(|| {
-                    node.binding.and_then(|owner| {
-                        self.enclosing_binders
-                            .comptime_value(owner)
-                            .or_else(|| self.comptime_thunks.bound_value(owner))
-                    })
-                }),
-            CheckedOp::Member { object, field, .. }
-                if self.checked.expression(*object).is_some_and(|object| {
-                    matches!(&object.op, CheckedOp::Identifier(name, _)
-                        if self.spelling(object, name) == "Self")
-                }) =>
-            {
-                self.enclosing_binders.value(field, true)
-            }
-            CheckedOp::Prefix(PrefixOp::Neg, value, ..) => {
-                context.neg(&self.value_binder_operand(*value)?).ok()
-            }
-            CheckedOp::Infix(
-                op @ (InfixOp::Add
-                | InfixOp::Sub
-                | InfixOp::Mul
-                | InfixOp::FloorDiv
-                | InfixOp::Mod
-                | InfixOp::Pow
-                | InfixOp::Shl),
-                left,
-                right,
-                ..,
-            ) => context
-                .infix(
-                    *op,
-                    &self.value_binder_operand(*left)?,
-                    &self.value_binder_operand(*right)?,
-                )
-                .ok(),
-            _ => None,
-        }
-    }
-
-    /// [`Self::value_binder_node`] of an operator's operand, after the
-    /// conversion the checker recorded on it: a `SIMDLength` converted to
-    /// a vector beside a scalar is its lane count (`2 * w`).
-    fn value_binder_operand(
-        &self,
-        id: mojito_checked::checked::CheckedNodeId,
-    ) -> Option<ParamExpr> {
-        let value = self.value_binder_node(id)?;
-        let id = self.checked.unlifted(id);
-        let expression = self.checked.expression(self.checked.core(id))?;
-        let converts = expression
-            .ty
-            .as_ref()
-            .is_some_and(mojito_types::types::is_simd_length)
-            && self.checked.expression(id).is_some_and(|node| {
-                matches!(
-                    &node.op,
-                    CheckedOp::Implicit {
-                        op: mojito_checked::checked::ImplicitOp::Construct(conversion),
-                        ..
-                    } if conversion.ty.is_simd()
-                )
-            });
-        if !converts {
-            return Some(value);
-        }
-        mojito_types::types::simd_length_image(&ParamContext::detached(), &value).ok()
+            .and_then(|owner| self.comptime_thunks.display(owner))
     }
 
     /// The compile-time arguments of `call`, each named by the declared
@@ -3539,7 +3053,7 @@ fn lower_cfg_nested(
     owned_parameters: &[bool],
     captures: &CaptureSlots,
     enclosing_binders: &EnclosingBinders,
-    comptime_thunks: &mut ComptimeThunks,
+    comptime_thunks: &ComptimeThunks,
     error: Option<Ty>,
     thunk_result: Option<Ty>,
 ) -> MirFunction {
@@ -3584,14 +3098,13 @@ fn lower_cfg_nested(
                 .collect(),
             nested: nested.clone(),
             enclosing_binders: enclosing_binders.clone(),
-            comptime_thunks: std::mem::take(comptime_thunks),
+            comptime_thunks,
             parameter_reads: enclosing_binders.loop_bindings.iter().cloned().collect(),
             overloads: std::sync::Arc::clone(overloads),
             checked: &cfg.checked,
             cfg,
             next_label: cfg.labels,
-            displays: Vec::new(),
-            slots: cfg.slots.clone(),
+            displays: HashMap::new(),
             aliases: HashMap::new(),
             iteration_sources: HashMap::new(),
             raise_conversions: HashMap::new(),
@@ -3641,7 +3154,6 @@ fn lower_cfg_nested(
             raise_target: None,
             loc: None,
         };
-        fl.comptime_thunks.enter_scope(&fl.enclosing_binders);
         if let Some(ty) = error {
             let slot = fl.var("$error");
             fl.var_types.insert(slot, ty);
@@ -3659,22 +3171,9 @@ fn lower_cfg_nested(
         fl.f.n_vars = fl.vars.len();
         fl.f.var_names.clone_from(&fl.vars);
         fl.f.var_tys.clone_from(&fl.var_types);
-        *comptime_thunks = std::mem::take(&mut fl.comptime_thunks);
     } // `fl` (the &mut borrow of `mir`) ends here
 
     mir
-}
-
-/// The runtime spelling of name node `node`: the slot HIR resolved it to,
-/// else `None`, for a name spelled as written or a node that is not a name.
-fn name_spelling(
-    slots: &HashMap<mojito_checked::checked::CheckedNodeId, VarId>,
-    vars: &[String],
-    node: &mojito_checked::checked::CheckedExpr,
-) -> Option<String> {
-    slots
-        .get(&node.id)
-        .and_then(|slot| vars.get(*slot as usize).cloned())
 }
 
 /// Whether some raise in the lowered body `block`, at any depth, names the

@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits every function a unit lowers to: the
+  fieldwise constructors and lifecycle members the compiler synthesizes, the
+  functions lifted for evaluated defaults and compile-time expressions, and
+  local `comptime` bindings, displays among them, which upstream's alias holds
+  as a value attribute. Over the corpus 16,113 functions emit identically
+  (13,052 before). A compile-time name read by a call no longer declares a
+  run-time slot nothing uses, and a display bound in an untaken `comptime if`
+  arm or after a `return` no longer stops the program (R3394).
+
 - The emitter (`mojito-emit`) now emits a written-back subscript
   (`s[0].bump()`, `s[0].x = 9`, `bump(s[0])`) as upstream forms, loads, and
   stores a `SubscriptDLValue`: the value getter's result in a temporary, the

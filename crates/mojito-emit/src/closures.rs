@@ -14,7 +14,8 @@
 //! capturing `def` or lambda builds, are refused by label: `closure.storage`
 //! for its declaration, `closure.storage_call`, `closure.storage_read`,
 //! and `closure.lambda_storage` for its uses, `closure.method` for its
-//! body, `closure.captures_without_storage` for a body capturing without
+//! body, `closure.default` for the functions lifted for its defaults,
+//! `closure.captures_without_storage` for a body capturing without
 //! storage, `closure.slotted` for one a sibling captures, and
 //! `closure.unregistered` for a declaration no scope registers.
 
@@ -32,16 +33,19 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::binders::EnclosingBinders;
 use mojito_ir::closures::{NestedInfo, NestedNode, analyze_root_children, def_of, scope_registry};
+use mojito_ir::declare::DefaultSite;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{Ty, TyArg};
 
 use crate::calls::{FunctionCall, unnamed_param_args};
-use crate::emitter::{EmitError, EmitInput, Emitter, emit_closure_body};
+use crate::emitter::{EmitError, EmitInput, Emitter, emit_closure_body, failed};
+use crate::thunks::emit_defaults;
 
 /// The closures a body sees: the binders its declaration begins with,
 /// which a closure it declares extends, the closures in scope by the
 /// binding each declares, and the body's own declarations not emitted yet.
+#[derive(Default)]
 pub struct ClosureScope {
     pub binders: EnclosingBinders,
     /// The body's own closures, then those of the declarations enclosing
@@ -69,6 +73,26 @@ impl ClosureScope {
             analyze_root_children(checked, statements, None),
             binders,
             &HashMap::new(),
+        )
+    }
+
+    /// The scope of a function lifted for the expression of node `node`,
+    /// after its `prologue`, over `binders`: it calls the nested `def`s
+    /// `callables` registers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::of_unit`].
+    pub fn of_expression(
+        checked: &CheckedProgram,
+        (prologue, node): (&[CheckedStmtId], CheckedNodeId),
+        binders: EnclosingBinders,
+        callables: &HashMap<OwnerId, NestedInfo>,
+    ) -> Result<Self, String> {
+        Self::declared(
+            analyze_root_children(checked, prologue, Some(node)),
+            binders,
+            callables,
         )
     }
 
@@ -102,9 +126,10 @@ impl Emitter<'_> {
     /// reaches it, as upstream's `ClosureEmitter::emitClosure` emits it:
     /// its lifted body's generator, framed in the scope its declaration
     /// sees (its enclosing body's binders, then its region's `comptime
-    /// for` indices and its own, and the closures registered there), then
-    /// those of the closures it declares. A body with storage is refused
-    /// as `closure.method`. A declaration the walk reached already, or one
+    /// for` indices and its own, and the closures registered there), after
+    /// the functions lifted for its parameters' defaults, then those of the
+    /// closures it declares. A body with storage is refused as
+    /// `closure.method`, and its defaults as `closure.default`. A declaration the walk reached already, or one
     /// another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
         let Some(position) = self
@@ -307,6 +332,39 @@ impl Emitter<'_> {
                 construct: construct.to_string(),
             })
         };
+        let def = def_of(self.program, node.node);
+        let binders = self
+            .scope
+            .binders
+            .with_loops(&node.loop_indices)
+            .with(def.signature.argument_binders());
+        let input = EmitInput {
+            checked: self.program,
+            declarations: self.declarations,
+            locate: self.locate,
+        };
+        let sites = def
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| DefaultSite {
+                checked: self.program,
+                owner: &info.mangled,
+                parameter: &parameter.name,
+                default: node.default(index),
+                binders: &binders,
+                ty: def.signature.param(index),
+            });
+        // A default of a closure with storage reads binders its storage
+        // declares, not the function lifted for it.
+        let defaults =
+            emit_defaults(ctx, &input, sites)
+                .into_iter()
+                .map(|(name, body)| match &info.storage {
+                    Some(_) => (name, refused("closure.default")),
+                    None => (name, body),
+                });
+        self.closures.extend(defaults);
         if info.storage.is_some() {
             self.closures
                 .push((info.mangled.clone(), refused("closure.method")));
@@ -319,32 +377,14 @@ impl Emitter<'_> {
             ));
             return;
         }
-        let def = def_of(self.program, node.node);
-        let binders = self
-            .scope
-            .binders
-            .with_loops(&node.loop_indices)
-            .with(def.signature.argument_binders());
         let scope = match ClosureScope::declared(node.children, binders, &self.scope.registry) {
             Ok(scope) => scope,
             Err(message) => {
-                self.closures.push((
-                    info.mangled.clone(),
-                    Err(EmitError::Failed {
-                        body: info.mangled.clone(),
-                        message,
-                    }),
-                ));
+                self.closures.push(failed(&info.mangled, message));
                 return;
             }
         };
-        let input = EmitInput {
-            checked: self.program,
-            declarations: self.declarations,
-            locate: self.locate,
-        };
-        let emitted = emit_closure_body(ctx, &input, (&info.mangled, def), scope);
-        self.closures.push((info.mangled, emitted.body));
-        self.closures.extend(emitted.closures);
+        self.closures
+            .extend(emit_closure_body(ctx, &input, (&info.mangled, def), scope));
     }
 }

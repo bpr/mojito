@@ -456,6 +456,15 @@ impl Cfg {
         )
     }
 
+    /// The run-time spelling of name node `node`, written `written`: its
+    /// slot's name, or as written for a name that reads no slot.
+    pub fn spelling<'a>(&'a self, node: CheckedNodeId, written: &'a str) -> &'a str {
+        self.slots
+            .get(&node)
+            .and_then(|slot| self.vars.get(*slot as usize))
+            .map_or(written, String::as_str)
+    }
+
     // --- Read-only accessors (so tests/analysis need not import `petgraph`) ---
 
     pub fn node_count(&self) -> usize {

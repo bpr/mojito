@@ -1,16 +1,18 @@
 //! The emitter's corpus sweep (stage W4 of
-//! `docs/pliron-backend-pivot-plan.md`): each lowering unit's body the
-//! emitter frames ([`unit_bodies`]: top-level `def`s, methods, trait
-//! defaults and their wrappers) and the module initializer of every
-//! `assets/ok` and `assets/ownership_ok` program is
-//! emitted straight from the checked program, with the lifted body of
-//! each closure its walk emits, and each body the emitter builds exports
-//! to the MIR lowering's text. A body holding a construct
-//! the emitter does not build yet is refused by its label and counted.
+//! `docs/pliron-backend-pivot-plan.md`): every function each lowering unit
+//! of every `assets/ok` and `assets/ownership_ok` program lowers to, and
+//! the module initializer's, is emitted straight from the checked program,
+//! the members the compiler synthesizes and the functions lifted for
+//! defaults, compile-time expressions, and closures included, and each the
+//! emitter builds exports to the MIR lowering's text. A body holding a
+//! construct the emitter does not build yet is refused by its label and
+//! counted. No lowered function goes unemitted but a closure storage's
+//! ([`is_storage_member`]).
 //!
 //! [`EMITTED`] is the stage's ratchet: each W4 slice that builds more
 //! raises it.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use mojito::Compiler;
@@ -20,18 +22,15 @@ use mojito::dialect::pliron::context::Ptr;
 use mojito::dialect::pliron::operation::Operation;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
-use mojito::emit::{
-    EmitError, EmitInput, emit_module_initializer_with_closures, emit_unit_with_closures,
-    unit_bodies,
-};
+use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
 use mojito::mir::text::disassemble_functions;
-use mojito::mir::{MODULE_INITIALIZER, MirFunction, MirProgram};
+use mojito::mir::{MirFunction, MirProgram};
 use mojito::token::SourceSpan;
 
 use crate::support::{fixture_sources, parallel_map};
 
 /// The bodies the sweep emits identically, at least.
-const EMITTED: usize = 13113;
+const EMITTED: usize = 16174;
 
 /// What emitting one body gave.
 enum Outcome {
@@ -78,14 +77,9 @@ fn emitted_bodies_export_to_the_lowering_text() {
     );
 }
 
-/// Emit each unit body and the module initializer of `compiled`, and
-/// each closure their walks emit.
+/// Emit every function of `compiled`'s lowering units and its module
+/// initializer, and check that they are all it lowers to.
 fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
-    let mut bodies: Vec<(String, Option<_>)> = unit_bodies(compiled.checked())
-        .into_iter()
-        .map(|(name, unit)| (name, Some(unit)))
-        .collect();
-    bodies.push((MODULE_INITIALIZER.to_string(), None));
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let input = EmitInput {
         checked: compiled.checked(),
@@ -93,27 +87,34 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
         locate: &locate,
     };
     let mut outcomes = Vec::new();
-    for (name, root) in bodies {
-        if !compiled
-            .mir()
-            .functions
-            .iter()
-            .any(|(lowered, _)| *lowered == name)
-        {
-            continue;
-        }
+    let mut names = HashSet::new();
+    let units = compiled.checked().lowering_units();
+    for unit in units.into_iter().map(Some).chain([None]) {
         let mut ctx = Context::new();
         mojito::dialect::register(&mut ctx).expect("the dialects register");
-        let emitted = match root {
-            Some(unit) => emit_unit_with_closures(&mut ctx, &input, unit),
-            None => emit_module_initializer_with_closures(&mut ctx, &input),
+        let functions = match unit {
+            Some(unit) => emit_unit(&mut ctx, &input, unit),
+            None => emit_module_initializer(&mut ctx, &input),
         };
-        outcomes.push(outcome(rel, compiled, &ctx, (&name, emitted.body)));
-        for (closure, body) in emitted.closures {
-            outcomes.push(outcome(rel, compiled, &ctx, (&closure, body)));
+        for (name, body) in functions {
+            outcomes.push(outcome(rel, compiled, &ctx, (&name, body)));
+            names.insert(name);
         }
     }
+    let unemitted = compiled
+        .mir()
+        .functions
+        .iter()
+        .filter(|(name, _)| !names.contains(name) && !is_storage_member(name))
+        .map(|(name, _)| Outcome::Wrong(format!("{rel} `{name}`: no unit emits it")));
+    outcomes.extend(unemitted);
     outcomes
+}
+
+/// Whether the function `name` is a member of a closure's storage, or a
+/// closure declared in one, which no walk emits yet.
+fn is_storage_member(name: &str) -> bool {
+    name.contains("$__storage")
 }
 
 /// Whether the body `name` emitted as `emitted` exports to the text MIR

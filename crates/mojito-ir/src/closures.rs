@@ -254,6 +254,21 @@ pub fn scope_registry<S: BuildHasher + Clone>(
     registry
 }
 
+/// The closures of `registry` a function lifted for an expression may call.
+///
+/// Those are the `def`s with neither storage nor captures, which it calls
+/// directly. A capturing one has no compile-time value, which the check
+/// rejects.
+pub fn thunk_callables<S: BuildHasher + Default>(
+    registry: &HashMap<OwnerId, NestedInfo, S>,
+) -> HashMap<OwnerId, NestedInfo, S> {
+    registry
+        .iter()
+        .filter(|(_, info)| info.storage.is_none() && info.captures.is_empty())
+        .map(|(binding, info)| (*binding, info.clone()))
+        .collect()
+}
+
 /// `RuntimePack` distinguishes per-position variadic checking but is not a
 /// runtime value type.
 ///

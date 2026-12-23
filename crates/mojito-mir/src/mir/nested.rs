@@ -55,7 +55,7 @@ pub(super) struct FunctionLowering<'a> {
     /// The nested `def`s of the declaration a lifted expression is lifted
     /// from, which it calls directly, as the pin's compile-time expression
     /// names `outer::inner` over the enclosing parameters
-    /// ([`ComptimeThunks::callables`]). Empty for any other body.
+    /// ([`mojito_ir::closures::thunk_callables`]). Empty for any other body.
     pub(super) callables: &'a HashMap<mojito_types::origin::OwnerId, NestedInfo>,
 }
 
@@ -109,7 +109,13 @@ pub(super) fn lower_fn_nested(
     {
         declared.insert(slot as VarId, ret_ty.clone());
     }
-    let mut thunks = ComptimeThunks::for_owner(name);
+    // A function lifted for one expression computes the bindings its
+    // prologue holds.
+    let thunks = if returned.is_some() {
+        ComptimeThunks::of_expression(name)
+    } else {
+        body_thunks(&cfg, name, &enclosing_binders, invariant_errors)
+    };
     let mut f = lower_cfg_nested(
         &cfg,
         declared,
@@ -121,15 +127,17 @@ pub(super) fn lower_fn_nested(
         &owned_params,
         &CaptureSlots::default(),
         &enclosing_binders,
-        &mut thunks,
+        &thunks,
         raises.then(|| error_ty.clone().unwrap_or_else(Ty::error)),
         returned.map(|_| ret_ty.clone()),
     );
-    if !enclosing_binders.lifted {
-        thunks.request_applications(checked, &cfg.body);
-    }
-    thunks.inherit_callables(&registry);
-    thunks.lower(checked, overloads, out, declarations, invariant_errors);
+    lower_thunks(
+        (&thunks, &registry),
+        (checked, overloads),
+        out,
+        declarations,
+        invariant_errors,
+    );
     f.n_params = param_types.len() + usize::from(byref_result && named_result.is_some());
     for (slot, ty) in param_types.into_iter().enumerate() {
         f.var_tys.entry(slot as VarId).or_insert(ty);
@@ -1414,7 +1422,7 @@ fn lower_nested_node(
     );
     let handle_binders =
         nested_handle_binders(leading, &caller_params, &regular, &effect.ref_arguments);
-    let mut thunks = ComptimeThunks::for_owner(mangled);
+    let thunks = body_thunks(&ncfg, mangled, enclosing_binders, invariant_errors);
     let mut nf = lower_cfg_nested(
         &ncfg,
         declared,
@@ -1426,7 +1434,7 @@ fn lower_nested_node(
         &owned2,
         &capture_slots,
         enclosing_binders,
-        &mut thunks,
+        &thunks,
         signature
             .effect
             .as_ref()
@@ -1434,9 +1442,13 @@ fn lower_nested_node(
             .map(|effect| effect.error.clone().unwrap_or_else(Ty::error)),
         None,
     );
-    thunks.request_applications(checked, &ncfg.body);
-    thunks.inherit_callables(&registry);
-    thunks.lower(checked, overloads, out, declarations, invariant_errors);
+    lower_thunks(
+        (&thunks, &registry),
+        (checked, overloads),
+        out,
+        declarations,
+        invariant_errors,
+    );
     nf.n_params = ptys.len();
     for (slot, ty) in ptys.into_iter().enumerate() {
         nf.var_tys.entry(slot as VarId).or_insert(ty);

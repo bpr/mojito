@@ -29,7 +29,7 @@ use pliron::value::Value;
 
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization, ImplicitOp,
     InteriorInvalidation, MaterializedTemporary, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
@@ -61,7 +61,7 @@ use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_plac
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyKind, default_literal};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
@@ -693,11 +693,12 @@ impl Emitter<'_> {
     /// The `comptime` binding of `name`, checked binding `binding`, to
     /// `value`, as the lowering's `lower_comptime_binding` lowers it: one
     /// the check bound to an application, and one of a compile-time-only
-    /// value with no binding, have no run-time form; a value binding
-    /// stores its value into the slot the statement declares, as an
-    /// ordinary binding at run time. A display, a binding in a lifted
-    /// thunk, and a value the emitter does not build but as a `Bool`
-    /// literal are refused.
+    /// value with no binding, have no run-time form, nor has a display,
+    /// whose value is kept for the crossings that build it
+    /// ([`Self::crossing_operand`]), or another name of one. A value
+    /// binding stores its value into the slot the statement declares, as an
+    /// ordinary binding at run time. A lifted function binds each as a
+    /// value.
     fn comptime_binding(
         &mut self,
         ctx: &mut Context,
@@ -705,31 +706,79 @@ impl Emitter<'_> {
         (denotes, display): (bool, bool),
         value: &HirExpr,
     ) -> Result<(), EmitError> {
-        if display {
-            return self.refuse("comptime.display");
+        let lifted = self.binders.lifted;
+        if display && !lifted {
+            if let Some(owner) = binding {
+                self.display_values.insert(owner, value.clone());
+            }
+            return Ok(());
         }
-        if self.binders.lifted {
-            return self.refuse("comptime.lifted");
-        }
-        let Some(node) = self.tables.expression(self.held(value).node) else {
+        let Some(node) = self.tables.expression(self.tables.held(value.node)) else {
             return self.refuse("expr.unchecked");
         };
+        if matches!(node.op, CheckedOp::Identifier(..))
+            && binding.is_some_and(|owner| self.thunks.display(owner).is_some())
+        {
+            return Ok(());
+        }
         let compile_time_only = node
             .ty
             .as_ref()
             .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred | TyKind::ParamList(_)));
-        if (binding.is_none() && compile_time_only) || (denotes && binding.is_some()) {
+        if (binding.is_none() && compile_time_only) || (denotes && binding.is_some() && !lifted) {
             return Ok(());
         }
-        if !matches!(node.op, CheckedOp::Bool(_)) {
-            return self.refuse("comptime.value");
-        }
-        let ty = node.ty.clone();
-        let value = self.value(ctx, value)?;
+        let source = match self.display_read(ctx, value)? {
+            Some(source) => source,
+            None => self.value(ctx, value)?,
+        };
+        self.bind_comptime(ctx, (name, binding), value, source)
+    }
+
+    /// Bind `source`, the value of `value`, to the slot of the `comptime`
+    /// binding `binding` of `name`: a materialized literal at its
+    /// materialization's type, a converted initializer at its conversion's.
+    /// In a lifted function a binding is a parameter-domain value, which
+    /// lives in compile-time memory a borrow of it may outlast.
+    pub fn bind_comptime(
+        &mut self,
+        ctx: &mut Context,
+        (name, binding): (&str, Option<OwnerId>),
+        value: &HirExpr,
+        source: Value,
+    ) -> Result<(), EmitError> {
+        let lifted = self.binders.lifted;
+        let Some(node) = self.tables.expression(self.tables.held(value.node)) else {
+            return self.refuse("expr.unchecked");
+        };
         let slot = match binding {
             Some(binding) => self.declare_binding_slot(ctx, binding, name)?,
             None => self.intern_slot(ctx, name)?,
         };
+        let literal = |ty: &Ty| default_literal(ty) != *ty;
+        let materialized = match &node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { target, .. },
+                ..
+            } => Some(target.clone()),
+            _ => None,
+        };
+        let source_ty = self.value_tys.get(&source).cloned();
+        let converted = source_ty.clone().filter(|register| {
+            self.converts(value) || (node.ty.as_ref().is_some_and(literal) && !literal(register))
+        });
+        let ty = materialized
+            .or(converted)
+            .or_else(|| node.ty.clone())
+            .or(source_ty);
+        let location = node.location();
+        let source = match &ty {
+            Some(target) => self.materialize_at(ctx, source, target, &location)?,
+            None => source,
+        };
+        if lifted && let Some(ty) = &ty {
+            return self.comptime_memory(ctx, &location, slot, (source, ty), Mutability::Immutable);
+        }
         let binding_ty = match &ty {
             Some(ty) => {
                 self.slot_tys.insert(slot, ty.clone());
@@ -742,7 +791,7 @@ impl Emitter<'_> {
             in_place: false,
         });
         let reference = self.slot(slot)?;
-        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
+        let op = RefStoreOp::new(ctx, source, reference, Some(access)).get_operation();
         self.define(ctx, op, &[]);
         Ok(())
     }

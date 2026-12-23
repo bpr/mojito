@@ -1230,7 +1230,8 @@ entry names its slice there.
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
-  `waist-w4b`, and `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
+  `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`, and
+  `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
   in a day.
 - W4's small leftovers go to R3464 (`waist-w4b-operands`) as probe bullets,
   never to entries of their own: a shape the emitter refuses in under 25
@@ -1394,42 +1395,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-### Move The Waist: Lower The Checked Program To `lit`, Part 2
-
-Track: `waist-w4b`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
-omitted arguments, converting raises, and nested functions are emitted
-(closure storages are the `waist-w4b-closures` track's),
-`.mir` artifacts end, and then the statements and expressions built on
-those calls (synthesized members). No entry here
-depends on `waist-w4c`, so a run of this track stays in it. The `waist` track's
-intro holds the stage's rules.
-
-- [ ] **R3394 Synthesized members, fieldwise constructors, requirement
-  defaults, and compile-time thunks are not emitted**
-
-  The emitter (`crates/mojito-emit`) builds the frames of bodies the
-  program spells, and none the compiler synthesizes.
-  - Counterpart of `lower_synthesized_member`,
-    `lower_fieldwise_members`, `lower_requirement_defaults`,
-    `ComptimeThunks::lower`, and `lower_default` in
-    `crates/mojito-mir/src/mir.rs`.
-  - Probe: the comptime thunk a `comptime for` names
-    (`$comptime$ct_for$c0` of the R3277 probe `ct_for`), a parameter
-    default's thunk, and a struct's synthesized `__copyinit__`.
-  - `emit_unit` refuses these units as `frame.synthesized` and
-    `frame.thunk`, and `unit_bodies` (`crates/mojito-emit/src/emitter.rs`)
-    must list them.
-  - Probe: a `comptime` value binding of anything but a `Bool` literal
-    (`comptime k = n`), whose later reads are the value
-    `ComptimeThunks::bind_value` records, refused as `comptime.value`
-    (117 corpus bodies in the R3279 census).
-  - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
-    lower.
-  - Depends on R3284 (nested functions), R3391 (member frames).
-  - Model: Opus, Planned.
-
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Closures
 
 Track: `waist-w4b-closures`.
@@ -1438,7 +1403,7 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, the closures R3284 left
 (slices W4.9a to W4.9f): since R3284 (2026-12-22) the emitter emits each
 closure without storage where its declaration stands, as upstream's
 `ClosureEmitter` does (`crates/mojito-emit/src/closures.rs`), its lifted
-body beside the enclosing one (`emit_unit_with_closures`), and calls it by
+body beside the enclosing one (`emit_unit`), and calls it by
 name or reads it as its `mojito.closure_make`. The analysis both read is
 `mojito_ir::closures`. What a capturing closure builds, its storage, is
 refused by `closure.*` labels. The R3284 census is
@@ -1539,6 +1504,10 @@ refused by `closure.*` labels. The R3284 census is
     attributes; a method call of a moved declaration takes its new
     `param_decls` (`follow_moved_contracts`).
   - Probe: `generic_nested_def_captures.mojo`'s storages.
+  - Probe: the function lifted for a default of a closure with storage,
+    whose binders move with the storage (`closure.default`, 4 functions,
+    `crates/mojito-emit/src/closures.rs`): `evaluated_default_argument`'s
+    `outer`.
   - Depends on R3449.
   - Model: Opus, Not Planned.
 
@@ -1557,6 +1526,9 @@ refused by `closure.*` labels. The R3284 census is
   - Keep reading `initializer_byref_result` before the storage is
     declared: R3393 found a package unit's scratch declarations sensitive
     to that order.
+  - Probe: `nested_callable_parameter_symbol`, where the emitter lists a
+    lambda before its sibling `def` and the lowering after it, each with
+    the same text.
   - Done when `emit-mir` of every `assets` fixture is byte-identical.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1568,14 +1540,15 @@ refused by `closure.*` labels. The R3284 census is
   `__moveinit__`, `__copyinit__`, or `__call__` (`UNREACHED` in the R3284
   census).
   - `lower_closure_storage`'s fieldwise `__init__` and lifecycle members,
-    framed by R3394's synthesized-member emission and emitted beside the
+    framed as a struct's are (`crates/mojito-emit/src/synthesized.rs`'s
+    `fieldwise_frame` and `lifecycle_frame`) and emitted beside the
     storage's method by `Emitter::emit_closure`.
   - `lower_storage_call_witness`, upstream's `emitStorageCallWitness`:
     the always-inline forward to the method, each parameter forwarded by
     value, by address, or owned, a collector as the spread pack, and its
     error region.
   - Probe: `nested_def_capture_storage.mojo`'s storages' members.
-  - Depends on R3450, R3394.
+  - Depends on R3450.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
@@ -1652,10 +1625,10 @@ ops differ from the lowering's and the emitter now refuses them, and
 R3464, which collects the stage's small leftovers. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3463 Six operand shapes read or anchor a value where the lowering
+- [ ] **R3463 Seven operand shapes read or anchor a value where the lowering
   does not**
 
-  The emitter refuses six operands whose ops, once built, differ from the
+  The emitter refuses seven operands whose ops, once built, differ from the
   lowering's in when a value is loaded, copied, or given a slot.
   - For each, decide which side follows upstream's IREmitter. Where it is
     the emitter, fix the lowering first, then emit it.
@@ -1689,6 +1662,10 @@ intro holds the stage's rules.
     emitter in a `$pack_element_r<N>` one (`collector.mlir_result`,
     `Emitter::reads_mlir_result` in `calls.rs`, 1 body):
     `origin_unsafe_mut_cast`'s `main`.
+  - Probe: a pack element that is a gathered type's `dtype`
+    (`print(Int32.dtype)`), anchored in the same two ways and refused at the
+    same label (2 bodies): `simd_dtype_alias`' and `scalar_uint_dtype`'s
+    `main`.
   - Merges R3442 to R3447 (2026-12-22).
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
@@ -1737,11 +1714,8 @@ intro holds the stage's rules.
     `kgen.param.assert` a builtin the operand applies records ahead of
     the operand's op: `mlir_pop_ops`' `Lanes.__add__`,
     `simd_comparison_dunders`' `mask`.
-  - Probe: `call.undeclared` (20), a call whose callee the declarations do
-    not hold, most of them a compile-time application in a runtime body:
-    `ctfe_temporary_field_load`'s `main`, `mlir_index_parameter`'s `main`,
-    `struct_value_pack_method_read`'s `Pack.get`. Check them first after
-    R3394.
+  - Probe: `place.Call` (2), a place rooted at a compile-time call:
+    `type_pack_runtime_read`'s `main`, `typelist_of_alias`' `main`.
   - Probe: `arg.read_unreached` (14), a by-address operand whose place no
     reference reaches: `pointer_place_address`' `main`,
     `forwarded_capturing_callable_parameter`'s `outer`.
@@ -1771,8 +1745,8 @@ intro holds the stage's rules.
 Track: `waist-w4c`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
-`waist-w4b`: the library's bodies come under the emitter's oracle, the
-calls most bodies are refused at are emitted (each may hide later
+the `waist-w4b` tracks: the library's bodies come under the emitter's
+oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
@@ -1849,7 +1823,8 @@ intro holds the stage's rules.
   - A display bound as an argument is built at its consumer's setup, as
     the lowering's `setup_display` defers its element reads, its
     construction, and its binding.
-  - Label: `call.display` (290 bodies), and `comptime.display` (44).
+  - Label: `call.display` (583 functions, 252 of them functions lifted for
+    compile-time expressions and defaults).
   - Probe: `[1, 2, 3]` bound to a `List[Int]`,
     `initializer_list_keyword_entries`'s `make` and `pair`, and
     `match_sequence_fixed_length`'s `main`.
@@ -2123,7 +2098,7 @@ intro holds the stage's rules.
     the emitter passes its slot's address (was R3431). Add it to
     `assets/ok` once the emitter is the pipeline.
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3398, R3401,
+  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3398, R3401,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
     R3457, R3458, R3424, R3418, R3426, R3427, R3428, R3429, R3432, R3436,
     R3437, R3438, R3439, R3440, R3441, R3463, R3464, R3465.

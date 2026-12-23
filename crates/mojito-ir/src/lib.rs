@@ -18,7 +18,9 @@
 //!
 //! A body's nested declarations, their captures, and the registry a body
 //! resolves a closure through ([`closures`]) are analyzed here, since
-//! both MIR's lowering and the emitter read them.
+//! both MIR's lowering and the emitter read them, and so are what its
+//! local `comptime` bindings denote and the functions lifted for its
+//! compile-time expressions ([`comptime_thunks`]).
 //!
 //! A program's declarations are built here too, from its checked program
 //! before any body is lowered ([`declare`]), since both MIR's lowering and
@@ -37,6 +39,7 @@ pub mod call_order;
 pub mod call_shape;
 pub mod closures;
 pub mod collectors;
+pub mod comptime_thunks;
 pub mod consumes;
 pub mod declare;
 pub mod destructor_rules;

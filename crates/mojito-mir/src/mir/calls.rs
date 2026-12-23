@@ -467,7 +467,10 @@ impl<'a> Flatten<'a> {
     /// setup: a direct root or field chain with no lvalue work, no reference
     /// alias between it and its owner, and none of the identifier lowerings
     /// that are values rather than reads (callables, closures, pointer
-    /// handles, folded constants, materialized borrow slots).
+    /// handles, folded constants, materialized borrow slots). A name that
+    /// denotes a parameter expression ([`Self::denoted_name`]) is none
+    /// either, as upstream's alias is an attribute with no storage to read,
+    /// unless its callee takes it by address.
     fn setup_read(&mut self, expression: Node<'a>) -> bool {
         // A literal's materialization is read where the literal lies, and
         // a place's conversion where the place does.
@@ -475,6 +478,7 @@ impl<'a> Flatten<'a> {
             .literal_materialization()
             .map_or_else(|| expression.unconverted(), |(_, literal)| literal);
         self.reads_value(expression)
+            && (self.denoted_name(expression).is_none() || self.read_by_address_binding(expression))
             && self.simple_place(expression).is_some_and(|place| {
                 place.through.is_none()
                     && !self.aliases.contains_key(&place.root)

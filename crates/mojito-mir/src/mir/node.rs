@@ -201,19 +201,6 @@ impl<'a> Node<'a> {
         assertions
     }
 
-    /// The application of the function the check lifted this parameter
-    /// constant's expression to ([`CheckedOp::ParamConstant`]'s `lifted`).
-    pub(super) const fn lifted_application(self) -> Option<&'a ParamExpr> {
-        match self.op() {
-            CheckedOp::ParamConstant {
-                value,
-                lifted: Some(_),
-                ..
-            } => Some(value),
-            _ => None,
-        }
-    }
-
     /// The node this node's implicit operations apply to: itself when it
     /// is none.
     pub(super) fn core(self) -> Self {

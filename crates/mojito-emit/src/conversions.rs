@@ -369,10 +369,10 @@ impl Emitter<'_> {
         let inner = self.handled(expression);
         let value = self.value(ctx, inner)?;
         let slot = self.materialized_slot(ctx, (inner, value), temporary, &location)?;
-        let Some(ty) = self.slot_tys.get(&slot).cloned() else {
+        let place = self.hidden_place(slot)?;
+        let Some(ty) = place.ty.clone() else {
             return self.refuse("slot.untyped");
         };
-        let place = MirPlace::root(slot, Some(ty.clone()));
         if self
             .value_tys
             .get(&value)
@@ -472,9 +472,6 @@ impl Emitter<'_> {
         if let Some(slot) = self.owner_slots.get(&temporary.owner).copied() {
             return Ok(slot);
         }
-        if self.binders.lifted {
-            return self.refuse("materialized.lifted");
-        }
         let ty = self.value_tys.get(&value).cloned().or_else(|| {
             self.tables
                 .expression(inner.node)
@@ -483,6 +480,12 @@ impl Emitter<'_> {
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
             return self.refuse("expr.untyped");
         };
+        if self.binders.lifted {
+            let slot = self.intern_slot(ctx, &format!("{MATERIALIZED_SLOT}{reg}"))?;
+            self.comptime_memory(ctx, location, slot, (value, &ty), Mutability::Mutable)?;
+            self.owner_slots.insert(temporary.owner, slot);
+            return Ok(slot);
+        }
         let slot = if self.indirect_result(inner) {
             self.call_result_slot(ctx, value, (reg, &ty))?
         } else {
@@ -800,10 +803,10 @@ impl Emitter<'_> {
             value = self.materialize(ctx, value, parameter, location)?;
         }
         let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
-        let Some(slot_ty) = self.slot_tys.get(&slot).cloned() else {
+        let place = self.hidden_place(slot)?;
+        let Some(slot_ty) = place.ty.clone() else {
             return self.refuse("slot.untyped");
         };
-        let place = MirPlace::root(slot, Some(slot_ty.clone()));
         let addressed = self
             .value_tys
             .get(&value)

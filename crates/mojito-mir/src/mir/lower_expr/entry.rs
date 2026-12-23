@@ -66,13 +66,13 @@ impl<'a> Flatten<'a> {
     }
 
     /// The runtime spelling of name node `node`, written `name`, in this
-    /// function's frame ([`name_spelling`]).
+    /// function's frame ([`Cfg::spelling`]).
     pub(in crate::mir) fn spelling(
         &self,
         node: &mojito_checked::checked::CheckedExpr,
         name: &str,
     ) -> String {
-        name_spelling(&self.slots, &self.vars, node).unwrap_or_else(|| name.to_owned())
+        self.cfg.spelling(node.id, name).to_owned()
     }
 
     /// The `Bool` parameter value `value` of a compile-time test as its

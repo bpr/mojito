@@ -683,7 +683,8 @@ impl<'a> Emitter<'a> {
     /// Whether operator operand `operand` is a place read at the
     /// operator's setup, as the lowering's `setup_read` decides: a
     /// literal's materialization by its literal, any other by the name
-    /// of a local slot no reference reaches.
+    /// of a local slot no reference reaches. A name that denotes a
+    /// parameter expression names no slot.
     fn setup_read(&mut self, operand: &HirExpr) -> bool {
         let mut expression = operand;
         loop {
@@ -698,6 +699,9 @@ impl<'a> Emitter<'a> {
                     expression = inner;
                 }
                 CheckedOp::Identifier(..) => {
+                    if self.denoted_name(node).is_some() {
+                        return false;
+                    }
                     let Ok(slot) = self.local_slot(node) else {
                         return false;
                     };

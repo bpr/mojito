@@ -110,6 +110,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::loans::TransferRoots;
 use crate::places::read_origin;
+use crate::thunks::crossing;
 
 /// The reads and forwards a call's setup holds until its last operand is
 /// evaluated, as upstream's call emission reads every `read` place and
@@ -337,6 +338,9 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         name: &str,
     ) -> Result<Value, EmitError> {
+        if let Some(operand) = crossing(expression, node) {
+            return self.crossing_operand(ctx, operand);
+        }
         self.call_returning(ctx, expression, node, (name, None))
     }
 
@@ -1831,7 +1835,12 @@ impl Emitter<'_> {
                 ..
             })
         );
-        let at_setup = !retained && self.call_setup_read(read);
+        let at_setup = !retained
+            && if by_address {
+                self.place_setup_read(read)
+            } else {
+                self.call_setup_read(read)
+            };
         let before = self.block().deref(ctx).iter(ctx).count();
         let copies = self.copies(read);
         let value = if retained {
@@ -2273,6 +2282,17 @@ impl Emitter<'_> {
     /// local or a field chain over one, read as a value, which no
     /// reference reaches.
     pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
+        let denoted = self
+            .used(unrebound(self.tables, operand), "arg")
+            .ok()
+            .and_then(|(used, _)| self.tables.expression(used.node))
+            .is_some_and(|node| self.denoted_name(node).is_some());
+        !denoted && self.place_setup_read(operand)
+    }
+
+    /// [`Self::call_setup_read`] of an operand its callee takes by address,
+    /// which has storage whatever its name denotes.
+    fn place_setup_read(&mut self, operand: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(unrebound(self.tables, operand), "arg") else {
             return false;
         };
@@ -2492,25 +2512,29 @@ impl Emitter<'_> {
         })
     }
 
-    /// Whether `operand` reads a parameter member of a folded constant,
+    /// Whether `operand` reads a parameter member of a folded constant, or
+    /// the lane dtype of a type spelled with one bracket (`Int32.dtype`),
     /// which the lowering anchors in a call-result slot.
     fn reads_mlir_result(&self, operand: &HirExpr) -> bool {
         self.used(operand, "arg").is_ok_and(|(used, _)| {
-            let member = self.tables.expression(used.node).is_some_and(|node| {
-                matches!(
-                    node.op,
-                    CheckedOp::Mlir {
-                        op: MlirOpKind::ParamMember { .. },
-                        ..
-                    }
-                )
-            });
-            member
-                && used
-                    .children
-                    .first()
-                    .and_then(|object| self.tables.expression(object.node))
-                    .is_some_and(|object| matches!(object.op, CheckedOp::ParamConstant { .. }))
+            let object = used
+                .children
+                .first()
+                .and_then(|object| self.tables.expression(object.node))
+                .map(|object| &object.op);
+            match self.tables.expression(used.node).map(|node| &node.op) {
+                Some(CheckedOp::Mlir {
+                    op: MlirOpKind::ParamMember { .. },
+                    ..
+                }) => matches!(object, Some(CheckedOp::ParamConstant { .. })),
+                Some(CheckedOp::Mlir {
+                    op: MlirOpKind::DtypeConstant { .. },
+                    ..
+                }) => {
+                    matches!(object, Some(op @ CheckedOp::Index { .. }) if op.selected_call().is_none())
+                }
+                _ => false,
+            }
         })
     }
 

@@ -150,6 +150,24 @@ fn comptime_if_arms_are_block_scoped_and_dead_arms_have_no_effect() {
 }
 
 #[test]
+fn dead_code_lifts_no_compile_time_expression() {
+    // An expression over a display bound in an arm no instance takes reads a
+    // binding nothing lowers, so no function is lifted for it.
+    assert_eq!(
+        run_compiled(
+            "def h(n: Int) -> Int:\n    return n + 1\n\n\
+             def f[n: Int]():\n    comptime if False:\n\
+             \x20       comptime L = [n, n + 1]\n        comptime for i in range(L[0]):\n\
+             \x20           print(i)\n    else:\n        comptime K = [n, n + 2]\n\
+             \x20       comptime k = h(K[1])\n        print(k)\n\n\
+             def main():\n    f[3]()\n"
+        )
+        .unwrap(),
+        "6\n"
+    );
+}
+
+#[test]
 fn comptime_if_arms_use_tuple_members_and_value_parameters() {
     // A `Tuple` over concrete types is an ordinary struct application under
     // validation: its constructor, subscript, `len`, `in`, and `==` type from

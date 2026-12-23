@@ -648,10 +648,7 @@ impl<'a> Emitter<'a> {
                 {
                     return Ok(value);
                 }
-                let Some(ty) = self.slot_tys.get(&slot).cloned() else {
-                    return self.refuse("slot.untyped");
-                };
-                let place = MirPlace::root(slot, Some(ty));
+                let place = self.hidden_place(slot)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Implicit {
@@ -1555,6 +1552,7 @@ impl<'a> Emitter<'a> {
                     .iter()
                     .any(|(owner, _)| *owner == binding)
                     || self.binders.comptime_value(binding).is_some()
+                    || self.thunks.bound_value(binding).is_some()
             })
     }
 }

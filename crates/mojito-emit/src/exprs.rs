@@ -167,6 +167,19 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         expression: &HirExpr,
     ) -> Result<Value, EmitError> {
+        // A lifted condition leaf returns its `Bool(x)` conversion, and no
+        // check recorded the conversion to the function's type.
+        if let Some(target) = self.thunk_result.clone() {
+            let value = self.condition(ctx, expression)?;
+            let Some(location) = self
+                .tables
+                .expression(self.tables.held(expression.node))
+                .map(CheckedExpr::location)
+            else {
+                return self.refuse("expr.unchecked");
+            };
+            return self.materialize_at(ctx, value, &target, &location);
+        }
         if !self.returns_reference {
             return self.value(ctx, expression);
         }
@@ -517,6 +530,23 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
+    /// The run-time value of compile-time value `value`, parameter
+    /// constant node `node`, as the lowering's `param_value_register`
+    /// builds it: a closed scalar's or literal's constant, else the
+    /// parameter constant the elaborator folds per instance; then a
+    /// literal materialized at the node's type, and a numeric literal at
+    /// the type its use takes (`literal_target`).
+    pub fn param_constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        value: &ParamExpr,
+        literal_target: Option<&Ty>,
+    ) -> Result<Value, EmitError> {
+        let location = node.location();
+        self.param_constant_at(ctx, (&location, node.ty.as_ref()), value, literal_target)
+    }
+
     /// The `kgen.param_constant` of `constant` typed `ty`, not yet
     /// appended.
     pub fn param_constant_op(
@@ -799,23 +829,6 @@ impl<'a> Emitter<'a> {
             },
             _ => self.refuse(&self.unbuilt_label("expr", node)),
         }
-    }
-
-    /// The run-time value of compile-time value `value`, parameter
-    /// constant node `node`, as the lowering's `param_value_register`
-    /// builds it: a closed scalar's or literal's constant, else the
-    /// parameter constant the elaborator folds per instance; then a
-    /// literal materialized at the node's type, and a numeric literal at
-    /// the type its use takes (`literal_target`).
-    fn param_constant(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        value: &ParamExpr,
-        literal_target: Option<&Ty>,
-    ) -> Result<Value, EmitError> {
-        let location = node.location();
-        self.param_constant_at(ctx, (&location, node.ty.as_ref()), value, literal_target)
     }
 
     /// [`Self::param_constant`] at `location`, typed `ty` when the value
@@ -1195,6 +1208,9 @@ impl<'a> Emitter<'a> {
         }
         if let Some(function) = self.function_name(node, name) {
             return self.constant(ctx, node, &Const::Function(SymbolRef::new(function)));
+        }
+        if let Some(value) = self.denoted_name(node) {
+            return self.param_constant(ctx, node, &value, None);
         }
         let slot = self.local_slot(node)?;
         if let Some(loan) = self.aliases.get(&slot).cloned() {

@@ -30,21 +30,20 @@
 //! in-place dunder called on the place, and subscript stores, plain and
 //! augmented, through a getter's reference or a value getter and a setter;
 //! and destructuring assignments, their elements borrowed or taken; and
-//! comprehensions, their clauses, filters, and insertions.
+//! comprehensions, their clauses, filters, and insertions; and the members
+//! synthesized for a struct; and the functions lifted for a parameter's
+//! default or a compile-time expression, and the `comptime` bindings and
+//! displays a body reads.
 
 use std::path::Path;
 
 use mojito::Compiler;
-use mojito::checked_unit::LoweringUnit;
 use mojito::compiler::CompiledProgram;
 use mojito::dialect::export::export_body;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
-use mojito::emit::{
-    EmitError, EmitInput, emit_module_initializer, emit_module_initializer_with_closures,
-    emit_unit, emit_unit_with_closures, unit_bodies,
-};
+use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
 use mojito::mir::MirProgram;
 use mojito::mir::text::disassemble_functions;
 use mojito::token::SourceSpan;
@@ -4608,11 +4607,6 @@ fn refuses_places_and_call_bound_statements() {
         "call.variadic.owned_pack",
     );
     refuses(
-        "def c[n: Int]():\n    comptime k = n\n\ndef main():\n    c[3]()\n",
-        "c",
-        "comptime.value",
-    );
-    refuses(
         include_str!("../assets/ok/getattr_param_member.mojo"),
         "via",
         "method.parameterized",
@@ -4722,26 +4716,171 @@ fn refuses_closure_storage() {
 }
 
 #[test]
-fn refuses_synthesized_members() {
-    let compiled = compile(
-        "@fieldwise_init\nstruct F(Copyable):\n    var s: String\n\ndef main():\n    _ = F(\"a\")\n",
+fn emits_synthesized_members() {
+    let source = r"
+@fieldwise_init
+struct Pair(Copyable):
+    var s: String
+    var n: Int
+
+@fieldwise_init
+struct Small(TrivialRegisterPassable):
+    var n: Int
+
+def main():
+    var p = Pair('a', 1)
+    var q = p.copy()
+    var s = Small(2)
+    print(q.n, p.s, s.n)
+";
+    emits_as_lowered(
+        source,
+        &[
+            "Pair.__init__",
+            "Pair.__copyinit__",
+            "Pair.__moveinit__",
+            "Pair.__deinit__",
+            "Small.__init__",
+            "main",
+        ],
     );
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let input = EmitInput {
-        checked: compiled.checked(),
-        declarations: compiled.declarations(),
-        locate: &|span: &SourceSpan| compiled.source_point(span),
-    };
-    let synthesized = compiled
-        .checked()
-        .lowering_units()
+}
+
+#[test]
+fn emits_lifted_defaults() {
+    let source = r"
+struct Held[T: Copyable & Deinitable]:
+    var t: Self.T
+    var k: Bool
+
+    def __init__(out self, var t: Self.T, k: Bool = Self.on()):
+        self.t = t^
+        self.k = k
+
+    @staticmethod
+    def on() -> Bool:
+        return True
+
+def next(n: Int) -> Int:
+    return n + 1
+
+def spelled(s: String = 'a' + String('b'), n: Int = next(3)) -> Int:
+    return n
+
+trait Asked:
+    def asked(self, n: Int = next(4)) -> Int: ...
+
+def nested() -> Int:
+    def inner(x: Int = next(5)) -> Int:
+        return x
+
+    return inner()
+
+def main():
+    print(Held(1).k, spelled(), nested())
+";
+    emits_as_lowered(
+        source,
+        &[
+            "$default$Held.__init__$k",
+            "$default$spelled$s",
+            "$default$spelled$n",
+            "$default$Asked.asked$n",
+            "$default$nested$inner$x",
+            "nested$inner",
+        ],
+    );
+    refuses(
+        include_str!("../assets/ok/nested_unread_enclosing_instances.mojo"),
+        "$default$defaulted$inner$__storage.inner$y",
+        "closure.default",
+    );
+}
+
+#[test]
+fn emits_comptime_bindings_and_thunks() {
+    let source = r"
+struct W(Copyable):
+    var n: Int
+
+    @implicit
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def get(self) -> Int:
+        return self.n
+
+def next(n: Int) -> Int:
+    return n + 1
+
+def made(n: Int) -> W:
+    return W(n)
+
+comptime M = next(9)
+
+def bound[n: Int]():
+    comptime k = n
+    comptime w: Int = n + 1
+    comptime s: String = 's'
+    print(k - 1, w, s)
+
+def looped[n: Int]():
+    comptime L = [n, n + 1]
+    comptime t = (1, 2)
+    comptime for i in range(n):
+        comptime e = L[0]
+        comptime b = next(L[1]) > n
+        print(i, e, b, t[0])
+    comptime if next(t[1]) > n:
+        print(M)
+
+def crossed[n: Int]() -> Int:
+    comptime T = (n, 2)
+    comptime U = (T[0], T[1] + 1)
+    var u = materialize[U]()
+    var t = comptime(T)
+    return u[0] + u[1] + t[1]
+
+def temporary[n: Int]() -> Int:
+    comptime m = made(n).get()
+    return m
+
+def main():
+    bound[1]()
+    looped[2]()
+    print(crossed[4](), temporary[5]())
+";
+    let compiled = compile(source);
+    let thunks: Vec<&str> = compiled
+        .mir()
+        .functions
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| name.starts_with("$comptime$"))
+        .collect();
+    let (displays, thunks): (Vec<&str>, Vec<&str>) = thunks
         .into_iter()
-        .find(|unit| matches!(unit, LoweringUnit::FieldwiseConstructor { .. }))
-        .expect("a struct's fieldwise constructor is synthesized");
-    let error =
-        emit_unit(&mut ctx, &input, synthesized).expect_err("a synthesized member is not emitted");
-    assert_eq!(error.construct(), Some("frame.synthesized"), "{error}");
+        .partition(|name| *name == "$comptime$looped$c0");
+    assert_eq!(displays.len(), 1, "a list display is lifted once");
+    assert!(!thunks.is_empty(), "each other expression lifts a function");
+    refuses(source, displays[0], "call.display");
+    emits_as_lowered(source, &thunks);
+    emits_as_lowered(source, &["bound", "looped", "crossed", "temporary", "main"]);
+}
+
+/// A type's lane dtype gathered by a variadic call is anchored in a slot
+/// of another name than the lowering's.
+#[test]
+fn refuses_a_gathered_type_dtype() {
+    refuses(
+        "def main():\n    print(Int32.dtype)\n",
+        "main",
+        "collector.mlir_result",
+    );
+    emits_as_lowered(
+        "def main():\n    var x: Float64 = 1.5\n    print(x.dtype)\n",
+        &["main"],
+    );
 }
 
 fn compile(source: &str) -> CompiledProgram {
@@ -4750,9 +4889,8 @@ fn compile(source: &str) -> CompiledProgram {
         .expect("the probe compiles")
 }
 
-/// Emit `body` of `compiled`: a lowering unit's body, the module
-/// initializer, or a closure's lifted body, which the walk of the body
-/// declaring it emits, into `ctx`, exported.
+/// Emit `body` of `compiled` into `ctx`, exported: any function its
+/// lowering units or its module initializer lower to.
 fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<String, EmitError> {
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let input = EmitInput {
@@ -4760,23 +4898,15 @@ fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<
         declarations: compiled.declarations(),
         locate: &locate,
     };
-    let units = unit_bodies(compiled.checked());
-    let op = if body == mojito::mir::MODULE_INITIALIZER {
-        emit_module_initializer(ctx, &input)?
-    } else if let Some((_, unit)) = units.iter().find(|(name, _)| name == body) {
-        emit_unit(ctx, &input, *unit)?
-    } else {
-        std::iter::once(emit_module_initializer_with_closures(ctx, &input))
-            .chain(
-                units
-                    .iter()
-                    .map(|(_, unit)| emit_unit_with_closures(ctx, &input, *unit)),
-            )
-            .flat_map(|emitted| emitted.closures)
-            .find(|(name, _)| name == body)
-            .unwrap_or_else(|| panic!("no walk reaches the closure `{body}`"))
-            .1?
-    };
+    let mut functions = emit_module_initializer(ctx, &input);
+    for unit in compiled.checked().lowering_units() {
+        functions.extend(emit_unit(ctx, &input, unit));
+    }
+    let op = functions
+        .into_iter()
+        .find(|(name, _)| name == body)
+        .unwrap_or_else(|| panic!("no unit emits `{body}`"))
+        .1?;
     let (name, function, _) = export_body(ctx, &ExportContext::default(), op)
         .unwrap_or_else(|error| panic!("`{body}` does not export: {}", error.disp(ctx)));
     Ok(body_text(compiled, name, function))

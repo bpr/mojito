@@ -109,11 +109,20 @@ after the call op, by the rules the fill shares,
 upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda without storage
 there, its lifted body's generator framed in the scope its declaration
-sees and returned beside the body's (`emit_unit_with_closures`), and
+sees and returned beside the body's, and
 builds a call of it by name and its value as a `mojito.closure_make`,
 over the closure analysis it shares with the lowering
 (`mojito_ir::closures`). A closure the walk never evaluates, a lambda
-in a compile-time argument, is emitted once the walk ends. It refuses
+in a compile-time argument, is emitted once the walk ends. A unit's
+emission is every function it lowers to (`emit_unit`): its body, or the
+fieldwise constructor and lifecycle members the compiler synthesizes for a
+struct, built field by field, with the functions lifted for its
+parameters' evaluated defaults and for its compile-time expressions, which
+the emitter and the lowering find by one rule
+(`mojito_ir::comptime_thunks::ComptimeThunks::of`). A local `comptime`
+binding of a parameter expression has no slot and no op: each read is the
+expression, as upstream's alias is its value attribute, and a display is
+built where it crosses to run time. It refuses
 every other construct, a closure's storage among them, by a stable
 label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
@@ -1523,8 +1532,8 @@ parameter domain, its sequence: the application of the function MIR lifts
 for the display, which the check names by the binding and applies to every
 binder in scope (`Checker::record_display_binding`). MIR keeps the binding,
 a reference to its value's node, for the scope that declares it, as an SSA
-use names its definition (`DisplayBinding`, `Flatten::displays`), and lifts the display under
-that name where it is declared (`ComptimeThunks::bind_display`), and every
+use names its definition (`DisplayBinding`, `ComptimeThunks::display`), and lifts the display under
+that name where it is declared (`mojito_ir::comptime_thunks`), and every
 header over the name carries that one application. A type or a parameter
 argument reads the sequence: an element by position is `param_list.get`
 over it and the length is the builtin application `param_list.length`
@@ -1547,7 +1556,7 @@ constant (`Flatten::display_read`); MIR lifts no function of its own. Each
 lifted function begins with the statements of the
 local `comptime` bindings its expression reads that denote no parameter
 expression — a list display, and a value with no compile-time construction
-(`ComptimeThunks::bind_evaluated`, `thunk_prologue`); a tuple display denotes
+(`ThunkRequest::prologue`); a tuple display denotes
 its literal constructor's application (`Checker::display_application`), as
 upstream's alias is its value, so it needs none — and `native::mono` demands an
 application wherever it evaluates one — a condition, a loop header, a
@@ -1570,13 +1579,15 @@ but an origin when those are not known (`binders_in_scope`), an origin's
 declaration's binders (`value_and_type_binders`) declares too; two
 occurrences of one
 expression over the same bindings share it, as the pin identifies them by
-structure, and arithmetic over applications stays arithmetic. MIR lifts each
-such function once the body that spells its expression is lowered
-(`ComptimeThunks::request_applications`, which walks the body's checked
-nodes with `CheckedTables::walk` and skips a nested declaration's body),
-over the narrowest scope that
-declares its binders, and reads the expression as that application wherever
-it denotes one (`Flatten::comptime_application`). Every other position
+structure, and arithmetic over applications stays arithmetic. What a body
+lifts is found once, before any op of it is built
+(`mojito_ir::comptime_thunks::ComptimeThunks::of`, which walks the body's
+checked nodes with `CheckedTables::walk` and skips a nested declaration's
+body and every statement no path reaches: an untaken `comptime if` arm, the
+statements after a `return`), over the narrowest scope that
+declares its binders. MIR's lowering and the emitter both build those
+functions, and read the expression as that application wherever
+it denotes one (`ComptimeThunks::application`). Every other position
 reads the constant as its value too, lowered as any parameter constant
 is, as the pin reads its `kgen.param.constant`: only the lifted function
 computes the expression, and its consumer's borrow, argument passing, or
@@ -2709,7 +2720,7 @@ a callable — a local `comptime` binding, a `comptime if` condition, a
 operand, a module constant's initializer — is bound by the check as a
 parameter expression (an `Apply` of the callee, or of a
 function the check names for a general expression, which MIR lifts,
-`ComptimeThunks::request_applications`), and served by
+`mojito_ir::comptime_thunks::ComptimeThunks::of`), and served by
 the elaborator below MIR, which runs the instance's reference closure as
 `kgen.func` ops on the VM (`Specializer::demand_application`,
 `Backend::load_fragment`, `VmBackend::evaluate`). A closed value is the check's too: a
@@ -3782,7 +3793,7 @@ implicit-operation nodes (`CheckedOp::Implicit`). `HirExpr` names its node and r
 operands' trees in `CheckedOp::operands` order, with the place HIR computed for
 each; it holds no syntax and no copy of a node attribute. MIR rebuilds no syntax
 for a body expression or statement; a local name is spelled as the slot
-`Cfg::slots` resolved it to (`name_spelling`) only where MIR names a slot,
+`Cfg::slots` resolved it to (`Cfg::spelling`) only where MIR names a slot,
 which is its checked binding's slot (`Cfg::bindings`), the one MIR reads.
 MIR reads every checked fact off a node handle,
 `Node` (`mir/node.rs`): HIR's tree for the expression with its checked node,

@@ -1,0 +1,314 @@
+//! The functions a body lifts for the elaborator to run, each returning one
+//! checked expression: a parameter's evaluated default
+//! (`$default$<owner>$<parameter>`) and a compile-time expression
+//! (`$comptime$<owner>$c<k>`, [`mojito_ir::comptime_thunks`]).
+//!
+//! Upstream has neither function: its parser gives a parameter its default
+//! as an attribute, and an alias its value, over the generators they apply.
+//! What a body reads of a compile-time value follows upstream: a name that
+//! denotes one is a parameter constant, and a display (`comptime L = [1,
+//! 2]`) has no run-time form until it crosses (`materialize[L]()`).
+
+use std::collections::{HashMap, HashSet};
+
+use pliron::context::Context;
+use pliron::op::Op;
+use pliron::value::Value;
+
+use mojito_checked::checked::{
+    CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedStmtId, bracket_arguments,
+};
+use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::var::{Access, RefStoreOp};
+use mojito_dialect::mojito::constant::StoreToMemOp;
+use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::types::import_type;
+use mojito_hir::hir::{Cfg, HirExpr, VarId};
+use mojito_ir::MirPlace;
+use mojito_ir::binders::EnclosingBinders;
+use mojito_ir::closures::{NestedInfo, thunk_callables};
+use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
+use mojito_ir::declare::{DefaultSite, ParameterDefault};
+use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
+use mojito_types::param_expr::ParamExpr;
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+
+use crate::calls::child;
+use crate::closures::ClosureScope;
+use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
+
+/// The function of each default among `sites` that is not a constant, as
+/// `lower_default` lowers it, over the binders the default reads.
+pub fn emit_defaults<'s>(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    sites: impl Iterator<Item = DefaultSite<'s>>,
+) -> Vec<Emitted> {
+    sites
+        .filter_map(ParameterDefault::of)
+        .filter_map(|default| match default {
+            ParameterDefault::Evaluated(thunk) => Some(thunk),
+            ParameterDefault::Constant(_) => None,
+        })
+        .flat_map(|thunk| {
+            let expression = LiftedExpression {
+                name: &thunk.name,
+                prologue: &[],
+                node: thunk.node,
+                binders: &thunk.binders,
+                ty: &thunk.ty,
+            };
+            expression.emit(ctx, input, &HashMap::new())
+        })
+        .collect()
+}
+
+/// The function of each expression a body's `thunks` request, which calls
+/// the capture-free nested `def`s of the body's `registry` directly.
+pub fn emit_thunks(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    thunks: &ComptimeThunks,
+    registry: &HashMap<OwnerId, NestedInfo>,
+) -> Vec<Emitted> {
+    let callables = thunk_callables(registry);
+    thunks
+        .requests()
+        .iter()
+        .flat_map(|request| {
+            let expression = LiftedExpression {
+                name: &request.name,
+                prologue: &request.prologue(input.checked.tables()),
+                node: request.node,
+                binders: &request.binders,
+                ty: &request.ty,
+            };
+            expression.emit(ctx, input, &callables)
+        })
+        .collect()
+}
+
+/// The operand the call `node` takes to run time explicitly
+/// (`materialize[X]()`, `comptime(e)`).
+pub fn crossing<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Option<&'e HirExpr> {
+    let CheckedOp::Call {
+        name,
+        param_args,
+        args,
+        kwargs,
+        ..
+    } = &node.op
+    else {
+        return None;
+    };
+    let brackets: Vec<_> = bracket_arguments(param_args).collect();
+    let operand = match (name.as_str(), brackets.as_slice(), args.as_slice()) {
+        ("materialize", [CheckedParamArg::Value(operand)], []) => *operand,
+        ("comptime", [], [operand]) => *operand,
+        _ => return None,
+    };
+    kwargs
+        .is_empty()
+        .then(|| child(expression, operand))
+        .flatten()
+}
+
+impl Emitter<'_> {
+    /// The value of a compile-time `expression` that reads a local display
+    /// binding, or that the check compiled to a parameter expression that
+    /// applies a function: the application the elaborator evaluates per
+    /// instance, or the value computed here, where it crosses to run time,
+    /// from the displays built in place. `None` for an expression that
+    /// reads no display.
+    pub fn display_read(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<Option<Value>, EmitError> {
+        let held = self.held(expression);
+        let Some(node) = self.tables.expression(self.tables.held(held.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        if let Some(application) = self.thunks.application(node) {
+            let literal_target = match &node.op {
+                CheckedOp::ParamConstant { literal_target, .. } => literal_target.as_ref(),
+                _ => None,
+            };
+            return self
+                .param_constant(ctx, node, &application, literal_target)
+                .map(Some);
+        }
+        let displays = self.thunks.displays_read(self.tables, node.id);
+        if displays.is_empty() {
+            return Ok(None);
+        }
+        if node
+            .ty
+            .as_ref()
+            .is_some_and(|ty| ty.is_int() || ty.is_bool() || ty.kind().is_int_literal())
+        {
+            return self.refuse("comptime.display_read");
+        }
+        for display in &displays {
+            self.build_display(ctx, display)?;
+        }
+        self.value(ctx, expression).map(Some)
+    }
+
+    /// The run-time value of the compile-time `operand` crossing explicitly:
+    /// a local display binding is built here, after the displays it reads,
+    /// and any other operand is read ([`Self::display_read`]) or built in
+    /// place.
+    pub fn crossing_operand(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        let named = self
+            .tables
+            .expression(operand.node)
+            .filter(|node| matches!(node.op, CheckedOp::Identifier(..)))
+            .and_then(|node| self.thunks.display(node.binding?));
+        if let Some(display) = named {
+            for read in self.thunks.displays_read(self.tables, display.value) {
+                self.build_display(ctx, &read)?;
+            }
+            let value = self.display_value(display)?;
+            return self.value(ctx, &value);
+        }
+        match self.display_read(ctx, operand)? {
+            Some(value) => Ok(value),
+            None => self.value(ctx, operand),
+        }
+    }
+
+    /// The parameter expression name node `node` denotes: an enclosing
+    /// `comptime for` index, or a local `comptime` binding of one. Such a
+    /// name is a value the elaborator folds, never a place.
+    pub fn denoted_name(&self, node: &CheckedExpr) -> Option<ParamExpr> {
+        if !matches!(node.op, CheckedOp::Identifier(..)) {
+            return None;
+        }
+        let owner = node.binding?;
+        self.scope
+            .binders
+            .loop_bindings
+            .iter()
+            .find(|(binding, _)| *binding == owner)
+            .and_then(|(_, binder)| self.binders.value_of(binder))
+            .or_else(|| self.binders.comptime_value(owner))
+            .or_else(|| self.thunks.bound_value(owner))
+    }
+
+    /// `value`, a value of type `ty` a lifted compile-time evaluation
+    /// borrows, anchored in compile-time memory `var` refers to.
+    pub fn comptime_memory(
+        &mut self,
+        ctx: &mut Context,
+        location: &SourceSpan,
+        var: VarId,
+        (value, ty): (Value, &Ty),
+        mutability: Mutability,
+    ) -> Result<(), EmitError> {
+        let reference: Ty = TyKind::Ref(RefTy {
+            referent: ty.clone(),
+            origin: Origin::Static,
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into();
+        let handle = self.fresh(location, Some(var));
+        let handle_ty = import_type(ctx, &reference).map_err(|error| self.failed(&error))?;
+        let op = StoreToMemOp::new(ctx, value, handle_ty).get_operation();
+        self.define(ctx, op, &[handle]);
+        let stored = op.deref(ctx).get_result(0);
+        self.value_tys.insert(stored, reference.clone());
+        self.slot_tys.insert(var, reference);
+        self.bind_reference(ctx, var)?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle_ty),
+            in_place: false,
+        });
+        let op = RefStoreOp::new(ctx, stored, self.slot(var)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// The place of hidden slot `var`.
+    pub fn hidden_place(&self, var: VarId) -> Result<MirPlace, EmitError> {
+        let Some(ty) = self.slot_tys.get(&var).cloned() else {
+            return self.refuse("slot.untyped");
+        };
+        let mut place = MirPlace::root(var, Some(ty.clone()));
+        if self.runtime_aliases.contains(&var)
+            && let TyKind::Ref(reference) = ty.kind()
+        {
+            place.ty = Some(reference.referent.clone());
+            place.through = Some(var);
+        }
+        Ok(place)
+    }
+    /// Build a local display binding into its slot, for the crossing that
+    /// reads it next.
+    fn build_display(
+        &mut self,
+        ctx: &mut Context,
+        display: &DisplayBinding,
+    ) -> Result<(), EmitError> {
+        let value = self.display_value(display)?;
+        let built = self.value(ctx, &value)?;
+        self.bind_comptime(ctx, (&display.name, Some(display.owner)), &value, built)
+    }
+
+    /// The value of a local display binding, whose statement every read of
+    /// it follows.
+    fn display_value(&self, display: &DisplayBinding) -> Result<HirExpr, EmitError> {
+        self.display_values
+            .get(&display.owner)
+            .cloned()
+            .map_or_else(|| self.refuse("comptime.display_unbound"), Ok)
+    }
+}
+
+/// `<prologue>; return <node>`: the zero-parameter function `name` over
+/// `binders`, returning the expression of node `node` at type `ty`.
+struct LiftedExpression<'a> {
+    name: &'a str,
+    prologue: &'a [CheckedStmtId],
+    node: CheckedNodeId,
+    binders: &'a EnclosingBinders,
+    ty: &'a Ty,
+}
+
+impl LiftedExpression<'_> {
+    /// The function's generator, as `lower_expression_thunk` frames it, and
+    /// those of the closures the expression declares, calling `callables`
+    /// by name.
+    fn emit(
+        &self,
+        ctx: &mut Context,
+        input: &EmitInput<'_>,
+        callables: &HashMap<OwnerId, NestedInfo>,
+    ) -> Vec<Emitted> {
+        let expression = (self.prologue, self.node);
+        let binders = self.binders.clone();
+        match ClosureScope::of_expression(input.checked, expression, binders, callables) {
+            Ok(scope) => Frame {
+                name: self.name.to_string(),
+                cfg: Cfg::build_checked_thunk(input.checked, &[], self.prologue, self.node),
+                params: Vec::new(),
+                scope,
+                error: None,
+                reference_params: HashSet::new(),
+                read_params: HashSet::new(),
+                handle_binders: HashMap::new(),
+                named_result: None,
+                returns_reference: false,
+                source: BodySource::Expression(self.ty.clone()),
+            }
+            .emit(ctx, input),
+            Err(message) => vec![failed(self.name, message)],
+        }
+    }
+}

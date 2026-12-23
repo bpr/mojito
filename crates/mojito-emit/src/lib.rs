@@ -11,12 +11,17 @@
 //! location. The frame is a lowering unit's ([`emit_unit`]): a top-level
 //! `def`'s, a struct's method's or initializer's, a trait default's, or
 //! the wrapper of one a struct inherits, each with its receiver and its
-//! named result, an `out` parameter or an initializer's `out self`; or
-//! the module initializer's ([`emit_module_initializer`]).
+//! named result, an `out` parameter or an initializer's `out self`; a
+//! member the compiler synthesizes for a struct ([`synthesized`]), built
+//! field by field; or the module initializer's
+//! ([`emit_module_initializer`]). Beside a body stand the functions lifted
+//! for its parameters' evaluated defaults and its compile-time
+//! expressions ([`thunks`]), each returning one checked expression.
 //!
 //! It builds the statements and the structured control flow
 //! ([`stmts`]): bindings, `ref` declarations over a place, stores into a
-//! field place, `try` regions and raises, `comptime` value bindings, a
+//! field place, `try` regions and raises, `comptime` bindings, a value
+//! stored to its slot and a display built where it crosses to run time, a
 //! `with`'s keep-alive, and a `for` loop's iteration protocol, built as
 //! upstream's `emitForStmt` ([`iteration`]); the places ([`places`]): a name's slot, the place a
 //! `ref` binding aliases, and field steps, with the loans a `ref` binding
@@ -72,8 +77,7 @@
 //! ([`collectors`]); and the closures a body declares ([`closures`]),
 //! each nested `def` or lambda without storage emitted where its
 //! declaration stands, as upstream's `ClosureEmitter` emits it, its
-//! lifted body's generator built beside the body's
-//! ([`emit_unit_with_closures`]), and called by name or read as its
+//! lifted body's generator built beside the body's, and called by name or read as its
 //! `mojito.closure_make`. Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
@@ -99,9 +103,8 @@ mod references;
 mod stmts;
 mod stores;
 mod subscripts;
+mod synthesized;
+mod thunks;
 mod write_backs;
 
-pub use emitter::{
-    EmitError, EmitInput, EmittedUnit, emit_module_initializer,
-    emit_module_initializer_with_closures, emit_unit, emit_unit_with_closures, unit_bodies,
-};
+pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};

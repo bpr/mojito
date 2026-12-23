@@ -1218,7 +1218,8 @@ impl<'a> Flatten<'a> {
         ) {
             mojito_ir::call_contract::IndexParameter::Solved(expr) => expr,
             mojito_ir::call_contract::IndexParameter::Rebuilt => self
-                .node_binder_value(index)
+                .comptime_thunks
+                .denotation(self.cfg, index.id(), &self.enclosing_binders)
                 .filter(|value| value.as_constant().is_none()),
         };
     }

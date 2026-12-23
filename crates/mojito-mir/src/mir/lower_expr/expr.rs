@@ -888,13 +888,7 @@ impl<'a> Flatten<'a> {
         }
         // In a lifted thunk, an enclosing `comptime for` index or local
         // `comptime` binding is the parameter expression it denotes.
-        let denoted = checked.binding.and_then(|owner| {
-            self.parameter_reads
-                .get(&owner)
-                .and_then(|binder| self.enclosing_binders.value_of(binder))
-                .or_else(|| self.enclosing_binders.comptime_value(owner))
-                .or_else(|| self.comptime_thunks.bound_value(owner))
-        });
+        let denoted = self.denoted_name(node);
         if let Some(value) = denoted {
             return self.param_value_register(node, value);
         }
@@ -904,10 +898,30 @@ impl<'a> Flatten<'a> {
             (None, None) => self.var(&name),
         };
         debug_assert!(
-            self.slots.get(&checked.id).is_none_or(|slot| *slot == var),
+            self.cfg
+                .slots
+                .get(&checked.id)
+                .is_none_or(|slot| *slot == var),
             "HIR's slot for a name is its binding's"
         );
         self.read_slot(var, checked.location(), Some(node))
+    }
+
+    /// The parameter expression name `node` denotes: an enclosing `comptime
+    /// for` index, or a local `comptime` binding of one.
+    pub(in crate::mir) fn denoted_name(
+        &self,
+        node: Node<'a>,
+    ) -> Option<mojito_types::param_expr::ParamExpr> {
+        if !matches!(node.op(), CheckedOp::Identifier(..)) {
+            return None;
+        }
+        let owner = node.checked.binding?;
+        self.parameter_reads
+            .get(&owner)
+            .and_then(|binder| self.enclosing_binders.value_of(binder))
+            .or_else(|| self.enclosing_binders.comptime_value(owner))
+            .or_else(|| self.comptime_thunks.bound_value(owner))
     }
 
     /// The constant naming `function`, which `node` reads, at the
