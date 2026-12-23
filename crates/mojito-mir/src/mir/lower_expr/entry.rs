@@ -432,13 +432,10 @@ impl<'a> Flatten<'a> {
     /// or the storage an argument's type names through a binder the call
     /// bound (`read[o: ImmOrigin](self, p: Pointer[Int, o]) -> ref[o] Int`).
     fn reference_result_borrows_argument(&self, expression: Node<'a>) -> bool {
-        let CheckedOp::MethodCall {
-            object,
-            args,
-            kwargs,
-            ..
-        } = expression.op()
-        else {
+        let (Some(object), Some((args, kwargs))) = (
+            self.checked.method_receiver(expression.op()),
+            expression.op().call_arguments(),
+        ) else {
             return false;
         };
         let Some(reference) = expression.reference_result() else {
@@ -452,7 +449,7 @@ impl<'a> Flatten<'a> {
                     .map(|temporary| temporary.owner)
             })
         };
-        let receiver = owner(*object);
+        let receiver = owner(object);
         args.iter()
             .chain(kwargs.iter().map(|keyword| &keyword.value))
             .filter_map(|argument| owner(*argument))

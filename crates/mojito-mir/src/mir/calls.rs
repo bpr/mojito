@@ -436,8 +436,7 @@ impl<'a> Flatten<'a> {
     fn place_chain(&self, expression: Node<'a>) -> Vec<Node<'a>> {
         std::iter::successors(Some(expression), |node| {
             node.object().filter(|object| {
-                !matches!(node.op(), CheckedOp::MethodCall { .. })
-                    || self.type_receiver_name(*object).is_none()
+                !node.op().is_method_call() || self.type_receiver_name(*object).is_none()
             })
         })
         .skip(1)
@@ -2774,17 +2773,17 @@ impl<'a> Flatten<'a> {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
         ) || source.variant_projection().is_some();
         let call_temporary = self.allow_argument_anchors
-            && matches!(
-                source.op(),
-                CheckedOp::Call { .. }
-                    | CheckedOp::MethodCall { .. }
-                    | CheckedOp::Address { .. }
-                    | CheckedOp::Variant {
-                        op: mojito_checked::checked::VariantOp::Make { .. }
-                            | mojito_checked::checked::VariantOp::MakeInitWith { .. },
-                        ..
-                    }
-            );
+            && (source.op().is_method_call()
+                || matches!(
+                    source.op(),
+                    CheckedOp::Call { .. }
+                        | CheckedOp::Address { .. }
+                        | CheckedOp::Variant {
+                            op: mojito_checked::checked::VariantOp::Make { .. }
+                                | mojito_checked::checked::VariantOp::MakeInitWith { .. },
+                            ..
+                        }
+                ));
         // A converted temporary's view is already bound to its
         // `$conv_view_r` slot by the conversion lowering; a second anchor
         // would duplicate that loan.

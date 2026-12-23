@@ -1131,6 +1131,7 @@ assets/ok/parameterized_assoc_self_origin.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_assoc_self_origin_return.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_assoc_value.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_member_generator_read.mojo	main	exe-differential	sanitized
+assets/ok/parameterized_method_receiver_lifetimes.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_value_member.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_value_member_dependent_type.mojo	main	exe-differential	sanitized
 assets/ok/parameterized_value_member_substituted_signature.mojo	main	exe-differential	sanitized

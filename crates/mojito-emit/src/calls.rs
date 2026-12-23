@@ -1405,7 +1405,7 @@ impl Emitter<'_> {
         {
             return self.refuse("call.reference_result");
         }
-        if let CheckedOp::Call { args, .. } | CheckedOp::MethodCall { args, .. } = &node.op
+        if let Some((args, _)) = node.op.call_arguments()
             && args.iter().any(|argument| {
                 self.tables
                     .expression(self.tables.held(*argument))
@@ -1649,10 +1649,10 @@ impl Emitter<'_> {
                 !matches!(binding, Some(OperandBinding::Read { by_address: true }))
                     && !self.retains(operand)
             }
-            CheckedOp::Index { .. }
-            | CheckedOp::MultiIndex { .. }
-            | CheckedOp::MethodCall { .. } => self.chain_root_reads_place(call),
-            _ => false,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                self.chain_root_reads_place(call)
+            }
+            _ => node.op.is_method_call() && self.chain_root_reads_place(call),
         };
         reads.then_some(node.id)
     }
@@ -2127,16 +2127,16 @@ impl Emitter<'_> {
                 }
         );
         let call_temporary = self.anchors_allowed
-            && matches!(
-                core.op,
-                CheckedOp::Call { .. }
-                    | CheckedOp::MethodCall { .. }
-                    | CheckedOp::Address { .. }
-                    | CheckedOp::Variant {
-                        op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
-                        ..
-                    }
-            );
+            && (core.op.is_method_call()
+                || matches!(
+                    core.op,
+                    CheckedOp::Call { .. }
+                        | CheckedOp::Address { .. }
+                        | CheckedOp::Variant {
+                            op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
+                            ..
+                        }
+                ));
         let anchored_by_conversion = self.converts(expression)
             && (self
                 .tables
@@ -2569,7 +2569,7 @@ impl Emitter<'_> {
         };
         self.tables
             .expression(call.node)
-            .is_some_and(|node| matches!(node.op, CheckedOp::MethodCall { .. }))
+            .is_some_and(|node| node.op.is_method_call())
             && self.chain_reads_temporary(call)
     }
 

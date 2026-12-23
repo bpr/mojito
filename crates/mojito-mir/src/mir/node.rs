@@ -231,8 +231,9 @@ impl<'a> Node<'a> {
             .map(|child| Self::new(child, self.tables))
     }
 
-    /// The object of a member read, subscript, or method call, or the
-    /// storage of a variant payload projection.
+    /// The object of a member read, subscript, or method call, one called
+    /// at explicit compile-time parameters included, or the storage of a
+    /// variant payload projection.
     pub(super) fn object(self) -> Option<Self> {
         match self.op() {
             CheckedOp::Member { object, .. }
@@ -244,6 +245,9 @@ impl<'a> Node<'a> {
                 operands,
                 ..
             } => self.operand_of(*operands.first()?),
+            CheckedOp::Invoke { .. } if self.op().is_method_call() => {
+                self.callee()?.member_object()
+            }
             _ => None,
         }
     }

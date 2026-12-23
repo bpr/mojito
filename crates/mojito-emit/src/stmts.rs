@@ -66,6 +66,7 @@ use mojito_types::types::{Ty, TyKind, default_literal};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
+use crate::exprs::op_label;
 use crate::operators::contracted;
 use crate::stores::element_store;
 
@@ -1181,10 +1182,10 @@ impl Emitter<'_> {
             CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..)
         ) && contracted(node);
         if !operator_call
+            && !node.op.is_method_call()
             && !matches!(
                 node.op,
                 CheckedOp::Call { .. }
-                    | CheckedOp::MethodCall { .. }
                     | CheckedOp::Index { .. }
                     | CheckedOp::MultiIndex { .. }
                     | CheckedOp::Mlir {
@@ -1193,7 +1194,7 @@ impl Emitter<'_> {
                     }
             )
         {
-            return self.refuse(&self.unbuilt_label("eval", node));
+            return self.refuse(&format!("eval.{}", op_label(&node.op)));
         }
         if node
             .op

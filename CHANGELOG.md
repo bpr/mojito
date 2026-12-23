@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits a method called at explicit
+  compile-time parameters (`s.get[1]()`, `S.st[1](2)`), through a trait
+  bound and returning a reference included. Over the corpus 309 more
+  functions emit identically, and 130 more of the library's (R3418).
+
+- A view or pointer returned by a method called at explicit compile-time
+  parameters (`var v = b.view[1]()`) now keeps the storage it borrows alive,
+  and moving that storage while the view is live is an error. Before, `b`
+  was destroyed while `v` was still in use.
+
+- A static method called through a value (`b.same(3)`) no longer reads the
+  value, so `b` is destroyed at its own last use, before the call, and may
+  have been moved already, as at the pin.
+
 - The emitter (`mojito-emit`) now emits list, set, and dictionary displays and
   initializer lists (`[1, 2, 3]`, `{n, kw=n + 1}`, `{}`), each its
   constructor's call. One bound to a parameter is built at its consumer's

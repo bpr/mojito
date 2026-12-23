@@ -66,7 +66,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1771;
+const LIBRARY_EMITTED: usize = 1901;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -2366,6 +2366,212 @@ fn emits_static_method_calls() {
     emits_as_lowered(
         include_str!("../assets/ok/static_method_reads_struct_value_parameter.mojo"),
         &["W.st", "W.plus"],
+    );
+}
+
+/// Methods called at explicit compile-time parameters: an instance's and a
+/// static one's, one inferring a parameter beside a spelled one, one of a
+/// per-call clone, one through a value whose receiver the call does not
+/// read, a name, a constant, and a temporary, one with a keyword argument
+/// and a default, one that raises, a discarded one, and one on a `mut`
+/// receiver that a call returned.
+const PARAMETERIZED_CALLS: &str = "\
+struct S(Copyable):
+    var held: Int
+
+    def __init__(out self, held: Int):
+        self.held = held
+
+    def get[n: Int](self) -> Int:
+        return n + self.held
+
+    def both[n: Int, T: Writable](self, x: T, y: Int = 2) -> Int:
+        print(x)
+        return n + y
+
+    def bump[n: Int](mut self) -> Int:
+        self.held += n
+        return self.held
+
+    def checked[n: Int](self) raises -> Int:
+        if n > self.held:
+            raise Error(\"small\")
+        return n
+
+    def each[*Ts: Writable](self, *args: *Ts) -> Int:
+        return Int(args.__len__())
+
+    @staticmethod
+    def st[n: Int](x: Int) -> Int:
+        return x + n
+
+    @staticmethod
+    def plain(x: Int) -> Int:
+        return x
+
+@fieldwise_init
+struct Tiny(TrivialRegisterPassable):
+    var n: Int
+
+    @staticmethod
+    def st[k: Int](x: Int) -> Int:
+        return x + k
+
+comptime TINY = Tiny(4)
+
+def mk() -> S:
+    return S(3)
+
+def instance(s: S) -> Int:
+    return s.get[1]() + s.both[2](\"x\", y=3) + s.both[3](4)
+
+def static() -> Int:
+    return S.st[1](2)
+
+def unread(s: S) -> Int:
+    return s.st[1](2) + s.plain(3) + TINY.st[2](1)
+
+def unread_temporary() -> Int:
+    return mk().st[1](2) + mk().plain(3)
+
+def temporary() -> Int:
+    return mk().get[1]()
+
+def clone(s: S) -> Int:
+    return s.each[Int, String](1, \"a\")
+
+def written(mut s: S):
+    _ = s.bump[2]()
+    s.bump[3]()
+
+def raising(s: S) raises -> Int:
+    return s.checked[1]()
+
+def handled(s: S) -> Int:
+    try:
+        return s.checked[9]()
+    except e:
+        return 0
+
+def main() raises:
+    var s = S(1)
+    written(s)
+    print(instance(s), static(), unread(s), unread_temporary(), temporary())
+    print(clone(s), raising(s), handled(s))
+";
+
+#[test]
+fn emits_parameterized_method_calls() {
+    emits_as_lowered(
+        PARAMETERIZED_CALLS,
+        &[
+            "instance",
+            "static",
+            "unread",
+            "unread_temporary",
+            "temporary",
+            "clone",
+            "written",
+            "raising",
+            "handled",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_struct_calls.mojo"),
+        &["generic"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/dtype_float_queries.mojo"),
+        &["mantissa_of"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/getattr_param_member.mojo"),
+        &["via"],
+    );
+}
+
+/// References and views a method called at explicit parameters returns: read
+/// as a value, bound by a `ref`, borrowed from an argument, written
+/// through, passed as an argument, discarded, and a view held in a `var`,
+/// received by another method, and passed.
+const PARAMETERIZED_REFERENCES: &str = "\
+struct Box(Movable):
+    var items: List[String]
+    var name: String
+    var other: String
+
+    def __init__(out self):
+        self.items = [String(\"a\")]
+        self.name = \"n\"
+        self.other = \"o\"
+
+    def view[n: Int](self) -> Span[String, origin_of(self.items)]:
+        return Span(self.items)
+
+    def named[n: Int](ref self) -> ref[self.name] String:
+        return self.name
+
+    def pick[n: Int, o: Origin](self, ref[o] x: String) -> ref[o] String:
+        return x
+
+def takes(s: String, n: Int) -> Int:
+    return s.byte_length() + n
+
+def value(b: Box) -> String:
+    return b.named[0]()
+
+def bound(mut b: Box):
+    ref r = b.named[0]()
+    b.other = \"changed\"
+    print(r)
+
+def written(mut b: Box):
+    b.named[0]() = \"w\"
+    b.named[0]() += \"v\"
+
+def argument(b: Box, s: String) -> Int:
+    _ = b.named[0]()
+    return takes(b.named[0](), 1) + takes(b.pick[1](s), 2)
+
+def chained(b: Box) -> Int:
+    return b.named[0]().byte_length()
+
+def viewed() -> Int:
+    var b = Box()
+    var v = b.view[0]()
+    return len(v) + len(b.view[1]())
+
+def main():
+    var b = Box()
+    bound(b)
+    written(b)
+    print(value(b), argument(b, \"s\"), chained(b), viewed())
+";
+
+#[test]
+fn emits_references_parameterized_methods_return() {
+    emits_as_lowered(
+        PARAMETERIZED_REFERENCES,
+        &["value", "bound", "written", "argument", "chained", "viewed"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_guard_optional.mojo"),
+        &["double"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/typelist_element_through_bound.mojo"),
+        &["first_of"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/parameterized_method_receiver_lifetimes.mojo"),
+        &[
+            "pick",
+            "viewed",
+            "referred",
+            "reached_through_a_value",
+            "reached_after_a_move",
+            "reached_through_a_temporary",
+        ],
     );
 }
 
@@ -5310,14 +5516,6 @@ fn refuses_what_it_does_not_build() {
     );
     refuses(CALLABLES, "call_value", "call.indirect");
     refuses(
-        "struct S(Copyable):\n    def __init__(out self):\n        pass\n\n\
-         \x20   def get[n: Int](self) -> Int:\n        return n\n\n\
-         def parameterized(s: S) -> Int:\n    return s.get[1]()\n\n\
-         def main():\n    _ = parameterized(S())\n",
-        "parameterized",
-        "method.parameterized",
-    );
-    refuses(
         "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\
          def main():\n    inner(1, \"a\")\n",
         "inner",
@@ -5341,15 +5539,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    print(both(\"a\", \"\"))\n",
         "both",
         "receiver.short_circuit",
-    );
-}
-
-#[test]
-fn refuses_places_and_call_bound_statements() {
-    refuses(
-        include_str!("../assets/ok/getattr_param_member.mojo"),
-        "via",
-        "method.parameterized",
     );
 }
 

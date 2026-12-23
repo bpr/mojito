@@ -2195,6 +2195,31 @@ impl CheckedOp {
         }
     }
 
+    /// Whether the op calls a method on a receiver: a method call, or an
+    /// invocation of a member the check resolved as a method applied at
+    /// explicit compile-time parameters (`recv.m[P](args)`,
+    /// [`CheckedCallee::param_decls`]).
+    pub fn is_method_call(&self) -> bool {
+        match self {
+            Self::MethodCall { .. } => true,
+            Self::Invoke { selected, .. } => selected
+                .as_ref()
+                .is_some_and(|callee| callee.param_decls.is_some()),
+            _ => false,
+        }
+    }
+
+    /// The positional and keyword arguments of a call, an invocation, or a
+    /// method call: `None` for any other op.
+    pub fn call_arguments(&self) -> Option<(&[CheckedNodeId], &[CheckedKwArg])> {
+        match self {
+            Self::Call { args, kwargs, .. }
+            | Self::Invoke { args, kwargs, .. }
+            | Self::MethodCall { args, kwargs, .. } => Some((args, kwargs)),
+            _ => None,
+        }
+    }
+
     /// The function the op names: its selected call's target, else the
     /// callable the check resolved it to ([`CheckedCallee::function`]).
     pub fn callable_target(&self) -> Option<&str> {
@@ -5234,6 +5259,23 @@ impl CheckedTables {
             id = *operand;
         }
         id
+    }
+
+    /// The receiver of method call `op` ([`CheckedOp::is_method_call`]), a
+    /// type for a static method's: its object, or, when it is called at
+    /// explicit compile-time parameters, the object of the member it
+    /// invokes. `None` for any other op.
+    pub fn method_receiver(&self, op: &CheckedOp) -> Option<CheckedNodeId> {
+        match op {
+            CheckedOp::MethodCall { object, .. } => Some(*object),
+            CheckedOp::Invoke { callee, .. } if op.is_method_call() => {
+                match &self.expression(self.held(*callee))?.op {
+                    CheckedOp::Member { object, .. } => Some(*object),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The hidden slot node `id`'s temporary is held in: the

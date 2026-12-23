@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3472**.
+Next free ID: **R3473**.
 
 ## Ordered Work
 
@@ -1346,6 +1346,8 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `comptime_value_materialized_without_constructor`'s `check`, and
     `raising_iter_call_edge`'s `Bag.__iter__$ov$SelfRef`, each passing
     `"…" + s` (`String.__radd__`) to `Error`'s initializer.
+  - Probe: `always_inline_nodebug_struct_calls`' `main`, passing
+    `"n" + String(i)` to a struct's initializer.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1358,7 +1360,8 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Probe: `pointer_field_adapter_from_reborrow`'s `Holder.head` passes
     `self.src[]` to a constructor's `ref` parameter, probed as a place
     with no ops (`place.reference_result`, `places.rs`). Counterpart:
-    `lower_projected_reference_place`.
+    `lower_projected_reference_place`. `pointer_unsafe_bitcast_layout`'s
+    `mutable_views` is refused at the same label.
   - Probe: `reference_read_owner_dies_at_call_setup`'s `main`,
     `show(mk(1)[0])`, reads an accessor over a temporary the check
     materialized before its slot is built (`place.materialized`,
@@ -1454,6 +1457,9 @@ refused by `closure.*` labels. The R3284 census is
     import's `captures` builds them from `call_capture_accesses`.
   - Probe: `closure_storage_values.mojo`'s `bound_and_passed` and
     `stored`, and `capturing_lambda_storage.mojo`'s `text`.
+  - Probe: `capturing_lambda_storage.mojo`'s `generic`, a storage lambda
+    invoked at explicit parameters where it stands (`(lambda [N: Int](x:
+    Int) {var k} -> Int: x + N + k)[5](3)`), refused as `call.undeclared`.
   - Probe: a closure without storage a sibling's storage captures, refused
     as `closure.slotted` (`lower_slotted_nested_def`; no corpus site).
   - The R3284 census refuses 86 bodies first at `closure.storage`, 15 at
@@ -1717,7 +1723,7 @@ intro holds the stage's rules.
     `simd_comparison_dunders`' `mask`.
   - Probe: `place.Call` (2), a place rooted at a compile-time call:
     `type_pack_runtime_read`'s `main`, `typelist_of_alias`' `main`.
-  - Probe: `arg.read_unreached` (14), a by-address operand whose place no
+  - Probe: `arg.read_unreached` (27), a by-address operand whose place no
     reference reaches: `pointer_place_address`' `main`,
     `forwarded_capturing_callable_parameter`'s `outer`.
   - Probe: `conversion.borrow_source` (7), a view conversion of a source
@@ -1737,11 +1743,12 @@ intro holds the stage's rules.
   - Library bodies `library_bodies_emit_as_they_lower`
     (`tests/emit_test.rs`) prints at labels above:
     `expr.implicit.ParamAssert` (18), `eval.ParamConstant` (9), and
-    `arg.read_unreached` (8).
-  - Probe: three labels only the library reaches, one body each, printed
-    by the same test: `store.pointer_field`, a store into a pointer's
+    `arg.read_unreached` (9).
+  - Probe: three labels of one library body each, printed by the same
+    test: `store.pointer_field`, a store into a pointer's
     `_mlir_value` (`Pointer.__init__`), `method.builtin_copy`, a `.copy()`
-    the lowering makes a value read (`Tuple.__copyinit__`), and
+    the lowering makes a value read (`Tuple.__copyinit__`, and the corpus's
+    `pointer_declared_casts` `main`), and
     `expr.comptime_name`, a local `comptime` name read in a lifted
     function (`$comptime$SIMD.insert$c0`).
   - Probe: `store.retained_index` (0) and `expr.Named` (0), a written-back
@@ -1763,39 +1770,6 @@ refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3418 Parameterized method calls are not emitted**
-
-  The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
-  called at explicit compile-time parameters, `recv.m[P](args)` or
-  `T.m[P](args)`: an `Invoke` whose callee is a member.
-  - Counterpart: `parameterized_method_call`
-    (`lower_expr/expr_call.rs`).
-  - Its static path is `static_method_call` with param args:
-    `Emitter::static_method_call` over `Emitter::function_call`, given
-    the `param_args`.
-  - Its instance path is `member_call` with `param_arg_regs`, and with
-    `instantiated_args` when the contract's `param_decls` is non-empty.
-  - Label: `method.parameterized` (145 bodies, about 16 of them static
-    and 2 an unresolved member).
-  - Probe: `refuses_what_it_does_not_build`'s `parameterized`
-    (`s.get[1]()`), `always_inline_nodebug_struct_calls`'s `generic`,
-    and `dtype_float_queries`'s `mantissa_of`.
-  - Probe: `refuses_places_and_call_bound_statements`' `via`
-    (`getattr_param_member`), a parameterized call through a bound
-    under a copy the emitter folds. Its instance path goes through
-    `member_call`, the one place a callee kind is picked, so it builds
-    the witness call too.
-  - Probe: a parameterized method returning a reference
-    (`x.get[0]()`, `_unsafe_get_union_payload[id]()`), which
-    `reference_handle` (`crates/mojito-emit/src/references.rs`) refuses
-    as `reference.method` (7 bodies): `match_guard_optional`'s `double`,
-    `typelist_element_through_bound`'s `first_of`. Its `Invoke` goes
-    through `reference_handle` as a `MethodCall` does, its call typed as
-    the reference.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3413 Calls of a function value are not emitted**
 
   The emitter refuses an invocation whose callee is a value rather than
@@ -1806,9 +1780,8 @@ intro holds the stage's rules.
     `address_bound_callee`, and `callable_receiver_place`. An immediately
     invoked lambda without storage is this entry's; one with storage is
     R3448's.
-  - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
-    (2). A method called at explicit parameters is R3418's
-    `method.parameterized`.
+  - Labels in the R3418 census: `call.indirect` (208), `expr.Invoke`
+    (19), `eval.Invoke` (3).
   - A `def(...)` bound's `__call__` reached by `f(x)` stays a
     `call.method` in the lowering (73 bodies): build it as the
     `mojito.call_method` gap, a `CallMethodOp` with its `MethodCallAttr`,
@@ -9524,6 +9497,28 @@ Track: `divergences`.
     read with "use of unknown declaration 'a'"; the loop target shares the
     parser's distribution.
   - Found while planning R1136 (2026-10-20).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3472 The owner behind a view passed to an inner call lives until the
+  statement ends**
+
+  Problem: `both(sread(Box([9]).view()), two())`, where `view` returns a
+  `Span` into `self`, `sread` takes it by `read`, and `Box.__deinit__`
+  prints, destroys the `Box` after `both` returns. The pin destroys it when
+  `sread` returns, before `two()` runs.
+  - Probe: `print(len(Box().view()))` prints the length, then `gone`; the
+    pin prints `gone` first.
+  - A view read as a method's receiver (`Box([9]).view().__len__()`) and a
+    `Pointer` argument both match the pin.
+  - Cause: a register-passable view argument is anchored in an
+    `$arg_loan_r` slot (`anchor_borrowing_argument`, `mir/calls.rs`) whose
+    `KeepAlive` waits in `pending_argument_anchors` for the end of the
+    instruction (`flush_argument_anchors`, `mir/lower_stmt.rs`), not the
+    end of the call that reads it.
+  - The emitter does the same (`Emitter::flush_anchors`), so both change
+    together, and `tests/emit_test.rs` keeps them equal.
+  - Found while landing R3418 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

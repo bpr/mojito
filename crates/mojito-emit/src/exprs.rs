@@ -781,7 +781,7 @@ impl<'a> Emitter<'a> {
                 ..
             } => self.external_call(ctx, expression, node, (symbol, operands)),
             CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
-            CheckedOp::MethodCall { .. } => self.method_call(ctx, expression, node),
+            op if op.is_method_call() => self.method_call(ctx, expression, node),
             CheckedOp::Prefix(op, ..) if *op != PrefixOp::Not && contracted(node) => {
                 self.operator_call(ctx, expression, node)
             }
@@ -827,7 +827,7 @@ impl<'a> Emitter<'a> {
                 }
                 _ => self.refuse("expr.IfExpr"),
             },
-            _ => self.refuse(&self.unbuilt_label("expr", node)),
+            op => self.refuse(&format!("expr.{}", op_label(op))),
         }
     }
 
@@ -975,22 +975,6 @@ impl<'a> Emitter<'a> {
                 .map_or(expression, |operand| self.handled(operand)),
             _ => expression,
         }
-    }
-
-    /// The label expression `node` is refused by under `prefix` when no
-    /// slice builds it: a call of a method at explicit parameters
-    /// (`recv.m[P](args)`, an `Invoke` of a member), `method.parameterized`;
-    /// any other, its op's label under `prefix`.
-    pub fn unbuilt_label(&self, prefix: &str, node: &CheckedExpr) -> String {
-        if let CheckedOp::Invoke { callee, .. } = &node.op
-            && self
-                .tables
-                .expression(self.tables.held(*callee))
-                .is_some_and(|callee| matches!(callee.op, CheckedOp::Member { .. }))
-        {
-            return "method.parameterized".to_string();
-        }
-        format!("{prefix}.{}", op_label(&node.op))
     }
 
     /// A member read `object.field`, node `node`, as the lowering's

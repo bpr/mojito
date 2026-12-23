@@ -42,6 +42,7 @@ use mojito_types::types::{Ty, TyKind};
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
+use crate::loans::positional_then_keyword;
 
 impl<'a> Emitter<'a> {
     /// The reference `expression` reads the referent of, under the uses over
@@ -79,8 +80,7 @@ impl<'a> Emitter<'a> {
     /// ([`Self::method_call_returning`]), its result typed as the
     /// reference. A reference an address builtin or `field_ref`
     /// (`reference.address`) returns, a `rebind` of one
-    /// (`reference.rebind`), a parameterized method's
-    /// (`reference.method`), and a reference to a reference, are refused.
+    /// (`reference.rebind`), and a reference to a reference, are refused.
     pub fn reference_handle(
         &mut self,
         ctx: &mut Context,
@@ -104,9 +104,7 @@ impl<'a> Emitter<'a> {
                 CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
                     this.subscript_call_returning(ctx, call, node, handle_ty)
                 }
-                CheckedOp::MethodCall { .. } => {
-                    this.method_call_returning(ctx, call, node, handle_ty)
-                }
+                op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
                 _ => this.refuse(&producer_label(node)),
             })
         })
@@ -208,17 +206,16 @@ impl<'a> Emitter<'a> {
         self.bind_reference(ctx, slot)?;
         self.store_handle(ctx, handle, slot, &storage_ty)?;
         let origins = reference_origin_places(reference, checked_places(node, reference));
-        let shared = match &node.op {
+        let object = match &node.op {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
-            | CheckedOp::MultiIndex { object, .. }
-            | CheckedOp::MethodCall { object, .. } => self
-                .tables
-                .expression(*object)
-                .and_then(|object| object.ty.as_ref())
-                .is_some_and(Ty::is_pointer),
-            _ => false,
+            | CheckedOp::MultiIndex { object, .. } => Some(*object),
+            op => self.tables.method_receiver(op),
         };
+        let shared = object
+            .and_then(|object| self.tables.expression(object))
+            .and_then(|object| object.ty.as_ref())
+            .is_some_and(Ty::is_pointer);
         let mut loans = Vec::new();
         for origin in origins {
             let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, None) else {
@@ -394,13 +391,14 @@ impl<'a> Emitter<'a> {
         self.slot_tys.insert(reference, binding_ty.clone());
         self.store_handle(ctx, handle, reference, &binding_ty)?;
         let mut candidates = Vec::new();
-        let arguments = if matches!(
-            node.op,
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-        ) {
-            &[][..]
-        } else {
-            &call.children[..]
+        let arguments: Vec<&HirExpr> = match &node.op {
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => Vec::new(),
+            CheckedOp::Invoke { .. } => self
+                .method_receiver(call, node)
+                .into_iter()
+                .chain(positional_then_keyword(call, node))
+                .collect(),
+            _ => call.children.iter().collect(),
         };
         for argument in arguments {
             let owner = self.place_owner(argument);
@@ -506,11 +504,15 @@ impl<'a> Emitter<'a> {
     /// chain, a free one or a static one, whose receiver is a type.
     fn chain_object<'e>(&self, call: &'e HirExpr) -> Option<&'e HirExpr> {
         let node = self.tables.expression(call.node)?;
+        if node.op.is_method_call() {
+            return self
+                .method_receiver(call, node)
+                .filter(|receiver| self.type_receiver(receiver).is_none());
+        }
         let object = match &node.op {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
-            | CheckedOp::MultiIndex { object, .. }
-            | CheckedOp::MethodCall { object, .. } => *object,
+            | CheckedOp::MultiIndex { object, .. } => *object,
             CheckedOp::Variant {
                 op: VariantOp::Project { .. },
                 operands,
@@ -518,10 +520,7 @@ impl<'a> Emitter<'a> {
             } => *operands.first()?,
             _ => return None,
         };
-        let object = child(call, object)?;
-        let ends =
-            matches!(node.op, CheckedOp::MethodCall { .. }) && self.type_receiver(object).is_some();
-        (!ends).then_some(object)
+        child(call, object)
     }
 
     /// Whether the check materialized `expression`, or its value under one
@@ -542,13 +541,10 @@ impl<'a> Emitter<'a> {
     /// or the slot a temporary argument is held in, or storage an
     /// argument's type names through a binder the call bound.
     fn reference_borrows_argument(&self, node: &CheckedExpr) -> bool {
-        let CheckedOp::MethodCall {
-            object,
-            args,
-            kwargs,
-            ..
-        } = &node.op
-        else {
+        let (Some(object), Some((args, kwargs))) = (
+            self.tables.method_receiver(&node.op),
+            node.op.call_arguments(),
+        ) else {
             return false;
         };
         let Some(reference) = node
@@ -566,7 +562,7 @@ impl<'a> Emitter<'a> {
                     .map(|temporary| temporary.owner)
             })
         };
-        let receiver = owner(*object);
+        let receiver = owner(object);
         args.iter()
             .chain(kwargs.iter().map(|keyword| &keyword.value))
             .filter_map(|argument| owner(*argument))
@@ -613,8 +609,6 @@ fn checked_places(node: &CheckedExpr, reference: &RefTy) -> Vec<OriginPlace> {
 /// refused by.
 fn producer_label(node: &CheckedExpr) -> String {
     match &node.op {
-        CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => "reference.accessor".to_string(),
-        CheckedOp::MethodCall { .. } | CheckedOp::Invoke { .. } => "reference.method".to_string(),
         CheckedOp::Address { .. } | CheckedOp::FieldRef { .. } => "reference.address".to_string(),
         CheckedOp::Implicit {
             op: ImplicitOp::Rebind { .. },

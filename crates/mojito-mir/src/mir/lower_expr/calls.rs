@@ -19,7 +19,9 @@ impl<'a> Flatten<'a> {
     /// receiver, so evaluate the receiver for its effect only and call the
     /// static symbol with the arguments alone — exactly the type-receiver
     /// spelling's lowering, the instance's type naming the struct binders
-    /// the static body reads. `None` when the call keeps its receiver.
+    /// the static body reads. A place or a parameter constant has no
+    /// effect: as upstream, the call reads neither, so a receiver last
+    /// used before it is destroyed before it. `None` when the call keeps its receiver.
     pub(super) fn lower_elided_receiver_call(
         &mut self,
         call: Node<'a>,
@@ -31,7 +33,9 @@ impl<'a> Flatten<'a> {
         if !contract.receiver_elided {
             return None;
         }
-        let _ = self.lower_call_receiver(object);
+        if !object.is_param_constant() && self.simple_place(object).is_none() {
+            let _ = self.lower_call_receiver(object);
+        }
         let receiver = Self::static_receiver(object);
         let (param_arg_regs, instantiated_args) = if contract.param_decls.is_empty() {
             (Vec::new(), Vec::new())

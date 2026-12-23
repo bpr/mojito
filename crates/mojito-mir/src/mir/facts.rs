@@ -1622,10 +1622,7 @@ impl<'a> Flatten<'a> {
             // domain so container mutation stales it without ordinary reads
             // conflicting.
             CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. } => {
-                let method_object = match node.op() {
-                    CheckedOp::MethodCall { .. } => node.object(),
-                    _ => None,
-                };
+                let method_object = node.object();
                 // A static call binding `ref [Self.o]` arguments (the checker
                 // recorded them, as for a view construction) lends what its
                 // result type's origins name, as a construction does.

@@ -56,7 +56,7 @@ use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
-    CallParamAttr, OptionalConvention, PayloadResultAdapter, import_spread,
+    CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
 };
 use mojito_dialect::pop::scalar::CastToBuiltinOp;
 use mojito_dialect::types::{import_ty_args, import_type};
@@ -85,15 +85,18 @@ use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_st
 
 use crate::calls::{
     AwaitedStart, CallSetup, CallTarget, CollectorOperand, FunctionCall, child, raise_conversion,
-    written,
+    unnamed_param_args, written,
 };
+use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::write_backs::write_back;
 
 impl<'a> Emitter<'a> {
     /// Method call `node`, which `expression` evaluates, as the lowering's
-    /// `method_call_expr` builds it: a built-in copyable value's `copy()`
+    /// `method_call_expr`, or, of a method called at explicit compile-time
+    /// parameters (`recv.m[P](args)`), its `parameterized_method_call`,
+    /// builds it: a built-in copyable value's `copy()`
     /// is its receiver's value; any other is the call of the method the
     /// check resolved on its receiver ([`Self::member_call`]), a static
     /// method's on a type ([`Self::static_method_call`]) or through a
@@ -118,7 +121,9 @@ impl<'a> Emitter<'a> {
     /// returning a reference ([`Emitter::reference_handle`]) yields the
     /// `!lit.ref` its result convention returns, of which the node's value
     /// is the referent. A static method's reference result is refused
-    /// (`call.reference_result`).
+    /// (`call.reference_result`). A call at explicit parameters names them
+    /// beside its operands, unless the check selected a per-call clone,
+    /// which has baked them and declares none.
     pub fn method_call_returning(
         &mut self,
         ctx: &mut Context,
@@ -126,18 +131,20 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        let CheckedOp::MethodCall {
-            object,
-            method,
-            args,
-            kwargs,
-            ..
-        } = &node.op
-        else {
+        let Some((args, kwargs)) = node.op.call_arguments() else {
             return self.refuse("expr.MethodCall");
         };
-        let Some(receiver) = child(expression, *object) else {
+        let Some(receiver) = self.method_receiver(expression, node) else {
             return self.refuse("call.operand");
+        };
+        let CheckedOp::MethodCall { method, .. } = &node.op else {
+            return self.parameterized_method_call(
+                ctx,
+                (expression, node),
+                receiver,
+                (args, kwargs),
+                result,
+            );
         };
         if node
             .op
@@ -168,12 +175,20 @@ impl<'a> Emitter<'a> {
                 .op
                 .callable_target()
                 .map_or_else(|| format!("{type_name}.{method}"), str::to_string);
+            let served = split_method_symbol(&target)
+                .is_some_and(|(_, method)| specialization_template(method).is_none());
+            let arguments = if served {
+                instantiated_args(node)
+            } else {
+                Vec::new()
+            };
             return self.static_method_call(
                 ctx,
                 (expression, node),
                 receiver,
                 (args, kwargs),
-                (&target, result),
+                (&target, arguments, Vec::new()),
+                result,
             );
         }
         if let Some(contract) = node
@@ -190,6 +205,24 @@ impl<'a> Emitter<'a> {
             );
         }
         self.member_call(ctx, (expression, node), (receiver, args), (false, result))
+    }
+
+    /// The receiver method call `node`, which `expression` evaluates, is
+    /// spelled on, a type for a static method's: its object, or the object
+    /// of the member a call at explicit compile-time parameters invokes.
+    /// `None` for any other node.
+    pub fn method_receiver<'e>(
+        &self,
+        expression: &'e HirExpr,
+        node: &CheckedExpr,
+    ) -> Option<&'e HirExpr> {
+        let receiver = self.tables.method_receiver(&node.op)?;
+        match &node.op {
+            CheckedOp::Invoke { callee, .. } => {
+                child(self.handled(child(expression, *callee)?), receiver)
+            }
+            _ => child(expression, receiver),
+        }
     }
 
     /// Operator `node`, which `expression` evaluates, a call of the dunder
@@ -253,10 +286,10 @@ impl<'a> Emitter<'a> {
         };
         let target = self.method_target(node)?;
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        let keywords = match &node.op {
-            CheckedOp::MethodCall { kwargs, .. } => kwargs.as_slice(),
-            _ => &[],
-        };
+        let keywords = node
+            .op
+            .call_arguments()
+            .map_or(&[][..], |(_, keywords)| keywords);
         let arguments = if contract.param_decls.is_empty() {
             Vec::new()
         } else {
@@ -315,13 +348,17 @@ impl<'a> Emitter<'a> {
         };
         let spread = collected.as_ref().and_then(|_| filled.collector_position());
         let direct = matches!(target, MethodCallee::Direct(_));
-        let target = self.method_call_target(
+        let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
             target,
             (receiver_value, filled.placed.len(), spread),
             &ty,
         )?;
+        match &mut target {
+            CallTarget::Function { param_args, .. } => *param_args = method_param_args(node),
+            CallTarget::Witness { gap, .. } => gap.param_args = method_param_args(node),
+        }
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.invalidate_argument(ctx, receiver)?;
@@ -1003,34 +1040,79 @@ impl<'a> Emitter<'a> {
         self.witness_call_target(ctx, &witness, gap)
     }
 
+    /// The call `node`, which `expression` evaluates, of a method on
+    /// `receiver` at explicit compile-time parameters, over `args` and
+    /// `kwargs`, as the lowering's `parameterized_method_call` builds it: a
+    /// static method's on a type ([`Self::static_method_call`]) or through a
+    /// value whose receiver the check elided
+    /// ([`Self::elided_receiver_call`]), any other on its receiver
+    /// ([`Self::member_call`]), each naming the parameters it is given
+    /// ([`method_param_args`]); its result typed `result` when given.
+    fn parameterized_method_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        receiver: &HirExpr,
+        (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
+        if self.type_receiver(receiver).is_some() {
+            let Some(target) = node.op.callable_target() else {
+                return self.refuse("method.unresolved");
+            };
+            let param_args = method_param_args(node);
+            let arguments = if declares_parameters(node) {
+                instantiated_args(node)
+            } else {
+                Vec::new()
+            };
+            return self.static_method_call(
+                ctx,
+                (expression, node),
+                receiver,
+                (args, kwargs),
+                (target, arguments, param_args),
+                result,
+            );
+        }
+        if let Some(contract) = node
+            .op
+            .selected_call()
+            .filter(|contract| contract.receiver_elided)
+        {
+            return self.elided_receiver_call(
+                ctx,
+                (expression, node),
+                (receiver, contract),
+                (args, kwargs),
+                result,
+            );
+        }
+        self.member_call(ctx, (expression, node), (receiver, args), (false, result))
+    }
+
     /// The call `node`, which `expression` evaluates, of static method
     /// `target` on the type `receiver` names, over `args`, as the
     /// lowering's `static_method_call` builds it: a call of the declared
     /// function, the instance the spelled type names carried beside, at
-    /// the callee's compile-time arguments when its template serves it,
-    /// else at none, a per-call clone having baked them; its result typed
-    /// `result` when given, a reference result's handle.
+    /// the callee's compile-time `arguments`, none for a per-call clone,
+    /// which has baked them, naming `param_args`, the ones it spells; its
+    /// result typed `result` when given, a reference result's handle.
     fn static_method_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         receiver: &HirExpr,
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
-        (target, result): (&str, Option<Ty>),
+        (target, arguments, param_args): (&str, Vec<TyArg>, Vec<PayloadParamArg>),
+        result: Option<Ty>,
     ) -> Result<Value, EmitError> {
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        let served = split_method_symbol(target)
-            .is_some_and(|(_, method)| specialization_template(method).is_none());
-        let arguments = if served {
-            instantiated_args(node)
-        } else {
-            Vec::new()
-        };
         let call = FunctionCall {
             keywords: kwargs.to_vec(),
             copies: false,
             arguments,
-            param_args: Vec::new(),
+            param_args,
             receiver: self.static_receiver(receiver),
             result,
             anchors: anchors_call_arguments(node),
@@ -1043,10 +1125,10 @@ impl<'a> Emitter<'a> {
     /// reached through the value `receiver`, its receiver elided by
     /// `contract`, over `args`, as the lowering's
     /// `lower_elided_receiver_call` builds it: the receiver evaluated for
-    /// its effect alone, then the call of the static method, the instance
-    /// the receiver's type names carried beside, at the callee's
-    /// compile-time arguments when it declares parameters of its own; its
-    /// result typed `result` when given.
+    /// its effect alone ([`Self::elided_receiver`]), then the call of the
+    /// static method, the instance the receiver's type names carried
+    /// beside, at the callee's compile-time arguments when it declares
+    /// parameters of its own; its result typed `result` when given.
     fn elided_receiver_call(
         &mut self,
         ctx: &mut Context,
@@ -1056,7 +1138,7 @@ impl<'a> Emitter<'a> {
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        self.receiver(ctx, contract, receiver, false)?;
+        self.elided_receiver(ctx, contract, receiver)?;
         let call = FunctionCall {
             keywords: kwargs.to_vec(),
             copies: false,
@@ -1065,13 +1147,44 @@ impl<'a> Emitter<'a> {
             } else {
                 instantiated_args(node)
             },
-            param_args: Vec::new(),
+            param_args: method_param_args(node),
             receiver: self.static_receiver(receiver),
             result,
             anchors: anchors_call_arguments(node),
             transfers: false,
         };
         self.function_call(ctx, (expression, node), args, &contract.target, call)
+    }
+
+    /// Evaluate `receiver`, the value a static method bound by `contract` is
+    /// reached through, for its effect alone: nothing for a name, a field
+    /// of one, or a parameter constant, as upstream's call reads none of
+    /// them; a temporary's value, held in no slot, unless it carries loans
+    /// or is reached through a reference, which is built as any receiver is
+    /// ([`Self::receiver`]).
+    fn elided_receiver(
+        &mut self,
+        ctx: &mut Context,
+        contract: &CheckedCallContract,
+        receiver: &HirExpr,
+    ) -> Result<(), EmitError> {
+        let (core, _) = self.receiver_core(receiver)?;
+        let Some(node) = self.tables.expression(core.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let placed = !self.reaches_reference_result(core) && !self.rooted_at_temporary(core);
+        if matches!(node.op, CheckedOp::ParamConstant { .. })
+            || self.comptime_name(node)
+            || (placed && self.names_place(core))
+        {
+            return Ok(());
+        }
+        if placed && fresh_temporary(node) && self.aggregate_borrows(receiver)?.is_empty() {
+            self.value(ctx, core)?;
+            return Ok(());
+        }
+        self.receiver(ctx, contract, receiver, false)?;
+        Ok(())
     }
 
     /// The instance a static call's spelled receiver `receiver` names, as
@@ -1609,6 +1722,27 @@ pub fn lent(handle: Ty, lend_immutably: bool) -> Ty {
         }
         _ => handle,
     }
+}
+
+/// The compile-time parameters method call `node` is spelled at, as the
+/// lowering's `param_arg_regs` names them: none for a call inferring them
+/// all, or for one of a per-call clone, which declares none.
+fn method_param_args(node: &CheckedExpr) -> Vec<PayloadParamArg> {
+    match &node.op {
+        CheckedOp::Invoke { param_args, .. } if declares_parameters(node) => {
+            unnamed_param_args(param_args)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the method call `node` calls at explicit compile-time
+/// parameters declares any, which a per-call clone does not.
+fn declares_parameters(node: &CheckedExpr) -> bool {
+    node.op
+        .callee()
+        .and_then(|callee| callee.param_decls.as_ref())
+        .is_some_and(|decls| !decls.is_empty())
 }
 
 /// How a method takes its receiver by address: as mutable as

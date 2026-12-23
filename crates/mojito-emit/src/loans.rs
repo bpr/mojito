@@ -149,7 +149,7 @@ impl Emitter<'_> {
                 ..
             } => Ok(Vec::new()),
             CheckedOp::Call { .. } => self.call_loans(used, node),
-            CheckedOp::MethodCall { .. } => self.method_loans(used, node),
+            op if op.is_method_call() => self.method_loans(used, node),
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
                 match child(used, *object) {
                     Some(object) => self.subscript_loans(node, object),
@@ -378,10 +378,10 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<MirLoan>, EmitError> {
-        let CheckedOp::MethodCall { object, args, .. } = &node.op else {
-            return self.refuse("bind.aggregate_borrow");
-        };
-        let Some(object) = child(expression, *object) else {
+        let (Some(object), Some((args, _))) = (
+            self.method_receiver(expression, node),
+            node.op.call_arguments(),
+        ) else {
             return self.refuse("bind.aggregate_borrow");
         };
         if borrowed_ref_arguments(&node.op).is_some()
@@ -804,33 +804,13 @@ impl Emitter<'_> {
     }
 }
 
-/// The argument call `node`, which `expression` evaluates, binds from
-/// `source`: its positional or keyword argument at that index; `None` for
-/// a defaulted parameter.
-fn argument_at<'e>(
-    expression: &'e HirExpr,
-    node: &CheckedExpr,
-    source: CheckedCallArgumentSource,
-) -> Option<&'e HirExpr> {
-    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
-        &node.op
-    else {
-        return None;
-    };
-    let id = match source {
-        CheckedCallArgumentSource::Positional(index) => *args.get(index)?,
-        CheckedCallArgumentSource::Keyword(index) => kwargs.get(index)?.value,
-        CheckedCallArgumentSource::Default => return None,
-    };
-    child(expression, id)
-}
-
 /// The arguments of call `node`, which `expression` evaluates: its
 /// positional ones, then its keyword ones.
-fn positional_then_keyword<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Vec<&'e HirExpr> {
-    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
-        &node.op
-    else {
+pub fn positional_then_keyword<'e>(
+    expression: &'e HirExpr,
+    node: &CheckedExpr,
+) -> Vec<&'e HirExpr> {
+    let Some((args, kwargs)) = node.op.call_arguments() else {
         return Vec::new();
     };
     ids_children(
@@ -841,13 +821,28 @@ fn positional_then_keyword<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> V
     )
 }
 
+/// The argument call `node`, which `expression` evaluates, binds from
+/// `source`: its positional or keyword argument at that index; `None` for
+/// a defaulted parameter.
+fn argument_at<'e>(
+    expression: &'e HirExpr,
+    node: &CheckedExpr,
+    source: CheckedCallArgumentSource,
+) -> Option<&'e HirExpr> {
+    let (args, kwargs) = node.op.call_arguments()?;
+    let id = match source {
+        CheckedCallArgumentSource::Positional(index) => *args.get(index)?,
+        CheckedCallArgumentSource::Keyword(index) => kwargs.get(index)?.value,
+        CheckedCallArgumentSource::Default => return None,
+    };
+    child(expression, id)
+}
+
 /// The arguments of call `node`, which `expression` evaluates: its
 /// keyword ones, then its positional ones, the order a construction's
 /// candidates take.
 fn keyword_then_positional<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Vec<&'e HirExpr> {
-    let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
-        &node.op
-    else {
+    let Some((args, kwargs)) = node.op.call_arguments() else {
         return Vec::new();
     };
     ids_children(

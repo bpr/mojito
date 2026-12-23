@@ -474,7 +474,9 @@ impl<'a> Flatten<'a> {
             Self::append_keywords(&mut argument_regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         let dest = self.fresh(call.location(), None);
-        self.emit_interior_invalidations(receiver_expr, None);
+        if !self.emitted_call_effects(receiver_expr) {
+            self.emit_interior_invalidations(receiver_expr, None);
+        }
         self.emit_call_invalidations(call, args, kwargs);
         self.record_keyword_call(dest, callable_target(&node.op), 0, keywords);
         self.record_unpacked(dest, args, 0);

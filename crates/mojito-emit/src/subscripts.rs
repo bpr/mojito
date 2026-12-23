@@ -703,7 +703,7 @@ impl Emitter<'_> {
         let reads = self
             .read_reference(expression)
             .and_then(|(_, call)| self.tables.expression(call.node))
-            .is_some_and(|node| matches!(node.op, CheckedOp::MethodCall { .. }));
+            .is_some_and(|node| node.op.is_method_call());
         reads
             || expression
                 .children

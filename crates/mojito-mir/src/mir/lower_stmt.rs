@@ -2680,6 +2680,7 @@ impl<'a> Flatten<'a> {
                     let candidates: Vec<Node<'a>> = match bound.op() {
                         CheckedOp::Call { .. }
                         | CheckedOp::MethodCall { .. }
+                        | CheckedOp::Invoke { .. }
                         | CheckedOp::Address { .. }
                         | CheckedOp::Variant {
                             op:
