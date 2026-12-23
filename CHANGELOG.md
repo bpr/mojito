@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits inline MLIR ops (`__mlir_op`): the
+  `pop`, `index`, pointer, atomic, `pop.array`, `kgen`, and LLVM intrinsic
+  ops, as values and as statements, with the assertions ahead of a folded
+  builtin and the rebinds of a conditional type. Over the corpus 127 more
+  functions emit identically, and 104 more of the library's (R3402).
+
 - The emitter (`mojito-emit`) now emits calls of a function value: a local,
   a parameter, or a compile-time parameter called by name (`f(x)`), a
   callable field (`h.f(x)`), a lambda invoked where it stands, and any other

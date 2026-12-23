@@ -14,7 +14,10 @@
 //! `_mlir_value`, its value converted to its `!kgen.pointer`; a function
 //! read as a value, by name, as a static member, or through a bracket,
 //! the constant naming it; a parameter read through a value (`v.dtype`,
-//! `s.value`), its constant after the receiver's effects; a transfer
+//! `s.value`), its constant after the receiver's effects; a value under
+//! the assertions of a folded builtin, each a `kgen.param.assert` ahead of
+//! its op, and one rebound to a conditional type's arm or back, a field
+//! loaded through its place rebound; a transfer
 //! of a whole local (`x^`), a `lit.load.consume` moving it out, or
 //! forwarding it to an owned consumer, and one out of a reference
 //! parameter or a field, a `lit.load.consume` of its place; the value a
@@ -23,7 +26,8 @@
 //! slot and forwarded out of it when it needs storage. The `@implicit`
 //! conversions are [`crate::conversions`]'; the operators,
 //! truthiness tests, and conditional expressions are
-//! [`crate::operators`]', and the calls [`crate::calls`]'. Any other
+//! [`crate::operators`]', the calls [`crate::calls`]', and the inline
+//! MLIR ops [`crate::mlir_ops`]'. Any other
 //! implicit operation, and every other expression, is refused by its op.
 
 use pliron::context::{Context, Ptr};
@@ -40,7 +44,7 @@ use mojito_checked::checked::{
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
-use mojito_dialect::kgen::comptime::RebindOp;
+use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
 use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
 };
@@ -141,6 +145,10 @@ impl<'a> Emitter<'a> {
             CheckedOp::Implicit { .. } if self.reads_reference_value(expression) => {
                 self.reference_value(ctx, expression, false)
             }
+            CheckedOp::Implicit {
+                op: ImplicitOp::ParamAssert { .. },
+                ..
+            } => self.asserted(ctx, expression, uses),
             CheckedOp::Implicit { op, .. } => match expression.children.first() {
                 Some(operand) => self.implicit_value(ctx, (node, op), operand, uses),
                 None => self.refuse(&format!("expr.{}", op_label(&node.op))),
@@ -675,6 +683,115 @@ impl<'a> Emitter<'a> {
         }))
     }
 
+    /// The receiver of a parameter read through a value or a type, the
+    /// operands of `expression`, built for its effects, as the lowering's
+    /// `lower_parameter_receiver` builds it: a value receiver
+    /// (`f().dtype`) still runs, while a name or a type operand, never
+    /// typed as a value, has none.
+    pub fn parameter_receiver(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<(), EmitError> {
+        for object in &expression.children {
+            let evaluated = self
+                .tables
+                .expression(self.handled(object).node)
+                .is_some_and(|node| {
+                    !matches!(node.op, CheckedOp::Identifier(..)) && node.ty.is_some()
+                });
+            if evaluated {
+                self.value(ctx, object)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`,
+    /// reads, as the lowering's `lower_dtype_constant` builds it: a known
+    /// one's constant; a symbolic one's binder read, a closed `DType`'s
+    /// constant, or the parameter constant the elaborator answers. Any
+    /// other is refused.
+    pub fn dtype_constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        dtype: &SimdDtype,
+    ) -> Result<Value, EmitError> {
+        let expr = match dtype {
+            SimdDtype::Known(dtype) => {
+                return self.constant(ctx, node, &Const::Value(dtype_value(*dtype)));
+            }
+            SimdDtype::Expr(expr) => expr,
+        };
+        let location = node.location();
+        match expr.kind() {
+            ParamKind::DeclRef(reference) => {
+                let Some(ty) = self
+                    .binders
+                    .values
+                    .iter()
+                    .rfind(|(binder, _)| binder == reference)
+                    .map(|(_, ty)| ty.clone())
+                    .or_else(|| self.binders.callable_binder(reference))
+                else {
+                    return self.refuse("dtype.unsupported");
+                };
+                self.param_constant_at(ctx, (&location, Some(&ty)), expr, None)
+            }
+            ParamKind::Constant(value) if let Some(dtype) = dtype_of_value(value) => self
+                .constant_at(
+                    ctx,
+                    &location,
+                    (Some(Ty::dtype()), None),
+                    &Const::Value(dtype_value(dtype)),
+                ),
+            ParamKind::ListGet { .. } | ParamKind::Apply { .. }
+                if let Some(ty) = expr.meta().as_value() =>
+            {
+                let ty = ty.clone();
+                self.constant_at(
+                    ctx,
+                    &location,
+                    (Some(ty), None),
+                    &Const::Param(expr.clone()),
+                )
+            }
+            _ if simd_length_of_image(expr).is_some()
+                && let Some(ty) = expr.meta().as_value() =>
+            {
+                let ty = ty.clone();
+                self.constant_at(
+                    ctx,
+                    &location,
+                    (Some(ty), None),
+                    &Const::Param(expr.clone()),
+                )
+            }
+            _ => self.refuse("dtype.unsupported"),
+        }
+    }
+
+    /// The compile-time assertions `expression` puts over a value,
+    /// outermost first, each its condition and message, and that value.
+    pub fn assertions<'e>(
+        &self,
+        expression: &'e HirExpr,
+    ) -> (Vec<(&'a ParamExpr, &'a str)>, &'e HirExpr) {
+        let mut assertions = Vec::new();
+        let mut operand = expression;
+        while let Some(CheckedOp::Implicit {
+            op: ImplicitOp::ParamAssert { value, message },
+            ..
+        }) = self.tables.expression(operand.node).map(|node| &node.op)
+            && let Some(child) = operand.children.first()
+        {
+            assertions.push((value, message.as_str()));
+            operand = child;
+        }
+        (assertions, operand)
+    }
+
     /// The value of implicit operation `op`, node `node`, over `operand`,
     /// as the lowering's `implicit_value` builds it: a copy of a place's
     /// value is the place's read, which copies, and one of a constant, a
@@ -684,9 +801,9 @@ impl<'a> Emitter<'a> {
     /// read as a value is its operand's value, the consumers that want its
     /// slot taking it through the table's `materialized_temporary`;
     /// a literal's materialization at its target; a scalar's truthiness
-    /// test, and any other's `__bool__` call ([`Self::bool_call`]); and an
-    /// `@implicit` conversion ([`Self::conversion`]). Any other is
-    /// refused.
+    /// test, and any other's `__bool__` call ([`Self::bool_call`]); an
+    /// `@implicit` conversion ([`Self::conversion`]); and a rebind
+    /// ([`Self::rebound_operand`]). Any other is refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -713,8 +830,71 @@ impl<'a> Emitter<'a> {
                 self.conversion(ctx, (node.id, conversion), operand)
             }
             ImplicitOp::Truthy(Some(truthiness)) => self.bool_call(ctx, node, truthiness, operand),
+            ImplicitOp::Rebind { operand: ty, dest } => {
+                self.rebound_operand(ctx, node, operand, (ty, dest), uses)
+            }
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
+    }
+
+    /// The value of `operand`, retyped from `source` to `dest` by rebind
+    /// `node`. A field read is the load of its place rebound to `dest`,
+    /// then its copy at `dest` when a copy sits over the rebind or under
+    /// it; any other operand is its value rebound.
+    fn rebound_operand(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        operand: &HirExpr,
+        (source, dest): (&Ty, &Ty),
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        let field = self
+            .tables
+            .expression(self.handled(operand).node)
+            .filter(|read| matches!(read.op, CheckedOp::Member { .. }))
+            .filter(|_| self.names_place(operand) && self.field_chain(operand));
+        let Some(read) = field else {
+            let value = self.value(ctx, operand)?;
+            return self.rebound_value(ctx, value, (source, dest), &node.location());
+        };
+        let place = self.place(operand)?.rebound(dest);
+        let location = read.location();
+        let value = self.load_place(ctx, &place, dest, (&location, place.root))?;
+        self.value_tys.insert(value, dest.clone());
+        if uses.copy || self.held(operand).node != operand.node {
+            return self.copy_read(ctx, value, dest, (&location, Some(place.root)));
+        }
+        Ok(value)
+    }
+
+    /// The value of `expression`, an assertion over an operand, as the
+    /// lowering's `located_expr_op` builds it: each `kgen.param.assert`
+    /// ahead of the operand's own op and at its location, the innermost
+    /// first.
+    fn asserted(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        let (assertions, operand) = self.assertions(expression);
+        let location = self
+            .tables
+            .expression(self.handled(operand).node)
+            .map(CheckedExpr::location);
+        self.at(location, |this| {
+            for (value, message) in assertions.into_iter().rev() {
+                let value = this.comptime_test(Some(value))?;
+                let message = Const::Str(message.to_string());
+                let (cond, message) = import_assertion(ctx, &value, Some(&message))
+                    .map_err(|error| this.failed(&error))?;
+                let op = ParamAssertOp::new(ctx, cond, message, false).get_operation();
+                this.define(ctx, op, &[]);
+            }
+            Ok(())
+        })?;
+        self.operand(ctx, operand, uses)
     }
 
     /// Whether `operand` is a call: a function's, a method's, or a
@@ -785,25 +965,9 @@ impl<'a> Emitter<'a> {
             {
                 self.subscript_call(ctx, expression, node)
             }
-            CheckedOp::Mlir {
-                op: MlirOpKind::ParamMember { value },
-                ..
-            } => {
-                self.parameter_receiver(ctx, expression)?;
-                self.param_constant(ctx, node, value, None)
+            CheckedOp::Mlir { op, operands, .. } => {
+                self.mlir_op(ctx, (expression, node), (op, operands))
             }
-            CheckedOp::Mlir {
-                op: MlirOpKind::DtypeConstant { dtype },
-                ..
-            } => {
-                self.parameter_receiver(ctx, expression)?;
-                self.dtype_constant(ctx, node, dtype)
-            }
-            CheckedOp::Mlir {
-                op: MlirOpKind::ExternalCall { symbol },
-                operands,
-                ..
-            } => self.external_call(ctx, expression, node, (symbol, operands)),
             CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
             op if op.is_method_call() => self.method_call(ctx, expression, node),
             CheckedOp::Invoke { .. } => self.invocation(ctx, (expression, node), None),
@@ -1106,95 +1270,6 @@ impl<'a> Emitter<'a> {
         }
         let object = self.handled(member.children.first()?);
         self.tables.expression(object.node)?.static_value_receiver()
-    }
-
-    /// The receiver of a parameter read through a value or a type, the
-    /// operands of `expression`, built for its effects, as the lowering's
-    /// `lower_parameter_receiver` builds it: a value receiver
-    /// (`f().dtype`) still runs, while a name or a type operand, never
-    /// typed as a value, has none.
-    fn parameter_receiver(
-        &mut self,
-        ctx: &mut Context,
-        expression: &HirExpr,
-    ) -> Result<(), EmitError> {
-        for object in &expression.children {
-            let evaluated = self
-                .tables
-                .expression(self.handled(object).node)
-                .is_some_and(|node| {
-                    !matches!(node.op, CheckedOp::Identifier(..)) && node.ty.is_some()
-                });
-            if evaluated {
-                self.value(ctx, object)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`,
-    /// reads, as the lowering's `lower_dtype_constant` builds it: a known
-    /// one's constant; a symbolic one's binder read, a closed `DType`'s
-    /// constant, or the parameter constant the elaborator answers. Any
-    /// other is refused.
-    fn dtype_constant(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        dtype: &SimdDtype,
-    ) -> Result<Value, EmitError> {
-        let expr = match dtype {
-            SimdDtype::Known(dtype) => {
-                return self.constant(ctx, node, &Const::Value(dtype_value(*dtype)));
-            }
-            SimdDtype::Expr(expr) => expr,
-        };
-        let location = node.location();
-        match expr.kind() {
-            ParamKind::DeclRef(reference) => {
-                let Some(ty) = self
-                    .binders
-                    .values
-                    .iter()
-                    .rfind(|(binder, _)| binder == reference)
-                    .map(|(_, ty)| ty.clone())
-                    .or_else(|| self.binders.callable_binder(reference))
-                else {
-                    return self.refuse("dtype.unsupported");
-                };
-                self.param_constant_at(ctx, (&location, Some(&ty)), expr, None)
-            }
-            ParamKind::Constant(value) if let Some(dtype) = dtype_of_value(value) => self
-                .constant_at(
-                    ctx,
-                    &location,
-                    (Some(Ty::dtype()), None),
-                    &Const::Value(dtype_value(dtype)),
-                ),
-            ParamKind::ListGet { .. } | ParamKind::Apply { .. }
-                if let Some(ty) = expr.meta().as_value() =>
-            {
-                let ty = ty.clone();
-                self.constant_at(
-                    ctx,
-                    &location,
-                    (Some(ty), None),
-                    &Const::Param(expr.clone()),
-                )
-            }
-            _ if simd_length_of_image(expr).is_some()
-                && let Some(ty) = expr.meta().as_value() =>
-            {
-                let ty = ty.clone();
-                self.constant_at(
-                    ctx,
-                    &location,
-                    (Some(ty), None),
-                    &Const::Param(expr.clone()),
-                )
-            }
-            _ => self.refuse("dtype.unsupported"),
-        }
     }
 
     /// A read of name node `node`, written `name`, as the lowering's

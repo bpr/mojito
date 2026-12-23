@@ -3638,7 +3638,9 @@ a builtin MLIR op, `CheckedOp::Mlir { op: MlirOpKind, operands, result }`,
 recorded by `Checker::record_mlir_op` for an `__mlir_op` call, a
 `pop.array` or `kgen.struct` builtin, an LLVM intrinsic call,
 or a SIMD type's `dtype` or `length` read, as
-upstream's `__mlir_op.X(…)` emits op `X`, or an address builtin,
+upstream's `__mlir_op.X(…)` emits op `X` (the emitter's
+`Emitter::mlir_op`, `crates/mojito-emit/src/mlir_ops.rs`, builds it as
+upstream's `emitMLIROperatorCall` does), or an address builtin,
 `CheckedOp::Address { op: AddressOp, operands, result }`, recorded by
 `Checker::record_address_op` for `__get_mvalue_as_litref`,
 `__get_litref_as_mvalue`, `__get_address_as_owned_value` and its

@@ -965,17 +965,156 @@ pub fn unary_op(
     }
 }
 
-/// The `mojito.body` record of the compile-time parameter `id`.
-pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId {
-    PayloadParamId {
-        owner: id.owner.to_string(),
-        slot: id.slot as u64,
+/// The op computing the `pop` operation `op` of body `body` over `values`,
+/// typed `result`, under the fast-math `flags` a `pop.fma` carries: an
+/// unsigned compare is MLIR's `index.cmp`.
+///
+/// # Errors
+///
+/// `pop.div`, which is [`binary_op`]'s, flags on an op that takes none, and
+/// a compare of other than two operands.
+pub fn pop_op(
+    ctx: &mut Context,
+    (op, body): (PopOp, &str),
+    values: Vec<Value>,
+    result: TypeHandle,
+    flags: Option<crate::kgen::constant::Constant>,
+) -> Result<Ptr<Operation>> {
+    if flags.is_some() && op != PopOp::Fma {
+        return input_err_noloc!("`{body}`'s `pop {}` carries fast-math flags", op.mnemonic());
     }
+    macro_rules! pop {
+        ($op:ident) => {
+            $op::new(ctx, values, result).get_operation()
+        };
+    }
+    let built = match op {
+        PopOp::Div => {
+            return input_err_noloc!(
+                "`{body}`'s `pop div` is `binary /`, which no lowering spells as a `pop`"
+            );
+        }
+        PopOp::Ult | PopOp::Ule | PopOp::Ugt | PopOp::Uge => {
+            let [lhs, rhs] = values.as_slice() else {
+                return input_err_noloc!(
+                    "`{body}`'s `pop {}` compares two operands",
+                    op.mnemonic()
+                );
+            };
+            let predicate = match op {
+                PopOp::Ult => PayloadIndexPred::Ult,
+                PopOp::Ule => PayloadIndexPred::Ule,
+                PopOp::Ugt => PayloadIndexPred::Ugt,
+                _ => PayloadIndexPred::Uge,
+            };
+            IndexCmpOp::new(ctx, predicate, *lhs, *rhs, result).get_operation()
+        }
+        PopOp::Rem => pop!(RemOp),
+        PopOp::Abs => pop!(AbsOp),
+        PopOp::Round => pop!(RoundOp),
+        PopOp::Floor => pop!(FloorOp),
+        PopOp::Ceil => pop!(CeilOp),
+        PopOp::Trunc => pop!(TruncOp),
+        PopOp::Fma => pop!(FmaOp),
+        PopOp::Max => pop!(MaxOp),
+        PopOp::Min => pop!(MinOp),
+        PopOp::StringSize => pop!(StringSizeOp),
+        PopOp::StringAddress => pop!(StringAddressOp),
+        PopOp::DtypeToUi8 => pop!(DTypeToUi8Op),
+        PopOp::DtypeFromUi8 => pop!(DTypeFromUi8Op),
+        PopOp::PointerToIndex => pop!(PointerToIndexOp),
+        PopOp::Offset => pop!(OffsetOp),
+    };
+    if let Some(flags) = flags {
+        set_fastmath(ctx, built, flags);
+    }
+    Ok(built)
+}
+
+/// The attributes of an atomic op, each closed or a parameter constant.
+#[derive(Clone, Copy)]
+pub struct AtomicAttributes<'a> {
+    pub ordering: &'a Const,
+    pub failure_ordering: Option<&'a Const>,
+    pub syncscope: Option<&'a Const>,
+}
+
+/// The op computing atomic operation `op` of body `body` at `address` over
+/// `values` ([`crate::pop::atomic`]).
+///
+/// It is a `pop.load` or `pop.store` carrying its ordering, a
+/// `pop.atomic_rmw`, a `pop.atomic_cmpxchg`, or a `pop.fence`; a store and
+/// a fence yield nothing.
+///
+/// # Errors
+///
+/// A `result` type for an op that yields nothing, a missing one for an op
+/// that yields, a failure ordering on any op but a cmpxchg, a cmpxchg
+/// without one, and an operand count the op does not take.
+pub fn atomic_op(
+    ctx: &mut Context,
+    (op, body): (AtomicOp, &str),
+    (address, values): (Option<Value>, &[Value]),
+    attributes: AtomicAttributes<'_>,
+    result: Option<TypeHandle>,
+) -> Result<Ptr<Operation>> {
+    let mnemonic = op.mnemonic();
+    let refuse = |what: &str| input_err_noloc!("`{body}`'s `atomic {mnemonic}` {what}");
+    let failure = match (op, attributes.failure_ordering) {
+        (AtomicOp::Cmpxchg { .. }, Some(failure)) => Some(Ordering::import(ctx, failure)?),
+        (AtomicOp::Cmpxchg { .. }, None) => {
+            return refuse("has no failure ordering, which no lowering spells");
+        }
+        (_, Some(_)) => return refuse("carries a failure ordering, which only a cmpxchg takes"),
+        (_, None) => None,
+    };
+    let ordering = Ordering::import(ctx, attributes.ordering)?;
+    let scope = attributes
+        .syncscope
+        .map(|scope| import_syncscope(ctx, scope))
+        .transpose()?;
+    let operation = match (op, address, values, failure, result) {
+        (AtomicOp::Load, Some(address), [], None, Some(ty)) => {
+            let operation = LoadOp::new(ctx, address, ty).get_operation();
+            set_access_ordering(ctx, operation, ordering);
+            operation
+        }
+        (AtomicOp::Store, Some(address), [value], None, None) => {
+            let operation = StoreOp::new(ctx, *value, address).get_operation();
+            set_access_ordering(ctx, operation, ordering);
+            operation
+        }
+        (AtomicOp::Rmw(bin_op), Some(address), [value], None, Some(ty)) => {
+            AtomicRmwOp::new(ctx, bin_op, address, *value, ty, ordering).get_operation()
+        }
+        (
+            AtomicOp::Cmpxchg { weak },
+            Some(address),
+            [expected, desired],
+            Some(failure),
+            Some(ty),
+        ) => AtomicCmpxchgOp::new(
+            ctx,
+            address,
+            *expected,
+            *desired,
+            ty,
+            (ordering, failure),
+            weak,
+        )
+        .get_operation(),
+        (AtomicOp::Fence, None, [], None, None) => FenceOp::new(ctx, ordering).get_operation(),
+        _ => return refuse("does not hold the address, values, and result its op names"),
+    };
+    if let Some(scope) = scope {
+        set_syncscope(ctx, operation, scope);
+    }
+    Ok(operation)
 }
 
 /// The op a `builtin.cast` of `value` to `ty` is: `pop.cast_to_builtin`
 /// when `to_builtin`, from a `!kgen.simd`, else `pop.cast_from_builtin`.
-pub(crate) fn builtin_cast(
+pub fn builtin_cast(
     ctx: &mut Context,
     value: Value,
     ty: TypeHandle,
@@ -985,6 +1124,14 @@ pub(crate) fn builtin_cast(
         CastToBuiltinOp::new(ctx, vec![value], ty).get_operation()
     } else {
         CastFromBuiltinOp::new(ctx, vec![value], ty).get_operation()
+    }
+}
+
+/// The `mojito.body` record of the compile-time parameter `id`.
+pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId {
+    PayloadParamId {
+        owner: id.owner.to_string(),
+        slot: id.slot as u64,
     }
 }
 
@@ -1851,12 +1998,7 @@ fn import_instruction<'a>(
     define_results(ctx, body, op, results)
 }
 
-/// The op standing for the `atomic` `instruction`
-/// ([`crate::pop::atomic`]): a `pop.load` or `pop.store` carrying its
-/// ordering, a `pop.atomic_rmw`, a `pop.atomic_cmpxchg`, or a
-/// `pop.fence`, a store and a fence yielding nothing. A destination the
-/// op does not yield, a missing one it does, a failure ordering on any op
-/// but a cmpxchg, and a cmpxchg without one are refused.
+/// The op standing for the `atomic` `instruction` ([`atomic_op`]).
 fn import_atomic(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -1874,64 +2016,25 @@ fn import_atomic(
     else {
         return input_err_noloc!("{}", body.refusal(instruction));
     };
-    let name = body.name;
-    let mnemonic = op.mnemonic();
-    let refuse = |what: &str| input_err_noloc!("`{name}`'s `atomic {mnemonic}` {what}");
-    let failure = match (op, failure_ordering) {
-        (AtomicOp::Cmpxchg { .. }, Some(failure)) => Some(Ordering::import(ctx, failure)?),
-        (AtomicOp::Cmpxchg { .. }, None) => {
-            return refuse("has no failure ordering, which no lowering spells");
-        }
-        (_, Some(_)) => return refuse("carries a failure ordering, which only a cmpxchg takes"),
-        (_, None) => None,
-    };
     let address = reference
         .map(|reference| body.operand(reference))
         .transpose()?;
     let values = body.operands(operands)?;
-    let ordering = Ordering::import(ctx, ordering)?;
-    let scope = syncscope
-        .as_ref()
-        .map(|scope| import_syncscope(ctx, scope))
+    let result = dest
+        .map(|dest| register_type(ctx, body.name, body.function, dest))
         .transpose()?;
-    let yields = !matches!(op, AtomicOp::Store | AtomicOp::Fence);
-    let dest = match (yields, dest) {
-        (true, Some(dest)) => Some(*dest),
-        (false, None) => None,
-        (true, None) => return refuse("yields no value its op defines"),
-        (false, Some(_)) => return refuse("defines a value its op does not yield"),
+    let attributes = AtomicAttributes {
+        ordering,
+        failure_ordering: failure_ordering.as_ref(),
+        syncscope: syncscope.as_ref(),
     };
-    let typed = |ctx: &Context| match dest {
-        Some(dest) => register_type(ctx, name, body.function, dest),
-        None => input_err_noloc!("`{name}`'s `atomic {mnemonic}` yields no value its op defines"),
-    };
-    let operation = match (op, address, values.as_slice(), failure) {
-        (AtomicOp::Load, Some(address), [], None) => {
-            let operation = LoadOp::new(ctx, address, typed(ctx)?).get_operation();
-            set_access_ordering(ctx, operation, ordering);
-            operation
-        }
-        (AtomicOp::Store, Some(address), [value], None) => {
-            let operation = StoreOp::new(ctx, *value, address).get_operation();
-            set_access_ordering(ctx, operation, ordering);
-            operation
-        }
-        (AtomicOp::Rmw(bin_op), Some(address), [value], None) => {
-            let ty = typed(ctx)?;
-            AtomicRmwOp::new(ctx, *bin_op, address, *value, ty, ordering).get_operation()
-        }
-        (AtomicOp::Cmpxchg { weak }, Some(address), [expected, desired], Some(failure)) => {
-            let ty = typed(ctx)?;
-            let orderings = (ordering, failure);
-            AtomicCmpxchgOp::new(ctx, address, *expected, *desired, ty, orderings, *weak)
-                .get_operation()
-        }
-        (AtomicOp::Fence, None, [], None) => FenceOp::new(ctx, ordering).get_operation(),
-        _ => return refuse("does not hold the address and values its op names"),
-    };
-    if let Some(scope) = scope {
-        set_syncscope(ctx, operation, scope);
-    }
+    let operation = atomic_op(
+        ctx,
+        (*op, body.name),
+        (address, &values),
+        attributes,
+        result,
+    )?;
     define_results(ctx, body, operation, dest.as_slice())
 }
 
@@ -2689,54 +2792,8 @@ fn import_scalar_instruction(
         } => {
             let ty = typed(ctx, dest)?;
             let values = body.operands(operands)?;
-            if fastmath.is_some() && *op != PopOp::Fma {
-                return refuse(format!("`pop {}` carries fast-math flags", op.mnemonic()));
-            }
             let flags = flags(ctx, fastmath.as_ref())?;
-            macro_rules! pop {
-                ($op:ident) => {
-                    $op::new(ctx, values, ty).get_operation()
-                };
-            }
-            let op = match op {
-                PopOp::Div => {
-                    return refuse(
-                        "`pop div` is `binary /`, which no lowering spells as a `pop`".to_string(),
-                    );
-                }
-                PopOp::Ult | PopOp::Ule | PopOp::Ugt | PopOp::Uge => {
-                    let [lhs, rhs] = values.as_slice() else {
-                        return refuse(format!("`pop {}` compares two operands", op.mnemonic()));
-                    };
-                    let predicate = match op {
-                        PopOp::Ult => PayloadIndexPred::Ult,
-                        PopOp::Ule => PayloadIndexPred::Ule,
-                        PopOp::Ugt => PayloadIndexPred::Ugt,
-                        _ => PayloadIndexPred::Uge,
-                    };
-                    let op = IndexCmpOp::new(ctx, predicate, *lhs, *rhs, ty).get_operation();
-                    return define_results(ctx, body, op, std::slice::from_ref(dest));
-                }
-                PopOp::Rem => pop!(RemOp),
-                PopOp::Abs => pop!(AbsOp),
-                PopOp::Round => pop!(RoundOp),
-                PopOp::Floor => pop!(FloorOp),
-                PopOp::Ceil => pop!(CeilOp),
-                PopOp::Trunc => pop!(TruncOp),
-                PopOp::Fma => pop!(FmaOp),
-                PopOp::Max => pop!(MaxOp),
-                PopOp::Min => pop!(MinOp),
-                PopOp::StringSize => pop!(StringSizeOp),
-                PopOp::StringAddress => pop!(StringAddressOp),
-                PopOp::DtypeToUi8 => pop!(DTypeToUi8Op),
-                PopOp::DtypeFromUi8 => pop!(DTypeFromUi8Op),
-                PopOp::PointerToIndex => pop!(PointerToIndexOp),
-                PopOp::Offset => pop!(OffsetOp),
-            };
-            if let Some(flags) = flags {
-                set_fastmath(ctx, op, flags);
-            }
-            (op, dest)
+            (pop_op(ctx, (*op, name), values, ty, flags)?, dest)
         }
         MirInstr::ScalarCast {
             dest,

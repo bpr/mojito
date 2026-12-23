@@ -37,7 +37,9 @@
 //! lists are, built where their consumer reads them; and the `VariadicPack` or `VariadicList` a
 //! call or a subscript passes its callee's `*args`, borrowed or owned, a
 //! tuple display's among them; and calls of a function value, named, a
-//! field, or any other expression, through a `def(...)` bound included.
+//! field, or any other expression, through a `def(...)` bound included; and
+//! inline `__mlir_op`s, the assertions ahead of a folded builtin, and the
+//! rebinds of a conditional type.
 //!
 //! The library's own bodies are compared the same way, every unit of the
 //! `std` package ([`library_bodies_emit_as_they_lower`]), under the
@@ -67,7 +69,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1921;
+const LIBRARY_EMITTED: usize = 2025;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -5896,6 +5898,353 @@ def main():
     );
     emits_as_lowered(source, &thunks);
     emits_as_lowered(source, &["bound", "looped", "crossed", "temporary", "main"]);
+}
+
+#[test]
+fn emits_inline_value_ops() {
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_ops.mojo"),
+        &["Lanes.splat", "Lanes.lt", "Lanes.ne", "Lanes.cast", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_index_ops.mojo"),
+        &["index_ops"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_builtin_casts.mojo"),
+        &["twice", "Len.__init__", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_simd_lane_ops.mojo"),
+        &[
+            "Lanes.__getitem__",
+            "Lanes.__setitem__",
+            "Lanes.bits_and",
+            "Lanes.bits_or",
+            "Mask.all_set",
+            "Mask.any_set",
+            "Mask.select",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_fastmath_flags.mojo"),
+        &["scaled", "joined", "wraps", "widened"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_max_min_bool_casts.mojo"),
+        &[
+            "simd_max",
+            "simd_min",
+            "to_bool",
+            "from_bool",
+            "unsigned_less",
+            "unsigned_compares",
+        ],
+    );
+    emits_as_lowered(include_str!("../assets/ok/mlir_pop_select.mojo"), &["pick"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_simd_shuffle.mojo"),
+        &["gather", "swapped", "reversed4", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_simd_shuffle_parameter_mask.mojo"),
+        &["shuffle_list"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/kgen_string_intrinsic_name.mojo"),
+        &["count"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/kgen_string_runtime.mojo"),
+        &["size"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/builtin_rebind_param_list.mojo"),
+        &["rb"],
+    );
+    let source = r"
+def added(i: Int, j: Int) -> Int:
+    var k = __mlir_op.`index.add`(i.__mlir_index__(), j.__mlir_index__())
+    var m: __mlir_type.index = __mlir_op.`index.mul`(k, k)
+    return Int(mlir_value=m)
+
+def unread(i: Int):
+    __mlir_op.`index.add`(i.__mlir_index__(), i.__mlir_index__())
+    _ = __mlir_op.`index.mul`(i.__mlir_index__(), i.__mlir_index__())
+
+def main():
+    unread(1)
+    print(added(2, 3))
+";
+    emits_as_lowered(source, &["added", "unread", "main"]);
+}
+
+#[test]
+fn emits_inline_storage_ops() {
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_op_pointer_ops.mojo"),
+        &["load", "store", "address"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_op_pointer_ops_register_passable.mojo"),
+        &["load", "store", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_unsafe_bitcast_reinterpret.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_array_ops.mojo"),
+        &["Row.get", "Row.replaced", "filled", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_array_gep.mojo"),
+        &["Row.__init__", "Row._unsafe_ref", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_array_generic_element.mojo"),
+        &["A.__init__", "A.first"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_array_lifecycle_element.mojo"),
+        &["B.__init__", "B.first", "A.__init__", "A.get", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_array_operand_bits.mojo"),
+        &["read_param", "generic", "generic_struct", "main"],
+    );
+    let source = r"
+struct R(ImplicitlyCopyable, RegisterPassable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def __init__(out self, *, copy: Self):
+        self.x = copy.x + 100
+
+    def __deinit__(deinit self):
+        print('del', self.x)
+
+@fieldwise_init
+struct H:
+    var r: R
+    var n: Int
+
+comptime Arr = __mlir_type[`!pop.array<2, `, R, `>`]
+
+def made(x: Int) -> H:
+    return H(R(x), x)
+
+def loaded(p: Pointer[R, _]) -> Int:
+    var a = __mlir_op.`pop.load`[isVolatile=False.__mlir_i1__(), isInvariant=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](p._mlir_value)
+    _ = __mlir_op.`pop.load`[isVolatile=False.__mlir_i1__(), isInvariant=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](p._mlir_value)
+    __mlir_op.`pop.load`[isVolatile=False.__mlir_i1__(), isInvariant=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](p._mlir_value)
+    return a.x + __mlir_op.`pop.load`[isVolatile=False.__mlir_i1__(), isInvariant=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](p._mlir_value).x
+
+def stored(p: MutPointer[R, _], h: H):
+    __mlir_op.`pop.store`[isVolatile=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](R(5), p._mlir_value)
+    __mlir_op.`pop.store`[isVolatile=False.__mlir_i1__(), isNonTemporal=False.__mlir_i1__()](h.r, p._mlir_value)
+
+def nested_field(h: H):
+    _ = __mlir_op.`pop.array.repeat`[_type=Arr](h.r)
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](h.r)
+    _ = a
+
+def call_field():
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](made(5).r)
+    _ = a
+
+def ref_local():
+    var r = R(6)
+    ref s = r
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](s)
+    _ = a
+
+def element(xs: List[R]):
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](xs[0])
+    _ = a
+
+def transferred(var r: R):
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](r^)
+    _ = a
+
+def picked(c: Bool, r: R, s: R):
+    var a = __mlir_op.`pop.array.repeat`[_type=Arr](r if c else s)
+    _ = a
+
+def unread(r: R):
+    __mlir_op.`pop.array.repeat`[_type=Arr](r)
+    __mlir_op.`pop.array.repeat`[_type=Arr](R(8))
+
+def main():
+    var r = R(1)
+    stored(Pointer(to=r), H(R(2), 2))
+    print(loaded(Pointer(to=r)))
+    nested_field(made(1))
+    call_field()
+    ref_local()
+    element([R(4)])
+    transferred(R(7))
+    picked(True, r, r)
+    unread(r)
+";
+    emits_as_lowered(
+        source,
+        &[
+            "loaded",
+            "stored",
+            "nested_field",
+            "call_field",
+            "ref_local",
+            "element",
+            "transferred",
+            "picked",
+            "unread",
+        ],
+    );
+}
+
+#[test]
+fn emits_assertions_ahead_of_builtins() {
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_pop_ops.mojo"),
+        &[
+            "Lanes.__add__",
+            "Lanes.__truediv__",
+            "Lanes.__neg__",
+            "Lanes.fma",
+            "Lanes.__trunc__",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/simd_comparison_dunders.mojo"),
+        &["mask"],
+    );
+    let source = r"
+def add[d: DType, n: Int](a: SIMD[d, n], b: SIMD[d, n]) -> SIMD[d, n]:
+    return a.fma(b, a) + b
+
+def lanes[d: DType, n: SIMDLength](a: SIMD[d, n], b: SIMD[d, n]) -> SIMD[d, n]:
+    var x = __mlir_op.`pop.max`(a._mlir_value, b._mlir_value)
+    print(SIMD[d, n](mlir_value=__mlir_op.`pop.add`(x, __mlir_op.`pop.mul`(x, x))))
+    __mlir_op.`pop.add`(x, x)
+    _ = __mlir_op.`pop.sub`(x, x)
+    return SIMD[d, n](mlir_value=__mlir_op.`pop.neg`(__mlir_op.`pop.simd.and`(x, x)))
+
+def main():
+    print(lanes(SIMD[DType.int32, 4](1, 2, 3, 4), SIMD[DType.int32, 4](5)))
+";
+    emits_as_lowered(source, &["add", "lanes", "main"]);
+}
+
+#[test]
+fn emits_rebinds_of_conditional_types() {
+    emits_as_lowered(
+        include_str!("../assets/ok/conditional_type_converts_to_arm.mojo"),
+        &[
+            "introduce_by_argument",
+            "introduce_by_return",
+            "local",
+            "literal",
+            "Dispatch.__init__$ov$",
+            "Dispatch.reset",
+            "Dispatch.make",
+            "Handle.new",
+        ],
+    );
+    let source = r"
+@fieldwise_init
+struct Foo(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v
+
+    def __deinit__(deinit self):
+        print('del', self.v)
+
+@fieldwise_init
+struct Pair:
+    var a: Foo
+    var b: Int
+
+def name[c: Bool](f: Foo) -> Foo if c else Int:
+    comptime if c:
+        return f
+    else:
+        return 1
+
+def field[c: Bool](p: Pair) -> Foo if c else Int:
+    comptime if c:
+        return p.a
+    else:
+        return p.b
+
+def moved[c: Bool](var f: Foo) -> Foo if c else Int:
+    comptime if c:
+        return f^
+    else:
+        return 2
+
+def made(v: Int) -> Pair:
+    return Pair(Foo(v), v)
+
+def call_field[c: Bool]() -> Int if c else Foo:
+    comptime if c:
+        return made(9).b
+    else:
+        return Foo(1)
+
+def element[c: Bool](xs: List[Pair]) -> Foo if c else Int:
+    comptime if c:
+        return xs[0].a
+    else:
+        return xs[0].b
+
+def borrowed[c: Bool](p: Pair) -> Foo if c else Int:
+    comptime if c:
+        ref q = p.a
+        return q
+    else:
+        return 1
+
+struct Row[c: Bool](Movable):
+    comptime E = Foo if Self.c else Int
+    var e: Self.E
+
+    def __init__(out self, var e: Self.E):
+        self.e = e^
+
+    def get(self) -> Foo:
+        comptime assert Self.c
+        return self.e
+
+    def through(mut self, f: Foo):
+        comptime assert Self.c
+        self.e = f
+
+def main():
+    _ = name[True](Foo(1))
+    _ = field[True](Pair(Foo(2), 3))
+    _ = moved[True](Foo(4))
+    print(call_field[True]())
+";
+    emits_as_lowered(
+        source,
+        &[
+            "name",
+            "field",
+            "moved",
+            "call_field",
+            "element",
+            "borrowed",
+            "Row.__init__",
+            "Row.get",
+            "Row.through",
+            "main",
+        ],
+    );
 }
 
 /// A type's lane dtype gathered by a variadic call is anchored in a slot

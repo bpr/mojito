@@ -31,7 +31,7 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
     CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization, ImplicitOp,
-    InteriorInvalidation, MaterializedTemporary, MlirOpKind,
+    InteriorInvalidation, MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -312,6 +312,15 @@ impl Emitter<'_> {
             let terminator = terminator_op::<T>(ctx);
             this.terminate(ctx, terminator);
         });
+    }
+
+    /// A compile-time test's value, as its op's `i1` attribute takes it
+    /// ([`mojito_ir::binders::EnclosingBinders::comptime_test_value`]).
+    pub fn comptime_test(&self, value: Option<&ParamExpr>) -> Result<Const, EmitError> {
+        match value.and_then(|value| self.binders.comptime_test_value(value)) {
+            Some(value) => Ok(value),
+            None => self.refuse("comptime.unrecorded"),
+        }
     }
 
     /// The ops of `instruction`, of checked statement `statement`, at its
@@ -681,15 +690,6 @@ impl Emitter<'_> {
         self.terminated_region::<UnreachableOp>(ctx, (op, 1));
         self.define(ctx, op, &[]);
         Ok(())
-    }
-
-    /// A compile-time test's value, as its op's `i1` attribute takes it
-    /// ([`mojito_ir::binders::EnclosingBinders::comptime_test_value`]).
-    fn comptime_test(&self, value: Option<&ParamExpr>) -> Result<Const, EmitError> {
-        match value.and_then(|value| self.binders.comptime_test_value(value)) {
-            Some(value) => Ok(value),
-            None => self.refuse("comptime.unrecorded"),
-        }
     }
 
     /// The `comptime` binding of `name`, checked binding `binding`, to
@@ -1163,18 +1163,24 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Evaluate the call `expression` for its effects, as the lowering's
-    /// `discard_result` does: its value held in its call-result slot when
-    /// its call returns it through memory ([`Self::result_storage`]); a
+    /// Evaluate the call or inline op `expression` for its effects, as the
+    /// lowering's `discard_result` does: its value held in its call-result
+    /// slot when its call returns it through memory
+    /// ([`Self::result_storage`]); a
     /// call's reference result is the reference alone, its referent
     /// neither read nor copied. A subscript through a value getter is that
-    /// accessor's call. Any other expression is refused.
+    /// accessor's call, and a `pop.array` value op is its operands alone
+    /// ([`Self::discard_array_op`]). Any other expression is refused.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
             return Ok(());
         }
-        let Some(node) = self.tables.expression(expression.node) else {
+        if self.discard_array_op(ctx, expression)? {
+            return Ok(());
+        }
+        let (_, evaluated) = self.assertions(expression);
+        let Some(node) = self.tables.expression(evaluated.node) else {
             return self.refuse("expr.unchecked");
         };
         let operator_call = matches!(
@@ -1189,10 +1195,7 @@ impl Emitter<'_> {
                     | CheckedOp::Invoke { .. }
                     | CheckedOp::Index { .. }
                     | CheckedOp::MultiIndex { .. }
-                    | CheckedOp::Mlir {
-                        op: MlirOpKind::ExternalCall { .. },
-                        ..
-                    }
+                    | CheckedOp::Mlir { .. }
             )
         {
             return self.refuse(&format!("eval.{}", op_label(&node.op)));

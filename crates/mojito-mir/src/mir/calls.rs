@@ -2715,6 +2715,7 @@ impl<'a> Flatten<'a> {
     /// producing `value`, so a binding emitted next is that call's result
     /// storage (`DefVar::in_place`). A dunder operator carries no raising
     /// flag of its own; `operator_non_raising` is its checked node's answer.
+    /// A built-in operator is an op yielding a value, never a call.
     /// A prefix dunder's raising is not recorded, so its result is never
     /// bound in place.
     pub(super) fn produced_in_place(&self, value: Reg, operator_non_raising: bool) -> bool {
@@ -2725,7 +2726,11 @@ impl<'a> Flatten<'a> {
             MirInstr::Call { dest, raises, .. }
             | MirInstr::CallIndirect { dest, raises, .. }
             | MirInstr::MethodCall { dest, raises, .. } => *dest == value && raises.is_none(),
-            MirInstr::BinOp { dest, .. } => *dest == value && operator_non_raising,
+            MirInstr::BinOp {
+                dest,
+                resolved: Some(_),
+                ..
+            } => *dest == value && operator_non_raising,
             _ => false,
         }
     }

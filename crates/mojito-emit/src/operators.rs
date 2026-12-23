@@ -337,6 +337,21 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
+    /// Whether `operand`, under the uses over it, is a named place, `x` or
+    /// a field chain off one (`x.f.g`), which reading again evaluates
+    /// nothing, as the lowering's `is_field_chain` decides.
+    pub fn field_chain(&self, operand: &HirExpr) -> bool {
+        let operand = self.handled(operand);
+        match self.tables.expression(operand.node).map(|node| &node.op) {
+            Some(CheckedOp::Identifier(..)) => true,
+            Some(CheckedOp::Member { .. }) => operand
+                .children
+                .first()
+                .is_some_and(|object| self.field_chain(object)),
+            _ => false,
+        }
+    }
+
     /// `a and b` or `a or b`, node `node`, as the lowering's
     /// `short_circuit` builds it and upstream's `emitAndOr`: an `hlcf.if`
     /// on `a`'s truth, one arm yielding `a` and the other evaluating and
@@ -1450,21 +1465,6 @@ impl<'a> Emitter<'a> {
                 ..
             })
         )
-    }
-
-    /// Whether `operand`, under the uses over it, is a named place, `x` or
-    /// a field chain off one (`x.f.g`), which reading again evaluates
-    /// nothing, as the lowering's `is_field_chain` decides.
-    fn field_chain(&self, operand: &HirExpr) -> bool {
-        let operand = self.handled(operand);
-        match self.tables.expression(operand.node).map(|node| &node.op) {
-            Some(CheckedOp::Identifier(..)) => true,
-            Some(CheckedOp::Member { .. }) => operand
-                .children
-                .first()
-                .is_some_and(|object| self.field_chain(object)),
-            _ => false,
-        }
     }
 }
 

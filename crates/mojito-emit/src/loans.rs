@@ -16,7 +16,7 @@ use pliron::context::Context;
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp, CheckedTransferDest,
-    ConversionSource, ImplicitOp, MlirOpKind, ValueCategory, VariantOp,
+    ConversionSource, ImplicitOp, ValueCategory, VariantOp,
 };
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{
@@ -56,7 +56,7 @@ impl Emitter<'_> {
     /// leaves the emitter builds, under the uses, temporaries, and
     /// assertions over it: a literal, a parameter constant, a literal's
     /// materialization, a truthiness test, a built-in operator, a function
-    /// read as a value, a parameter read through a value, and any other
+    /// read as a value, an inline op, and any other
     /// implicit operation that is not a use carry none; a slot's read, the
     /// loans its value holds, unless it is the referent read through a
     /// reference of a type holding no reference of its own; a transfer,
@@ -150,13 +150,7 @@ impl Emitter<'_> {
             {
                 Ok(Vec::new())
             }
-            CheckedOp::Mlir {
-                op:
-                    MlirOpKind::ParamMember { .. }
-                    | MlirOpKind::DtypeConstant { .. }
-                    | MlirOpKind::ExternalCall { .. },
-                ..
-            } => Ok(Vec::new()),
+            CheckedOp::Mlir { .. } => Ok(Vec::new()),
             CheckedOp::Call { .. } => self.call_loans(used, node),
             op if op.is_method_call() => self.method_loans(used, node),
             CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),

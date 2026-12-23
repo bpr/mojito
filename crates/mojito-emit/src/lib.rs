@@ -79,8 +79,9 @@
 //! declaration stands, as upstream's `ClosureEmitter` emits it, its
 //! lifted body's generator built beside the body's, and called by name or read as its
 //! `mojito.closure_make`. Each value is
-//! typed where it is built. Every other construct is refused by a stable
-//! label ([`EmitError::Refused`]), and no production pipeline reads its
+//! typed where it is built. An inline `__mlir_op` ([`mlir_ops`]) is the op
+//! it names over its operands' values. Every other construct is refused by
+//! a stable label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
 //! emitter's ops are checked against the import's by exporting both
 //! (`tests/emit_test.rs`).
@@ -98,6 +99,7 @@ mod exprs;
 mod iteration;
 mod loans;
 mod methods;
+mod mlir_ops;
 mod operators;
 mod places;
 mod references;

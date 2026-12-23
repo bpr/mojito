@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3476**.
+Next free ID: **R3478**.
 
 ## Ordered Work
 
@@ -1619,9 +1619,12 @@ intro holds the stage's rules.
   - Lever: port the rest of the lowering's `element_owners`
     (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
     the op to the slots its operands read.
-  - Label: `collector.owner` (12 bodies).
+  - Label: `collector.owner` (15 bodies).
   - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
     `main`, and `truthiness_raising_bool`'s `main`.
+  - Probe: an inline `__mlir_op` whose result is a pack element:
+    `kgen_string_call_parameter`'s, `llvm_intrinsic`'s, and
+    `mlir_pop_select`'s `main`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the `read` pack).
   - Model: Opus, Not Planned.
@@ -1722,15 +1725,12 @@ intro holds the stage's rules.
     landed since may have closed a label.
   - If what is left outgrows one session, land what fits and split the
     rest by cause, not by label.
-  - Probe: `expr.implicit.ParamAssert` (21 bodies), the
-    `kgen.param.assert` a builtin the operand applies records ahead of
-    the operand's op: `mlir_pop_ops`' `Lanes.__add__`,
-    `simd_comparison_dunders`' `mask`.
   - Probe: `place.Call` (2), a place rooted at a compile-time call:
     `type_pack_runtime_read`'s `main`, `typelist_of_alias`' `main`.
-  - Probe: `arg.read_unreached` (27), a by-address operand whose place no
+  - Probe: `arg.read_unreached` (28), a by-address operand whose place no
     reference reaches: `pointer_place_address`' `main`,
-    `forwarded_capturing_callable_parameter`'s `outer`.
+    `forwarded_capturing_callable_parameter`'s `outer`,
+    `pointer_address_counts_bytes`' `main`.
   - Probe: `conversion.borrow_source` (7), a view conversion of a source
     that is no place: `string_element_view_conversion`'s `join`,
     `tuple_elements_passed_mut`'s `main`.
@@ -1756,8 +1756,7 @@ intro holds the stage's rules.
       R3474 keeps from being reached).
   - Library bodies `library_bodies_emit_as_they_lower`
     (`tests/emit_test.rs`) prints at labels above:
-    `expr.implicit.ParamAssert` (18), `eval.ParamConstant` (9), and
-    `arg.read_unreached` (9).
+    `eval.ParamConstant` (9) and `arg.read_unreached` (9).
   - Probe: three labels of one library body each, printed by the same
     test: `store.pointer_field`, a store into a pointer's
     `_mlir_value` (`Pointer.__init__`), `method.builtin_copy`, a `.copy()`
@@ -1783,36 +1782,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3402 Inline MLIR ops are not emitted**
-
-  The emitter refuses every `__mlir_op` but a parameter read through a
-  value (`expr.Mlir`), as upstream's `IREmitter` builds each one where it
-  parses it.
-  - Counterpart of `lower_expr/mlir_op.rs` but `lower_external_call`
-    (the emitter's `external_call`), with `rebind_value` (`lower_expr/entry.rs`) for
-    `kgen.rebind` and an `ImplicitOp::Rebind` of no call, and
-    `located_expr_op`'s `kgen.param_assert` ahead of a builtin.
-  - Make the import's arms public builders, as R3279 made `binary_op`
-    public: `import_simd_instruction`'s, `import_scalar_instruction`'s
-    `Pop`, `BuiltinCast`, and `Select`, `import_atomic`,
-    `import_foreign_call`'s intrinsic half, `import_array_instruction`,
-    `import_memory_instruction`'s `PointerBitcast`, `ArrayGep`, and
-    `GlobalConstant`, the `SourceLoc` arm, `StructExtract`,
-    `LoadIndirect`, the ownership marks, and `Rebind`.
-  - Probe: the 33 corpus bodies refused as `expr.Mlir` in the R3280
-    census (`mlir_pop_ops`, `mlir_index_ops`, `mlir_pop_array_*`,
-    `mlir_op_pointer_ops`, `mlir_simd_lane_ops`, `mlir_pop_simd_shuffle*`,
-    `llvm_intrinsic`, `bool_storage_primitives`, `builtin_rebind_param_list`),
-    and the 5 refused as `expr.implicit.Rebind`.
-  - Also label `eval.Mlir`, an inline op in statement position (20 library
-    bodies: `Tuple.reverse`, `forget_deinit`, `Atomic.store`).
-  - `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers the
-    library-only kinds: 63 library bodies are refused as `expr.Mlir`.
-  - Done when the probes and the library bodies holding them export to
-    the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
   places with a subscript or payload step are not emitted**
@@ -1848,14 +1817,15 @@ intro holds the stage's rules.
     `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
   - Probe: `lit_ref_of_reference_result`'s `first`,
     `rebind_reference_across_mut_argument`'s `rebind_ref`,
-    `pointer_uninit_lvalue`, `reflection_field_ref`, and
-    `walrus_place_targets`' `P.bump`;
+    `pointer_uninit_lvalue`, `reflection_field_ref`,
+    `walrus_place_targets`' `P.bump`, `mlir_op_pointer_ops`' `main`, and
+    `pointer_ref_place_address_space`'s `lit_ref_space`;
     `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers
     `__VariantStorage`'s bodies.
   - Probe: a walrus whose destination an operand reaches as a place
     (`place.Named`, 2 bodies): `walrus_reference_destination`'s `main` and
     `walrus_destination_borrowed`'s `main`.
-  - Probe: the library's `store.uninit_lvalue` (5 bodies: `Pointer.write`
+  - Probe: the library's `store.uninit_lvalue` (6 bodies: `Pointer.write`
     and `unsafe_write`), the store through
     `__get_address_as_uninit_lvalue`, and `expr.Index` (6: `Tuple.__eq__`
     and its siblings), a read of tuple storage (`self.storage[i]`).
@@ -9019,6 +8989,46 @@ Track: `divergences`.
     verifier does, after checking that no bundled body relies on the
     erasure.
   - Found while landing R2405 (2026-11-21).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3476 `pop.load` and `pop.store` are not lowered to the ops they
+  name**
+
+  Upstream builds a `pop.load` or a `pop.store`. Mojito builds a pointer
+  conversion and a `lit.ref.load` or `lit.ref.store`, and holds a store's
+  operand in a slot of its own, which destroys it after the op.
+  - Symptom: `_ = pop.load(p)` of a type with a destructor runs the
+    destructor. At the pin the unused op is erased, and none runs.
+  - Symptom: `pop.store(h.r, p)` and `pop.store(v, p)`, of a field or a
+    named local without `^`, run and destroy the operand. The pin rejects
+    the first ("'pop.store' op failed to verify that pointer element type")
+    and crashes on the second.
+  - A temporary or a `^` transfer as the stored operand behaves as at the
+    pin.
+  - Site: `lower_pointer_op` (`lower_expr/mlir_op.rs`), and
+    `Emitter::pointer_op` (`crates/mojito-emit/src/mlir_ops.rs`), which
+    copies its shape for the emitter's oracle.
+  - Lever: emit the two ops over the `!kgen.pointer`, and erase an unused
+    `pop.load` before its result is destroyed, as `discard_pop_array_op`
+    does for the `pop.array` ops.
+  - Related: R2448 (the store's element types), R3095, and R3096.
+  - Found while landing R3402 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3477 A borrowed value is copied into a `var` parameter of
+  conditional type, which the pin rejects**
+
+  Over `def keep[c: Bool](var v: Foo if c else Int)`, a call `keep[c](f)`
+  under `comptime if c:` of a borrowed `f: Foo` copies `f` and runs. The pin
+  says "cannot implicitly convert 'Foo' value to 'Foo'".
+  - Both accept `keep[c](f.copy())`, and `keep[c](f)` when the parameter is
+    `read`.
+  - Lever: the checker's argument rule, where it converts a refined
+    argument to the parameter's conditional type, should require an owned
+    value for a `var` parameter.
+  - Found while landing R3402 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
