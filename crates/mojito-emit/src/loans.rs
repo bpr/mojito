@@ -128,21 +128,12 @@ impl Emitter<'_> {
                 }
                 Ok(loans)
             }
-            CheckedOp::Lambda { def }
-                if self
-                    .tables
-                    .statement(*def)
-                    .and_then(|statement| self.closure(statement.binding))
-                    .is_some_and(|info| info.storage.is_none()) =>
+            CheckedOp::Lambda { .. } | CheckedOp::Identifier(..)
+                if let Some(info) = self.named_closure(node) =>
             {
-                Ok(Vec::new())
+                Ok(self.capture_loans(info))
             }
-            CheckedOp::Identifier(name, _)
-                if self.function_name(node, name).is_some()
-                    || self
-                        .closure(node.binding)
-                        .is_some_and(|info| info.storage.is_none()) =>
-            {
+            CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
                 Ok(Vec::new())
             }
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }

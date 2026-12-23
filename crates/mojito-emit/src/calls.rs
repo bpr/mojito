@@ -57,8 +57,10 @@
 //! converts to its context's error type raises through a slot of its own,
 //! and its error region converts the error into the nearest error slot
 //! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a
-//! raised value to its error slot's type. A `**kwargs` callee, a spread
-//! argument, and a captured access are refused by label.
+//! raised value to its error slot's type. A `**kwargs` callee and a spread
+//! argument are refused by label. A call records the accesses it makes to
+//! the owners the closures it reaches capture
+//! ([`crate::closure_storage`]).
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -68,10 +70,9 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
-    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables,
-    ConversionMaterialization, ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict,
-    VariantOp,
+    CheckedCallArgumentSource, CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg,
+    CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
+    ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -88,8 +89,9 @@ use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
-    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalConvention,
-    OptionalParam, PayloadParamArg, PayloadResultAdapter, import_spread, optional_name,
+    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, CapturesAttr, MethodCallAttr,
+    OptionalConvention, OptionalParam, PayloadParamArg, PayloadResultAdapter, import_spread,
+    optional_name, set_captures,
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
@@ -100,6 +102,7 @@ use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::ShapedCallee;
+use mojito_ir::closures::NestedInfo;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
@@ -113,6 +116,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
+use crate::closure_storage::CallCaptures;
 use crate::collectors::Postlude;
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
@@ -274,7 +278,9 @@ pub struct RaiseEdge {
 }
 
 /// What a call of a declared function carries beside its positional
-/// operands ([`Emitter::function_call`]): its keyword arguments, whether
+/// operands ([`Emitter::function_call`]): the closure whose lifted body it
+/// calls by name, on its storage when it has one
+/// ([`Emitter::closure_receiver`]), its keyword arguments, whether
 /// a lone `copy=` keyword over a simple place is read as a copy
 /// construction's source ([`Emitter::copy_source`]), its compile-time
 /// arguments, its parameter arguments, the instance a static call's
@@ -283,6 +289,7 @@ pub struct RaiseEdge {
 /// borrowing caller storage, and whether it installs the loan transfers
 /// its check recorded, which a static method call's lowering does not.
 pub struct FunctionCall {
+    pub closure: Option<NestedInfo>,
     pub keywords: Vec<CheckedKwArg>,
     pub copies: bool,
     pub arguments: Vec<TyArg>,
@@ -291,6 +298,37 @@ pub struct FunctionCall {
     pub result: Option<Ty>,
     pub anchors: bool,
     pub transfers: bool,
+}
+
+/// What follows a call's op beside its collector's postlude
+/// ([`Emitter::collecting_call_op`]): the raise edge it raises through, its
+/// call node with the roots its transfers name, and what the closures it
+/// reaches add to it.
+#[derive(Default)]
+pub struct CallTail<'a> {
+    pub edge: Option<&'a RaiseEdge>,
+    pub transfers: Option<(&'a CheckedExpr, &'a TransferRoots)>,
+    pub captures: CallCaptures,
+}
+
+impl<'a>
+    From<(
+        Option<&'a RaiseEdge>,
+        Option<(&'a CheckedExpr, &'a TransferRoots)>,
+    )> for CallTail<'a>
+{
+    fn from(
+        (edge, transfers): (
+            Option<&'a RaiseEdge>,
+            Option<(&'a CheckedExpr, &'a TransferRoots)>,
+        ),
+    ) -> Self {
+        Self {
+            edge,
+            transfers,
+            captures: CallCaptures::default(),
+        }
+    }
 }
 
 /// What a call calls, as upstream's call emission picks its op: a
@@ -430,7 +468,7 @@ impl Emitter<'_> {
         {
             return self.copy_construction(ctx, node, name, source);
         }
-        self.refuse_call_shapes(node, callee, result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let target = match node.op.callable_target() {
             Some(target) => target.to_string(),
             None if self.overloads.function_is_overloaded(name, args.len()) => {
@@ -450,6 +488,7 @@ impl Emitter<'_> {
             args,
             &target,
             FunctionCall {
+                closure: None,
                 keywords: kwargs.clone(),
                 copies: args.is_empty() && constructs_itself,
                 arguments: callee
@@ -494,8 +533,13 @@ impl Emitter<'_> {
         let written = written(args, &call.keywords);
         let callee = ShapedCallee::Declared(declaration);
         let callee_shape = callee;
-        let bindings =
-            || self.callee_bindings((target, callee), call.receiver.as_ref(), &call.arguments);
+        let storage = call
+            .closure
+            .as_ref()
+            .and_then(|info| info.storage.as_ref())
+            .map(|storage| &storage.ty);
+        let receiver_ty = call.receiver.as_ref().or(storage);
+        let bindings = || self.callee_bindings((target, callee), receiver_ty, &call.arguments);
         let filled = self.place_filled_call(callee, bindings, (args.len(), &call.keywords))?;
         let collected = filled.collected.as_ref().map(|_| bindings());
         let mut setup = CallSetup::default();
@@ -516,6 +560,10 @@ impl Emitter<'_> {
         );
         let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
+        let receiver = match &call.closure {
+            Some(info) => self.closure_receiver(ctx, info, &location)?,
+            None => None,
+        };
         let dest = self.fresh(&location, None);
         self.call_invalidations(ctx, expression, node, &written)?;
         let edge = self.raise_edge(
@@ -544,7 +592,7 @@ impl Emitter<'_> {
                 )?;
                 defaults.push(pack);
                 Some(CollectorOperand {
-                    position,
+                    position: position + usize::from(receiver.is_some()),
                     postlude,
                     span: location.clone(),
                     location: Some(location.clone()),
@@ -552,7 +600,14 @@ impl Emitter<'_> {
             }
             _ => None,
         };
-        let operands = filled.operands(&operands, &defaults);
+        let operands = receiver
+            .into_iter()
+            .chain(filled.operands(&operands, &defaults))
+            .collect();
+        let mut captures = self.call_captures(ctx, expression, node, &written)?;
+        if let Some(info) = &call.closure {
+            captures.callee = self.callee_keepalives(info);
+        }
         self.collecting_call_op(
             ctx,
             (
@@ -565,7 +620,11 @@ impl Emitter<'_> {
                 collector,
             ),
             (dest, ty),
-            (edge.as_ref(), call.transfers.then_some((node, &roots))),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: call.transfers.then_some((node, &roots)),
+                captures,
+            },
         )
     }
 
@@ -763,19 +822,23 @@ impl Emitter<'_> {
     }
 
     /// The call op of `target` over `operands` ([`CallTarget`]), defining
-    /// `dest` typed `ty`, after the flag of `edge` when it raises, then,
-    /// given `transfers`, the loans its call node transfers into the
-    /// destinations at its roots ([`Emitter::install_call_transfers`]),
-    /// then its error region, as the lowering orders them.
-    pub fn call_op(
+    /// its result, typed, after the flag of `tail`'s edge when it raises,
+    /// the root slots of the captured owners it accesses its trailing
+    /// operands; then what keeps the owners its closure arguments capture
+    /// alive; given `tail`'s transfers, the loans its call node transfers
+    /// into the destinations at its roots
+    /// ([`Emitter::install_call_transfers`]); what keeps the called
+    /// closure's owners alive; then its error region, as the lowering orders
+    /// them.
+    pub fn call_op<'t>(
         &mut self,
         ctx: &mut Context,
         target: CallTarget,
         operands: Vec<Value>,
-        (dest, ty): ((u32, RegSpan), Ty),
-        (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
+        result: ((u32, RegSpan), Ty),
+        tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
-        self.collecting_call_op(ctx, (target, operands, None), (dest, ty), (edge, transfers))
+        self.collecting_call_op(ctx, (target, operands, None), result, tail)
     }
 
     /// [`Self::call_op`] of a call passing a collector of its callee's
@@ -783,13 +846,18 @@ impl Emitter<'_> {
     /// referents live built at the call's location right after the call
     /// op, ahead of its transfers and its error region, as the lowering's
     /// fill follows the call with it ([`crate::collectors`]).
-    pub fn collecting_call_op(
+    pub fn collecting_call_op<'t>(
         &mut self,
         ctx: &mut Context,
         (target, operands, collector): (CallTarget, Vec<Value>, Option<CollectorOperand>),
         (dest, ty): ((u32, RegSpan), Ty),
-        (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
+        tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
+        let CallTail {
+            edge,
+            transfers,
+            captures,
+        } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
         let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let mut values = operands;
@@ -802,6 +870,11 @@ impl Emitter<'_> {
         }
         types.push(result_ty);
         results.push(dest);
+        let mut accesses = Vec::with_capacity(captures.accesses.len());
+        for (root, access) in captures.accesses {
+            values.push(self.slot(root)?);
+            accesses.push(access);
+        }
         let op = match target {
             CallTarget::Function {
                 callee,
@@ -827,6 +900,9 @@ impl Emitter<'_> {
             CallTarget::Value(gap) => CallIndirectOp::new(ctx, gap, values, types).get_operation(),
             CallTarget::Bound(gap) => CallMethodOp::new(ctx, gap, values, types).get_operation(),
         };
+        if !accesses.is_empty() {
+            set_captures(ctx, op, CapturesAttr { accesses });
+        }
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
@@ -837,8 +913,14 @@ impl Emitter<'_> {
                 self.postludes.insert(op, *last);
             }
         }
+        for slot in captures.arguments {
+            self.keep_alive(ctx, slot)?;
+        }
         if let Some((node, roots)) = transfers {
             self.install_call_transfers(ctx, node, roots)?;
+        }
+        for slot in captures.callee {
+            self.keep_alive(ctx, slot)?;
         }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
@@ -1381,21 +1463,33 @@ impl Emitter<'_> {
             return self.refuse("expr.untyped");
         };
         let read = if by_address {
-            let (place, handle_ty) = if let Some(StoredHandle { place, handle }) =
-                stored_handle(&place, binds_root, Mutability::Immutable)
-            {
-                (place, handle)
-            } else {
-                let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-                (place.clone(), handle_ty)
-            };
-            self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?
+            self.addressed_place(ctx, &place, &location)?
         } else {
             let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
             self.value_tys.insert(value, place_ty.clone());
             value
         };
         Ok((read, place_ty, by_address))
+    }
+
+    /// The immutable reference a by-address `read` of `place` takes at
+    /// `location`: the handle a slot holding one stores, else the place's
+    /// own.
+    pub fn addressed_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let origin = (location, place.root);
+        let binds_root = self.ref_bindings.contains(&place.root);
+        if let Some(StoredHandle { place, handle }) =
+            stored_handle(place, binds_root, Mutability::Immutable)
+        {
+            return self.place_reference(ctx, &place, &handle, origin);
+        }
+        let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
+        self.place_reference(ctx, place, &handle_ty, origin)
     }
 
     /// Whether `source` is a simple place, a name or a field, as the
@@ -1408,23 +1502,14 @@ impl Emitter<'_> {
             )
         })
     }
-    /// Refuse the call `node`, through `callee`, when another slice builds
-    /// it: its captured accesses, a reference result its call is not typed
-    /// as (`result`), and a spread argument.
+
+    /// Refuse the call `node` when another slice builds it: a reference
+    /// result its call is not typed as (`result`), and a spread argument.
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
-        callee: Option<&CheckedCallee>,
         result: Option<&Ty>,
     ) -> Result<(), EmitError> {
-        if callee.is_some_and(|callee| {
-            callee
-                .capture_accesses
-                .as_ref()
-                .is_some_and(|accesses| !accesses.is_empty())
-        }) {
-            return self.refuse("call.captures");
-        }
         if result.is_none()
             && node
                 .op
@@ -1975,7 +2060,7 @@ impl Emitter<'_> {
                 return self.refuse("arg.read_copy");
             }
             let place = self.place(read)?;
-            if !at_setup && !self.reference_reaches(&place) {
+            if !at_setup && !self.reference_reaches(&place) && !self.names_closure(read) {
                 return self.refuse("arg.read_unreached");
             }
             self.addressed_read(ctx, read, &place, &node.location())?
@@ -2084,7 +2169,7 @@ impl Emitter<'_> {
             Some(OperandBinding::Read { .. }) => self.binds_temporary(value),
             None => false,
         };
-        let slot = if let Some(slot) = self.conditional_result_slot(ctx, value)? {
+        let slot = if let Some(slot) = self.own_result_slot(ctx, value)? {
             slot
         } else {
             let uses = Uses {
@@ -2127,17 +2212,22 @@ impl Emitter<'_> {
         Ok(taken)
     }
 
-    /// The result slot of `expression`, a conditional expression whose
-    /// result is not register-passable and that no borrow is over, its
-    /// arms moving their values into it, as the lowering's
-    /// `conditional_result_slot` holds a temporary operand's: the slot is
-    /// the expression's storage, which a `read` reads in place. `None` for
-    /// any other expression.
-    pub fn conditional_result_slot(
+    /// The slot `expression` builds its own result in, which is its
+    /// storage and which a `read` reads in place, as the lowering's
+    /// `operand_expr_c` finds it: a conditional expression's whose result is
+    /// not register-passable and that no borrow is over, its arms moving
+    /// their values into it, or a capturing lambda's
+    /// ([`Self::lambda_slot`]). `None` for any other expression.
+    pub fn own_result_slot(
         &mut self,
         ctx: &mut Context,
         expression: &HirExpr,
     ) -> Result<Option<VarId>, EmitError> {
+        if let Some(node) = self.tables.expression(self.handled(expression).node)
+            && let CheckedOp::Lambda { def } = node.op
+        {
+            return self.lambda_slot(ctx, node, def);
+        }
         let Ok((used, borrow)) = self.used(expression, "arg") else {
             return Ok(None);
         };
@@ -2467,6 +2557,7 @@ impl Emitter<'_> {
                 CheckedOp::Named { .. } => return self.yields_destination(root, node),
                 CheckedOp::Identifier(name, _) => {
                     if self.function_name(node, name).is_some()
+                        || self.named_closure(node).is_some()
                         || node.ty.as_ref().is_some_and(|ty| {
                             origin_bearing_pointer(ty)
                                 || matches!(
@@ -2525,6 +2616,14 @@ impl Emitter<'_> {
         self.local_slot(node).is_ok_and(|slot| {
             !self.aliases.contains_key(&slot) && !self.runtime_aliases.contains(&slot)
         })
+    }
+
+    /// Whether `expression` is the name of a closure, whose storage a call
+    /// reads where it lies.
+    fn names_closure(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.handled(expression).node)
+            .is_some_and(|node| self.named_closure(node).is_some())
     }
 
     /// Whether `expression` is a copy the check makes of a place.

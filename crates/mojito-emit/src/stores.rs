@@ -21,7 +21,8 @@ use mojito_ir::{Const, MirPlace};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 
-use crate::calls::{CallSetup, binding, child, raise_conversion};
+use crate::calls::{CallSetup, CallTail, binding, child, raise_conversion};
+use crate::closure_storage::CallCaptures;
 use crate::emitter::{EmitError, Emitter};
 use crate::subscripts::{AccessorCall, AccessorEdge, ResultRegister};
 use crate::walruses::Stored;
@@ -97,13 +98,13 @@ impl<'a> Emitter<'a> {
                     self.receiver_of_place(ctx, &held, (&location, core_node), wanted)?;
                 let operand = self.in_place_operand(ctx, contract, value)?;
                 self.interior_invalidations(ctx, place)?;
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand)
+                self.in_place_dunder(ctx, core_node, (receiver, contract), (value, operand))
             }
             None => {
                 let receiver = self.in_place_receiver(ctx, contract, self.unborrowed(place))?;
                 let operand = self.in_place_operand(ctx, contract, value)?;
                 self.interior_invalidations(ctx, place)?;
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand)
+                self.in_place_dunder(ctx, core_node, (receiver, contract), (value, operand))
             }
             Some(CheckedSubscriptLValue::Store(plan)) => match plan.setter.as_ref() {
                 None => self.augmented_reference(ctx, (core, core_node), (plan, contract), value),
@@ -168,7 +169,7 @@ impl<'a> Emitter<'a> {
         let Some(object) = child(target, object) else {
             return self.refuse("call.operand");
         };
-        self.refuse_call_shapes(node, node.op.callee(), None)?;
+        self.refuse_call_shapes(node, None)?;
         let keywords = sources
             .iter()
             .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
@@ -479,15 +480,15 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call of in-place dunder `contract` at `site` on `receiver` with
-    /// `operand`, as the lowering's `emit_in_place_dunder` builds it: its
-    /// boundary invalidations, then the call, its error converted as the
-    /// site's.
+    /// `operand`, its right-hand side `value` built, as the lowering's
+    /// `emit_in_place_dunder` builds it: its boundary invalidations, then
+    /// the call, its error converted as the site's.
     fn in_place_dunder(
         &mut self,
         ctx: &mut Context,
         site: &CheckedExpr,
         (receiver, contract): (Value, &CheckedCallContract),
-        operand: Value,
+        (value, operand): (&HirExpr, Value),
     ) -> Result<(), EmitError> {
         let location = site.location();
         let conversion = raise_conversion(site).cloned();
@@ -512,7 +513,14 @@ impl<'a> Emitter<'a> {
             call_target,
             vec![receiver, operand],
             (dest, ty),
-            (edge.as_ref(), None),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: None,
+                captures: CallCaptures {
+                    arguments: self.argument_keepalives(std::iter::once(value)),
+                    ..CallCaptures::default()
+                },
+            },
         )?;
         Ok(())
     }
@@ -553,7 +561,7 @@ impl<'a> Emitter<'a> {
         let receiver = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
         let operand = self.in_place_operand(ctx, inplace, value)?;
         self.interior_invalidations(ctx, target)?;
-        self.in_place_dunder(ctx, node, (receiver, inplace), operand)
+        self.in_place_dunder(ctx, node, (receiver, inplace), (value, operand))
     }
 
     /// The augmented store into subscript `target`, whose core is `node`,
@@ -590,7 +598,7 @@ impl<'a> Emitter<'a> {
             .receiver_requires_place
             .then_some(Mutability::Mutable);
         let updated = self.receiver_of_place(ctx, &element, (&location, node), wanted)?;
-        self.in_place_dunder(ctx, node, (updated, inplace), operand)?;
+        self.in_place_dunder(ctx, node, (updated, inplace), (value, operand))?;
         self.store_subscript(
             ctx,
             (target, node),

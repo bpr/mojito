@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3479**.
+Next free ID: **R3482**.
 
 ## Ordered Work
 
@@ -1328,6 +1328,8 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Probe: `os_dir_operations`' `_random_digits`, and the `main` of
     `augmented_lambda_value`, `walrus_reference_destination`, and
     `string_iadd_view_operand`, which stop here since R3403.
+  - Probe: `closure_storage_method_binders`' `string_state`, which stops
+    here since R3448.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1413,8 +1415,10 @@ closure without storage where its declaration stands, as upstream's
 `ClosureEmitter` does (`crates/mojito-emit/src/closures.rs`), its lifted
 body beside the enclosing one (`emit_unit`), and calls it by
 name or reads it as its `mojito.closure_make`. The analysis both read is
-`mojito_ir::closures`. What a capturing closure builds, its storage, is
-refused by `closure.*` labels. The R3284 census is
+`mojito_ir::closures`. A capturing closure's storage is built, called, and
+read in the enclosing body since R3448 (2026-12-23,
+`crates/mojito-emit/src/closure_storage.rs`); its lifted body, the
+storage's method, is refused by the `closure.*` labels. The R3284 census is
 `target/probes/r3284x/c2.tsv`.
 
 - [ ] **R3452 An inflated function value is not emitted**
@@ -1437,46 +1441,13 @@ refused by `closure.*` labels. The R3284 census is
   - Probe: `generic_def_bracket_function_value.mojo`'s `main` and
     `nested`, and `lambda_generic_comptime.mojo`'s `main`, whose value
     calls emit since R3413.
+  - Probe: the `main` of `optional_owning_api`, `variant_owning_api`, and
+    `bound_call_storage_receiver_address` (`place.implicit.Inflate`), whose
+    closure storages emit since R3448.
   - The R3284 census refuses 31 bodies first here (21
     `expr.implicit.Inflate`, 10 `place.implicit.Inflate`).
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3448 A closure's storage is not built in the enclosing body**
-
-  The emitter refuses a capturing `def`'s declaration (`closure.storage`),
-  a call of it by name (`closure.storage_call`), a read of it
-  (`closure.storage_read`), a capturing lambda (`closure.lambda_storage`),
-  and a call carrying capture accesses (`call.captures`).
-  - Counterpart of `build_closure_storage`: the storage's `__init__` call
-    over each capture, a reference capture its place's address, a
-    by-address `read` a load then its address, a move a forward, and a
-    copy a load.
-  - Counterpart of `lower_closure_storage_value`, `lambda_storage_slot`,
-    `lambda_storage_value`, and `closure_storage_read`.
-  - Counterpart of `lower_direct_nested_call`'s storage arm: a method
-    call on the storage, by value when register-passable and by address
-    otherwise, writing it for a moved capture (`recv_writes`).
-  - Counterpart of `emit_capture_keepalives`,
-    `collect_capture_keepalives`, and
-    `emit_nested_closure_argument_keepalives`, which every call kind runs,
-    and of `expr_call.rs`'s immediately invoked storage lambda.
-  - Capture accesses at every call site that runs `refuse_call_shapes`
-    (`calls.rs`, `methods.rs`, `subscripts.rs`, and `Emitter::nested_call`
-    in `closures.rs`): root slot operands and a `CapturesAttr`, as the
-    import's `captures` builds them from `call_capture_accesses`.
-  - Probe: `closure_storage_values.mojo`'s `bound_and_passed` and
-    `stored`, and `capturing_lambda_storage.mojo`'s `text`.
-  - Probe: `capturing_lambda_storage.mojo`'s `generic`, a storage lambda
-    invoked at explicit parameters where it stands (`(lambda [N: Int](x:
-    Int) {var k} -> Int: x + N + k)[5](3)`), refused as `call.undeclared`.
-  - Probe: a closure without storage a sibling's storage captures, refused
-    as `closure.slotted` (`lower_slotted_nested_def`; no corpus site).
-  - The R3284 census refuses 86 bodies first at `closure.storage`, 15 at
-    `closure.lambda_storage`, and 2 at `call.captures`.
-  - Done when the probes' ops export to the MIR lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1496,7 +1467,10 @@ refused by `closure.*` labels. The R3284 census is
     into `owner_slots`), the immutable captures are the shadow set of
     `Cfg::build_checked_fn_with_captures` (`capture_parameters`), and a
     captured sibling's storage is called through its capture's slot
-    (`storage_place`).
+    (`storage_place`, the emitter's `closure_receiver`).
+  - A captured sibling read as a value goes through its capture's slot
+    too, a run-time reference (`load_nested_closure`'s alias arms), refused
+    as `closure.captured_read` (`Emitter::closure_value`).
   - The closures nested in a storage's method are reached once it is
     framed (`capturing_lambda_storage.mojo`'s
     `inside$outer$__storage.outer$$lambda$…`).
@@ -1607,7 +1581,9 @@ intro holds the stage's rules.
     per collected keyword, and the slot forwarded as the call's `**`
     operand.
   - A forwarded `**kwargs^` is passed as it is.
-  - Label: `call.variadic.keywords` (6 bodies).
+  - Label: `call.variadic.keywords` (9 bodies).
+  - Probe: `closure_storage_call_collectors`' `main`, a closure taking
+    `**kwargs`, called on its storage.
   - Probe: `refuses_what_it_does_not_build`'s `named` call in
     `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
     `trait_requirement_variadic_collector`'s `scaled`, and
@@ -1669,7 +1645,9 @@ intro holds the stage's rules.
     receiver chain is rooted at a temporary, a read the lowering's
     `setup_reference` awaits to the consumer's setup
     (`arg.temporary_receiver_reference`, `Emitter::call_operand` in
-    `calls.rs`, 1 body): `reflection_source_location`'s `main`.
+    `calls.rs`, 4 bodies): the `main` of `reflection_source_location`,
+    `collection_handler_closure_traits`, `dtype_upstream_only_names`, and
+    `type_receiver_instance_call`.
   - Probe: a keyword subscript whose index reads a method's reference
     (`p[i=x.get()]`), read by the lowering at the subscript's setup
     (`access.keyword_reference_index`, `Emitter::reads_method_reference`
@@ -6385,6 +6363,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `struct Bag[T: AnyType]` holding `var items: List[Self.T]` is
     accepted, where the pin reports "field 'items' has non-'Deinitable'
     type 'List[T]'".
+  - Probe: a closure's storage field is not checked either. `def show()
+    {var x}` in `def f[T: ImplicitlyCopyable & Writable](x: T)` is
+    accepted, where the pin reports "field 'x' has non-'Deinitable' type
+    'T'" at the closure.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -8667,6 +8649,42 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3480 A capture list may name a capture-free sibling `def`, which
+  the pin rejects**
+
+  `def lent(x: Int) {twice} -> Int: return twice(x) + 1`, beside `def
+  twice(x: Int) -> Int: return x * 2`, prints `5` for `lent(2)`, where the
+  pin reports "'twice' does not name a capturable value" at the capture. So
+  does `{var twice}`.
+  - The rule belongs beside the capture checks in
+    `crates/mojito-checker/src/checker/scopes.rs`. A sibling with a capture
+    list stays capturable.
+  - It leaves a closure's slot without storage unreachable:
+    `NestedInfo::slotted`, `lower_slotted_nested_def`, and the emitter's
+    arm of `closure_declaration` go with it, as does
+    `emits_captured_closures_without_storage` (`tests/emit_test.rs`).
+  - R2155 lets a body name such a sibling without capturing it.
+  - Found while landing R3448 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3481 A closure is called after an owner it captures by reference
+  was moved**
+
+  `var s = String("abcd")`, `def inner() {s} -> Int: return
+  s.byte_length()`, `var t = s^`, `print(inner(), t)` prints `4 abcd`,
+  where the pin rejects the call: "use of uninitialized value 's'".
+  - The call keeps the owner alive past it (`emit_capture_keepalives`,
+    `callee_keepalives` in the emitter), which `check-lifetimes` does not
+    count as a use of a moved value.
+  - Upstream's storage value names each captured origin in its type, so a
+    use of the storage is a use of the owner. R3373 plans the same reading
+    of a reference's origins.
+  - Add the program to `assets/ownership_error`.
+  - Found while landing R3448 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3478 A register-passable walrus passed by address is read after
   the later operands**
@@ -14005,6 +14023,25 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     verification ("MakeRef destination recovers permission unavailable
     through its source capability") where the pin prints `1`.
   - Found while landing R1894 (2026-11-05).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3479 A closure over an enclosing compile-time parameter cannot
+  subscript a list it captures immutably**
+
+  `def made[N: Int]()` over `var pieces: List[Int] = [1, 2]`, with `def f(x:
+  Int) {pieces} -> Int: return pieces[x] + N`, fails MIR verification of
+  `made$f$__storage.f` ("mutable loan recovers permission unavailable
+  through its source capability"), where the pin runs it.
+  - `{imm pieces}` and `pieces.__getitem__(x)` fail alike. `{mut pieces}`
+    runs, and so does a body that does not name `N`, whose storage declares
+    no enclosing binder.
+  - A `comptime for` index named in the body fails the same way:
+    `pieces[x] + j`, twice over, prints `5` at the pin.
+  - Suspect: moving the enclosing binders to the storage's own
+    (`own_storage_binders`, `crates/mojito-mir/src/mir/nested.rs`) against
+    the promoted origin's mutability. Confirm it before changing the rule.
+  - Found while landing R3448 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

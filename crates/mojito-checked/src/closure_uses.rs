@@ -164,8 +164,9 @@ impl CheckedTables {
     /// Each call through a closure one of `storages` types, with the
     /// `__call__` of its storage: a call naming a binding the closure
     /// types, invoking an expression it types, or naming the `__call__`
-    /// method of an expression it types. A binding's type is its
-    /// statement's, and a `def`'s is `function_ty`'s.
+    /// method of an expression it types, at explicit compile-time
+    /// parameters or not. A binding's type is its statement's, and a
+    /// `def`'s is `function_ty`'s.
     fn storage_calls<'t>(
         &'t self,
         storages: &HashMap<String, Ty>,
@@ -190,9 +191,12 @@ impl CheckedTables {
             .filter_map(|node| {
                 let callee = match &node.op {
                     CheckedOp::Call { .. } => *bindings.get(&node.binding?)?,
-                    CheckedOp::Invoke { callee, .. } => self.expression(*callee)?.ty.as_ref()?,
                     CheckedOp::MethodCall { object, method, .. } if method == "__call__" => {
                         self.expression(*object)?.ty.as_ref()?
+                    }
+                    CheckedOp::Invoke { callee, .. } => {
+                        let called = self.method_receiver(&node.op).unwrap_or(*callee);
+                        self.expression(called)?.ty.as_ref()?
                     }
                     _ => return None,
                 };

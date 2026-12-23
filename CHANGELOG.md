@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a capturing closure in the body
+  declaring it: the storage of a `def` with a capture list or of a
+  capturing lambda, calls and reads of it, and the owners a call keeps
+  alive through the closures it reaches. A closure called at explicit
+  compile-time arguments, `(lambda [N: Int](x: Int) {var k} -> Int: x + N +
+  k)[5](3)` or `f.__call__[T](x)`, now calls its storage's `__call__`
+  directly. Over the corpus 110 more functions emit identically, and 9
+  more of the library's (R3448).
+
 - `mojito opt` now runs upstream's `check-lifetimes` and `lower-lit` as it
   runs every other pass, over the module it is given, and runs no pass it
   is not given. `check-lifetimes` replaces `elaborate-drops`: it checks a

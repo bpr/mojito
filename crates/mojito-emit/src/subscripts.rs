@@ -47,7 +47,10 @@ use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
-use crate::calls::{CallSetup, CollectorOperand, RaiseEdge, binding, child, raise_conversion};
+use crate::calls::{
+    CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
+};
+use crate::closure_storage::CallCaptures;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -305,11 +308,19 @@ impl<'a> Emitter<'a> {
             filled.operands(&written, &defaults)
         };
         let operands = std::iter::once(receiver).chain(operands).collect();
+        let captures = CallCaptures {
+            accesses: self.captured_accesses(ctx, &contract.captures)?,
+            ..CallCaptures::default()
+        };
         let value = self.collecting_call_op(
             ctx,
             (target, operands, collector),
             (dest, ty),
-            (edge.as_ref(), None),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: None,
+                captures,
+            },
         )?;
         if let DefiningEntity::Op(call) = value.defining_entity() {
             self.subscript_calls.insert(call);
@@ -459,7 +470,7 @@ impl<'a> Emitter<'a> {
         {
             return self.refuse("access.keyword_reference_index");
         }
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let shape = self.accessor_shape(expression, (node, contract), &sources)?;
         let lends_immutably = self.accessor_lends(&shape, contract)?;
         let by_value = reads_receiver_by_value(Some(contract));
@@ -526,7 +537,7 @@ impl<'a> Emitter<'a> {
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let target = self.method_target(node)?;
         let lends_immutably = self.method_lends(&target, contract, (0, false))?;
         let receiver_value = self.receiver(ctx, contract, receiver, lends_immutably)?;
@@ -545,12 +556,20 @@ impl<'a> Emitter<'a> {
             (receiver_value, 0, None),
             &ty,
         )?;
+        let captures = CallCaptures {
+            accesses: self.captured_accesses(ctx, &contract.captures)?,
+            ..CallCaptures::default()
+        };
         self.call_op(
             ctx,
             target,
             vec![receiver_value],
             (dest, ty),
-            (edge.as_ref(), None),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: None,
+                captures,
+            },
         )
     }
 

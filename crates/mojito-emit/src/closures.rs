@@ -2,22 +2,21 @@
 //! `ClosureEmitter`: each nested `def` and lambda emitted where its
 //! declaration stands, its lifted body's generator built beside the
 //! enclosing one in the scope its declaration sees
-//! ([`Emitter::emit_closure`]), and a closure without storage called by
-//! name ([`Emitter::nested_call`]) or read as a value
+//! ([`Emitter::emit_closure`]), a capturing one's storage built in the slot
+//! its declaration makes ([`crate::closure_storage`]), and a closure called
+//! by name ([`Emitter::nested_call`]) or read as a value
 //! ([`Emitter::closure_value`]), as the MIR lowering's
-//! `lower_direct_nested_call` and `emit_nested_instance_closure` build
-//! them. A closure the walk never evaluates, a lambda in a compile-time
-//! argument, is emitted once the walk ends
-//! ([`Emitter::emit_unreached_closures`]).
+//! `lower_direct_nested_call` and `load_nested_closure` build them. A
+//! closure the walk never evaluates, a lambda in a compile-time argument,
+//! is emitted once the walk ends ([`Emitter::emit_unreached_closures`]).
 //!
-//! A closure's storage, its captures, and its storage's method, which a
-//! capturing `def` or lambda builds, are refused by label: `closure.storage`
-//! for its declaration, `closure.storage_call`, `closure.storage_read`,
-//! and `closure.lambda_storage` for its uses, `closure.method` for its
-//! body, `closure.default` for the functions lifted for its defaults,
-//! `closure.captures_without_storage` for a body capturing without
-//! storage, `closure.slotted` for one a sibling captures, and
-//! `closure.unregistered` for a declaration no scope registers.
+//! The body of a closure with storage, its storage's method, is refused by
+//! label: `closure.method`, and `closure.default` for the functions lifted
+//! for its defaults. So are `closure.storage_unheld` for a closure whose
+//! storage no slot of the body holds, `closure.captured_read` for one read
+//! as a value through a capture of it, `closure.captures_without_storage`
+//! for a body capturing without storage, and `closure.unregistered` for a
+//! declaration no scope registers.
 
 use std::collections::HashMap;
 
@@ -26,8 +25,9 @@ use pliron::op::Op;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmtId,
+    CheckedExpr, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmtId, CheckedStmtOp,
 };
+use mojito_common::token::SourceSpan;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
@@ -156,11 +156,13 @@ impl Emitter<'_> {
 
     /// The declaration statement `declaration` of the closure `binding`
     /// declares, where the walk reaches it, as the lowering's `Def` arm
-    /// builds one without storage: nothing in the enclosing body, its
-    /// body emitted beside it ([`Self::emit_closure`]). One with storage
-    /// is refused as `closure.storage`, one a sibling captures as
-    /// `closure.slotted`, and one no scope declares here as
-    /// `closure.unregistered`.
+    /// builds it: its body emitted beside the enclosing one
+    /// ([`Self::emit_closure`]), then its closure value stored in the
+    /// declaration's slot: its storage ([`Emitter::closure_storage`]), or,
+    /// for one without storage a sibling captures, its
+    /// `mojito.closure_make`. Any other closure without storage makes its
+    /// value at each use, so its declaration builds nothing. One no scope
+    /// declares here is refused as `closure.unregistered`.
     pub fn closure_declaration(
         &mut self,
         ctx: &mut Context,
@@ -175,13 +177,31 @@ impl Emitter<'_> {
             return self.refuse("closure.unregistered");
         };
         self.emit_closure(ctx, declaration);
-        if info.storage.is_some() {
-            return self.refuse("closure.storage");
-        }
-        if info.slotted {
-            return self.refuse("closure.slotted");
-        }
-        Ok(())
+        let Some((name, at)) = self.tables.statement(declaration).and_then(|statement| {
+            let CheckedStmtOp::Def(def) = &statement.op else {
+                return None;
+            };
+            Some((def.name.clone(), statement.location()))
+        }) else {
+            return self.refuse("closure.unregistered");
+        };
+        let (value, ty) = match &info.storage {
+            Some(storage) => (
+                self.closure_storage(ctx, &info, storage, &at)?,
+                storage.instance_ty.clone(),
+            ),
+            None if info.slotted => {
+                let Some(ty) = info.callable_ty.clone() else {
+                    return self.refuse("expr.untyped");
+                };
+                let value = self.made_closure(ctx, &info, (Vec::new(), &ty), &at)?;
+                (value, ty)
+            }
+            None => return Ok(()),
+        };
+        let slot = self.declare_binding_slot(ctx, info.binding, &name)?;
+        self.slot_tys.insert(slot, ty.clone());
+        self.store_binding(ctx, slot, value, &ty)
     }
 
     /// The closure a bracket `node` over the name `object` reads as a
@@ -198,11 +218,12 @@ impl Emitter<'_> {
 
     /// The call `node`, which `expression` evaluates, of the closure
     /// `info` by name, as the lowering's `lower_direct_nested_call` builds
-    /// one without storage or captures: a direct call of its lifted body,
-    /// binding its own parameters from the call's solved arguments, its
-    /// `kgen.call`'s result typed `result` when given, else as the node.
-    /// A closure with storage is refused as `closure.storage_call`, one
-    /// capturing without storage as `closure.captures_without_storage`.
+    /// it: a direct call of its lifted body, on the storage this frame holds
+    /// when the closure has one ([`Emitter::closure_receiver`]), binding its
+    /// own parameters from the call's solved arguments, its `kgen.call`'s
+    /// result typed `result` when given, else as the node. A closure
+    /// capturing without storage is refused as
+    /// `closure.captures_without_storage`.
     pub fn nested_call(
         &mut self,
         ctx: &mut Context,
@@ -210,25 +231,20 @@ impl Emitter<'_> {
         info: &NestedInfo,
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        if info.storage.is_some() {
-            return self.refuse("closure.storage_call");
-        }
-        if !info.captures.is_empty() {
+        if info.storage.is_none() && !info.captures.is_empty() {
             return self.refuse("closure.captures_without_storage");
         }
-        let CheckedOp::Call {
-            param_args,
-            args,
-            kwargs,
-            selected,
-            ..
-        } = &node.op
+        let (CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. }) = &node.op
         else {
             return self.refuse("expr.Call");
         };
-        let callee = selected.as_deref();
-        self.refuse_call_shapes(node, callee, result.as_ref())?;
-        let arguments = callee
+        let Some((args, keywords)) = node.op.call_arguments() else {
+            return self.refuse("expr.Call");
+        };
+        self.refuse_call_shapes(node, result.as_ref())?;
+        let arguments = node
+            .op
+            .callee()
             .and_then(|callee| {
                 callee
                     .callable_contract
@@ -243,7 +259,8 @@ impl Emitter<'_> {
             args,
             &info.mangled,
             FunctionCall {
-                keywords: kwargs.clone(),
+                closure: Some(info.clone()),
+                keywords: keywords.to_vec(),
                 copies: false,
                 arguments,
                 param_args: unnamed_param_args(param_args),
@@ -255,14 +272,15 @@ impl Emitter<'_> {
         )
     }
 
-    /// The value of the closure `info` without storage, read by node
-    /// `node`, as the lowering's `emit_nested_instance_closure` makes it:
-    /// a `mojito.closure_make` of its lifted body at the compile-time
-    /// `arguments` a bracket bound, capturing nothing, typed `ty`, else as
-    /// the closure's function type, else as the node. A closure with
-    /// storage is refused as `closure.storage_read`, one capturing without
-    /// storage as `closure.captures_without_storage`, and one a sibling
-    /// captures as `closure.slotted`.
+    /// The value of the closure `info` read by node `node`, typed `ty`, else
+    /// as the closure's function type, else as the node, as the lowering's
+    /// `load_nested_closure` reads it: the slot holding it, read by a shared
+    /// borrow, when its declaration made one, unless the compile-time
+    /// `arguments` a bracket bound select an instance of its own; else a
+    /// `mojito.closure_make` of its lifted body at them
+    /// ([`Self::made_closure`]). A closure whose storage no frame holds is
+    /// refused as `closure.storage_unheld`, and one capturing without
+    /// storage as `closure.captures_without_storage`.
     pub fn closure_value(
         &mut self,
         ctx: &mut Context,
@@ -270,36 +288,40 @@ impl Emitter<'_> {
         info: &NestedInfo,
         (arguments, ty): (Vec<TyArg>, Option<Ty>),
     ) -> Result<Value, EmitError> {
-        if info.storage.is_some() {
-            return self.refuse("closure.storage_read");
-        }
-        if !info.captures.is_empty() {
-            return self.refuse("closure.captures_without_storage");
-        }
-        if info.slotted {
-            return self.refuse("closure.slotted");
-        }
+        let held = self
+            .owner_slots
+            .get(&info.binding)
+            .copied()
+            .filter(|_| arguments.is_empty() || info.storage.is_some());
         let Some(ty) = ty
-            .or_else(|| info.contract.clone())
+            .or_else(|| match held {
+                Some(_) => info.callable_ty.clone(),
+                None => info.contract.clone(),
+            })
             .or_else(|| node.ty.clone())
         else {
             return self.refuse("expr.untyped");
         };
-        let callee = self.callee_symbol(ctx, &info.mangled, &arguments)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = ClosureMakeOp::new(ctx, callee, Vec::new(), handle).get_operation();
-        let result = self.fresh(&node.location(), None);
-        self.define(ctx, op, &[result]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty);
-        Ok(value)
+        let location = node.location();
+        match held {
+            Some(slot)
+                if self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot) =>
+            {
+                self.refuse("closure.captured_read")
+            }
+            Some(slot) => self.borrowed_slot(ctx, slot, &ty, &location),
+            None if info.storage.is_some() => self.refuse("closure.storage_unheld"),
+            None if !info.captures.is_empty() => self.refuse("closure.captures_without_storage"),
+            None => self.made_closure(ctx, info, (arguments, &ty), &location),
+        }
     }
 
     /// The value of lambda `node`, whose hidden `def` is statement `def`,
-    /// where it stands: its closure emitted there
-    /// ([`Self::emit_closure`]), then, for one without storage, its
-    /// closure value ([`Self::closure_value`]). A lambda with storage is
-    /// refused as `closure.lambda_storage`, and one no scope registers as
+    /// where it stands: a capturing one's storage, built in a slot of its
+    /// own ([`Emitter::lambda_slot`]) and taken out of it, as the
+    /// lowering's `lambda_storage_value` takes it; else its closure emitted
+    /// there ([`Self::emit_closure`]), then its closure value
+    /// ([`Self::closure_value`]). A lambda no scope registers is refused as
     /// `closure.unregistered`.
     pub fn lambda_value(
         &mut self,
@@ -307,18 +329,35 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         def: CheckedStmtId,
     ) -> Result<Value, EmitError> {
+        if let Some(slot) = self.lambda_slot(ctx, node, def)? {
+            return self.slot_forward(ctx, slot, &node.location());
+        }
         self.emit_closure(ctx, def);
-        let binding = self
-            .tables
-            .statement(def)
-            .and_then(|statement| statement.binding);
-        let Some(info) = self.closure(binding).cloned() else {
+        let Some(info) = self.named_closure(node).cloned() else {
             return self.refuse("closure.unregistered");
         };
-        if info.storage.is_some() {
-            return self.refuse("closure.lambda_storage");
-        }
         self.closure_value(ctx, node, &info, (Vec::new(), None))
+    }
+
+    /// The `mojito.closure_make` of the lifted body of the closure `info`,
+    /// which captures nothing, at compile-time `arguments`, typed `ty`, at
+    /// `location`, as the lowering's `emit_nested_instance_closure` makes
+    /// it.
+    fn made_closure(
+        &mut self,
+        ctx: &mut Context,
+        info: &NestedInfo,
+        (arguments, ty): (Vec<TyArg>, &Ty),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let callee = self.callee_symbol(ctx, &info.mangled, &arguments)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = ClosureMakeOp::new(ctx, callee, Vec::new(), handle).get_operation();
+        let result = self.fresh(location, None);
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok(value)
     }
 
     /// Emit the closure `node` declares ([`Self::emit_closure`]).

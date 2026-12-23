@@ -84,8 +84,8 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
 use crate::calls::{
-    AwaitedStart, CallSetup, CallTarget, CollectorOperand, FunctionCall, child, raise_conversion,
-    unnamed_param_args, written,
+    AwaitedStart, CallSetup, CallTail, CallTarget, CollectorOperand, FunctionCall, child,
+    raise_conversion, unnamed_param_args, written,
 };
 use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
@@ -286,7 +286,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("method.unresolved");
         };
         let target = self.method_target(node)?;
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let keywords = node
             .op
             .call_arguments()
@@ -391,11 +391,16 @@ impl<'a> Emitter<'a> {
         let operands = std::iter::once(receiver_value)
             .chain(filled.operands(&operands, &defaults))
             .collect();
+        let captures = self.call_captures(ctx, expression, node, &written)?;
         self.collecting_call_op(
             ctx,
             (target, operands, collector),
             (dest, ty),
-            (edge.as_ref(), Some((node, &roots))),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: Some((node, &roots)),
+                captures,
+            },
         )
     }
 
@@ -473,7 +478,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("method.unresolved");
         };
         let target = self.method_target(node)?;
-        self.refuse_call_shapes(node, node.op.callee(), None)?;
+        self.refuse_call_shapes(node, None)?;
         let lends_immutably = self.method_lends(&target, contract, (1, false))?;
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
@@ -498,12 +503,17 @@ impl<'a> Emitter<'a> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
+        let captures = self.call_captures(ctx, expression, node, &[*value])?;
         let contains = self.call_op(
             ctx,
             target,
             operands,
             (dest, Ty::bool()),
-            (edge.as_ref(), None),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: None,
+                captures,
+            },
         )?;
         if negated {
             return self.unary(ctx, node, (PrefixOp::Not, contains), &Ty::bool());
@@ -1116,8 +1126,9 @@ impl<'a> Emitter<'a> {
         (target, arguments, param_args): (&str, Vec<TyArg>, Vec<PayloadParamArg>),
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let call = FunctionCall {
+            closure: None,
             keywords: kwargs.to_vec(),
             copies: false,
             arguments,
@@ -1146,9 +1157,10 @@ impl<'a> Emitter<'a> {
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         self.elided_receiver(ctx, contract, receiver)?;
         let call = FunctionCall {
+            closure: None,
             keywords: kwargs.to_vec(),
             copies: false,
             arguments: if contract.param_decls.is_empty() {
@@ -1260,8 +1272,8 @@ impl<'a> Emitter<'a> {
     /// returns through memory, then that slot read, or its reference when
     /// the method takes it by address (`wanted`); a register value taken
     /// by address materialized in a hidden `$mat_r<N>` slot
-    /// ([`Self::addressed_value`]). A conditional expression with a result
-    /// slot of its own ([`Self::conditional_result_slot`]) is received as
+    /// ([`Self::addressed_value`]). A value with a result slot
+    /// of its own ([`Self::own_result_slot`]) is received as
     /// that slot's place, as the lowering's receiver over `operand_expr_c`
     /// receives it. A value-result `and` or `or` with one is refused.
     fn temporary_receiver(
@@ -1286,7 +1298,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("receiver.short_circuit");
         }
         let location = core_node.location();
-        if let Some(slot) = self.conditional_result_slot(ctx, core)? {
+        if let Some(slot) = self.own_result_slot(ctx, core)? {
             let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
             let place = MirPlace::root(slot, Some(ty));
             return self.place_receiver(ctx, &place, (&location, core_node), wanted);

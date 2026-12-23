@@ -75,10 +75,11 @@
 //! fill builds it, and the `VariadicPack` a direct, method, or witness
 //! call or a conversion's constructor passes its callee's `read` `*args`
 //! ([`collectors`]); and the closures a body declares ([`closures`]),
-//! each nested `def` or lambda without storage emitted where its
-//! declaration stands, as upstream's `ClosureEmitter` emits it, its
-//! lifted body's generator built beside the body's, and called by name or read as its
-//! `mojito.closure_make`. Each value is
+//! each nested `def` or lambda emitted where its declaration stands, as
+//! upstream's `ClosureEmitter` emits it, its lifted body's generator built
+//! beside the body's; a capturing one's storage built there over its
+//! captures ([`closure_storage`]), and called or read from its slot, any
+//! other called by name or read as its `mojito.closure_make`. Each value is
 //! typed where it is built. An inline `__mlir_op` ([`mlir_ops`]) is the op
 //! it names over its operands' values, and so are the address builtins
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
@@ -92,6 +93,7 @@
 mod address_ops;
 mod callables;
 mod calls;
+mod closure_storage;
 mod closures;
 mod collectors;
 mod comprehensions;

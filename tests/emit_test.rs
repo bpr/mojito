@@ -69,7 +69,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2098;
+const LIBRARY_EMITTED: usize = 2107;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -5741,11 +5741,221 @@ fn emits_closures_where_declared() {
 }
 
 #[test]
-fn refuses_closure_storage() {
+fn emits_closure_storage() {
+    emits_as_lowered(
+        include_str!("../assets/ok/closure_storage_values.mojo"),
+        &[
+            "bound_and_passed",
+            "stored",
+            "lambda_locals",
+            "mutated",
+            "transferred",
+            "copied",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/capturing_lambda_storage.mojo"),
+        &[
+            "scalar", "text", "appended", "moved", "generic", "unrolled", "branch", "inside",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/closure_storage_call_method.mojo"),
+        &["main"],
+    );
+}
+
+#[test]
+fn emits_captures_of_calls() {
+    let source = r#"
+def apply[F: def(Int) -> Int](f: F, a: Int) -> Int:
+    return f(a)
+
+
+struct Box(Copyable, Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def run[F: def(Int) -> Int](self, f: F) -> Int:
+        return f(self.n)
+
+    @staticmethod
+    def stat[F: def(Int) -> Int](f: F, x: Int) -> Int:
+        return f(x)
+
+
+def unread(a: Int, var b: String, mut c: List[Int]) -> Int:
+    def f(x: Int, y: Int = 2, *, z: Int = 3) {a, var b, mut c} -> Int:
+        c.append(x)
+        return x + y + z + a + b.byte_length()
+
+    return f(1) + f(1, 5) + f(1, z=7) + f(z=1, x=2)
+
+
+def collected(k: Int) -> Int:
+    def total(*xs: Int) {k} -> Int:
+        var t = k
+        for x in xs:
+            t += x
+        return t
+
+    return total(1, 2, 3) + total()
+
+
+def chained() -> Int:
+    var y = 1
+    var s = String("abc")
+
+    def inner(x: Int) {mut y} -> Int:
+        y += x
+        return y
+
+    def outer(x: Int) {inner, s} -> Int:
+        return inner(x) + s.byte_length()
+
+    var r = outer(2) + inner(1)
+    return r + y
+
+
+def passed() -> Int:
+    var y = 10
+    var s = String("abcd")
+
+    def inner(x: Int) {y, s} -> Int:
+        return x + y + s.byte_length()
+
+    var b = Box(3)
+    var o = b.run(inner) + Box.stat(inner, 4) + b.stat(inner, 5)
+    o += apply(inner, 1)
+
+    def moved(x: Int) {var s^} -> Int:
+        return x + s.byte_length()
+
+    o += b.run(moved)
+    o += b.run(lambda (x: Int) {y} -> Int: x * y)
+    return o
+
+
+def refs(mut l: List[Int]) -> Int:
+    var t = 0
+    for ref x in l:
+        def add() {mut x, mut t}:
+            x += 1
+            t += x
+
+        add()
+        add()
+    ref first = l[0]
+
+    def peek() {first} -> Int:
+        return first
+
+    return t + peek()
+
+
+def main():
+    pass
+"#;
+    emits_as_lowered(
+        source,
+        &["unread", "collected", "chained", "passed", "refs"],
+    );
+    let source = r#"
+struct Cell(ImplicitlyCopyable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def __contains__[F: def(Int) -> Bool](self, f: F) -> Bool:
+        return f(self.n)
+
+    def __add__[F: def(Int) -> Int](self, f: F) -> Int:
+        return f(self.n)
+
+    def __iadd__[F: def(Int) -> Int](mut self, f: F):
+        self.n += f(self.n)
+
+    def __getitem__[F: def(Int) -> Int](self, f: F) -> Int:
+        return f(self.n)
+
+
+def apply[F: def(Int) -> Int](f: F, a: Int) -> Int:
+    return f(a)
+
+
+def ops() -> Int:
+    var y = 3
+    var s = String("ab")
+
+    def f(x: Int) {y, s} -> Int:
+        return x + y + s.byte_length()
+
+    def t(x: Int) {y} -> Bool:
+        return x == y
+
+    var c = Cell(3)
+    var r = c + f
+    c += f
+    r += c[f]
+    if t in c:
+        r += 100
+    if t not in c:
+        r += 1000
+    return r
+
+
+def held() -> Int:
+    var y = 3
+    var s = String("ab")
+
+    def f(x: Int) {var y, var s} -> Int:
+        return x + y + s.byte_length()
+
+    var l = [f, f]
+    l[0] = f
+    var g = f if y > 2 else l[1]
+    var o = Optional(f)
+    return l[0](1) + g(2) + o.value()(3) + (lambda (x: Int = 4) {var s} -> Int: x + s.byte_length())()
+
+def main():
+    pass
+"#;
+    emits_as_lowered(source, &["ops", "held"]);
+}
+
+#[test]
+fn emits_captured_closures_without_storage() {
+    let source = r"
+def slotted(k: Int) -> Int:
+    def twice(x: Int) -> Int:
+        return x * 2
+
+    def both(x: Int) {var twice, var k} -> Int:
+        return twice(x) + k
+
+    def lent(x: Int) {twice} -> Int:
+        return twice(x) + 1
+
+    var g = twice
+    return both(3) + twice(1) + g(4) + lent(2)
+
+def main():
+    pass
+";
+    emits_as_lowered(source, &["slotted", "slotted$twice"]);
+}
+
+#[test]
+fn refuses_closure_storage_methods() {
     refuses(
         "def outer() -> Int:\n    var y = 1\n\n    def inner() {var y} -> Int:\n        return y\n\n    return inner()\n\n\ndef main():\n    print(outer())\n",
-        "outer",
-        "closure.storage",
+        "outer$inner$__storage.inner",
+        "closure.method",
     );
 }
 

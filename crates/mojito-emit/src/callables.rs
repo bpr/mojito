@@ -47,7 +47,7 @@ use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::{Const, MirPlace, Proj, UseMode, place_holds_reference};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
-use crate::calls::{CallSetup, CallTarget, child, raise_conversion, unnamed_param_args};
+use crate::calls::{CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args};
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::loans::CalledOn;
@@ -98,7 +98,7 @@ impl Emitter<'_> {
         name: &str,
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let location = node.location();
         if !self.names_local(node, name) {
             let Some((constant, ty)) = self.binders.callable(name) else {
@@ -147,9 +147,10 @@ impl Emitter<'_> {
     /// `result` when given, else as the node: a construction through an
     /// initializer's witness (`T()`) is that witness's call
     /// ([`Self::initializer_witness_call`]); a field of a value is called
-    /// from its own place; and any other callee is its value, an
-    /// immediately invoked lambda's held in a slot, from which it is
-    /// called as a declared closure is.
+    /// from its own place; a capturing lambda, its storage built where it
+    /// stands, is called as a declared closure is ([`Self::nested_call`]);
+    /// and any other callee is its value, another lambda's held in a slot,
+    /// from which it is called.
     pub fn invocation(
         &mut self,
         ctx: &mut Context,
@@ -170,7 +171,7 @@ impl Emitter<'_> {
         {
             return self.initializer_witness_call(ctx, expression, node);
         }
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        self.refuse_call_shapes(node, result.as_ref())?;
         let Some(callee) = child(expression, *callee) else {
             return self.refuse("call.operand");
         };
@@ -178,6 +179,13 @@ impl Emitter<'_> {
         let Some(callee_node) = self.tables.expression(core.node) else {
             return self.refuse("expr.unchecked");
         };
+        if let CheckedOp::Lambda { def } = callee_node.op
+            && let Some(slot) = self.lambda_slot(ctx, callee_node, def)?
+            && let Some(info) = self.named_closure(callee_node).cloned()
+        {
+            self.owner_slots.insert(info.binding, slot);
+            return self.nested_call(ctx, (expression, node), &info, result);
+        }
         let location = node.location();
         // A struct's callable parameter (`Self.f`) is a compile-time value,
         // not a field.
@@ -221,9 +229,7 @@ impl Emitter<'_> {
     /// calling `factory`, its `init_with=` argument, as the lowering's
     /// `variant_init_with` calls it: a factory through a `def(...)` bound
     /// where it lies, a local's value by a shared borrow of its slot, and
-    /// any other expression's value. A factory whose captures the call
-    /// keeps alive has a closure's storage, which is refused where it is
-    /// read.
+    /// any other expression's value.
     pub fn placed_payload(
         &mut self,
         ctx: &mut Context,
@@ -309,7 +315,7 @@ impl Emitter<'_> {
 
     /// The value of slot `slot`, typed `ty`, read at `location` by a
     /// shared borrow: a call neither copies nor consumes its callee.
-    fn borrowed_slot(
+    pub fn borrowed_slot(
         &mut self,
         ctx: &mut Context,
         slot: VarId,
@@ -379,12 +385,17 @@ impl Emitter<'_> {
         self.call_sites.insert(location.without_syntax());
         let target = self.value_target(ctx, node, &callee.ty)?;
         let operands = std::iter::once(callee.value).chain(operands).collect();
+        let captures = self.call_captures(ctx, expression, node, args)?;
         self.call_op(
             ctx,
             target,
             operands,
             (dest, ty),
-            (edge.as_ref(), Some((node, &roots))),
+            CallTail {
+                edge: edge.as_ref(),
+                transfers: Some((node, &roots)),
+                captures,
+            },
         )
     }
 

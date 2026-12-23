@@ -1349,7 +1349,8 @@ impl<'a> Emitter<'a> {
 
     /// A read of name node `node`, written `name`, as the lowering's
     /// `identifier_read` reads it: a function's name is the constant
-    /// naming it; otherwise a read of the whole local slot it names, as
+    /// naming it, and a closure's without storage its value
+    /// ([`Self::closure_value`]); otherwise a read of the whole local slot it names, as
     /// `read_slot` reads it, a slot's own read, which copies, or, through
     /// a reference parameter, its referent read through an immutable
     /// `mojito.ref_make` of it, copied when `uses` copies it.
@@ -1362,6 +1363,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         if node.op.callable_target().is_none()
             && let Some(info) = self.closure(node.binding).cloned()
+            && (info.storage.is_none() || !self.owner_slots.contains_key(&info.binding))
         {
             return self.closure_value(ctx, node, &info, (Vec::new(), None));
         }

@@ -60,7 +60,11 @@ impl Emitter<'_> {
                 payload,
             } => {
                 let payload = self.placed_payload(ctx, node, operand, payload)?;
-                self.made_variant(ctx, node, (alternatives, index), payload)
+                let made = self.made_variant(ctx, node, (alternatives, index), payload)?;
+                for slot in self.argument_keepalives(std::iter::once(operand)) {
+                    self.keep_alive(ctx, slot)?;
+                }
+                Ok(made)
             }
             VariantOp::Project { .. } => self.payload_read(ctx, (expression, node), &ty, uses),
             VariantOp::Get { .. } if self.lends_place(operand) => {

@@ -23,7 +23,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention, VariantOp};
+use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, VariantOp};
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::lit::origin::PayloadSeg;
@@ -586,25 +586,17 @@ impl Emitter<'_> {
         ctx: &mut Context,
         object: &HirExpr,
     ) -> Result<MirPlace, EmitError> {
-        let (used, borrow) = self.used(object, "place")?;
-        let Some(node) = self.tables.expression(used.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        let slot = match (&node.op, used.children.as_slice()) {
-            (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse])
-                if borrow.is_none() && node.op.result() != Some(ResultConvention::Direct) =>
-            {
-                self.conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))?
-            }
-            _ => {
-                let value = self.value(ctx, used)?;
-                match self.result_storage(ctx, used, value)? {
+        let (used, _) = self.used(object, "place")?;
+        let slot = if let Some(slot) = self.own_result_slot(ctx, object)? {
+            slot
+        } else {
+            let value = self.value(ctx, used)?;
+            match self.result_storage(ctx, used, value)? {
+                Some(slot) => slot,
+                None => match self.loaned_call_result(ctx, used, value)? {
                     Some(slot) => slot,
-                    None => match self.loaned_call_result(ctx, used, value)? {
-                        Some(slot) => slot,
-                        None => self.temporary_slot(ctx, used, value)?,
-                    },
-                }
+                    None => self.temporary_slot(ctx, used, value)?,
+                },
             }
         };
         Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))

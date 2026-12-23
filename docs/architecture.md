@@ -116,12 +116,15 @@ homogeneous one (the element references in a `pop.array.create` in the
 constructor on it), a variadic accessor's indexes among them, and the
 closures a body declares: as
 upstream's `ClosureEmitter` emits a closure where its declaration
-stands, the walk emits each nested `def` or lambda without storage
-there, its lifted body's generator framed in the scope its declaration
-sees and returned beside the body's, and
-builds a call of it by name and its value as a `mojito.closure_make`,
-over the closure analysis it shares with the lowering
-(`mojito_ir::closures`). A closure the walk never evaluates, a lambda
+stands, the walk emits each nested `def` or lambda there, its lifted
+body's generator framed in the scope its declaration sees and returned
+beside the body's (a storage's method is not framed yet), over the closure
+analysis it shares with the lowering (`mojito_ir::closures`). It builds a
+capturing closure's storage in a slot, by its `__init__` over the
+captures, and calls and reads it there; a call of any other closure is
+direct, and its value is a `mojito.closure_make`. Each call op names the
+owners it accesses through the closures it reaches, and keeps alive those
+they capture (`CallTail`, `CallCaptures`). A closure the walk never evaluates, a lambda
 in a compile-time argument, is emitted once the walk ends. A unit's
 emission is every function it lowers to (`emit_unit`): its body, or the
 fieldwise constructor and lifecycle members the compiler synthesizes for a
