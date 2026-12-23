@@ -21,7 +21,9 @@
 //!
 //! A body's nested declarations, their captures, and the registry a body
 //! resolves a closure through ([`closures`]) are analyzed here, since
-//! both MIR's lowering and the emitter read them, and so are what its
+//! both MIR's lowering and the emitter read them, and so are the move of
+//! a closure storage's enclosing binders to its own ([`storage_binders`]),
+//! which each applies to what it built under the storage, and what its
 //! local `comptime` bindings denote and the functions lifted for its
 //! compile-time expressions ([`comptime_thunks`]).
 //!
@@ -69,6 +71,7 @@ pub mod register_loan_lattice;
 pub mod scalar_truth;
 pub mod slots;
 pub mod splice;
+pub mod storage_binders;
 pub mod struct_reads;
 pub mod symbol_table;
 pub mod type_facts;

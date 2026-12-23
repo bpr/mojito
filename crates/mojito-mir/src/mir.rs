@@ -55,7 +55,7 @@ use mojito_ir::declare::{
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::{PopOp, SimdReduction};
-use mojito_types::param_expr::{ParamContext, ParamExpr};
+use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg};

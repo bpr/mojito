@@ -66,7 +66,10 @@ on `mojito-native-core` for the layout that decides whether an owned
 argument stays in memory. A pass under `mojito-dialect`'s `transforms`
 reads its ops alone and builds no MIR instruction (R3388): what an op's
 attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
-`AttrTypeWalker`, and the callees and lifecycle members a body runs from
+`AttrTypeWalker`, a replacement through them and the values' types from
+`attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
+(`Replacement`: a call's binding, or the move of a closure storage's
+binders), and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. The dialects take from `mojito-mir` only what
 the program seams import and export (`pre_elaboration`,
 `check_lifetimes::check_program`, `print`, `measure`, `inventory`), which R3286 deletes. The root,
@@ -125,9 +128,10 @@ captures, and calls and reads it there. The lifted body is that storage's
 method: it takes the storage as its leading `read` parameter, and binds
 each capture, at its head, to a reference to the field keeping it
 (`Emitter::capture_storage_prologue`), as upstream's
-`liftClosureIntoMethod` does. A storage that declares its enclosing
-binders as its own is refused, with everything lifted under it, until the
-emitter moves them. A call of any other closure is
+`liftClosureIntoMethod` does. Once everything lifted under a storage is
+emitted, each reference to an enclosing binder the storage declares as its
+own moves to it (`Emitter::own_storage_binders`), as `liftClosure` replaces
+them. A call of any other closure is
 direct, and its value is a `mojito.closure_make`. Each call op names the
 owners it accesses through the closures it reaches, and keeps alive those
 they capture (`CallTail`, `CallCaptures`). A closure the walk never evaluates, a lambda
@@ -1101,7 +1105,8 @@ policy or data-model responsibilities to focused children:
   which the check does too (`CheckedClosureUses::parameters`, over
   `reown_as_own_parameters`, followed by the origin binder each reference
   field refers through, `CheckedClosureStorage::origin_parameters`): once the closure is lowered,
-  `nested::own_storage_binders`
+  `nested::own_storage_binders`, by the rule it shares with the emitter
+  (`mojito_ir::storage_binders::StorageBinders`),
   moves every reference in its fields, its members, and its method's
   body (with the bodies nested in it) to the struct's binders, while the
   declaration names the storage at the enclosing binders and passes them

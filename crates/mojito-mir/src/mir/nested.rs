@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ir::storage_binders::StorageBinders;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -378,44 +379,15 @@ fn own_storage_binders(
         return Vec::new();
     }
     let decls = scope.parameters.clone();
-    let bindings = mojito_types::types::own_parameter_bindings(&storage.param_decls, &decls);
-    let mut binders = StorageBinders {
-        context: ParamContext::detached(),
-        owned: storage
-            .param_decls
-            .iter()
-            .map(ParamDecl::id)
-            .cloned()
-            .zip(decls.iter().cloned())
-            .collect(),
-        bindings,
-    };
+    let mut binders = StorageBinders::new(&storage.param_decls, &decls);
     storage.param_decls = decls;
     let moved = &mut declarations.functions[scope.from.declarations..scope.to.declarations];
-    let retyped: Vec<ParamDecl> = moved
-        .iter()
-        .flat_map(|declaration| {
-            declaration
-                .param_decls
-                .iter()
-                .chain(&declaration.region_binders)
-        })
-        .filter(|decl| !binders.owned.contains_key(decl.id()))
-        .filter_map(|decl| {
-            let mut retyped = decl.clone();
-            binders.move_decls(std::slice::from_mut(&mut retyped));
-            (retyped != *decl).then_some(retyped)
-        })
-        .collect();
-    for decl in retyped {
-        match &decl.own_argument() {
-            TyArg::Ty(ty) => binders.bindings.bind_type(decl.id().clone(), ty.clone()),
-            argument @ TyArg::Val(_) if let Some(reference) = argument.as_residual() => {
-                binders.bindings.bind(decl.id().clone(), reference.clone());
-            }
-            TyArg::Val(_) | TyArg::Origin(..) => {}
-        }
-    }
+    binders.retype(moved.iter().flat_map(|declaration| {
+        declaration
+            .param_decls
+            .iter()
+            .chain(&declaration.region_binders)
+    }));
     for declaration in structs {
         for (_, ty) in &mut declaration.fields {
             *ty = binders.moved(ty);
@@ -480,85 +452,6 @@ fn follow_moved_contracts(
     }
 }
 
-/// The rewrite [`own_storage_binders`] applies at every site: a
-/// reference to an enclosing binder the storage declares moves to the
-/// storage's own, which `owned` maps it to.
-struct StorageBinders {
-    context: ParamContext,
-    bindings: mojito_types::param_expr::ParamBindings,
-    owned: HashMap<mojito_types::param_expr::ParamId, ParamDecl>,
-}
-
-impl StorageBinders {
-    fn moved(&self, ty: &Ty) -> Ty {
-        mojito_types::types::replace_parameters(&self.context, ty, &self.bindings, 0)
-            .unwrap_or_else(|_| ty.clone())
-    }
-
-    fn moved_expr(&self, expr: &ParamExpr) -> ParamExpr {
-        self.context
-            .replace(expr, &self.bindings)
-            .unwrap_or_else(|_| expr.clone())
-    }
-
-    fn move_constraint(&self, constraint: &mut GenericConstraint) {
-        if let Ok(moved) = mojito_types::types::replace_constraint_parameters(
-            &self.context,
-            constraint,
-            &self.bindings,
-        ) {
-            *constraint = moved;
-        }
-    }
-
-    /// Move the references `decls` make, each keeping its identity but a
-    /// copy of a binder the storage declares, which becomes the storage's.
-    fn move_decls(&self, decls: &mut [ParamDecl]) {
-        for decl in decls {
-            if let Some(own) = self.owned.get(decl.id()) {
-                decl.clone_from(own);
-                continue;
-            }
-            match decl {
-                ParamDecl::Type {
-                    trait_param,
-                    callable_bound,
-                    default,
-                    constraints,
-                    ..
-                } => {
-                    for ty in callable_bound.iter_mut().chain(default.iter_mut()) {
-                        *ty = self.moved(ty);
-                    }
-                    if let Some(binder) = trait_param
-                        && let Some(own) = self.owned.get(&binder.id)
-                    {
-                        *binder = own.binder();
-                    }
-                    for constraint in constraints {
-                        self.move_constraint(constraint);
-                    }
-                }
-                ParamDecl::Value {
-                    ty,
-                    default,
-                    constraints,
-                    ..
-                } => {
-                    *ty = self.moved(ty);
-                    if let Some(default) = default {
-                        *default = self.moved_expr(default);
-                    }
-                    for constraint in constraints {
-                        self.move_constraint(constraint);
-                    }
-                }
-                ParamDecl::Origin { .. } => {}
-            }
-        }
-    }
-}
-
 impl crate::mir::visit::MutTypeVisitor for StorageBinders {
     type Error = std::convert::Infallible;
 
@@ -568,13 +461,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
     }
 
     fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), Self::Error> {
-        *arg = match arg {
-            TyArg::Ty(ty) => TyArg::Ty(self.moved(ty)),
-            _ => {
-                mojito_types::types::replace_argument_parameters(&self.context, arg, &self.bindings)
-                    .unwrap_or_else(|_| arg.clone())
-            }
-        };
+        self.move_ty_arg(arg);
         Ok(())
     }
 
@@ -592,9 +479,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         &mut self,
         index: &mut mojito_types::types::VariantIndex,
     ) -> Result<(), Self::Error> {
-        let Ok(()) = index
-            .try_map_expr(|expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *index = moved);
+        self.move_variant_index(index);
         Ok(())
     }
 
@@ -602,9 +487,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         &mut self,
         index: &mut mojito_types::types::FieldIndex,
     ) -> Result<(), Self::Error> {
-        let Ok(()) = index
-            .try_map_expr(|expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *index = moved);
+        self.move_field_index(index);
         Ok(())
     }
 
@@ -619,9 +502,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         &mut self,
         mask: &mut mojito_types::types::LaneMask,
     ) -> Result<(), Self::Error> {
-        let Ok(()) = mask
-            .try_map_exprs(&mut |expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *mask = moved);
+        self.move_lane_mask(mask);
         Ok(())
     }
 
@@ -630,9 +511,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         arg: &mut MirParamArg,
         _: crate::mir::visit::ParamArgSite,
     ) -> Result<(), Self::Error> {
-        if let Some(expr) = &mut arg.expr {
-            *expr = self.moved_expr(expr);
-        }
+        self.move_param_arg(arg);
         Ok(())
     }
 
@@ -646,19 +525,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
     }
 
     fn visit_constant(&mut self, constant: &mut Const) -> Result<(), Self::Error> {
-        match constant {
-            Const::Param(expr) => *expr = self.moved_expr(expr),
-            Const::Value(value) => {
-                if let Ok(moved) = mojito_types::types::replace_value_parameters(
-                    &self.context,
-                    value,
-                    &self.bindings,
-                ) {
-                    *value = moved;
-                }
-            }
-            _ => {}
-        }
+        self.move_constant(constant);
         Ok(())
     }
 
@@ -666,9 +533,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         &mut self,
         param: &mut mojito_types::param_expr::ParamRef,
     ) -> Result<(), Self::Error> {
-        if let Some(own) = self.owned.get(&param.id) {
-            *param = own.binder();
-        }
+        self.move_param_ref(param);
         Ok(())
     }
 
@@ -676,9 +541,7 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         &mut self,
         source: &mut mojito_checked::checked::ComptimeSequence,
     ) -> Result<(), Self::Error> {
-        let Ok(()) = source
-            .try_map_exprs(&mut |expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *source = moved);
+        self.move_sequence(source);
         Ok(())
     }
 }

@@ -22,7 +22,7 @@ use crate::emit_support::{Lowered, Outcome, assert_emitted};
 use crate::support::{fixture_sources, parallel_map};
 
 /// The bodies the sweep emits identically, at least.
-const EMITTED: usize = 17977;
+const EMITTED: usize = 18010;
 
 #[test]
 fn emitted_bodies_export_to_the_lowering_text() {
@@ -62,7 +62,7 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
             None => emit_module_initializer(&mut ctx, &input),
         };
         for (name, body) in functions {
-            outcomes.push(lowered.outcome(&ctx, &name, body));
+            outcomes.push(lowered.outcome(&mut ctx, &name, body));
             names.insert(name);
         }
     }

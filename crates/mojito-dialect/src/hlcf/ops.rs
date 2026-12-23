@@ -463,6 +463,28 @@ impl ComptimeForOp {
             next_value: param(&crate::mojito::ATTR_KEY_MOJITO_NEXT_VALUE)?,
         })
     }
+
+    /// Type the binder as the sequence's initial value is typed, once a
+    /// replacement has retyped the sequence.
+    ///
+    /// # Errors
+    ///
+    /// A missing slot, as [`Self::sequence`] refuses it.
+    pub fn retype_binder(&self, ctx: &Context) -> Result<()> {
+        let ComptimeForSequence {
+            initial,
+            param_decl,
+            ..
+        } = self.sequence(ctx)?;
+        let ty = initial.get_type(ctx);
+        if param_decl.ty != ty {
+            self.get_operation().deref_mut(ctx).attributes.set(
+                ATTR_KEY_PARAM_DECL.clone(),
+                ParamDeclAttr { ty, ..param_decl },
+            );
+        }
+        Ok(())
+    }
 }
 
 #[op_interface_impl]

@@ -298,14 +298,17 @@ impl Emitter<'_> {
     /// The receiver a `def(...)` bound's `__call__` takes of the callee at
     /// `place`, call `node`'s at `location`, as the lowering's
     /// `address_bound_callee` makes it of the callee's read: the place's
-    /// immutable reference, or the one a reference parameter holds.
+    /// immutable reference, or the one a reference parameter, a `ref`
+    /// binding, or a capture's slot holds.
     fn bound_callee(
         &mut self,
         ctx: &mut Context,
         place: &MirPlace,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<Value, EmitError> {
-        if self.whole_reference_parameter(place)
+        if place.is_whole_root()
+            && place.through.is_none()
+            && self.runtime_aliases.contains(&place.root)
             && place_holds_reference(place, self.ref_bindings.contains(&place.root))
         {
             return self.stored_handle_operand(ctx, place, location);

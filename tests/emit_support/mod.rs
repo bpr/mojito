@@ -9,8 +9,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use mojito::dialect::export::export_body;
+use mojito::dialect::pliron;
+use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::{Context, Ptr};
-use mojito::dialect::pliron::operation::Operation;
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
 use mojito::emit::EmitError;
@@ -36,10 +40,12 @@ pub struct Lowered<'a> {
 
 impl Lowered<'_> {
     /// Whether the body `name` emitted as `emitted` exports to the text MIR
-    /// lowers it to.
+    /// lowers it to and verifies in a module of its own, which reads what
+    /// the text leaves out: the generator's function type and the type of a
+    /// `comptime for`'s binder.
     pub fn outcome(
         &self,
-        ctx: &Context,
+        ctx: &mut Context,
         name: &str,
         emitted: Result<Ptr<Operation>, EmitError>,
     ) -> Outcome {
@@ -66,7 +72,10 @@ impl Lowered<'_> {
             }
         };
         match (text(function), text(lowered.clone())) {
-            (Ok(emitted), Ok(lowered)) if emitted == lowered => Outcome::Same,
+            (Ok(emitted), Ok(lowered)) if emitted == lowered => match verify_alone(ctx, op) {
+                Ok(()) => Outcome::Same,
+                Err(error) => self.wrong(name, &format!("does not verify: {}", error.disp(ctx))),
+            },
             (Ok(emitted), Ok(lowered)) => {
                 let line = emitted
                     .lines()
@@ -132,6 +141,14 @@ pub fn assert_emitted(outcomes: &[Outcome], ratchet: usize) {
         same >= ratchet,
         "{same} bodies emit as they lower ({total} refused), fewer than {ratchet}"
     );
+}
+
+/// Verify the generator `op` as the one op of a module.
+fn verify_alone(ctx: &mut Context, op: Ptr<Operation>) -> pliron::result::Result<()> {
+    let name = "emitted".try_into().expect("an identifier");
+    let module = ModuleOp::new(ctx, name);
+    op.insert_at_back(module.get_body(ctx, 0), ctx);
+    verify_operation(module.get_operation(), ctx)
 }
 
 /// Whether the function `name` is a member synthesized for a closure's

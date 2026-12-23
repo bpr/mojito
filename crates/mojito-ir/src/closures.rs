@@ -88,8 +88,8 @@ pub struct ClosureStorage {
     /// The struct's declared list, `ty`'s arguments: the enclosing binders
     /// the closure names, in its fields, its signature, or its body, as the
     /// check collected them (`CheckedClosureUses::binders`), which
-    /// `own_storage_binders` (`mir/nested.rs`) declares as its own once its
-    /// members are lowered, then the origin parameter each reference field
+    /// [`crate::storage_binders`] moves to its own once its members are
+    /// lowered, then the origin parameter each reference field
     /// refers through, already its own.
     pub param_decls: Vec<ParamDecl>,
     /// `param_decls` declared as the struct's own
@@ -587,7 +587,7 @@ fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
 /// captured sibling refers to its storage struct, and the struct is applied
 /// to the enclosing binders the check collected
 /// ([`CheckedClosureStorage::uses`]), as upstream's `emitClosureInstance`
-/// applies it; [`own_storage_binders`] declares them as the storage's own
+/// applies it; [`crate::storage_binders`] moves them to the storage's own
 /// once its members are lowered. `None` for one the check recorded no uses
 /// for.
 ///

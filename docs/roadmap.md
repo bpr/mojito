@@ -1419,9 +1419,11 @@ name or reads it as its `mojito.closure_make`. The analysis both read is
 `mojito_ir::closures`. A capturing closure's storage is built, called, and
 read in the enclosing body since R3448 (2026-12-23,
 `crates/mojito-emit/src/closure_storage.rs`), and its lifted body, the
-storage's method, is framed there since R3449 (2026-12-23). A storage that
-moves its enclosing binders is refused as `closure.binders`. The R3284
-census is `target/probes/r3284x/c2.tsv`.
+storage's method, is framed there since R3449 (2026-12-23). The enclosing
+binders a storage declares as its own move to it in the emitted ops since
+R3450 (2026-12-23), by the rule MIR's lowering applies
+(`mojito_ir::storage_binders`). The R3284 census is
+`target/probes/r3284x/c2.tsv`.
 
 - [ ] **R3452 An inflated function value is not emitted**
 
@@ -1451,34 +1453,6 @@ census is `target/probes/r3284x/c2.tsv`.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3450 A closure storage's enclosing binders are not moved to its
-  own in emitted ops**
-
-  Upstream's `liftClosure` declares the storage's parameters and replaces
-  every use of the enclosing binders once the body is emitted; the
-  emitter applies no such move, so it refuses every function lifted under a
-  storage whose binders move (`ClosureStorage::moves_binders`) as
-  `closure.binders`: 33 corpus functions and 12 of the library's.
-  - The refusal is made once the functions are emitted
-    (`Emitter::emit_declared`), so removing it shows each one's
-    difference in the sweeps.
-  - Move `StorageBinders`' type rule below MIR (`moved`, `moved_expr`,
-    `move_decls`, `move_constraint`, `own_parameter_bindings`' use),
-    leaving MIR's `MutTypeVisitor` impl a thin adapter.
-  - Apply it over every emitted generator of the storage's scope with the
-    replacer `transforms::instantiation` runs, over value types and
-    attributes; a method call of a moved declaration takes its new
-    `param_decls` (`follow_moved_contracts`).
-  - Probe: `generic_nested_def_captures.mojo`'s storages.
-  - Probe: the function lifted for a default of a closure with storage,
-    whose binders move with the storage (3 functions):
-    `evaluated_default_argument`'s `outer`.
-  - Probe: a closure nested in such a storage's method,
-    `nested_callable_symbol_scopes.mojo`'s
-    `in_closure$cl$__storage.cl$inner`.
-  - Depends on R3449.
   - Model: Opus, Not Planned.
 
 - [ ] **R3453 Nested functions and closure storages are declared while

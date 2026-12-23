@@ -13,8 +13,9 @@
 //! The body of a capturing closure is its storage's method
 //! ([`crate::closure_storage::StorageReceiver`]). Where that storage
 //! declares its enclosing binders as its own
-//! ([`ClosureStorage::moves_binders`]), every function lifted under it is
-//! refused as `closure.binders`. So are, by label,
+//! ([`ClosureStorage::moves_binders`]), every function lifted under it
+//! moves its references to them once it is emitted
+//! ([`Emitter::own_storage_binders`]). Refused, by label, are
 //! `closure.storage_unheld` for a closure whose storage no slot of the body
 //! holds, `closure.captures_without_storage` for a body capturing without
 //! storage, and `closure.unregistered` for a declaration no scope
@@ -31,6 +32,8 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_common::token::SourceSpan;
+use mojito_dialect::attr_type_replacer::replace_generator;
+use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
@@ -41,12 +44,13 @@ use mojito_ir::closures::{
 };
 use mojito_ir::declare::DefaultSite;
 use mojito_ir::origin_loans::anchors_call_arguments;
+use mojito_ir::storage_binders::StorageBinders;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{Ty, TyArg};
 
 use crate::calls::{FunctionCall, unnamed_param_args};
 use crate::closure_storage::StorageReceiver;
-use crate::emitter::{EmitError, EmitInput, Emitter, emit_closure_body, failed, refused};
+use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
 use crate::thunks::emit_defaults;
 
 /// The closures a body sees: the binders its declaration begins with,
@@ -136,9 +140,10 @@ impl Emitter<'_> {
     /// for` indices and its own, and the closures registered there), after
     /// the functions lifted for its parameters' defaults, then those of the
     /// closures it declares. A body with storage is the storage's method.
-    /// Each of these is refused as `closure.binders` where the storage
-    /// moves its enclosing binders to its own. A declaration the walk
-    /// reached already, or one another scope declares, emits nothing.
+    /// Each of these moves its references to the enclosing binders the
+    /// storage declares as its own ([`Self::own_storage_binders`]). A
+    /// declaration the walk reached already, or one another scope declares,
+    /// emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
         let Some(position) = self
             .scope
@@ -431,18 +436,46 @@ impl Emitter<'_> {
             )),
             Err(message) => functions.push(failed(&info.mangled, message)),
         }
-        if info
-            .storage
-            .as_ref()
-            .is_some_and(ClosureStorage::moves_binders)
-        {
-            for (name, body) in &mut functions {
-                if let Ok(op) = body {
-                    Operation::erase(*op, ctx);
-                    *body = Err(refused(name, "closure.binders"));
-                }
-            }
+        if let Some(storage) = info.storage.as_ref().filter(|it| it.moves_binders()) {
+            self.own_storage_binders(ctx, storage, &mut functions);
         }
         self.closures.extend(functions);
+    }
+
+    /// Move the enclosing binders `storage` declares as its own in each of
+    /// `functions`, those emitted under it, once they are emitted, as
+    /// upstream's `liftClosure` replaces them: every reference in a value's
+    /// type or an op's attribute, and one to a parameter such a binder
+    /// types. The storages declared in its method moved theirs already.
+    fn own_storage_binders(
+        &self,
+        ctx: &mut Context,
+        storage: &ClosureStorage,
+        functions: &mut [Emitted],
+    ) {
+        let mut binders = StorageBinders::new(&storage.param_decls, &storage.parameters);
+        binders.retype(
+            functions
+                .iter()
+                .filter_map(|(name, _)| self.declarations.function(name))
+                .flat_map(|declaration| {
+                    declaration
+                        .param_decls
+                        .iter()
+                        .chain(&declaration.region_binders)
+                }),
+        );
+        for (name, body) in functions {
+            let Ok(op) = *body else {
+                continue;
+            };
+            let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
+                continue;
+            };
+            if let Err(error) = replace_generator(ctx, generator, &binders) {
+                Operation::erase(op, ctx);
+                *body = failed(name, error.err.to_string()).1;
+            }
+        }
     }
 }

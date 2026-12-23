@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a capturing closure whose storage
+  declares its enclosing compile-time parameters: every reference to one in
+  its body, its defaults, and the closures nested in it moves to the
+  storage's own, and a captured `def(...)` parameter is called through its
+  capture. Over the corpus 33 more functions emit identically, and 12 more
+  of the library's. Compiled programs are unchanged (R3450).
+
 - The emitter (`mojito-emit`) now builds the body of a capturing closure,
   its storage's method: the storage is its `self`, and each capture is read
   through a reference to the field keeping it. A closure whose storage

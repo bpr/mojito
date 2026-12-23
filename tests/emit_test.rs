@@ -69,7 +69,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2107;
+const LIBRARY_EMITTED: usize = 2119;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -6178,18 +6178,153 @@ def main():
 }
 
 /// A storage declaring its enclosing binders as its own moves every
-/// reference to them, in its method and in each function lifted under it.
+/// reference to them, in its method and in each function lifted under it:
+/// value types, compile-time arguments and expressions, a `comptime for`'s
+/// sequence, and a parameter such a binder types.
 #[test]
-fn refuses_moved_storage_binders() {
-    refuses(
+fn emits_moved_storage_binders() {
+    emits_as_lowered(
         include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
-        "in_closure$cl$__storage.cl",
-        "closure.binders",
+        &[
+            "in_closure$cl$__storage.cl",
+            "in_closure$cl$__storage.cl$inner",
+        ],
     );
-    refuses(
-        include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
-        "in_closure$cl$__storage.cl$inner",
-        "closure.binders",
+    emits_as_lowered(
+        include_str!("../assets/ok/closure_storage_method_binders.mojo"),
+        &[
+            "generic_frame$body$__storage.body",
+            "callable_frame$body$__storage.body",
+            "type_frame$show$__storage.show",
+            "loop_frame$step$__storage.step",
+            "def_value$body$__storage.body",
+        ],
+    );
+    let source = r#"
+from std.utils import Variant
+
+
+trait Shape:
+    def area(self) -> Int: ...
+
+
+@fieldwise_init
+struct Pair[A: Copyable & Deinitable, B: Copyable & Deinitable](Copyable):
+    var a: Self.A
+    var b: Self.B
+
+    def first(self) -> Self.A:
+        return self.a.copy()
+
+    def pick[k: Int](self) -> Int:
+        def go(x: Int) {self} -> Int:
+            comptime j = k + 1
+            comptime if k > 2:
+                return x + j
+            else:
+                return x * j
+
+        return go(3)
+
+
+def size[T: Shape & Copyable & Deinitable, n: Int](t: T) -> Int:
+    var total = 0
+
+    def add(k: Int) {mut total, t}:
+        comptime for i in range(n):
+            total += t.area() * i + k
+        comptime m = n * 2
+        total += m
+
+    add(1)
+    return total
+
+
+def deep[T: Copyable & Deinitable, n: Int](t: T) -> Int:
+    var c = n
+    var xs = List[T]()
+
+    def outer(x: Int) {mut c, t, mut xs} -> Int:
+        var held = Pair[T, Int](t.copy(), n)
+        xs.append(held.first())
+
+        def inner[m: Int](y: Int) {mut c, held} -> Int:
+            def leaf() {c, held} -> Int:
+                return c + held.b + m + n
+
+            c += y
+            return leaf() + m
+
+        def plain[U: Copyable & Deinitable](u: U, w: T) -> Pair[U, T]:
+            return Pair[U, T](u.copy(), w.copy())
+
+        return inner[2](plain(x, t).a) + inner[n](x)
+
+    return outer(1) + len(xs)
+
+
+def called[T: Copyable & Deinitable, F: def(T) -> Int](f: F, t: T) -> Int:
+    var k = 2
+
+    def go(u: T) {f, k} -> Int:
+        def twice(v: T) {f} -> Int:
+            return f(v) * 2
+
+        return f(u) + k + twice(u)
+
+    return go(t)
+
+
+def variants[T: Copyable & Deinitable](t: T) -> Int:
+    def go() {t} -> Int:
+        var v = Variant[Int, T](t.copy())
+        if v.isa[T]():
+            var g = v[T].copy()
+            var l = [g^, t.copy()]
+            return len(l)
+        return 0
+
+    return go()
+
+
+def raising[T: Copyable & Deinitable](t: T) raises -> Int:
+    var k = 1
+
+    def go(x: Int) raises {t, mut k} -> T:
+        if x > 1:
+            raise Error("big")
+        k += x
+        return t.copy()
+
+    _ = go(1)
+    return k
+
+
+def lane[n: SIMDLength](v: SIMD[DType.int32, n]) -> SIMD[DType.int32, n]:
+    def go(w: SIMD[DType.int32, n]) {v} -> SIMD[DType.int32, n]:
+        return v * w + SIMD[DType.int32, n](Int32(2))
+
+    return go(v)
+
+
+def main():
+    pass
+"#;
+    emits_as_lowered(
+        source,
+        &[
+            "Pair.pick$go$__storage.go",
+            "size$add$__storage.add",
+            "deep$outer$__storage.outer",
+            "deep$outer$__storage.outer$inner$__storage.inner",
+            "deep$outer$__storage.outer$inner$__storage.inner$leaf$__storage.leaf",
+            "deep$outer$__storage.outer$plain",
+            "called$go$__storage.go",
+            "called$go$__storage.go$twice$__storage.twice",
+            "variants$go$__storage.go",
+            "raising$go$__storage.go",
+            "lane$go$__storage.go",
+        ],
     );
 }
 
@@ -6268,10 +6403,17 @@ def main():
             "nested$inner",
         ],
     );
-    refuses(
+    emits_as_lowered(
         include_str!("../assets/ok/nested_unread_enclosing_instances.mojo"),
-        "$default$defaulted$inner$__storage.inner$y",
-        "closure.binders",
+        &["$default$defaulted$inner$__storage.inner$y"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/evaluated_default_argument.mojo"),
+        &[
+            "$default$outer$inner$__storage.inner$y",
+            "$default$outer$inner$__storage.inner$z",
+            "outer$inner$__storage.inner",
+        ],
     );
 }
 
@@ -7013,7 +7155,7 @@ fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<Vec<Outcome>,
     let mut names = HashSet::new();
     let mut outcomes = Vec::new();
     for (name, body) in emit_unit(&mut ctx, &input, lowering) {
-        outcomes.push(lowered.outcome(&ctx, &name, body));
+        outcomes.push(lowered.outcome(&mut ctx, &name, body));
         names.insert(name);
     }
     outcomes.extend(lowered.unemitted(&names));
