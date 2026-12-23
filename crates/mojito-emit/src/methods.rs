@@ -863,7 +863,8 @@ impl<'a> Emitter<'a> {
     /// The truthiness test `truthiness` of `operand`, node `node`, the
     /// call `operand.__bool__()` the check recorded, as the lowering's
     /// `truthiness_test` builds it over `truthiness_operand`'s receiver:
-    /// a name a reference reaches read as a `read` argument is
+    /// a name a reference reaches, or one read by value whose type is no
+    /// aggregate (`if v:` over a `SIMD`), read as a `read` argument is
     /// ([`Self::place_read`]), any other receiver built as any method's
     /// ([`Self::receiver`]), then the call ([`Self::bool_call_on`]).
     pub fn bool_call(
@@ -902,8 +903,13 @@ impl<'a> Emitter<'a> {
             .expression(self.tables.held(operand.node))
             .map_or_else(|| node.location(), CheckedExpr::location);
         let by_address = receiver_by_address(contract, by_value);
-        let receiver = match self.reached_name(operand) {
-            Some(read) if by_address != Some(Mutability::Mutable) => {
+        let named = match by_address {
+            None => self.value_name(operand),
+            Some(Mutability::Immutable) => self.reached_name(operand),
+            Some(_) => None,
+        };
+        let receiver = match named {
+            Some(read) => {
                 let by_address = by_address.is_some();
                 let bound = (by_address, Some(by_address));
                 let mut setup = CallSetup::default();
@@ -911,7 +917,7 @@ impl<'a> Emitter<'a> {
                 setup.close(self, ctx);
                 receiver
             }
-            _ => self.receiver(ctx, contract, operand, lends_immutably)?,
+            None => self.receiver(ctx, contract, operand, lends_immutably)?,
         };
         self.bool_call_on(ctx, truthiness, (callee, receiver), &location)
     }
@@ -952,6 +958,28 @@ impl<'a> Emitter<'a> {
             (dest, Ty::bool()),
             (edge.as_ref(), None),
         )
+    }
+
+    /// Whether name node `node` reads a compile-time binding's value, a
+    /// value the elaborator folds rather than a place: a binder of the
+    /// enclosing declaration, or a `comptime for` variable or `comptime`
+    /// value binding in scope.
+    pub fn comptime_name(&self, node: &CheckedExpr) -> bool {
+        let CheckedOp::Identifier(name, _) = &node.op else {
+            return false;
+        };
+        self.binders
+            .values
+            .iter()
+            .any(|(binder, _)| binder.name.as_ref() == name.as_str())
+            || node.binding.is_some_and(|binding| {
+                self.binders
+                    .loop_bindings
+                    .iter()
+                    .any(|(owner, _)| *owner == binding)
+                    || self.binders.comptime_value(binding).is_some()
+                    || self.thunks.bound_value(binding).is_some()
+            })
     }
 
     /// The struct `receiver`, under the uses over it, names when it is a
@@ -1678,28 +1706,6 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .any(|(binder, _)| binder.name.as_ref() == name.as_str()))
         .then(|| name.clone())
-    }
-
-    /// Whether name node `node` reads a compile-time binding's value, a
-    /// value the elaborator folds rather than a place: a binder of the
-    /// enclosing declaration, or a `comptime for` variable or `comptime`
-    /// value binding in scope.
-    fn comptime_name(&self, node: &CheckedExpr) -> bool {
-        let CheckedOp::Identifier(name, _) = &node.op else {
-            return false;
-        };
-        self.binders
-            .values
-            .iter()
-            .any(|(binder, _)| binder.name.as_ref() == name.as_str())
-            || node.binding.is_some_and(|binding| {
-                self.binders
-                    .loop_bindings
-                    .iter()
-                    .any(|(owner, _)| *owner == binding)
-                    || self.binders.comptime_value(binding).is_some()
-                    || self.thunks.bound_value(binding).is_some()
-            })
     }
 }
 

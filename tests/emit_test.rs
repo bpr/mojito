@@ -3936,6 +3936,144 @@ fn emits_read_packs() {
     );
 }
 
+/// Elements of a `read` pack with no place of their own: built-in
+/// operators' results over scalars, vectors' lanes, and optionals, beside
+/// places; and fields of a value walrus's result, a name's addressed in
+/// its slot and a call's bound to one.
+const PACK_VALUES: &str = r#"
+@fieldwise_init
+struct R(TrivialRegisterPassable, Writable):
+    var x: Int
+    var b: Bool
+
+@fieldwise_init
+struct N(TrivialRegisterPassable, Writable):
+    var r: R
+    var y: Int
+
+@fieldwise_init
+struct P(Copyable, Writable):
+    var x: Int
+    var s: String
+
+def negated(a: Int, b: Int, t: Bool):
+    print(not (a == b), not t, a < b)
+
+def bools(t: Bool, f: Bool):
+    print(~t, t & f, t | f, t ^ f, t == f)
+
+def optional(o: Optional[Int]):
+    print(not (o is None), o is None)
+
+def beside(s: String, n: Int):
+    print(s, not (n == 1), s, n < 2)
+
+def lanes(v: SIMD[DType.int32, 4]):
+    print(v[0], v[1] < v[2], not (v[0] == v[1]))
+
+def walrus_field(p: P):
+    var t = P(9, "t")
+    print((t := p.copy()).x, t.s)
+
+def walrus_name(r: R):
+    var t = R(9, True)
+    print((t := r).x, (t := r).b)
+
+def walrus_nested(n: N):
+    var t = N(R(9, True), 9)
+    print((t := n).r.x, not (t := n).r.b)
+
+def main():
+    negated(1, 2, True)
+    bools(True, False)
+    optional(3)
+    beside("s", 1)
+    lanes(SIMD[DType.int32, 4](1, 2, 3, 4))
+    walrus_field(P(1, "p"))
+    walrus_name(R(2, False))
+    walrus_nested(N(R(1, False), 2))
+"#;
+
+/// Truthiness tests of vectors, whose `__bool__` takes the name's value:
+/// a parameter, a local, a `ref` binding, a field, and a `comptime` value.
+const VECTOR_TRUTH: &str = r#"
+@fieldwise_init
+struct V(Copyable):
+    var v: SIMD[DType.int32, 4]
+
+def parameter(v: SIMD[DType.int32, 4]) -> Bool:
+    if v:
+        return not v
+    return False
+
+def local() -> Int:
+    var v = SIMD[DType.int32, 4](1, 2, 3, 4)
+    return 1 if v else 2
+
+def bound(mut v: SIMD[DType.int32, 4]) -> Bool:
+    ref r = v
+    if r:
+        return not r
+    return not v
+
+def field(v: V) -> Bool:
+    if v.v:
+        return not v.v
+    return False
+
+def constant():
+    comptime C = SIMD[DType.int32, 2](1, 0)
+    if C:
+        print(not C)
+
+def main():
+    var v = SIMD[DType.int32, 4](2)
+    print(parameter(v), local(), bound(v), field(V(v)))
+    constant()
+"#;
+
+#[test]
+fn emits_pack_elements_with_no_place() {
+    emits_as_lowered(
+        PACK_VALUES,
+        &[
+            "negated",
+            "bools",
+            "optional",
+            "beside",
+            "lanes",
+            "walrus_field",
+            "walrus_name",
+            "walrus_nested",
+            "main",
+        ],
+    );
+    for source in [
+        include_str!("../assets/ok/optional_is_none.mojo"),
+        include_str!("../assets/ok/bool_declared_operators.mojo"),
+        include_str!("../assets/ok/truthiness_raising_bool.mojo"),
+        include_str!("../assets/ok/kgen_string_call_parameter.mojo"),
+        include_str!("../assets/ok/llvm_intrinsic.mojo"),
+        include_str!("../assets/ok/mlir_pop_select.mojo"),
+        include_str!("../assets/ok/c_string_span_views.mojo"),
+        include_str!("../assets/ok/external_call_write_stdout.mojo"),
+    ] {
+        emits_as_lowered(source, &["main"]);
+    }
+}
+
+#[test]
+fn emits_truthiness_of_vectors() {
+    emits_as_lowered(
+        VECTOR_TRUTH,
+        &["parameter", "local", "bound", "field", "constant", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/simd_conversion_members.mojo"),
+        &["main"],
+    );
+}
+
 #[test]
 fn emits_method_read_packs() {
     emits_as_lowered(

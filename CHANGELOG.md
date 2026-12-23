@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a `*args` element an operator or
+  an inline `__mlir_op` computes (`print(not (a is None), t & f)`), a field
+  of a walrus's result, and a truthiness test of a `SIMD` name. Over the
+  corpus 18 more functions emit identically. Compiled programs are
+  unchanged (R3441).
+
 - Keyword arguments now work through a function value: `f(1, b=2)` through a
   function parameter, and a `def(var **kw: Int) -> Int` bound, as at the pin.
   Before, the first failed with "invalid checked program" and the second was

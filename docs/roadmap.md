@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3491**.
+Next free ID: **R3492**.
 
 ## Ordered Work
 
@@ -1314,28 +1314,8 @@ left: since R3417 (2026-12-22) the emitter builds the `read`
 the lowering's fill (`mojito_ir::collectors`). The labels and counts below
 are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3441 A pack element computed by an operator names no owner**
-
-  The emitter refuses a value element of a `read` pack whose defining op
-  is not a load, a reference read, or a copy, since its owner rule
-  (`Emitter::element_owners` in `collectors.rs`) reads no other op.
-  - Symptom: `print(not (a is None))`, `print(~t, t & f)`, and similar
-    operator results passed to `print`.
-  - Lever: port the rest of the lowering's `element_owners`
-    (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
-    the op to the slots its operands read.
-  - Label: `collector.owner` (15 bodies).
-  - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
-    `main`, and `truthiness_raising_bool`'s `main`.
-  - Probe: an inline `__mlir_op` whose result is a pack element:
-    `kgen_string_call_parameter`'s, `llvm_intrinsic`'s, and
-    `mlir_pop_select`'s `main`.
-  - Probe: `c_string_span_views`' and `external_call_write_stdout`'s
-    `main`, which stop here since R3403.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack).
-  - Model: Opus, Not Planned.
+Its last entry, a pack element an operator computes, landed as R3441
+(2026-12-23).
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Operand Residue
 
@@ -1413,12 +1393,14 @@ intro holds the stage's rules.
     conditional expression only.
   - The emitter has the same gap, in `Emitter::temporary_receiver`
     (`crates/mojito-emit/src/methods.rs`), and refuses it as
-    `receiver.short_circuit` (1 corpus body).
+    `receiver.short_circuit` (2 corpus bodies).
   - Fix the lowering first, then emit it, as R3463 does.
   - Probe: `def recv(a: String, b: String) -> Int: return (a or
     b).byte_length()`, which prints `1` at the pin for `"a", "b"`.
   - Probe: `if a and b:` over `String`s, which runs, and which only the
-    emitter refuses: `and_or_value_operands`' `main`.
+    emitter refuses: `and_or_value_operands`' `main` and, since R3441,
+    `truthiness_operand_by_address`' `main`
+    (`if Flag(False) or f.copy():`).
   - Found while landing R3457 (2026-12-22).
   - Done when the first probe runs as the pin does and both export to the
     lowering's text (`tests/emit_test.rs`).
@@ -1483,6 +1465,11 @@ intro holds the stage's rules.
     `pointer_declared_casts` `main`), and
     `expr.comptime_name`, a local `comptime` name read in a lifted
     function (`$comptime$SIMD.insert$c0`).
+  - Probe: a field of a value walrus's result read where the emitter wants
+    a place or a borrow (0 corpus bodies, found by R3441's probes,
+    `target/probes/r3441/w.mojo`): `(t := r).x + 1` and `(t := r).x < 1`
+    (`place.Named`), and `(t := b.reg()).x` over a method returning a
+    reference (`expr.implicit.Borrow`). `print((t := r).x)` is emitted.
   - Probe: `store.retained_index` (0), a written-back subscript whose index
     an accessor takes by `mut`: `mut_idx`
     (`/home/bpr/claude/probes/r3458/z`).
@@ -8507,6 +8494,29 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3491 A struct field's `= value` is parsed and thrown away, where the
+  pin rejects it**
+
+  `var x: Int = "no"` in a struct whose `__init__` sets `x` runs with no
+  error, where the pin reports "unknown tokens at the end of a declaration"
+  at the `=`. With `= 3` the value is ignored: `Q(y=2)` on a
+  `@fieldwise_init` struct still misses `x`, and an `__init__` that leaves
+  `x` alone still "does not initialize field 'x'".
+  - The `Token::Var` arm of the struct body in
+    `crates/mojito-parser/src/parser/items.rs` parses the expression and
+    drops it. Report a contextual parse error at the `=` instead;
+    `docs/grammar.md`'s `field` rule already has no initializer.
+  - Add a parser test and an `assets/parse_error` fixture, with its row in
+    `conformance/assets-mojo-errors.tsv`. No `.mojo` file in the tree spells
+    a field default.
+  - Do not implement the default here. Upstream is adding field defaults
+    (MOCO-326): modular commit `3034255122f` (2026-12-21) gives
+    `lit.struct.field` an optional initializer, with no parser support yet.
+    Follow it at the re-pin whose Mojo accepts the syntax.
+  - Found while reading that commit (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3480 A capture list may name a capture-free sibling `def`, which
   the pin rejects**

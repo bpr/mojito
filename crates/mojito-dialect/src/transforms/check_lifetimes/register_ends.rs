@@ -32,7 +32,7 @@ use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, Reader};
-use crate::export::{mir_ordered_ops, value_register};
+use crate::export::{ScalarForm, mir_ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{
@@ -230,11 +230,12 @@ pub enum OwnedResults {
 /// Which results of `op` are fresh owned values.
 ///
 /// Some later operand consumes each, or drop elaboration destroys it:
-/// a call's or a resolved operator's value result, a copy, a slot's
-/// copying, moving, or forwarding use, a moved place, a constructed
+/// a call's value result, an operator's, resolved or built-in, a copy, a
+/// slot's copying, moving, or forwarding use, a moved place, a constructed
 /// aggregate, variant, or closure, a `pop` array op's value, a payload
 /// taken out of storage or a variant, a constant, a region op's result,
-/// and a rebind. A shallow read and a reference are not owned.
+/// and a rebind. A shallow read, a reference, and the result of a `pop` op
+/// that is no operator are not owned.
 pub fn owned_results_of(ctx: &Context, op: Ptr<Operation>) -> OwnedResults {
     if Operation::is_op::<CallOp>(op, ctx) || Operation::is_op::<CallIndirectOp>(op, ctx) {
         return OwnedResults::Last;
@@ -282,6 +283,10 @@ pub fn owned_results_of(ctx: &Context, op: Ptr<Operation>) -> OwnedResults {
         || Operation::is_op::<PointerTakeOp>(op, ctx)
         || Operation::is_op::<RebindOp>(op, ctx)
         || Operation::is_op::<OperatorCallOp>(op, ctx)
+        || matches!(
+            scalar_form(ctx, op),
+            Some(ScalarForm::Binary(_) | ScalarForm::Unary(_))
+        )
         || pack(ctx, op)
         || Operation::is_op::<IfOp>(op, ctx)
         || Operation::is_op::<LoopOp>(op, ctx)

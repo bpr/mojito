@@ -2124,6 +2124,19 @@ impl Emitter<'_> {
         self.reference_reaches(&place).then_some(read)
     }
 
+    /// The name `operand` reads under the uses over it, when a by-value
+    /// read of it is the name's ordinary value rather than its place's
+    /// load, as the lowering's `lower_borrowed_name_read` leaves it: a
+    /// slot's name [`Self::aggregate_name`] does not hold of.
+    pub fn value_name<'e>(&mut self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
+        let read = self.handled(operand);
+        let node = self.tables.expression(read.node)?;
+        let name = matches!(node.op, CheckedOp::Identifier(..));
+        (name && !self.unplaced_constant(read) && !self.comptime_name(node)).then_some(())?;
+        self.place(read).ok()?;
+        (!self.aggregate_name(read)).then_some(read)
+    }
+
     /// Whether a reference reaches `place`: a `ref` binding it is reached
     /// through, or a root that is a `ref` binding or a reference
     /// parameter.

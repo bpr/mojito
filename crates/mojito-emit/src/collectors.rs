@@ -57,13 +57,16 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
+use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
-use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::location::{RegSpan, span_location};
+use mojito_dialect::mojito::aggregate::FieldGetOp;
+use mojito_dialect::mojito::call::CallMethodOp;
 use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
-use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, VarStoreAttr};
+use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, StorageGetOp, VarStoreAttr};
 use mojito_dialect::pop::array::ArrayCreateOp;
 use mojito_dialect::transforms::check_lifetimes::register_ends::{OwnedResults, owned_results_of};
 use mojito_dialect::types::import_type;
@@ -683,10 +686,11 @@ impl Emitter<'_> {
     /// of type `element`, as upstream's call addresses each argument where
     /// it lies and the lowering's `pack_reference` finds it: a place's read
     /// becomes the place's address, a by-address operand's reference is
-    /// retyped, a read through a reference passes that reference, and a
-    /// copy of a slot or of a read value goes for the address of what it
-    /// copies. `None` for a value with no place, which the pack binds to a
-    /// slot of its own. A place's read something else reads too is refused
+    /// retyped, a read through a reference passes that reference, a field
+    /// read out of a loaded value is addressed in its slot, and a copy of a
+    /// slot or of a read value goes for the address of what it copies.
+    /// `None` for a value with no place, which the pack binds to a slot of
+    /// its own. A place's read something else reads too is refused
     /// (`collector.shared_load`).
     fn pack_reference(
         &mut self,
@@ -730,6 +734,12 @@ impl Emitter<'_> {
         if Operation::is_op::<RefMakeOp>(op, ctx) && typed && unused {
             return Some(Address::Load { op, value });
         }
+        if Operation::is_op::<FieldGetOp>(op, ctx) {
+            return self
+                .field_address(ctx, value, ignoring)
+                .filter(|(place, _)| place.ty.as_ref() == Some(element))
+                .map(|(place, reads)| Address::Field { place, reads });
+        }
         if Operation::is_op::<RefLoadOp>(op, ctx) && Access::carried(ctx, op).is_empty() {
             let reference = op.deref(ctx).get_operand(0);
             return Some(Address::Reference(reference));
@@ -757,6 +767,35 @@ impl Emitter<'_> {
         None
     }
 
+    /// The place field `value`, read out of a value loaded from a whole
+    /// slot, lies in, as the lowering's `borrowed_field` finds it, and the
+    /// reads down to it: each `mojito.field_get`, the element's own first,
+    /// then the slot's load. `None` when something else reads one of them,
+    /// `ignoring`'s use of `value` aside.
+    fn field_address(
+        &self,
+        ctx: &Context,
+        value: Value,
+        ignoring: Option<Ptr<Operation>>,
+    ) -> Option<(MirPlace, Vec<Value>)> {
+        let op = defining_op(value).filter(|_| unused(ctx, value, ignoring))?;
+        let Some(read) = Operation::get_op::<FieldGetOp>(op, ctx) else {
+            let place = self
+                .value_places
+                .get(&value)
+                .filter(|place| place_load(ctx, op) && place.is_whole_root())?;
+            return Some((place.clone(), vec![value]));
+        };
+        let base = op.deref(ctx).get_operand(0);
+        let (mut place, mut reads) = self.field_address(ctx, base, Some(op))?;
+        place.project(
+            Proj::Field(read.field(ctx)?),
+            self.value_tys.get(&value)?.clone(),
+        );
+        reads.insert(0, value);
+        Some((place, reads))
+    }
+
     /// Address an element as `found` says, its address numbered with the
     /// fill's values when the collector makes it.
     fn address(
@@ -782,6 +821,38 @@ impl Emitter<'_> {
                     (element, mutable),
                     location,
                 )?;
+                self.value_places.insert(pointer, place.clone());
+                Ok(Borrowed {
+                    pointer,
+                    kept: place.through.is_none().then_some(place),
+                    late: true,
+                })
+            }
+            Address::Field { place, reads } => {
+                let (Some(&value), Some(load)) =
+                    (reads.first(), reads.last().copied().and_then(defining_op))
+                else {
+                    return self.refuse("collector.place");
+                };
+                let (reference, attr, steps) = self.place_operand(ctx, &place)?;
+                let own = own_location(ctx, load);
+                for step in steps {
+                    step.deref_mut(ctx).set_loc(own.clone());
+                    step.insert_before(ctx, load);
+                }
+                let pointer = self.address_at(
+                    ctx,
+                    (load, value),
+                    (reference, attr),
+                    (element, mutable),
+                    location,
+                )?;
+                for read in reads {
+                    self.forget(read);
+                    if let Some(op) = defining_op(read) {
+                        Operation::erase(op, ctx);
+                    }
+                }
                 self.value_places.insert(pointer, place.clone());
                 Ok(Borrowed {
                     pointer,
@@ -831,12 +902,28 @@ impl Emitter<'_> {
         }
     }
 
-    /// Replace `op`, which defines `value`, by the `mojito.ref_make` of
-    /// `reference` and `attr` typed as a reference to `element`, where
-    /// `op` lay, at `op`'s own location, its result located at `value`'s
-    /// span, else at `location`, with no origin, as the lowering's
-    /// `element_pointer` locates it; `value`'s register stays unused.
+    /// Replace `op`, which defines `value`, by the address
+    /// [`Self::address_at`] makes where `op` lay; `value`'s register stays
+    /// unused.
     fn readdress(
+        &mut self,
+        ctx: &mut Context,
+        (op, value): (Ptr<Operation>, Value),
+        place: (Value, PlaceAttr),
+        element: (&Ty, bool),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let pointer = self.address_at(ctx, (op, value), place, element, location)?;
+        self.forget(value);
+        Operation::erase(op, ctx);
+        Ok(pointer)
+    }
+
+    /// The `mojito.ref_make` of `reference` and `attr` typed as a
+    /// reference to `element`, just before `op`, at `op`'s own location,
+    /// its result located at `value`'s span, else at `location`, with no
+    /// origin, as the lowering's `element_pointer` locates it.
+    fn address_at(
         &mut self,
         ctx: &mut Context,
         (op, value): (Ptr<Operation>, Value),
@@ -866,8 +953,6 @@ impl Emitter<'_> {
         };
         made.deref_mut(ctx).set_loc(located);
         made.insert_before(ctx, op);
-        self.forget(value);
-        Operation::erase(op, ctx);
         let pointer = made.deref(ctx).get_result(0);
         self.value_spans.insert(pointer, span);
         self.value_tys.insert(pointer, ty);
@@ -930,9 +1015,12 @@ impl Emitter<'_> {
     /// keeps, was read out of, which the call keeps live as upstream's
     /// reference into them does, as the lowering's `element_owners` finds
     /// them: a loaded or borrowed place's root, or a used slot, seen
-    /// through a copy or a read through a reference; a place reached
-    /// through a `ref` slot names no owner, nor does a temporary released
-    /// before the call. Any other read is refused (`collector.owner`).
+    /// through a copy, a read through a reference, or a field or payload
+    /// read out of a value. A place reached through a `ref` slot names no
+    /// owner, nor does a temporary released before the call, nor any other
+    /// op, such as an operator, whose result is a value of its own. A read
+    /// through the reference a call returns, whose op does not tell a
+    /// receiver from an argument, is refused (`collector.owner`).
     fn element_owners(&self, ctx: &Context, value: Value) -> Result<Vec<MirPlace>, EmitError> {
         let Some(op) = defining_op(value) else {
             return Ok(Vec::new());
@@ -950,19 +1038,26 @@ impl Emitter<'_> {
                 _ => Vec::new(),
             });
         }
-        if Operation::is_op::<RefLoadOp>(op, ctx) {
+        if Operation::is_op::<RefLoadOp>(op, ctx) || Operation::is_op::<LoadConsumeOp>(op, ctx) {
+            let read = op.deref(ctx).get_operand(0);
             return match &Access::carried(ctx, op)[..] {
-                [Access::Use(attr)] if attr.mode.export() != UseMode::Move => Ok(self
-                    .slot_var(op.deref(ctx).get_operand(0))
-                    .map_or_else(Vec::new, owned)),
-                [] => self.element_owners(ctx, op.deref(ctx).get_operand(0)),
+                [Access::Use(attr)] if attr.mode.export() != UseMode::Move => {
+                    Ok(self.slot_var(read).map_or_else(Vec::new, owned))
+                }
+                [] if defining_op(read).is_some_and(|op| calls(ctx, op)) => {
+                    self.refuse("collector.owner")
+                }
+                [] => self.element_owners(ctx, read),
                 _ => Ok(Vec::new()),
             };
         }
-        if Operation::is_op::<ValueCopyOp>(op, ctx) {
+        if Operation::is_op::<ValueCopyOp>(op, ctx)
+            || Operation::is_op::<FieldGetOp>(op, ctx)
+            || Operation::is_op::<StorageGetOp>(op, ctx)
+        {
             return self.element_owners(ctx, op.deref(ctx).get_operand(0));
         }
-        self.refuse("collector.owner")
+        Ok(Vec::new())
     }
 
     /// Whether slot `var` is destroyed after `op` in `op`'s block, as a
@@ -1064,6 +1159,9 @@ enum Address {
     /// A place's read (`lit.ref.load`) or a by-address operand's reference
     /// (`mojito.ref_make`), `op`, becomes the place's address.
     Load { op: Ptr<Operation>, value: Value },
+    /// A field read out of a slot's loaded value goes, with the load
+    /// (`reads`), for the address of the field's `place`.
+    Field { place: MirPlace, reads: Vec<Value> },
     /// A slot's copying use, `op`, becomes the slot's address.
     Slot {
         op: Ptr<Operation>,
@@ -1085,6 +1183,25 @@ fn defining_op(value: Value) -> Option<Ptr<Operation>> {
         DefiningEntity::Op(op) => Some(op),
         DefiningEntity::Block(_) => None,
     }
+}
+
+/// `op`'s own location, without its results'.
+fn own_location(ctx: &Context, op: Ptr<Operation>) -> Location {
+    match op.deref(ctx).loc().clone() {
+        Location::Fused {
+            metadata: None,
+            locations,
+        } if !locations.is_empty() => locations[0].clone(),
+        other => other,
+    }
+}
+
+/// Whether `op` is a call, of any form the emitter builds.
+fn calls(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<CallOp>(op, ctx)
+        || Operation::is_op::<CallIndirectOp>(op, ctx)
+        || Operation::is_op::<CallMethodOp>(op, ctx)
+        || Operation::is_op::<CallParamOp>(op, ctx)
 }
 
 /// Whether `op` reads a place (`lit.ref.load` carrying its place).

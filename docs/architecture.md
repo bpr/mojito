@@ -111,7 +111,8 @@ the lowering's argument fill shares, `mojito_ir::call_defaults`), and the
 `VariadicPack` a call passes its callee's `*args` (each element's
 address, or a value bound to a slot of the call's, gathered in a
 `lit.ref.pack.create` right after the defaults, its referents kept live
-after the call op; an owned pack's every element such a value, its slot
+after the call op, the owner a value was read out of among them; an owned
+pack's every element such a value, its slot
 marked destroyed, since the callee's pack destroys it; by the rules the
 fill shares, `mojito_ir::collectors`), or the `VariadicList` of a
 homogeneous one (the element references in a `pop.array.create` in the
