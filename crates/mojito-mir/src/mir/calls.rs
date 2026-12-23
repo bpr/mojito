@@ -2071,7 +2071,8 @@ impl<'a> Flatten<'a> {
 
     /// [`Self::lower_call_receiver`] for the receiver of method call `call`.
     /// A temporary receiver returned through memory is used in its
-    /// call-result slot: a `var` receiver takes it, a `deinit` one reads it
+    /// call-result slot: a `var` receiver takes it, as it takes one out of
+    /// the slot anchoring the loans it carries, a `deinit` one reads it
     /// with the slot's place, which [`Self::consume_receiver`] passes as
     /// the storage the call consumes, a declared
     /// `read` receiver reads it, with the slot's place when it is
@@ -2124,6 +2125,16 @@ impl<'a> Flatten<'a> {
         } else {
             let (value, place) = self.lower_call_receiver(receiver);
             if place.is_some() {
+                // A `var` receiver takes the temporary out of the slot
+                // anchoring its loans, so the slot does not destroy it too.
+                if owned
+                    && !deinit
+                    && receiver.is_fresh_temporary()
+                    && receiver.reference_result().is_none()
+                    && receiver.materialized_owner().is_none()
+                {
+                    return self.consume_receiver(receiver.location(), (value, place), true);
+                }
                 return (value, place);
             }
             self.call_result(receiver, value)
@@ -3133,6 +3144,13 @@ impl<'a> Flatten<'a> {
             if self.aliases.contains_key(&var) || self.runtime_aliases.contains(&var) {
                 return None;
             }
+        }
+        // The read that fills a materialized constant's slot is the
+        // operand's own.
+        if let Some(owner) = expression.materialized_owner()
+            && !self.owner_vars.contains_key(&owner)
+        {
+            return Some(self.materialize_borrow_source(expression, owner).0);
         }
         let place = self.simple_place(expression)?;
         let dest = self.fresh_typed(

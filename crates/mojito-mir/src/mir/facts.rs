@@ -1333,6 +1333,7 @@ impl<'a> Flatten<'a> {
             }];
         }
         if let Some(mutable) = borrow
+            && !reads_owned_subscript(node)
             && matches!(
                 node.op(),
                 CheckedOp::Member { .. }
@@ -1877,6 +1878,18 @@ fn field_path(node: Node<'_>) -> bool {
 /// from a name or a temporary's storage, so no op computes it.
 fn stands_in_place(node: Node<'_>) -> bool {
     projected_reference(node).is_none()
+}
+
+/// Whether borrowed `node` is what a subscript's accessor returned by
+/// value, or a field or payload of it: a temporary of its own, which lends
+/// what its type borrows and never the receiver it was read from.
+fn reads_owned_subscript(node: Node<'_>) -> bool {
+    projected_reference(node).is_some_and(|reference| {
+        matches!(
+            reference.op(),
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+        ) && reference.is_fresh_temporary()
+    })
 }
 
 /// The places borrowed place `node` lies in when a subscript or a call's

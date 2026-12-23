@@ -379,6 +379,7 @@ assets/ok/construction_unread_struct_parameter_instances.mojo	main	exe-different
 assets/ok/constructor_overload_shortest_signature.mojo	main	exe-differential	sanitized
 assets/ok/constructor_read_temporary_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/constructor_reads_no_struct_parameter.mojo	main	exe-differential	sanitized
+assets/ok/consuming_receiver_view_temporary.mojo	main	exe-differential	sanitized
 assets/ok/container_hashable.mojo	main	exe-differential	sanitized
 assets/ok/contextual_member_static.mojo	main	exe-differential	sanitized
 assets/ok/conversion_result_used_in_its_slot.mojo	main	exe-differential	sanitized
@@ -1363,6 +1364,7 @@ assets/ok/receiver_unread_struct_parameter_instances.mojo	main	exe-differential	
 assets/ok/recursive_argument_instances.mojo	main	exe-differential	sanitized
 assets/ok/ref_address_space_clause.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_operand_passes_stored_handle.mojo	main	exe-differential	sanitized
+assets/ok/ref_binding_owned_subscript_base_moved.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_owned_subscript_result.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_projected_field_offset.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_temporary_source.mojo	main	exe-differential	sanitized

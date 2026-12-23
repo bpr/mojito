@@ -66,7 +66,7 @@
 //! ([`crate::closure_storage`]).
 
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
@@ -588,7 +588,7 @@ impl Emitter<'_> {
         let collector = if let Some(bindings) = &collects {
             self.written_collectors(
                 ctx,
-                (expression, &written, &operands),
+                (&written, &operands),
                 (&call.keywords, &mut defaults),
                 (&filled, &shape, bindings),
                 (&location, usize::from(receiver.is_some())),
@@ -626,16 +626,15 @@ impl Emitter<'_> {
 
     /// Build, after a call's `defaults` and onto them, each collector
     /// `filled` places for its callee of `shape`, under `bindings`, out of
-    /// `operands`, the operands of its `written` arguments, which
-    /// `expression` evaluates, the last of them its `keywords`', at
-    /// `location`: the one of its `**kwargs`
+    /// `operands`, the operands of its `written` arguments, the last of
+    /// them its `keywords`', at `location`: the one of its `**kwargs`
     /// ([`Emitter::keyword_collector`]), then the one of its `*args`
     /// ([`Self::written_collector`]), which is returned at its position
     /// past the `leading` operands the call passes first.
     pub fn written_collectors(
         &mut self,
         ctx: &mut Context,
-        (expression, written, operands): (&HirExpr, &[CheckedNodeId], &[Value]),
+        (written, operands): (&[CheckedNodeId], &[Value]),
         (keywords, defaults): (&[CheckedKwArg], &mut Vec<Value>),
         (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
         (location, leading): (&SourceSpan, usize),
@@ -654,7 +653,7 @@ impl Emitter<'_> {
         };
         let (pack, postlude) = self.written_collector(
             ctx,
-            (expression, written, operands),
+            (written, operands),
             (filled, shape, bindings),
             location,
         )?;
@@ -668,18 +667,15 @@ impl Emitter<'_> {
     }
 
     /// The collector of the `*args` a call of a callee of `shape`, under
-    /// `bindings`, gathers out of `operands`, the operands of its `written` arguments,
-    /// which `expression` evaluates, as `filled` places them: each gathered
-    /// operand with its checked type and whether it unpacks a pack, built
-    /// at `location`
+    /// `bindings`, gathers out of `operands`, the operands of its `written`
+    /// arguments, as `filled` places them: each gathered operand with its
+    /// checked type and whether it unpacks a pack, built at `location`
     /// ([`Emitter::collector`]), and what keeps its referents live after
-    /// the call. A borrowed element reading an MLIR op's result
-    /// (`collector.mlir_result`) or the `Bool` reference a call returns
-    /// (`collector.bool_reference`) is refused.
+    /// the call.
     pub fn written_collector(
         &mut self,
         ctx: &mut Context,
-        (expression, written, operands): (&HirExpr, &[CheckedNodeId], &[Value]),
+        (written, operands): (&[CheckedNodeId], &[Value]),
         (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
@@ -700,20 +696,6 @@ impl Emitter<'_> {
                 }
             })
             .collect();
-        let gathered_arguments = || {
-            gathered.operands.iter().filter_map(|&index| {
-                written
-                    .get(index)
-                    .and_then(|argument| child(expression, *argument))
-            })
-        };
-        let borrowed = shape.variadic_convention != Some(ArgConvention::Var);
-        if borrowed && gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
-            return self.refuse("collector.mlir_result");
-        }
-        if borrowed && gathered_arguments().any(|argument| self.reads_bool_reference(argument)) {
-            return self.refuse("collector.bool_reference");
-        }
         self.collector(ctx, (shape, bindings), &elements, location)
     }
 
@@ -1769,6 +1751,20 @@ impl Emitter<'_> {
         }
     }
 
+    /// Move the start of the awaited reference result's read off `op`, about
+    /// to be erased, to the op before it: the call the setup awaits keeps
+    /// its place among its consumer's operands.
+    pub fn move_awaited_start(&mut self, ctx: &Context, op: Ptr<Operation>) {
+        if let Some(AwaitedSetup { start, .. }) = self.awaited_setup.as_mut()
+            && matches!(start, AwaitedStart::After(after) if *after == op)
+        {
+            *start = op
+                .deref(ctx)
+                .get_prev()
+                .map_or(AwaitedStart::Head, AwaitedStart::After);
+        }
+    }
+
     /// Build what `build` builds while the reference result `call` returns
     /// awaits its consumer's setup, and where its read began.
     pub fn awaiting_setup<R>(
@@ -1798,11 +1794,6 @@ impl Emitter<'_> {
         operand: &HirExpr,
         binding: Option<OperandBinding>,
     ) -> Result<Value, EmitError> {
-        if binding == Some(OperandBinding::Read { by_address: false })
-            && self.reads_temporary_receiver_reference(operand)
-        {
-            return self.refuse("arg.temporary_receiver_reference");
-        }
         self.store_walrus_root(ctx, operand)?;
         let Some(call) = self.setup_reference(operand, binding) else {
             return self.call_operand_at(ctx, setup, operand, binding);
@@ -1982,7 +1973,11 @@ impl Emitter<'_> {
                     Some(OperandBinding::Read { by_address }) => Some(by_address),
                     _ => None,
                 };
-                if self.converts(read) || self.unplaced_constant(read) || self.inflates(read) {
+                if self.converts(read)
+                    || self.unplaced_constant(read)
+                    || self.type_constant(read)
+                    || self.inflates(read)
+                {
                     let by_address = bound.unwrap_or(*by_address);
                     return self.temporary_operand(
                         ctx,
@@ -2250,6 +2245,23 @@ impl Emitter<'_> {
                 .tables
                 .expression(expression.node)
                 .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }))
+    }
+
+    /// Whether `expression`, under the uses over it, is a constant read out
+    /// of a type or a folded value (`Int32.dtype`, a parameter of a constant
+    /// instance), which no place holds.
+    fn type_constant(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.handled(expression).node)
+            .is_some_and(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::Mlir {
+                        op: MlirOpKind::ParamMember { .. } | MlirOpKind::DtypeConstant { .. },
+                        ..
+                    }
+                )
+            })
     }
 
     /// Whether `expression`, under the uses over it, is a function inflated
@@ -2910,75 +2922,16 @@ pub fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<
 }
 
 impl Emitter<'_> {
-    /// Whether `operand`, under its conversion, reads a method's reference
-    /// result whose receiver chain reads a temporary, which the lowering
-    /// reads by value only once its setup is awaited.
-    fn reads_temporary_receiver_reference(&mut self, operand: &HirExpr) -> bool {
-        let operand = self
-            .converted(operand)
-            .map_or(operand, |(_, source)| source);
-        let Ok((used, _)) = self.used(operand, "arg") else {
-            return false;
-        };
-        let Some((_, call)) = self.read_reference(used) else {
-            return false;
-        };
-        self.tables
-            .expression(call.node)
-            .is_some_and(|node| node.op.is_method_call())
-            && self.chain_reads_temporary(call)
-    }
-
-    /// Whether `operand` reads the `Bool` reference a call returns, a
-    /// subscript's or any other call's, which the lowering passes to a
-    /// collector uncopied.
-    fn reads_bool_reference(&self, operand: &HirExpr) -> bool {
-        self.used(operand, "arg").is_ok_and(|(used, _)| {
-            self.read_reference(used)
-                .is_some_and(|(reference, _)| reference.referent.is_bool())
-        })
-    }
-
     /// Whether `read` reads the reference an accessor or a call returns
-    /// whose declared referent may own droppable storage or depends on a
-    /// parameter, which the lowering's `lower_borrowed_reference_result`
-    /// reads where it lies, uncopied.
+    /// whose referent may own droppable storage or depends on a parameter,
+    /// which the lowering's `lower_borrowed_reference_result` reads where it
+    /// lies, uncopied.
     fn borrows_reference_result(&self, read: &HirExpr) -> bool {
         self.used(read, "arg").is_ok_and(|(used, _)| {
-            self.read_reference(used)
-                .and_then(|(_, call)| self.tables.expression(call.node))
-                .and_then(|call| call.op.selected_call())
-                .and_then(|contract| contract.reference_result.as_ref())
-                .is_some_and(|reference| {
-                    owns_droppable_storage(&reference.referent)
-                        || matches!(reference.referent.kind(), TyKind::Dependent(_))
-                })
-        })
-    }
-
-    /// Whether `operand` reads a parameter member of a folded constant, or
-    /// the lane dtype of a type spelled with one bracket (`Int32.dtype`),
-    /// which the lowering anchors in a call-result slot.
-    fn reads_mlir_result(&self, operand: &HirExpr) -> bool {
-        self.used(operand, "arg").is_ok_and(|(used, _)| {
-            let object = used
-                .children
-                .first()
-                .and_then(|object| self.tables.expression(object.node))
-                .map(|object| &object.op);
-            match self.tables.expression(used.node).map(|node| &node.op) {
-                Some(CheckedOp::Mlir {
-                    op: MlirOpKind::ParamMember { .. },
-                    ..
-                }) => matches!(object, Some(CheckedOp::ParamConstant { .. })),
-                Some(CheckedOp::Mlir {
-                    op: MlirOpKind::DtypeConstant { .. },
-                    ..
-                }) => {
-                    matches!(object, Some(op @ CheckedOp::Index { .. }) if op.selected_call().is_none())
-                }
-                _ => false,
-            }
+            self.read_reference(used).is_some_and(|(reference, _)| {
+                owns_droppable_storage(&reference.referent)
+                    || matches!(reference.referent.kind(), TyKind::Dependent(_))
+            })
         })
     }
 

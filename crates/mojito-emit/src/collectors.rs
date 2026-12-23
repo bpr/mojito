@@ -850,7 +850,7 @@ impl Emitter<'_> {
                 for read in reads {
                     self.forget(read);
                     if let Some(op) = defining_op(read) {
-                        Operation::erase(op, ctx);
+                        self.erase_read(ctx, op);
                     }
                 }
                 self.value_places.insert(pointer, place.clone());
@@ -896,7 +896,7 @@ impl Emitter<'_> {
             }
             Address::Copied { copy, inner } => {
                 self.forget(copy.deref(ctx).get_result(0));
-                Operation::erase(copy, ctx);
+                self.erase_read(ctx, copy);
                 self.address(ctx, *inner, (element, mutable), location)
             }
         }
@@ -915,7 +915,7 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         let pointer = self.address_at(ctx, (op, value), place, element, location)?;
         self.forget(value);
-        Operation::erase(op, ctx);
+        self.erase_read(ctx, op);
         Ok(pointer)
     }
 
@@ -957,6 +957,13 @@ impl Emitter<'_> {
         self.value_spans.insert(pointer, span);
         self.value_tys.insert(pointer, ty);
         Ok(pointer)
+    }
+
+    /// Erase `op`, an element's read its address has replaced, which may be
+    /// the op the awaited reference result's read begins after.
+    fn erase_read(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        self.move_awaited_start(ctx, op);
+        Operation::erase(op, ctx);
     }
 
     /// Drop what the walk recorded of `value`, whose op is erased.

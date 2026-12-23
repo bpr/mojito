@@ -403,7 +403,7 @@ impl Emitter<'_> {
         if let Some(shape) = shape.as_ref().filter(|_| filled.collects()) {
             self.written_collectors(
                 ctx,
-                (expression, &written, &operands),
+                (&written, &operands),
                 (keywords, &mut built),
                 (&filled, shape, &DefaultBindings::default()),
                 (&location, 0),

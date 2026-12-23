@@ -22,7 +22,7 @@ use crate::emit_support::{Lowered, Outcome, assert_emitted};
 use crate::support::{fixture_sources, parallel_map};
 
 /// The bodies the sweep emits identically, at least.
-const EMITTED: usize = 18970;
+const EMITTED: usize = 19033;
 
 #[test]
 fn emitted_bodies_export_to_the_lowering_text() {

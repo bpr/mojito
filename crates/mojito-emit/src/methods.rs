@@ -375,7 +375,7 @@ impl<'a> Emitter<'a> {
         let collector = if let Some((callee, bindings)) = &collects {
             self.written_collectors(
                 ctx,
-                (expression, &written, &operands),
+                (&written, &operands),
                 (keywords, &mut defaults),
                 (&filled, &callee.shape(), bindings),
                 // A declared method's `kgen.call` passes its receiver as
@@ -887,15 +887,6 @@ impl<'a> Emitter<'a> {
                 }
             )
         });
-        if by_value
-            && (self.tables.materialized_temporary(operand.node).is_some()
-                || self
-                    .tables
-                    .materialized_temporary(self.handled(operand).node)
-                    .is_some())
-        {
-            return self.refuse("truthiness.materialized");
-        }
         let callee = self.method_callee(&contract.target)?;
         let lends_immutably = self.method_lends(&callee, contract, (0, false))?;
         let location = self
@@ -1197,7 +1188,8 @@ impl<'a> Emitter<'a> {
     /// of one, or a parameter constant, as upstream's call reads none of
     /// them; a temporary's value, held in no slot, unless it carries loans
     /// or is reached through a reference, which is built as any receiver is
-    /// ([`Self::receiver`]).
+    /// ([`Self::receiver`]). A parameter constant the check materialized as
+    /// another receiver's storage is still read by nothing here.
     fn elided_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1208,11 +1200,12 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(core.node) else {
             return self.refuse("expr.unchecked");
         };
+        let constant = self
+            .tables
+            .expression(self.handled(core).node)
+            .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }));
         let placed = !self.reaches_reference_result(core) && !self.rooted_at_temporary(core);
-        if matches!(node.op, CheckedOp::ParamConstant { .. })
-            || self.comptime_name(node)
-            || (placed && self.names_place(core))
-        {
+        if constant || self.comptime_name(node) || (placed && self.names_place(core)) {
             return Ok(());
         }
         if placed && fresh_temporary(node) && self.aggregate_borrows(receiver)?.is_empty() {
@@ -1462,7 +1455,8 @@ impl<'a> Emitter<'a> {
     /// a name or field, its place's mutable reference when its type is
     /// memory-only, else its value moved out of that place; a temporary,
     /// its value, held as a memory-only temporary receiver is, and one
-    /// passed by value moved out of the slot anchoring the loans it carries
+    /// passed by value moved out of the slot its call returned it through,
+    /// or the one anchoring the loans it carries
     /// ([`Self::anchored_receiver`]).
     fn consuming_receiver(
         &mut self,
@@ -1503,11 +1497,15 @@ impl<'a> Emitter<'a> {
             if by_value {
                 let value = self.value(ctx, expression)?;
                 let loans = self.aggregate_borrows(receiver)?;
-                if loans.is_empty() {
-                    return Ok(value);
-                }
-                let slot = self.anchored_receiver(ctx, (expression, core_node), value, loans)?;
-                return self.slot_forward(ctx, slot, &location);
+                let slot = if loans.is_empty() {
+                    self.result_storage(ctx, expression, value)?
+                } else {
+                    Some(self.anchored_receiver(ctx, (expression, core_node), value, loans)?)
+                };
+                return match slot {
+                    Some(slot) => self.slot_forward(ctx, slot, &location),
+                    None => Ok(value),
+                };
             }
             return self.temporary_receiver(
                 ctx,

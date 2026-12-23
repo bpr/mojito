@@ -5890,13 +5890,6 @@ fn refuses_what_it_does_not_build() {
         "call_value.omitted",
     );
     refuses(
-        "def first[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:\n    return args[0]\n\n\
-         def bool_ref():\n    print(first(False))\n\n\
-         def main():\n    bool_ref()\n",
-        "bool_ref",
-        "collector.bool_reference",
-    );
-    refuses(
         "def both(a: String, b: String) -> Int:\n    if a and b:\n        return 1\n    return 0\n\n\
          def main():\n    print(both(\"a\", \"\"))\n",
         "both",
@@ -8126,18 +8119,490 @@ def main():
     );
 }
 
-/// A type's lane dtype gathered by a variadic call is anchored in a slot
-/// of another name than the lowering's.
+/// References into a temporary's storage as by-value, borrowed, owned, and
+/// gathered arguments, and as the indexes a keyword subscript takes.
+const TEMPORARY_REFERENCES: &str = r#"
+struct Box(Copyable, Writable):
+    var x: Int
+    var b: Bool
+    var s: String
+
+    def __init__(out self, x: Int):
+        self.x = x
+        self.b = x > 1
+        self.s = String(x)
+
+    def get(ref self) -> ref[self.x] Int:
+        return self.x
+
+    def flag(ref self) -> ref[self.b] Bool:
+        return self.b
+
+    def name(ref self) -> ref[self.s] String:
+        return self.s
+
+    def me(ref self) -> ref[self] Self:
+        return self
+
+    def __getitem__(self, *, i: Int) -> Int:
+        return self.x + i
+
+    def __getitem__(ref self, k: Int, *, t: String) -> ref[self.x] Int:
+        return self.x
+
+
+@fieldwise_init
+struct Reg(TrivialRegisterPassable, Writable):
+    var x: Int
+    var b: Bool
+
+    def get(ref self) -> ref[self.x] Int:
+        return self.x
+
+    def flag(ref self) -> ref[self.b] Bool:
+        return self.b
+
+    def spend(deinit self) -> Int:
+        return self.x
+
+    @staticmethod
+    def mk(x: Int) -> Self:
+        return Self(x, x > 2)
+
+
+def take(x: Int, b: Bool = False) -> Int:
+    return x + Int(b)
+
+
+def takes(s: String) -> Int:
+    return s.byte_length()
+
+
+def owns(var s: String) -> Int:
+    return s.byte_length()
+
+
+def mk(x: Int) -> Box:
+    return Box(x)
+
+
+def idx(b: Box) -> Int:
+    return 0
+
+
+# by-value arguments reading a temporary's reference
+def temp_ref(n: Int):
+    print(take(Box(3).get(), Box(4).flag()))
+    print(take(mk(n).get(), b=mk(n).me().flag()))
+    print(take(Box(3).me().get()), takes(Box(12).name()), owns(Box(123).name()))
+    print(take(Reg(3, True).get(), Reg.mk(3).flag()))
+
+
+def temp_ref_order(n: Int):
+    var k = n
+    print(take(Box(k).get(), k > 1) + take(k, Box(k).flag()))
+
+
+def temp_ref_print(n: Int):
+    print(Box(3).get(), Box(4).flag(), Box(5).name(), mk(n).me())
+    print(Reg(3, True).get(), Reg(3, True).flag())
+
+
+# keyword subscripts reading a reference
+def keyed(b: Box, c: Box):
+    print(b[i=c.get()])
+    print(b[i=mk(3).get()], b[i=take(c.get())])
+    print(b[c.get(), t=c.name()], b[mk(1).get(), t=mk(2).name()])
+
+
+# consuming a register temporary
+def spends(n: Int):
+    print(Reg(n, True).spend(), Reg.mk(n).spend())
+    var r = Reg(n, False)
+    print(r.spend())
+
+
+def opt(n: Int):
+    print(Optional(n).value(), Optional(True).value())
+    print(Optional(n).or_else(3), Optional(String("s")).or_else("t"))
+
+
+def main():
+    temp_ref(2)
+    temp_ref_order(2)
+    temp_ref_print(2)
+    var b = Box(1)
+    var c = Box(2)
+    keyed(b, c)
+    spends(4)
+    opt(5)
+"#;
+
 #[test]
-fn refuses_a_gathered_type_dtype() {
-    refuses(
-        "def main():\n    print(Int32.dtype)\n",
-        "main",
-        "collector.mlir_result",
+fn emits_arguments_reading_a_temporary_reference() {
+    emits_as_lowered(
+        TEMPORARY_REFERENCES,
+        &["temp_ref", "temp_ref_order", "temp_ref_print"],
     );
+}
+
+#[test]
+fn emits_keyword_subscripts_reading_a_reference() {
+    emits_as_lowered(TEMPORARY_REFERENCES, &["keyed"]);
+}
+
+/// A `deinit self` call over a temporary holding no loan takes the value,
+/// through the slot its call's result has.
+#[test]
+fn emits_consumed_value_temporaries() {
+    emits_as_lowered(TEMPORARY_REFERENCES, &["spends", "opt"]);
+}
+
+/// Calls returning a reference to a `Bool`, among others, as arguments and
+/// as display elements.
+const RETURNED_REFERENCES: &str = r#"
+def first[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:
+    return args[0]
+
+
+def ident[T: AnyType](ref x: T) -> ref[x] T:
+    return x
+
+
+def plain(ref b: Bool) -> ref[b] Bool:
+    return b
+
+
+def pick(b: Bool) -> Bool:
+    return b
+
+
+def prints(b: Bool, s: String, i: Int):
+    print(first(b), first(s), first(i), first(False), first("a"))
+    print(ident(b), ident(s), ident(i))
+
+
+def tuples():
+    var t = (True, 1, String("s"), 2.5)
+    print(t[0], t[1], t[2], t[3])
+    var l = [True, False]
+    print(l[0], l[1], not l[0])
+
+
+def args(mut b: Bool):
+    print(pick(plain(b)), plain(b), pick(first(b)), pick(ident(b)))
+
+
+def lists(b: Bool, mut c: Bool):
+    var l = [first(b), plain(c), ident(b)]
+    print(l[0], len(l))
+
+
+def main():
+    prints(True, "x", 3)
+    tuples()
+    var b = True
+    args(b)
+    lists(True, b)
+"#;
+
+#[test]
+fn emits_boolean_references() {
+    emits_as_lowered(RETURNED_REFERENCES, &["prints", "tuples", "args", "lists"]);
+}
+
+/// Several calls returning a reference in one argument list, each starting
+/// at its own call's setup when an earlier one's operand was taken back.
+const DEFERRED_REFERENCES: &str = r#"
+def first[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:
+    return args[0]
+
+
+def ident[T: AnyType](ref x: T) -> ref[x] T:
+    return x
+
+
+def two(a: Int, b: Int) -> Int:
+    return a + b
+
+
+def lit_then_lit():
+    print(first(1), first(2))
+
+
+def bool_then_bool():
+    print(first(True), first(False))
+
+
+def lit_then_name(b: Int):
+    print(first(1), first(b))
+
+
+def name_then_lit(b: Int):
+    print(first(b), first(1))
+
+
+def op_then_name(b: Int):
+    print(first(b + 1), first(b))
+
+
+def str_then_name(b: String):
+    print(first("a"), first(b))
+
+
+def value_args(b: Int):
+    print(two(first(1), first(b)))
+
+
+def ident_args(b: Int):
+    print(ident(b), ident(b + 1), first(b + 2))
+
+
+def fields_deferred(b: Holder):
+    print(first(b.x), first(b.s), ident(b.s), first(1), first(b.x + 1))
+
+
+def noisy(tag: Int) -> Int:
+    print("noisy", tag)
+    return tag
+
+
+def loud[*Ts: Writable](*args: *Ts) -> ref[args.origin] Ts[0]:
+    print("loud", args[0])
+    return args[0]
+
+
+def effects(b: Int):
+    print(loud(b), loud(1), loud("a"), noisy(3), loud(noisy(4)), loud(b))
+    print(two(loud(b), loud(1)), two(loud(noisy(5)), noisy(6)))
+
+
+def main():
+    lit_then_lit()
+    bool_then_bool()
+    lit_then_name(1)
+    name_then_lit(1)
+    op_then_name(1)
+    str_then_name("s")
+    value_args(2)
+    var n = 3
+    ident_args(n)
+    fields_deferred(Holder())
+    effects(7)
+
+
+struct Holder(Copyable):
+    var x: Int
+    var s: String
+
+    def __init__(out self):
+        self.x = 4
+        self.s = "h"
+"#;
+
+#[test]
+fn emits_deferred_reference_calls_in_order() {
+    emits_as_lowered(
+        DEFERRED_REFERENCES,
+        &[
+            "lit_then_lit",
+            "bool_then_bool",
+            "lit_then_name",
+            "name_then_lit",
+            "op_then_name",
+            "str_then_name",
+            "value_args",
+            "ident_args",
+            "fields_deferred",
+            "effects",
+        ],
+    );
+}
+
+/// Constants a type carries (its lane dtype, a parameter read off it) as
+/// arguments of every convention.
+const TYPE_CONSTANTS: &str = r#"
+struct S[o: Bool, n: Int](TrivialRegisterPassable):
+    def __init__(out self):
+        pass
+
+
+def show(*xs: Bool):
+    print(len(xs), xs[0])
+
+
+def own(var *xs: Bool):
+    print(len(xs))
+
+
+def kw(d: DType, *, e: DType = DType.int8) -> Bool:
+    return d == e
+
+
+def gen[T: Writable](x: T):
+    print(x)
+
+
+def gens[T: Writable & Deinitable](var x: T):
+    print(x)
+
+
+def ref_[T: Writable](ref x: T):
+    print(x)
+
+
+def simd[d: DType](v: Scalar[d]):
+    print(v.dtype, Scalar[d].dtype, SIMD[d, 4].dtype)
+
+
+def main():
+    show(S[True, 1].o, False)
+    own(S[True, 1].o, S[False, 2].o)
+    print(kw(Int8.dtype), kw(Int8.dtype, e=UInt8.dtype))
+    gen(Int8.dtype)
+    gens(Int8.dtype)
+    gen(S[True, 7].o)
+    gen(S[True, 7].n)
+    print(S[True, 7].n, S[True, 7].o, S[True, 7].n + 1, not S[True, 7].o)
+    simd(Int16(3))
+    print(Int8.dtype == DType.int8, Float32.dtype)
+    var t = (Int8.dtype, S[False, 1].o)
+    print(t[0], t[1])
+"#;
+
+#[test]
+fn emits_type_constants() {
+    emits_as_lowered(TYPE_CONSTANTS, &["kw", "simd", "main"]);
     emits_as_lowered(
         "def main():\n    var x: Float64 = 1.5\n    print(x.dtype)\n",
         &["main"],
+    );
+}
+
+/// Truthiness of a parameter constant built where it is read, which loads
+/// the slot once.
+const CONSTANT_CONDITIONS: &str = r#"
+def truthy[o: Optional[Int]]() -> Int:
+    if o:
+        return 1
+    return 2 if not o else 3
+
+
+def twice[o: Optional[Int]]() -> Bool:
+    var a = 0
+    while o:
+        a += 1
+        if a > 2:
+            break
+    return not o or Bool(o)
+
+
+def strs[s: String]() -> Bool:
+    if s:
+        return not s
+    return True
+
+
+def values[o: Optional[Int]]():
+    print(o.value(), o.or_else(3), o)
+
+
+def local():
+    comptime o = Optional(3)
+    if o:
+        print(o.value())
+    comptime s = String("ab")
+    if not s:
+        print("no")
+
+
+def main():
+    print(truthy[Optional(3)](), truthy[None](), twice[Optional(1)]())
+    print(strs["a"]())
+    values[Optional(4)]()
+    local()
+"#;
+
+#[test]
+fn emits_conditions_over_constants() {
+    emits_as_lowered(
+        CONSTANT_CONDITIONS,
+        &["truthy", "twice", "strs", "values", "local"],
+    );
+}
+
+/// A static method called through a value evaluates a call's result and no
+/// constant.
+const STATIC_THROUGH_VALUES: &str = r#"
+struct W[k: Int](ImplicitlyCopyable):
+    var s: String
+
+    def __init__(out self):
+        self.s = "w"
+
+    @staticmethod
+    def get() -> Int:
+        return Self.k
+
+    @staticmethod
+    def add[n: Int](x: Int) -> Int:
+        return Self.k + n + x
+
+
+def make() -> W[3]:
+    print("made")
+    return W[3]()
+
+
+def const_():
+    comptime a = W[4]()
+    print(a.get(), a.add[2](1))
+
+
+def param[w: W[5]]():
+    print(w.get(), w.add[1](1))
+
+
+def name(w: W[6]):
+    print(w.get())
+
+
+def temp():
+    print(W[7]().get(), make().get())
+
+
+def main():
+    const_()
+    param[W[5]()]()
+    name(W[6]())
+    temp()
+"#;
+
+#[test]
+fn emits_static_calls_through_values() {
+    emits_as_lowered(STATIC_THROUGH_VALUES, &["const_", "param", "name", "temp"]);
+}
+
+/// A binding of a value a `__getitem__` returned owns it, and holds no loan
+/// of the collection.
+#[test]
+fn emits_bindings_of_owned_subscripts() {
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_binding_owned_subscript_result.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_binding_owned_subscript_base_moved.mojo"),
+        &["element", "keyword", "field", "main"],
+    );
+}
+
+/// A `var self` call takes a temporary that carries a loan out of its slot.
+#[test]
+fn emits_consumed_view_temporaries() {
+    emits_as_lowered(
+        include_str!("../assets/ok/consuming_receiver_view_temporary.mojo"),
+        &["written", "returned", "chained", "main"],
     );
 }
 

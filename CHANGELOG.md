@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `ref r = xs[0]` over a `__getitem__` that returns a value no longer
+  borrows `xs`, so moving `xs` while `r` is live is accepted, as at the
+  pin. A returned view still borrows it (R3463).
+
+- A temporary that borrows something, passed to a `var self` method
+  (`View(p).keep()`), is now destroyed once, as at the pin. Before, its
+  `__deinit__` ran twice (R3463).
+
+- The emitter (`mojito-emit`) now builds seven more operand shapes: a
+  reference into a temporary or to a `Bool` as an argument, a keyword
+  subscript indexed by a reference, `print(Int32.dtype)`, a condition over a
+  parameter constant, and a `ref` binding of a subscript's value. Over the
+  corpus 38 more functions emit identically (R3463).
+
 - The emitter (`mojito-emit`) now builds a `*args` element an operator or
   an inline `__mlir_op` computes (`print(not (a is None), t & f)`), a field
   of a walrus's result, and a truthiness test of a `SIMD` name. Over the

@@ -1094,12 +1094,6 @@ impl Emitter<'_> {
         let Some(core) = self.tables.expression(self.core(value).node) else {
             return self.refuse("expr.unchecked");
         };
-        if matches!(
-            core.op,
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-        ) {
-            return self.refuse("ref.materialized_subscript");
-        }
         self.materialized_operand(ctx, value, temporary, Some(Mutability::Mutable))?;
         let (_, borrow) = self.used(value, "ref")?;
         let place = self.place(value)?;

@@ -304,7 +304,7 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         let current = self.accessor(
             ctx,
-            (target, node),
+            node,
             call,
             (ResultRegister::Bounded, getter.result_ty.clone()),
             |this, ctx| this.call_boundary(ctx, getter, &location),
@@ -373,7 +373,7 @@ impl<'a> Emitter<'a> {
         };
         self.accessor(
             ctx,
-            (target, node),
+            node,
             call,
             (ResultRegister::Late(span), Ty::none()),
             |this, ctx| this.call_boundary(ctx, setter, &location),
@@ -808,7 +808,7 @@ impl<'a> Emitter<'a> {
             .map_or_else(|| node.location(), |(span, _)| span.clone());
         self.accessor(
             ctx,
-            (target, node),
+            node,
             call,
             (ResultRegister::Late(span), Ty::none()),
             |this, ctx| {
@@ -922,7 +922,7 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         self.accessor(
             ctx,
-            (target, node),
+            node,
             call,
             (ResultRegister::Bounded, getter.result_ty.clone()),
             |this, ctx| this.call_boundary(ctx, getter, &location),

@@ -352,6 +352,65 @@ fn read_only_subscript_contract_coexists_with_a_shared_field_loan() {
     assert!(own_linked(src).is_ok());
 }
 
+/// A value a subscript returned borrows its receiver only through what its
+/// own type borrows: a `String` nothing, a view the field it points into.
+#[test]
+fn a_returned_subscript_value_borrows_what_its_type_does() {
+    let program = |bound: &str| {
+        format!(
+            r#"
+struct View[o: ImmOrigin](Copyable):
+    var p: Pointer[Int, Self.o]
+
+    def __init__(out self, p: Pointer[Int, Self.o]):
+        self.p = p
+
+
+struct Pair[o: ImmOrigin](Copyable):
+    var v: View[Self.o]
+    var name: String
+
+    def __init__(out self, p: Pointer[Int, Self.o]):
+        self.v = View(p)
+        self.name = "pair"
+
+
+struct Box(Movable):
+    var x: Int
+
+    def __init__(out self):
+        self.x = 7
+
+    def __getitem__(self, i: String) -> String:
+        return i + "!"
+
+    def __getitem__(self, i: Int) -> View[origin_of(self.x)]:
+        return View(Pointer(to=self.x))
+
+    def __getitem__(self, i: Int, j: Int) -> Pair[origin_of(self.x)]:
+        return Pair(Pointer(to=self.x))
+
+
+def use[T: AnyType](x: T):
+    pass
+
+
+def main():
+    var b = Box()
+    ref r = {bound}
+    var moved = b^
+    use(r)
+    print(moved.x)
+"#
+        )
+    };
+    let owned = own_linked(&program("b[\"a\"]"));
+    assert!(owned.is_ok(), "got {owned:?}");
+    for view in ["b[0]", "b[0, 1].v"] {
+        assert!(own_linked(&program(view)).is_err(), "{view} was accepted");
+    }
+}
+
 #[test]
 fn mutable_subscript_receiver_runs_beside_a_live_field_reference() {
     let src = "def borrow[origin: Origin[mut=False]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\n@fieldwise_init\nstruct Box(Copyable, Movable):\n    var value: Int\n    def __getitem__(mut self, index: Int) -> Int:\n        self.value += index\n        return self.value\n\ndef main():\n    var box = Box(40)\n    ref alias = borrow(box.value)\n    print(box[2])\n    print(alias)\n";

@@ -167,25 +167,6 @@ impl<'a> Emitter<'a> {
         root.is_none_or(|root| self.place(root).is_ok())
     }
 
-    /// Whether the accessor chain `call` is rooted at a temporary rather
-    /// than a place or a folded constant, and its reference borrows no
-    /// argument: a root the lowering's `setup_reference` still reads at
-    /// its consumer's setup.
-    pub fn chain_reads_temporary(&mut self, call: &HirExpr) -> bool {
-        let Some(root) = self.place_chain(call).last().copied() else {
-            return false;
-        };
-        let constant = self
-            .tables
-            .expression(self.handled(root).node)
-            .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }));
-        let borrows = self
-            .tables
-            .expression(call.node)
-            .is_some_and(|node| self.reference_borrows_argument(node));
-        !constant && !borrows && self.place(root).is_err()
-    }
-
     /// The place of the referent of the reference `expression` reads
     /// ([`Self::read_reference`]), as the lowering's
     /// `materialize_reference_result_place` and

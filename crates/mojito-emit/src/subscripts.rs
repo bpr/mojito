@@ -186,9 +186,8 @@ impl<'a> Emitter<'a> {
         self.method_lends(&shape.callee, contract, operands)
     }
 
-    /// The call `call` of an accessor of subscript `node`, which
-    /// `expression` evaluates or stores into, typed `ty`, its result
-    /// reserved by `result`, as the lowering's `index_expr`,
+    /// The call `call` of an accessor of subscript `node`, typed `ty`, its
+    /// result reserved by `result`, as the lowering's `index_expr`,
     /// `multi_index_expr`, and subscript stores build it and
     /// `call_subscript_accessors` makes it a call: the compile-time
     /// arguments it carries; its raise flag, numbered before its result;
@@ -202,7 +201,7 @@ impl<'a> Emitter<'a> {
     pub fn accessor(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        node: &CheckedExpr,
         call: AccessorCall<'_>,
         (result, ty): (ResultRegister, Ty),
         invalidate: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
@@ -285,7 +284,7 @@ impl<'a> Emitter<'a> {
                 let span = stored.as_ref().unwrap_or(&location);
                 let (collector, postlude) = self.written_collector(
                     ctx,
-                    (expression, &indexes, &written),
+                    (&indexes, &written),
                     (&filled, &callee.shape(), &bindings),
                     span,
                 )?;
@@ -455,17 +454,6 @@ impl<'a> Emitter<'a> {
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
-        let keyed = sources
-            .iter()
-            .any(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)));
-        if keyed
-            && indexes
-                .iter()
-                .filter_map(|index| child(expression, *index))
-                .any(|index| self.reads_method_reference(index))
-        {
-            return self.refuse("access.keyword_reference_index");
-        }
         self.refuse_call_shapes(node, result.as_ref())?;
         let shape = self.accessor_shape(expression, (node, contract), &sources)?;
         let lends_immutably = self.accessor_lends(&shape, contract)?;
@@ -498,20 +486,14 @@ impl<'a> Emitter<'a> {
         };
         let location = node.location();
         let own = node.effects.invalidations.clone();
-        self.accessor(
-            ctx,
-            (expression, node),
-            call,
-            (ResultRegister::Fresh, ty),
-            |this, ctx| {
-                for index in &indexes {
-                    if let Some(operand) = child(expression, *index) {
-                        this.interior_invalidations(ctx, operand)?;
-                    }
+        self.accessor(ctx, node, call, (ResultRegister::Fresh, ty), |this, ctx| {
+            for index in &indexes {
+                if let Some(operand) = child(expression, *index) {
+                    this.interior_invalidations(ctx, operand)?;
                 }
-                this.invalidate(ctx, &own, &location, None)
-            },
-        )
+            }
+            this.invalidate(ctx, &own, &location, None)
+        })
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`
@@ -703,22 +685,6 @@ impl<'a> Emitter<'a> {
             }
             Operation::erase(op, ctx);
         }
-    }
-}
-
-impl Emitter<'_> {
-    /// Whether `expression` reads, anywhere within it, the reference a
-    /// method call returns.
-    fn reads_method_reference(&self, expression: &HirExpr) -> bool {
-        let reads = self
-            .read_reference(expression)
-            .and_then(|(_, call)| self.tables.expression(call.node))
-            .is_some_and(|node| node.op.is_method_call());
-        reads
-            || expression
-                .children
-                .iter()
-                .any(|child| self.reads_method_reference(child))
     }
 }
 

@@ -1323,61 +1323,11 @@ Track: `waist-w4b-operands`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`: operand shapes the
 R3417 census reached once `print`'s pack was emitted, where the emitter's
-ops differ from the lowering's and the emitter now refuses them, and
+ops differ from the lowering's and the emitter refuses them, and
 R3464, which collects the stage's small leftovers. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3463 Seven operand shapes read or anchor a value where the lowering
-  does not**
-
-  The emitter refuses seven operands whose ops, once built, differ from the
-  lowering's in when a value is loaded, copied, or given a slot.
-  - For each, decide which side follows upstream's IREmitter. Where it is
-    the emitter, fix the lowering first, then emit it.
-  - Probe: a `__bool__` call over a temporary the check materialized, which
-    the lowering loads twice and the emitter once
-    (`truthiness.materialized`, `Emitter::bool_call` in `methods.rs`, 1
-    body): `parameter_value_consuming_receiver`'s `run_count`.
-  - Probe: a `ref` binding over a materialized `Index` or `MultiIndex`
-    result, to which the lowering adds loans of the index's projection
-    (`ref.materialized_subscript`, `Emitter::materialized_binding` in
-    `stmts.rs`, 1 body): `ref_binding_owned_subscript_result`'s `main`.
-  - Probe: a by-value argument reading a method's reference result whose
-    receiver chain is rooted at a temporary, a read the lowering's
-    `setup_reference` awaits to the consumer's setup
-    (`arg.temporary_receiver_reference`, `Emitter::call_operand` in
-    `calls.rs`, 5 bodies): the `main` of `reflection_source_location`,
-    `collection_handler_closure_traits`, `dtype_upstream_only_names`,
-    `type_receiver_instance_call`, and, since R3427,
-    `bool_declared_writable` (`print(Optional(True).value())`).
-  - Probe: a keyword subscript whose index reads a method's reference
-    (`p[i=x.get()]`), read by the lowering at the subscript's setup
-    (`access.keyword_reference_index`, `Emitter::reads_method_reference`
-    in `subscripts.rs`, 1 body): `pointer_write_repr`'s `prefix`.
-  - Probe: a pack or list element reading the `Bool` reference a call
-    returns (`print(t[0])`, `print(first(False))`), which the lowering passes
-    uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
-    in `calls.rs`, 26 bodies): `generic_struct_tuple_field`'s `main`,
-    `always_inline_nodebug_collectors`' `main` (since R3440),
-    `generic_struct_initializer_callable_bound`'s `main`,
-    `tuple_reverse_concat`'s `main`,
-    `comptime_for_aggregate_binder`'s `generic`,
-    `variadic_pack_origin_register_temporary`'s `main`, and
-    `print(first(False))` over `def first[*Ts: Writable](*args: *Ts) ->
-    ref[args.origin] Ts[0]` (`refuses_what_it_does_not_build`).
-  - Probe: a pack element that is a `ParamMember` of a `ParamConstant`,
-    which the lowering anchors in a `$call_result_tmp_r<N>` slot and the
-    emitter in a `$pack_element_r<N>` one (`collector.mlir_result`,
-    `Emitter::reads_mlir_result` in `calls.rs`, 1 body):
-    `origin_unsafe_mut_cast`'s `main`.
-  - Probe: a pack element that is a gathered type's `dtype`
-    (`print(Int32.dtype)`), anchored in the same two ways and refused at the
-    same label (2 bodies): `simd_dtype_alias`' and `scalar_uint_dtype`'s
-    `main`.
-  - Merges R3442 to R3447 (2026-12-22).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+The seven shapes that read or anchored a value where the lowering does not
+landed as R3463 (2026-12-23).
 
 - [ ] **R3465 A memory-only `and`/`or` received by address passes its value,
   not its result slot**
@@ -1394,7 +1344,7 @@ intro holds the stage's rules.
   - The emitter has the same gap, in `Emitter::temporary_receiver`
     (`crates/mojito-emit/src/methods.rs`), and refuses it as
     `receiver.short_circuit` (2 corpus bodies).
-  - Fix the lowering first, then emit it, as R3463 does.
+  - Fix the lowering first, then emit it.
   - Probe: `def recv(a: String, b: String) -> Int: return (a or
     b).byte_length()`, which prints `1` at the pin for `"a", "b"`.
   - Probe: `if a and b:` over `String`s, which runs, and which only the
@@ -11274,6 +11224,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `tests/emit_test.rs`'s `te` (`ref.read` of a bare handle)
     against `emits_call_reference_results`' `copy_rr` (a
     `$call_ref_r<N>` slot's read).
+  - Probe: `print(two(ref_of(n, 1), noisy(2)))`, where both callees print
+    their name and `ref_of` returns a reference to its argument, prints
+    `ref_of` then `noisy` at the pin and the reverse in Mojito. A free
+    call is itself moved to its consumer's setup, after the arguments
+    written after it (`begin_awaited_setup_read` before the call in
+    `direct_call`,
+    `crates/mojito-mir/src/mir/lower_expr/expr_call.rs`). A method's and
+    an accessor's call (`c.get(1)`, `c[1]`) stay where they are written.
+  - Probe: `two(ref_of(n, 1), bump(n))` over a `bump(mut n: Int)`, the same
+    order seen through a write.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11944,6 +11904,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `var p2 = pop.load(Pointer(to=py)._mlir_value)` over `var py =
     Pointer(to=y)`, then `print(p2[])`, prints `0` on the VM, where the
     pin and Pliron print `y`.
+  - Probe: `print(t.p[])` over `var t = View(Pointer(to=m))`, a struct
+    holding a `Pointer` field `p` and never read again, destroys `t` after
+    the call, where the pin destroys it before: the element's origin is
+    `m`'s, and `t` only held the pointer (found while landing R3463,
+    2026-12-23).
   - Lever: give a read of a reference result an immutable reborrow, or
     record the result's owner on the element, so `build_variadic_pack`
     can keep the owner itself alive.
