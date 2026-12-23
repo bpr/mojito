@@ -671,6 +671,7 @@ impl RewriteTypes for CheckedOp {
             | Self::Named {
                 target: _,
                 value: _,
+                yields_value: _,
             }
             | Self::TString { parts: _, raw: _ } => {}
             Self::IfExpr {

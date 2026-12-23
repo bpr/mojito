@@ -64,7 +64,18 @@ impl<'a> Flatten<'a> {
                 });
                 dest
             }
-            (VariantOp::Get { index, .. }, [variant]) => {
+            (
+                VariantOp::Get {
+                    index,
+                    alternatives,
+                },
+                [variant],
+            ) => {
+                // The payload of a variant in storage is read where it
+                // lies, as a projection's is.
+                if let Some(place) = self.try_place(*variant) {
+                    return self.variant_payload_read(node, place, index.clone(), alternatives);
+                }
                 let variant = self.expr(*variant);
                 let dest = self.fresh(node.location(), None);
                 self.emit(MirInstr::VariantGet {

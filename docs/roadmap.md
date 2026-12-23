@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3478**.
+Next free ID: **R3479**.
 
 ## Ordered Work
 
@@ -1325,6 +1325,9 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Probe: `rebind_place_projection`'s `show`,
     `generic_struct_template_reach`'s `Outer.fresh`, and
     `template_method_defaulted_argument`'s `Tag.joined`.
+  - Probe: `os_dir_operations`' `_random_digits`, and the `main` of
+    `augmented_lambda_value`, `walrus_reference_destination`, and
+    `string_iadd_view_operand`, which stop here since R3403.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1361,7 +1364,9 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `self.src[]` to a constructor's `ref` parameter, probed as a place
     with no ops (`place.reference_result`, `places.rs`). Counterpart:
     `lower_projected_reference_place`. `pointer_unsafe_bitcast_layout`'s
-    `mutable_views` is refused at the same label.
+    `mutable_views` is refused at the same label, and so is
+    `address_of_reference_result`'s `pairs`, whose binding takes the
+    loans of `__get_mvalue_as_litref(xs[0].a)`.
   - Probe: `reference_read_owner_dies_at_call_setup`'s `main`,
     `show(mk(1)[0])`, reads an accessor over a temporary the check
     materialized before its slot is built (`place.materialized`,
@@ -1425,6 +1430,10 @@ refused by `closure.*` labels. The R3284 census is
   - Probe: `nested_callable_parameter_symbol.mojo`'s `outer` and
     `callable_bound_function_value_address.mojo`'s `main`
     (`place.implicit.Inflate`).
+  - Probe: `pointer_address_builtins`' `main` and
+    `variant_init_with_constructor`'s `main` (`place.implicit.Inflate`),
+    whose `init_with=` factory's call only the library's bodies cover
+    (`Emitter::placed_payload`).
   - Probe: `generic_def_bracket_function_value.mojo`'s `main` and
     `nested`, and `lambda_generic_comptime.mojo`'s `main`, whose value
     calls emit since R3413.
@@ -1625,6 +1634,8 @@ intro holds the stage's rules.
   - Probe: an inline `__mlir_op` whose result is a pack element:
     `kgen_string_call_parameter`'s, `llvm_intrinsic`'s, and
     `mlir_pop_select`'s `main`.
+  - Probe: `c_string_span_views`' and `external_call_write_stdout`'s
+    `main`, which stop here since R3403.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the `read` pack).
   - Model: Opus, Not Planned.
@@ -1764,9 +1775,9 @@ intro holds the stage's rules.
     `pointer_declared_casts` `main`), and
     `expr.comptime_name`, a local `comptime` name read in a lifted
     function (`$comptime$SIMD.insert$c0`).
-  - Probe: `store.retained_index` (0) and `expr.Named` (0), a written-back
-    subscript whose index an accessor takes by `mut`, or is a walrus:
-    `mut_idx` and `walrus` (`/home/bpr/claude/probes/r3458/z`).
+  - Probe: `store.retained_index` (0), a written-back subscript whose index
+    an accessor takes by `mut`: `mut_idx`
+    (`/home/bpr/claude/probes/r3458/z`).
   - Done when the census refuses no corpus body at a label only this entry
     names.
   - Depends on nothing.
@@ -1782,65 +1793,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
-  places with a subscript or payload step are not emitted**
-
-  The emitter refuses `expr.Address`, `expr.Variant`, `expr.FieldRef`, a
-  copy of a walrus (`expr.implicit.Copy` over `Named`), `place.Index`,
-  `place.Variant`, and `loan.interior`, each a reference into storage
-  upstream's emitter builds as `lit` ops.
-  - Counterpart of `lower_expr/address_op.rs` with
-    `write_uninit_lvalue`'s store, `lower_expr/variant_op.rs` with its
-    `init_with` factory call, `expr_access.rs`'s
-    `variant_payload_read`, `storage_element_read`, `copy_boundary`, and
-    intrinsic `Index` (`mojito.storage_get`), `reference_handle`'s
-    `FieldRef`, and the walrus (`walrus_read`, `lower_walrus_store`,
-    `walrus_destination`).
-  - `Emitter::place` gains `try_place`'s subscript steps (`Proj::Index`,
-    `Proj::ConstIndex` for tuple storage) and the payload step
-    (`Proj::Variant`); `place_operand`'s index closure becomes a lookup
-    of the index's value.
-  - Build the interior loan `lent_to_view` names (`loan.interior`,
-    `loans.rs`) and `direct_borrow_interior`, moved below MIR;
-    `Emitter::establish_loans_into` already builds interior loans and an
-    interior destination as the import does (R3411).
-  - Name at the build what `name_teardown_destructors` names after the
-    lowering: `mojito.variant_make`'s payload `__moveinit__`
-    (`Emitter::destroy_pointee` already names `mojito.pointer_destroy`'s
-    element destructor).
-  - Probe: a walrus read an invoked value takes (`expr.Named`, 1):
-    `augmented_lambda_value`'s `main`.
-  - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
-    `field_ref` returns, refused as `reference.address` (7,
-    `pointer_address_builtins`' `look`); it takes the reference result's
-    `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
-  - Probe: `lit_ref_of_reference_result`'s `first`,
-    `rebind_reference_across_mut_argument`'s `rebind_ref`,
-    `pointer_uninit_lvalue`, `reflection_field_ref`,
-    `walrus_place_targets`' `P.bump`, `mlir_op_pointer_ops`' `main`, and
-    `pointer_ref_place_address_space`'s `lit_ref_space`;
-    `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers
-    `__VariantStorage`'s bodies.
-  - Probe: a walrus whose destination an operand reaches as a place
-    (`place.Named`, 2 bodies): `walrus_reference_destination`'s `main` and
-    `walrus_destination_borrowed`'s `main`.
-  - Probe: the library's `store.uninit_lvalue` (6 bodies: `Pointer.write`
-    and `unsafe_write`), the store through
-    `__get_address_as_uninit_lvalue`, and `expr.Index` (6: `Tuple.__eq__`
-    and its siblings), a read of tuple storage (`self.storage[i]`).
-  - Done when the probes and the library's variant bodies export to the
-    lowering's text.
-  - Probe: the loans a method's view result carries into an argument
-    (`takes(s.rstrip())`, `loan.interior`, 28 bodies in the R3282 census,
-    among them `assign_interior_view_to_other_local`'s `main` and
-    `os_dir_operations`' `_touch`).
-  - The corpus `init_with` probe's `main` also needs R3452 for its
-    inflated lambda (`place.implicit.Inflate`), so pin a crafted probe
-    without one.
-  - Depends on R3283 (the `init_with=` keyword), R3413
-    (`bound_call_from_indirect`).
-  - Model: Opus, Planned.
 
 - [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR
   instructions**
@@ -8784,6 +8736,27 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3478 A register-passable walrus passed by address is read after
+  the later operands**
+
+  `print((n := 7), (n := 8))` prints `8 8` where the pin prints `7 8`: the
+  call takes `n`'s address, where upstream passes a temporary holding the
+  value the walrus yields.
+  - Upstream's `BinOpNode::emitWalrus` yields a register-passable type's
+    value, so nothing it yields is an lvalue. By value the lowering reads it
+    where it is written (`CheckedOp::Named`'s `yields_value`).
+  - Site: the checker follows a walrus to its target whatever it yields
+    (`walrus_destination`, `place_path`, and `Checker::designates_place` in
+    `crates/mojito-checker/src/checker/places.rs`).
+  - Site: the lowering's call fill traces the loaded value back to the slot
+    of `n`.
+  - Tried and not enough: leaving such a walrus out of `walrus_place` and
+    `designates_place`, and copying the loaded value.
+  - The emitter matches the lowering here, so a fix changes both.
+  - Found while planning R3403 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3133 `conforms_to` over a raw `KGENParamList` answers `True`
   where the pin answers `False`**

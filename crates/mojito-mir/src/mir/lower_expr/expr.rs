@@ -535,9 +535,9 @@ impl<'a> Flatten<'a> {
             CheckedOp::ParamConstant { value, .. } => {
                 self.param_value_register(node, value.clone())
             }
-            CheckedOp::Named { target, value } => {
+            CheckedOp::Named { target, value, .. } => {
                 let (target, value) = (node.operand_of(*target)?, node.operand_of(*value)?);
-                match self.walrus_destination(node) {
+                match self.walrus_stored_place(node) {
                     Some(place) => self.walrus_read(node, place),
                     None => self.lower_walrus_store(node, target, value),
                 }

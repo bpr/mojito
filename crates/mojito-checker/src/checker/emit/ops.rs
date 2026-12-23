@@ -90,6 +90,7 @@ impl Ops<'_> {
             ExprKind::Named { target, value } => CheckedOp::Named {
                 target: self.expr(target)?,
                 value: self.expr(value)?,
+                yields_value: false,
             },
             ExprKind::Infix(op, left, right) => CheckedOp::Infix(
                 *op,

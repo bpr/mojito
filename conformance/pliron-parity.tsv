@@ -14,6 +14,7 @@ assets/ok/abs_scalar_aliases.mojo	main	exe-differential	sanitized
 assets/ok/abstract_dispatch_effect_free_conformers.mojo	main	exe-differential	sanitized
 assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
+assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
 assets/ok/address_space_constants.mojo	main	exe-differential	sanitized
 assets/ok/alias_partial_construction_infers_type.mojo	main	exe-differential	sanitized
 assets/ok/allocation_tracked_unsafe_ptr.mojo	main	exe-differential	sanitized
@@ -2071,6 +2072,7 @@ assets/ok/view_temporary_origins.mojo	main	exe-differential	sanitized
 assets/ok/vm_backed_ctfe_recursive_call.mojo	main	exe-differential	sanitized
 assets/ok/vm_backed_ctfe_ternary.mojo	main	exe-differential	sanitized
 assets/ok/walrus_destination_borrowed.mojo	main	exe-differential	sanitized
+assets/ok/walrus_operand_order.mojo	main	exe-differential	sanitized
 assets/ok/walrus_place_targets.mojo	main	exe-differential	sanitized
 assets/ok/walrus_reference_destination.mojo	main	exe-differential	sanitized
 assets/ok/waypoints.mojo	main	exe-differential	sanitized

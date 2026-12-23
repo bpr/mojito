@@ -49,7 +49,7 @@ use pliron::value::Value;
 use mojito_ast::ast::{ArgConvention, InfixOp, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
-    CheckedTruthinessCall, ImplicitOp, ResultConvention,
+    CheckedTruthinessCall, ImplicitOp, ResultConvention, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::func::import_generator;
@@ -573,6 +573,7 @@ impl<'a> Emitter<'a> {
             }
             return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
         }
+        self.store_walrus_root(ctx, receiver)?;
         let tail = self.block().deref(ctx).get_tail();
         let awaited = self.written_back(receiver).or_else(|| {
             by_value
@@ -656,7 +657,16 @@ impl<'a> Emitter<'a> {
             return self.temporary_receiver(ctx, (core, core_node), (receiver, false), wanted);
         }
         match &core_node.op {
-            CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
+            _ if self.takes_ops(core) => {
+                let place = self.lvalue(ctx, core)?;
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
+            CheckedOp::Identifier(..)
+            | CheckedOp::Member { .. }
+            | CheckedOp::Variant {
+                op: VariantOp::Project { .. } | VariantOp::Get { .. },
+                ..
+            } => {
                 if self.reaches_reference_result(core) {
                     let place = self.lvalue(ctx, core)?;
                     return self.place_receiver(ctx, &place, (&location, core_node), wanted);

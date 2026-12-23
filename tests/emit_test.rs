@@ -69,7 +69,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2025;
+const LIBRARY_EMITTED: usize = 2098;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -6244,6 +6244,253 @@ def main():
             "Row.through",
             "main",
         ],
+    );
+}
+
+/// A view a method returns carries its receiver's named interior into what
+/// it is bound to or passed as.
+#[test]
+fn emits_loans_of_views() {
+    emits_as_lowered(
+        include_str!("../assets/ok/assign_interior_view_over_sibling_field.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_bytes_capacity.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/path_operations.mojo"), &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/string_span_equatable.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_temporary_receiver.mojo"),
+        &["Shelf.trimmed", "Shelf.shout"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_view_result_interior.mojo"),
+        &["Named.trimmed_length", "Named.local_trimmed_length"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/assign_interior_view_through_temporary.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/free_iter_function.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/iterator_bounds.mojo"), &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_bytes_peek_split.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_clause_field_pointer_mut_binder.mojo"),
+        &["main", "read_only"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/assign_interior_view_to_other_local.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/augmented_store_copies_nothing.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/view_temporary_origins.mojo"),
+        &["peek_temporaries"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/assign_nested_call_interior_view_over_source.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/hashlib_bytes_hash.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_strip.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_def_slice_stringify.mojo"),
+        &["halves"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/errno_strerror.mojo"), &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/list_contiguous_slice_view.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_string_literal_argument.mojo"),
+        &["Named.trimmed_length", "Named.local_trimmed"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/unpack_assign_call_over_viewed_local.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/field_view_beside_field_store.mojo"),
+        &["Named.dead_view", "Named.sibling", "bump", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/file_handle_roundtrip.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_codepoint_iter.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/string_iterators_upstream.mojo"),
+        &["slices", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_justify_fillchar.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/span_pointer_construction.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nominal_string_reversed_iteration.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/os_dir_operations.mojo"),
+        &["_touch"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/view_copy_at_last_use.mojo"),
+        &["strip_return", "strip_assign", "through_strip"],
+    );
+}
+
+/// `__get_mvalue_as_litref`, `__get_litref_as_mvalue`, and the owned and
+/// uninitialized addresses, with the reference `field_ref` returns.
+#[test]
+fn emits_address_builtins() {
+    emits_as_lowered(
+        include_str!("../assets/ok/reflection_field_ref.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/reflection_simd_subject.mojo"),
+        &["get0", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_keyword_constructor_keeps_owner.mojo"),
+        &["P.__init__$ov$T$AnyType$kw$to", "P.__getitem__$ov$"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_ref_place_address_space.mojo"),
+        &[
+            "P.__init__$ov$T$AnyType$kw$to",
+            "P.__getitem__",
+            "lit_ref_space",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/rebind_reference_across_mut_argument.mojo"),
+        &["rebind_ref"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_address_builtins.mojo"),
+        &["touch", "read", "look"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/mlir_op_pointer_ops.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_uninit_lvalue.mojo"),
+        &["heap", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/lit_ref_of_reference_result.mojo"),
+        &["Holder.__init__", "first"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/lit_ref_struct_field_initializer.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/origin_binder_ref_result_keeps_pointer_source.mojo"),
+        &["read_lit", "lit_ref_result"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_mlir_values.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/reflection_field_ref_generic.mojo"),
+        &["Q.bump", "total", "Pair.bump"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/address_of_reference_result.mojo"),
+        &["through", "fields", "main"],
+    );
+    // An element of a list an accessor returns has no loan here yet.
+    refuses(
+        include_str!("../assets/ok/address_of_reference_result.mojo"),
+        "pairs",
+        "place.reference_result",
+    );
+}
+
+/// A walrus stores once where it is written, and yields the value stored or
+/// its destination.
+#[test]
+fn emits_walruses() {
+    emits_as_lowered(
+        include_str!("../assets/ok/walrus_destination_borrowed.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/walrus_place_targets.mojo"),
+        &["P.bump", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/walrus_operand_order.mojo"),
+        &["main"],
+    );
+    // A written-back subscript evaluates its index's walrus once, for both
+    // accessors.
+    emits_as_lowered(
+        r#"
+struct P(Copyable, Movable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def bump(mut self, n: Int):
+        self.x += n
+
+
+struct S(Movable):
+    var a: P
+
+    def __init__(out self):
+        self.a = P(1)
+
+    def __getitem__(self, i: Int) -> P:
+        return self.a.copy()
+
+    def __setitem__(mut self, i: Int, var v: P):
+        self.a = v^
+
+
+def main():
+    var s = S()
+    var k = 0
+    s[(k := 1)].bump(k)
+    print(s.a.x, k)
+"#,
+        &["main"],
     );
 }
 

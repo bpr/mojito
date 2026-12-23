@@ -66,6 +66,7 @@ use crate::calls::AwaitedSetup;
 use crate::closures::ClosureScope;
 use crate::synthesized::{SynthesizedBody, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
+use crate::walruses::WalrusYield;
 use crate::write_backs::PendingWriteBack;
 
 /// What a body's ops are emitted from: the checked program, the
@@ -295,6 +296,14 @@ pub struct Emitter<'a> {
     /// The register each value the walk defined is numbered, which names
     /// the call-result slot holding it.
     pub value_regs: HashMap<Value, u32>,
+    /// The value of each storage subscript's index, by the register a
+    /// place's index step names it with ([`Emitter::index_step`]).
+    pub indexes: HashMap<u32, Value>,
+    /// The place each walrus of the current statement stored into, which
+    /// every later read of the walrus reads.
+    pub walrus_destinations: HashMap<CheckedNodeId, mojito_ir::MirPlace>,
+    /// The walrus whose setter's value is being built.
+    pub walrus_yield: Option<WalrusYield>,
     /// The span of the value first stored into each error slot.
     pub first_stores: HashMap<VarId, RegSpan>,
     /// The frame's error slot, which a raise outside every `try` leaves
@@ -1145,6 +1154,9 @@ impl Frame {
                 value_places: HashMap::new(),
                 value_spans: HashMap::new(),
                 value_regs: HashMap::new(),
+                indexes: HashMap::new(),
+                walrus_destinations: HashMap::new(),
+                walrus_yield: None,
                 first_stores: HashMap::new(),
                 error_slot,
                 next_try: 0,

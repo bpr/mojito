@@ -235,3 +235,12 @@ fn moves_by_bits_in_every_instance(ty: &Ty, declarations: &Declarations) -> bool
         _ => !mojito_types::types::is_symbolic(ty),
     }
 }
+
+/// The type of the payload a variant construction selects by `index` among
+/// `alternatives`; none for an index only an instantiation resolves.
+pub fn variant_payload_ty<'a>(
+    alternatives: &'a [mojito_types::types::Ty],
+    index: &mojito_types::types::VariantIndex,
+) -> Option<&'a mojito_types::types::Ty> {
+    alternatives.get(index.known()?)
+}

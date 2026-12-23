@@ -232,6 +232,38 @@ pub fn interior_origin<S: BuildHasher>(
     })
 }
 
+/// The interior domain a view lends from a place receiver.
+///
+/// `s.strip()` lends `s["bytes"]`, and `h.name.strip()` lends
+/// `h.name["bytes"]`: the receiver's field path followed by the callee's
+/// named interior. A store over the place
+/// invalidates that domain, so the view's next use is rejected as
+/// invalidated, while reads of the place coexist.
+pub fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigin> {
+    if named.is_empty() {
+        return None;
+    }
+    let fields = place
+        .steps()
+        .map(|step| match step {
+            Proj::Field(name) => Some(OriginSeg::Field(name.clone())),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(MirInteriorOrigin {
+        root: place.root,
+        path: fields
+            .into_iter()
+            .chain(
+                named
+                    .iter()
+                    .cloned()
+                    .map(|tag| OriginSeg::Interior(tag.into())),
+            )
+            .collect(),
+    })
+}
+
 /// The loan an origin-bearing pointer's concrete place `place` induces.
 ///
 /// It is rooted at the owner's slot, typed by `types`, with an

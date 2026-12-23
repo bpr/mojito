@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits the address builtins
+  (`__get_mvalue_as_litref` and its siblings), the variant storage ops,
+  `field_ref`, walruses, storage subscripts, and the loans of a view a
+  method returns (`s.strip()`). Over the corpus 69 more functions emit
+  identically, and 73 more of the library's (R3403).
+
+- A walrus operand is now stored where it is written, before the operands
+  after it are evaluated, and one of a register-passable type is the value
+  stored, as at the pin: `two((n := 5), bump(n))` passes `5 105`, where the
+  store ran last and it passed `5 100`.
+
+- `__get_mvalue_as_litref` over a call's reference result
+  (`__get_mvalue_as_litref(xs[0].a)`, `__get_mvalue_as_litref(p[])`) now
+  takes the reference the call returned. The first did not compile, and the
+  second skipped `Pointer.__getitem__`.
+
 - The emitter (`mojito-emit`) now emits inline MLIR ops (`__mlir_op`): the
   `pop`, `index`, pointer, atomic, `pop.array`, `kgen`, and LLVM intrinsic
   ops, as values and as statements, with the assertions ahead of a folded

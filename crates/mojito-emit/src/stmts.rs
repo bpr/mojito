@@ -2,7 +2,8 @@
 //! `ParserStmts.cpp`: each HIR instruction its op, each region its block,
 //! and each terminator its op. A `ref` declaration over a place stores the
 //! place's reference in its slot and establishes its loan, a store into
-//! a field place writes the place after its steps, and a `for` loop's
+//! a place writes it after its steps, and answers what it wrote through,
+//! which a walrus yields ([`Stored`]), and a `for` loop's
 //! iteration protocol is built as upstream's `emitForStmt` builds it
 //! ([`crate::iteration`]).
 //!
@@ -69,6 +70,7 @@ use crate::exprs::Uses;
 use crate::exprs::op_label;
 use crate::operators::contracted;
 use crate::stores::element_store;
+use crate::walruses::Stored;
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -226,6 +228,121 @@ impl Emitter<'_> {
         Ok(exit)
     }
 
+    /// The store of `value` into the place `target` designates, as the
+    /// lowering's `lower_set_place` stores into a place that is no
+    /// subscript: the value's ops, taken as a call operand
+    /// ([`Emitter::call_result_operand`]) and a literal materialized at
+    /// the place's type; the interior invalidations of the target's
+    /// evaluation; then a `lit.ref.store` into the place after its steps.
+    /// A subscript stores through its accessor
+    /// ([`Self::subscript_store`]), an uninitialized address through its
+    /// pointer ([`Self::store_uninitialized`]), and a reflected
+    /// `field_ref` into the field it names ([`Self::reflected_place`]). A
+    /// store into a pointer's value or its pointee is refused. The answer
+    /// is what the store wrote through, which a walrus yields.
+    pub fn store_place(
+        &mut self,
+        ctx: &mut Context,
+        target: &HirExpr,
+        value: &HirExpr,
+    ) -> Result<Stored, EmitError> {
+        let (designated, borrow) = self.used(target, "store")?;
+        let Some(core) = self.tables.expression(designated.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let element = element_store(core);
+        if core.op.subscript_lvalue().is_some() && element.is_none() {
+            return self.subscript_store(ctx, (designated, core), value);
+        }
+        if element.is_none()
+            && (core
+                .op
+                .callee()
+                .is_some_and(|callee| callee.contract.is_some())
+                || matches!(core.op, CheckedOp::MultiIndex { .. }))
+        {
+            return self.refuse("store.setter");
+        }
+        if let CheckedOp::Address {
+            op: AddressOp::UninitLvalue { element },
+            ..
+        } = &core.op
+        {
+            self.store_uninitialized(ctx, (designated, core), element, value)?;
+            return Ok(Stored::NoPlace);
+        }
+        if let CheckedOp::Member { field, .. } = &core.op
+            && field == MLIR_VALUE_FIELD
+            && designated.children.first().is_some_and(|object| {
+                self.tables
+                    .expression(self.tables.held(object.node))
+                    .and_then(|object| object.ty.as_ref())
+                    .is_some_and(Ty::is_pointer)
+            })
+        {
+            return self.refuse("store.pointer_field");
+        }
+        let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = stored.location();
+        let src = self.value(ctx, value)?;
+        let mut src = self.call_result_operand(ctx, value, src)?;
+        if let Some(ty) = &core.ty {
+            src = self.materialize_at(ctx, src, ty, &location)?;
+        }
+        self.flush_anchors(ctx)?;
+        let evaluated = self
+            .read_reference(designated)
+            .and_then(|(_, call)| self.tables.expression(call.node))
+            .unwrap_or(core);
+        let invalidations = evaluated.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
+        let place = match element {
+            Some(plan) => {
+                self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
+            }
+            None => match self.read_reference(designated).map(|(_, call)| call) {
+                Some(call)
+                    if let Some(node) = self.tables.expression(call.node)
+                        && let CheckedOp::FieldRef { step, .. } = &node.op =>
+                {
+                    self.reflected_place(ctx, (call, node), step)?
+                }
+                _ => self.lvalue(ctx, target)?,
+            },
+        };
+        self.store_into(ctx, &place, src)?;
+        Ok(Stored::Place(place))
+    }
+
+    /// Store `src` into `place`, after the steps to it; one below a pointer
+    /// local's pointee is refused.
+    pub fn store_into(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        src: Value,
+    ) -> Result<(), EmitError> {
+        if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
+            return self.refuse("store.pointee");
+        }
+        self.store_at(ctx, place, src)
+    }
+
+    /// Store `src` into `place`, after the steps to it.
+    pub fn store_at(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        src: Value,
+    ) -> Result<(), EmitError> {
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
+        let op = RefStoreOp::new(ctx, src, reference, Some(Access::Place(attr))).get_operation();
+        self.define_after_steps(ctx, steps, op, &[]);
+        Ok(())
+    }
+
     /// The exit returning `value`, as the lowering's
     /// `initialize_receiver_returns` and `materialize_named_result_return`
     /// rewrite a frame's exits: an initializer's `return value` stores
@@ -342,6 +459,7 @@ impl Emitter<'_> {
             this.flush_anchors(ctx)
         });
         self.pending_anchors = anchors;
+        self.walrus_destinations.clear();
         built
     }
 
@@ -394,7 +512,7 @@ impl Emitter<'_> {
                         }
                     }
                     CheckedStmtOp::SetPlace { .. } => match statement.expressions.as_slice() {
-                        [place, value] => self.store_place(ctx, place, value),
+                        [place, value] => self.store_place(ctx, place, value).map(drop),
                         _ => self.refuse("stmt.SetPlace"),
                     },
                     CheckedStmtOp::Comptime {
@@ -1070,99 +1188,6 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The store of `value` into the place `target` designates, as the
-    /// lowering's `lower_set_place` stores into a place that is no
-    /// subscript: the value's ops, taken as a call operand
-    /// ([`Emitter::call_result_operand`]) and a literal materialized at
-    /// the place's type; the interior invalidations of the target's
-    /// evaluation; then a `lit.ref.store` into the place after its steps.
-    /// A store through a setter, into an uninitialized address, into a
-    /// pointer's value, or into a pointer's pointee is refused.
-    fn store_place(
-        &mut self,
-        ctx: &mut Context,
-        target: &HirExpr,
-        value: &HirExpr,
-    ) -> Result<(), EmitError> {
-        let (designated, borrow) = self.used(target, "store")?;
-        let Some(core) = self.tables.expression(designated.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        let element = element_store(core);
-        if core.op.subscript_lvalue().is_some() && element.is_none() {
-            return self.subscript_store(ctx, (designated, core), value);
-        }
-        if element.is_none()
-            && (core
-                .op
-                .callee()
-                .is_some_and(|callee| callee.contract.is_some())
-                || matches!(core.op, CheckedOp::MultiIndex { .. }))
-        {
-            return self.refuse("store.setter");
-        }
-        if matches!(
-            core.op,
-            CheckedOp::Address {
-                op: AddressOp::UninitLvalue { .. },
-                ..
-            }
-        ) {
-            return self.refuse("store.uninit_lvalue");
-        }
-        if let CheckedOp::Member { field, .. } = &core.op
-            && field == MLIR_VALUE_FIELD
-            && designated.children.first().is_some_and(|object| {
-                self.tables
-                    .expression(self.tables.held(object.node))
-                    .and_then(|object| object.ty.as_ref())
-                    .is_some_and(Ty::is_pointer)
-            })
-        {
-            return self.refuse("store.pointer_field");
-        }
-        let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
-            return self.refuse("expr.unchecked");
-        };
-        let location = stored.location();
-        let src = self.value(ctx, value)?;
-        let mut src = self.call_result_operand(ctx, value, src)?;
-        if let Some(ty) = &core.ty {
-            src = self.materialize_at(ctx, src, ty, &location)?;
-        }
-        self.flush_anchors(ctx)?;
-        let evaluated = self
-            .read_reference(designated)
-            .and_then(|(_, call)| self.tables.expression(call.node))
-            .unwrap_or(core);
-        let invalidations = evaluated.effects.invalidations.clone();
-        self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
-        let place = match element {
-            Some(plan) => {
-                self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
-            }
-            None => self.lvalue(ctx, target)?,
-        };
-        self.store_into(ctx, &place, src)
-    }
-
-    /// Store `src` into `place`, after the steps to it; one below a pointer
-    /// local's pointee is refused.
-    pub fn store_into(
-        &mut self,
-        ctx: &mut Context,
-        place: &MirPlace,
-        src: Value,
-    ) -> Result<(), EmitError> {
-        if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
-            return self.refuse("store.pointee");
-        }
-        let (reference, attr, steps) = self.place_operand(ctx, place)?;
-        let op = RefStoreOp::new(ctx, src, reference, Some(Access::Place(attr))).get_operation();
-        self.define_after_steps(ctx, steps, op, &[]);
-        Ok(())
-    }
-
     /// Evaluate the call or inline op `expression` for its effects, as the
     /// lowering's `discard_result` does: its value held in its call-result
     /// slot when its call returns it through memory
@@ -1196,6 +1221,9 @@ impl Emitter<'_> {
                     | CheckedOp::Index { .. }
                     | CheckedOp::MultiIndex { .. }
                     | CheckedOp::Mlir { .. }
+                    | CheckedOp::Address { .. }
+                    | CheckedOp::Variant { .. }
+                    | CheckedOp::Named { .. }
             )
         {
             return self.refuse(&format!("eval.{}", op_label(&node.op)));

@@ -13,6 +13,7 @@ assets/ok/abs_scalar_aliases.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/abstract_dispatch_effect_free_conformers.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/access_beside_live_ref_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/add.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/address_of_reference_result.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/address_space_constants.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/alias_partial_construction_infers_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/allocation_tracked_unsafe_ptr.mojo	-	ineligible	no-scalar-entry-shape
@@ -2070,6 +2071,7 @@ assets/ok/view_temporary_origins.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/vm_backed_ctfe_recursive_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/vm_backed_ctfe_ternary.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/walrus_destination_borrowed.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/walrus_operand_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/walrus_place_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/walrus_reference_destination.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/waypoints.mojo	-	ineligible	no-scalar-entry-shape

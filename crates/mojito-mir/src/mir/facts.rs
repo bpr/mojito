@@ -13,7 +13,6 @@ use mojito_ir::origin_loans::{
     self, borrowed_ref_arguments, is_construction, place_fields, source_within,
 };
 use mojito_ir::type_facts::carries_references;
-use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
 /// evaluated from.
@@ -798,23 +797,7 @@ impl<'a> Node<'a> {
     }
 
     pub(super) fn intrinsic_index_dispatch(self) -> Option<MirIntrinsicSubscript> {
-        let ty = self.ty()?;
-        match ty.kind() {
-            TyKind::Tuple(_) | TyKind::RuntimePack(_) => Some(MirIntrinsicSubscript::TupleStorage),
-            TyKind::VariadicPack(_) => Some(MirIntrinsicSubscript::VariadicStorage),
-            TyKind::ComptimeList(_) => Some(MirIntrinsicSubscript::ComptimeList),
-            // `Slice.indices` has a public nominal Tuple type but crosses the
-            // VM intrinsic boundary as compiler-private `Value::Tuple`
-            // storage. A checker-selected public Tuple accessor carries a
-            // call contract and therefore never consults this fallback.
-            struct_ty
-                if let Some(_) = struct_ty.as_non_simd_struct()
-                    && tuple_elements(&ty).is_some() =>
-            {
-                Some(MirIntrinsicSubscript::TupleStorage)
-            }
-            _ => None,
-        }
+        MirIntrinsicSubscript::of(&self.ty()?)
     }
 
     /// The value of this integer literal node as a host index, without
@@ -1663,7 +1646,13 @@ impl<'a> Flatten<'a> {
                 if let (Some(named), Some(object)) = (node.view_result(), method_object) {
                     let mut loans = self.lent_to_view(object, named);
                     for argument in arguments() {
+                        let converted = argument.conversion().is_some();
                         let argument = argument.unconverted();
+                        // A converted constant's storage is the
+                        // conversion's result, which its own loans keep.
+                        if converted && argument.is_param_constant() {
+                            continue;
+                        }
                         if argument.lends_to_view() {
                             loans.extend(self.lent_to_view(argument, &[]));
                         }
@@ -1791,7 +1780,7 @@ impl<'a> Flatten<'a> {
             return loans;
         }
         let mutable = source.borrow_mutability() == Some(true);
-        let interior = field_interior(&place, named);
+        let interior = origin_loans::field_interior(&place, named);
         loans.push(MirLoan {
             place,
             mutable,
@@ -1825,36 +1814,6 @@ impl<'a> Flatten<'a> {
         node.ty()
             .map_or_default(|ty| self.view_type_interior_loans(&ty, receiver))
     }
-}
-
-/// The interior domain a view lends from a place receiver (`s.strip()`
-/// lends `s["bytes"]`, `h.name.strip()` lends `h.name["bytes"]`): its field
-/// path followed by the callee's named interior. A store over the place
-/// invalidates that domain, so the view's next use is rejected as
-/// invalidated, while reads of the place coexist.
-fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigin> {
-    if named.is_empty() {
-        return None;
-    }
-    let fields = place
-        .steps()
-        .map(|step| match step {
-            Proj::Field(name) => Some(mojito_types::origin::OriginSeg::Field(name.clone())),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(MirInteriorOrigin {
-        root: place.root,
-        path: fields
-            .into_iter()
-            .chain(
-                named
-                    .iter()
-                    .cloned()
-                    .map(|tag| mojito_types::origin::OriginSeg::Interior(tag.into())),
-            )
-            .collect(),
-    })
 }
 
 /// Whether `node` is a place spelled by fields alone from a name, which

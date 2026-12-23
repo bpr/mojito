@@ -1123,6 +1123,14 @@ impl Emitter<'_> {
                     result: Some(_),
                     ..
                 }
+                | CheckedOp::Address {
+                    result: Some(_),
+                    ..
+                }
+                | CheckedOp::Variant {
+                    result: Some(_),
+                    ..
+                }
         ) || (matches!(
             node.op,
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
@@ -1565,6 +1573,7 @@ impl Emitter<'_> {
         {
             return self.refuse("arg.temporary_receiver_reference");
         }
+        self.store_walrus_root(ctx, operand)?;
         let Some(call) = self.setup_reference(operand, binding) else {
             return self.call_operand_at(ctx, setup, operand, binding);
         };
@@ -1679,6 +1688,7 @@ impl Emitter<'_> {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
                 self.chain_root_reads_place(call)
             }
+            CheckedOp::Address { .. } | CheckedOp::FieldRef { .. } => true,
             _ if node.op.is_method_call() => self.chain_root_reads_place(call),
             _ => matches!(node.op, CheckedOp::Invoke { .. }),
         };
@@ -1821,7 +1831,7 @@ impl Emitter<'_> {
         operand: &HirExpr,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        if self.reaches_reference_result(operand) {
+        if self.reaches_reference_result(operand) || self.takes_ops(operand) {
             let place = self.lvalue(ctx, operand)?;
             let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
             return self.place_reference(ctx, &place, &handle_ty, (location, place.root));
@@ -1944,6 +1954,15 @@ impl Emitter<'_> {
         let copies = self.copies(read);
         let value = if retained {
             self.retained_operand(ctx, read, &node.location())?
+        } else if by_address && !copies && self.takes_ops(read) {
+            let place = self.lvalue(ctx, read)?;
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(
+                ctx,
+                &place,
+                &handle_ty,
+                (&node.location(), read_origin(&place)),
+            )?
         } else if by_address && !copies && self.reaches_reference_result(read) {
             let at = self
                 .projects_reference(read, bound != Some(true))
@@ -2039,6 +2058,26 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
+        // A payload read where it lies is passed by address as its reference.
+        if by_address
+            && self
+                .tables
+                .expression(self.handled(value).node)
+                .is_some_and(|node| {
+                    matches!(
+                        node.op,
+                        CheckedOp::Variant {
+                            op: VariantOp::Get { .. },
+                            ..
+                        }
+                    )
+                })
+            && self.lends_place(value)
+        {
+            let place = self.lvalue(ctx, value)?;
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            return self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)));
+        }
         let before = self.block().deref(ctx).iter(ctx).count();
         let reads = match binding {
             Some(OperandBinding::Owned) => false,
@@ -2425,6 +2464,7 @@ impl Emitter<'_> {
                     },
                     None => return false,
                 },
+                CheckedOp::Named { .. } => return self.yields_destination(root, node),
                 CheckedOp::Identifier(name, _) => {
                     if self.function_name(node, name).is_some()
                         || node.ty.as_ref().is_some_and(|ty| {
@@ -2509,6 +2549,10 @@ impl Emitter<'_> {
             .is_some_and(|node| match &node.op {
                 CheckedOp::Identifier(..) | CheckedOp::Member { .. } => false,
                 CheckedOp::Transfer { .. } => false,
+                CheckedOp::Variant {
+                    op: VariantOp::Project { .. } | VariantOp::Get { .. },
+                    ..
+                } => false,
                 CheckedOp::Index { .. } => node
                     .op
                     .selected_call()

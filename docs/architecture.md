@@ -8835,6 +8835,14 @@ current Mojo:
   emitter keeps the same rule: `Emitter::bound_operand` defers a display
   (`Emitter::setup_display`) for an argument and a subscript's index, and
   receivers and operator operands go through `Emitter::call_operand`.
+- A walrus operand is stored where it is written, ahead of the operands
+  after it, as upstream's `BinOpNode::emitWalrus` stores it. One of a
+  register-passable type yields the value stored
+  (`CheckedOp::Named`'s `yields_value`), read there too; any other yields
+  its destination, whose read or copy is the call's setup's, as a plain
+  name's is. `defer_to_setup` asks `setup_read` before it marks where the
+  deferred read starts, so the store stays behind, and the emitter stores
+  first by `Emitter::store_walrus_root`.
 - An element read out of pack storage (an intrinsic `TupleStorage` or
   `VariadicStorage` `Index` with a retained base place; a literal struct's
   `struct.extract` reads a value and retains nothing) is the same shallow

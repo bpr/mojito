@@ -33,8 +33,8 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::var::{Access, RefLoadOp};
 use mojito_dialect::mojito::call::{
-    CallIndirectAttr, MethodCallAttr, OptionalBound, OptionalConvention, PayloadResultAdapter,
-    import_spread, optional_name,
+    CallIndirectAttr, MethodCallAttr, OptionalBound, OptionalConvention, PayloadParamArg,
+    PayloadResultAdapter, import_spread, optional_name,
 };
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
 use mojito_dialect::types::{import_ty_args, import_type};
@@ -45,7 +45,7 @@ use mojito_ir::closures::generic_callable_param_decls;
 use mojito_ir::instantiation::peel_refs;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::{Const, MirPlace, Proj, UseMode, place_holds_reference};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
 use crate::calls::{CallSetup, CallTarget, child, raise_conversion, unnamed_param_args};
 use crate::emitter::{EmitError, Emitter};
@@ -60,6 +60,20 @@ struct ValueCallee {
     value: Value,
     place: Option<MirPlace>,
     ty: Ty,
+}
+
+/// What a call of a value records beside its callee: the function the
+/// check resolved it to, whether it returns a reference, and a generic
+/// callee's binders, its instantiated contract, and the arguments bound to
+/// them.
+#[derive(Default)]
+struct ValueCall<'c> {
+    resolved: Option<&'c str>,
+    returns_reference: bool,
+    decls: Vec<ParamDecl>,
+    contract: Option<Ty>,
+    arguments: Vec<TyArg>,
+    param_args: Vec<PayloadParamArg>,
 }
 
 impl Emitter<'_> {
@@ -203,6 +217,54 @@ impl Emitter<'_> {
         self.value_call(ctx, (expression, node), callee, result)
     }
 
+    /// The payload, a `payload`, that variant construction `node` builds by
+    /// calling `factory`, its `init_with=` argument, as the lowering's
+    /// `variant_init_with` calls it: a factory through a `def(...)` bound
+    /// where it lies, a local's value by a shared borrow of its slot, and
+    /// any other expression's value. A factory whose captures the call
+    /// keeps alive has a closure's storage, which is refused where it is
+    /// read.
+    pub fn placed_payload(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        factory: &HirExpr,
+        payload: &Ty,
+    ) -> Result<Value, EmitError> {
+        let core = self.handled(factory);
+        let Some(factory_node) = self.tables.expression(core.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let Some(ty) = factory_node.ty.clone() else {
+            return self.refuse("callee.untyped");
+        };
+        let at = factory_node.location();
+        let bound = is_callable_bound(&ty)
+            .then(|| self.place(factory).ok())
+            .flatten();
+        let callee = match (bound, &factory_node.op) {
+            (Some(place), _) => self.bound_callee(ctx, &place, (&at, factory_node))?,
+            (None, CheckedOp::Identifier(name, _)) if self.names_local(factory_node, name) => {
+                let slot = self.local_slot(factory_node)?;
+                if self.runtime_aliases.contains(&slot) || self.aliases.contains_key(&slot) {
+                    self.value(ctx, factory)?
+                } else {
+                    self.borrowed_slot(ctx, slot, &ty, &at)?
+                }
+            }
+            _ => self.value(ctx, factory)?,
+        };
+        let dest = self.fresh(&node.location(), None);
+        let target = self.call_target(ctx, &ty, ValueCall::default())?;
+        self.call_op(
+            ctx,
+            target,
+            vec![callee],
+            (dest, payload.clone()),
+            (None, None),
+        )
+    }
+
     /// The callee of type `ty` at `place`, read for call `node` at
     /// `location`: its value, or a `def(...)` bound's reference
     /// ([`Self::bound_callee`]).
@@ -336,28 +398,42 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         callee_ty: &Ty,
     ) -> Result<CallTarget, EmitError> {
-        let failed = |error| self.failed(&error);
         let (CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. }) = &node.op
         else {
             return self.refuse("expr.Call");
         };
-        let param_args = unnamed_param_args(param_args);
         let (contract, arguments) = call_instantiation(node.op.callee(), Some(callee_ty)).unzip();
-        let arguments = arguments.unwrap_or_default();
-        let instantiated_args = import_ty_args(ctx, &arguments).map_err(failed)?;
-        let decls = generic_callable_param_decls(callee_ty);
+        let call = ValueCall {
+            resolved: node.op.callable_target(),
+            returns_reference: node
+                .op
+                .selected_call()
+                .is_some_and(|contract| contract.reference_result.is_some()),
+            decls: generic_callable_param_decls(callee_ty),
+            contract,
+            arguments: arguments.unwrap_or_default(),
+            param_args: unnamed_param_args(param_args),
+        };
+        self.call_target(ctx, callee_ty, call)
+    }
+
+    /// What `call`, of a value of type `callee_ty`, calls.
+    fn call_target(
+        &self,
+        ctx: &Context,
+        callee_ty: &Ty,
+        call: ValueCall<'_>,
+    ) -> Result<CallTarget, EmitError> {
+        let failed = |error| self.failed(&error);
+        let instantiated_args = import_ty_args(ctx, &call.arguments).map_err(failed)?;
         let param_decls =
-            import_generator(ctx, &decls, NoneType::get(ctx).into()).map_err(failed)?;
+            import_generator(ctx, &call.decls, NoneType::get(ctx).into()).map_err(failed)?;
         let spread = import_spread(None).map_err(failed)?;
-        let resolved = node.op.callable_target();
-        if let Some(requirement) = called_bound_requirement(callee_ty, resolved) {
+        if let Some(requirement) = called_bound_requirement(callee_ty, call.resolved) {
             return Ok(CallTarget::Bound(MethodCallAttr {
                 method: "__call__".to_string(),
                 resolved: optional_name(Some(&requirement)),
-                refresult: node
-                    .op
-                    .selected_call()
-                    .is_some_and(|contract| contract.reference_result.is_some()),
+                refresult: call.returns_reference,
                 result_adapter: PayloadResultAdapter::Absent,
                 recv_writes: false,
                 receiver_convention: OptionalConvention::Absent,
@@ -365,20 +441,20 @@ impl Emitter<'_> {
                 instantiated_args,
                 spread,
                 refined_bound: OptionalBound::Absent,
-                param_args,
+                param_args: call.param_args,
             }));
         }
-        let instantiated_contract = match contract {
+        let instantiated_contract = match call.contract {
             Some(contract) => OptionalType::Some(import_type(ctx, &contract).map_err(failed)?),
             None => OptionalType::Absent,
         };
         Ok(CallTarget::Value(CallIndirectAttr {
-            resolved: optional_name(resolved),
+            resolved: optional_name(call.resolved),
             param_decls,
             instantiated_args,
             instantiated_contract,
             spread,
-            param_args,
+            param_args: call.param_args,
         }))
     }
 }

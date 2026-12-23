@@ -26,8 +26,10 @@
 //! slot and forwarded out of it when it needs storage. The `@implicit`
 //! conversions are [`crate::conversions`]'; the operators,
 //! truthiness tests, and conditional expressions are
-//! [`crate::operators`]', the calls [`crate::calls`]', and the inline
-//! MLIR ops [`crate::mlir_ops`]'. Any other
+//! [`crate::operators`]', the calls [`crate::calls`]', the inline
+//! MLIR ops [`crate::mlir_ops`]', the address builtins
+//! [`crate::address_ops`]', the variant storage ops
+//! [`crate::variant_ops`]', and walruses [`crate::walruses`]'. Any other
 //! implicit operation, and every other expression, is refused by its op.
 
 use pliron::context::{Context, Ptr};
@@ -39,7 +41,7 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_common::token::SourceSpan;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedOp, ImplicitConstruct, ImplicitOp, MlirOpKind, TransferVerdict,
+    CheckedExpr, CheckedOp, ImplicitConstruct, ImplicitOp, MlirOpKind, TransferVerdict, VariantOp,
 };
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
@@ -51,6 +53,7 @@ use mojito_dialect::kgen::constant::{
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::location::RegSpan;
+use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -647,13 +650,7 @@ impl<'a> Emitter<'a> {
         (location, origin): (&SourceSpan, VarId),
     ) -> Result<Value, EmitError> {
         let loaded = self.fresh(location, Some(origin));
-        let (reference, attr, steps) = self.place_operand(ctx, place)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
-        self.define_after_steps(ctx, steps, op, &[loaded]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_places.insert(value, place.clone());
-        Ok(value)
+        self.load_place_as(ctx, place, ty, loaded)
     }
 
     /// The member a copy or a move of a `ty` runs, with its signature,
@@ -790,6 +787,40 @@ impl<'a> Emitter<'a> {
             operand = child;
         }
         (assertions, operand)
+    }
+
+    /// [`Self::load_place`] into the numbered result `loaded`.
+    pub fn load_place_as(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        ty: &Ty,
+        loaded: (u32, RegSpan),
+    ) -> Result<Value, EmitError> {
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
+        self.define_after_steps(ctx, steps, op, &[loaded]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_places.insert(value, place.clone());
+        Ok(value)
+    }
+
+    /// [`Self::move_place`] into the numbered result `moved`.
+    pub fn move_place_into(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        moved: (u32, RegSpan),
+    ) -> Result<Value, EmitError> {
+        let Some(ty) = place.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
+        let ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = LoadConsumeOp::new(ctx, reference, Access::Place(attr), ty).get_operation();
+        self.define_after_steps(ctx, steps, op, &[moved]);
+        Ok(op.deref(ctx).get_result(0))
     }
 
     /// The value of implicit operation `op`, node `node`, over `operand`,
@@ -968,6 +999,21 @@ impl<'a> Emitter<'a> {
             CheckedOp::Mlir { op, operands, .. } => {
                 self.mlir_op(ctx, (expression, node), (op, operands))
             }
+            CheckedOp::Address { op, .. } => {
+                self.address_op(ctx, (expression, node), op, (uses.owned, None))
+            }
+            CheckedOp::Variant { op, .. } => self.variant_op(ctx, (expression, node), op, uses),
+            CheckedOp::Named { .. } => self.walrus_read(ctx, (expression, node), uses),
+            CheckedOp::FieldRef { .. } => {
+                let Some(reference) = node.ty.as_ref().and_then(|ty| match ty.kind() {
+                    TyKind::Ref(reference) => Some(reference.clone()),
+                    _ => None,
+                }) else {
+                    return self.refuse("expr.FieldRef");
+                };
+                self.reference_handle(ctx, expression, &reference)
+            }
+            CheckedOp::Index { .. } => self.storage_read(ctx, (expression, node), uses),
             CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
             op if op.is_method_call() => self.method_call(ctx, expression, node),
             CheckedOp::Invoke { .. } => self.invocation(ctx, (expression, node), None),
@@ -1110,7 +1156,16 @@ impl<'a> Emitter<'a> {
     /// read of a place, which copies where the check copies it.
     fn reads_place(&self, expression: &HirExpr) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
-            Some(CheckedOp::Identifier(..) | CheckedOp::Member { .. }) => true,
+            Some(
+                CheckedOp::Identifier(..)
+                | CheckedOp::Member { .. }
+                | CheckedOp::Named { .. }
+                | CheckedOp::Variant {
+                    op: VariantOp::Project { .. } | VariantOp::Get { .. },
+                    ..
+                },
+            ) => true,
+            Some(op @ CheckedOp::Index { .. }) => op.selected_call().is_none(),
             Some(CheckedOp::Implicit {
                 op: ImplicitOp::Copy,
                 ..
@@ -1198,6 +1253,26 @@ impl<'a> Emitter<'a> {
             let op = pointer_conversion(ctx, value, handle);
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0));
+        }
+        // A field of a value walrus is extracted from the value.
+        if self.rooted_at_value_walrus(expression)
+            && let CheckedOp::Member { field, .. } = &node.op
+            && let Some(object) = expression.children.first()
+        {
+            let base = self.value(ctx, object)?;
+            let Some(ty) = node.ty.clone() else {
+                return self.refuse("expr.untyped");
+            };
+            let result = self.fresh(&location, None);
+            let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+            let op = FieldGetOp::new(ctx, base, field, into).get_operation();
+            self.define(ctx, op, &[result]);
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, ty.clone());
+            if !uses.copy {
+                return Ok(value);
+            }
+            return self.copy_read(ctx, value, &ty, (&location, None));
         }
         let projected =
             self.reaches_reference_result(expression) || self.rooted_at_temporary(expression);
@@ -1428,6 +1503,20 @@ impl<'a> Emitter<'a> {
                 let place = self.place(operand)?;
                 return self.move_place(ctx, &place, node);
             }
+            CheckedOp::Named { .. } => {
+                return self.walrus_transfer(ctx, operand, node);
+            }
+            CheckedOp::Index { object, .. }
+                if transferred.op.selected_call().is_none()
+                    && self
+                        .tables
+                        .expression(self.tables.held(*object))
+                        .and_then(|object| object.ty.as_ref())
+                        .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_))) =>
+            {
+                let place = self.lvalue(ctx, operand)?;
+                return self.move_place(ctx, &place, node);
+            }
             _ if fresh_temporary(transferred) => {
                 return self.value(ctx, operand);
             }
@@ -1489,14 +1578,7 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let moved = self.fresh(&node.location(), Some(place.root));
-        let Some(ty) = place.ty.clone() else {
-            return self.refuse("expr.untyped");
-        };
-        let (reference, attr, steps) = self.place_operand(ctx, place)?;
-        let ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = LoadConsumeOp::new(ctx, reference, Access::Place(attr), ty).get_operation();
-        self.define_after_steps(ctx, steps, op, &[moved]);
-        Ok(op.deref(ctx).get_result(0))
+        self.move_place_into(ctx, place, moved)
     }
 
     /// The one result of `op`, appended as node `node`'s value, its span

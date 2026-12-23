@@ -1249,6 +1249,11 @@ impl Checker {
                 address_space: self.place_address_space(value),
             })
         };
+        // The operand is the binding its name resolves to, whatever origin
+        // its address takes.
+        if matches!(value.kind, ExprKind::Identifier(_)) {
+            self.infer(value)?;
+        }
         // A `ref[o]` binding's origin is the binder its clause names, the
         // enclosing struct's (`ref[Self.o] xs`) or the signature's own
         // (`ref[o] self`), as upstream types the binding `!lit.ref<T, o>`:

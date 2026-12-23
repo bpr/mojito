@@ -24,6 +24,7 @@ use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_registe
 use crate::calls::{CallSetup, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
 use crate::subscripts::{AccessorCall, AccessorEdge, ResultRegister};
+use crate::walruses::Stored;
 
 /// The store plan of subscript `node` when it designates an element by a
 /// compile-time index (`t[0]` of a `Tuple`) through its getter's
@@ -123,15 +124,17 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (target, node): (&HirExpr, &CheckedExpr),
         value: &HirExpr,
-    ) -> Result<(), EmitError> {
+    ) -> Result<Stored, EmitError> {
         match node.op.subscript_lvalue() {
             Some(CheckedSubscriptLValue::Store(plan)) if plan.setter.is_none() => {
                 let handle = self.store_getter(ctx, (target, node), &plan.getter, false)?;
                 let handle = self.peel_handle(ctx, handle, &plan.operand_ty, &node.location())?;
-                self.write_through(ctx, (target, node), handle, (value, &plan.operand_ty))
+                self.write_through(ctx, (target, node), handle, (value, &plan.operand_ty))?;
+                Ok(Stored::Reference(handle))
             }
             Some(CheckedSubscriptLValue::Set { .. }) => {
-                self.setter_store(ctx, (target, node), value)
+                self.setter_store(ctx, (target, node), value)?;
+                Ok(Stored::NoPlace)
             }
             _ => self.refuse("store.setter"),
         }
@@ -865,6 +868,7 @@ impl<'a> Emitter<'a> {
                 .map_or_else(|| node.location(), CheckedExpr::location);
             stored = self.materialize_at(ctx, stored, ty, &at)?;
         }
+        self.yield_stored(ctx, value, stored)?;
         Ok(stored)
     }
 

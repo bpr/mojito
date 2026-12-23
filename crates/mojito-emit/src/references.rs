@@ -24,7 +24,9 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, VariantOp};
+use mojito_checked::checked::{
+    CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
+};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
@@ -35,7 +37,7 @@ use mojito_ir::origin_loans::{
     reference_loan_mutable, reference_origin_places,
 };
 use mojito_ir::slots::CALL_REF_SLOT;
-use mojito_ir::{MirLoan, MirPlace};
+use mojito_ir::{MirLoan, MirPlace, Proj};
 use mojito_types::origin::{OriginPlace, OwnerId, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
@@ -78,10 +80,11 @@ impl<'a> Emitter<'a> {
     /// direct call's `kgen.call`, an accessor's
     /// ([`Self::subscript_call_returning`]), a method's
     /// ([`Self::method_call_returning`]), or an invoked value's
-    /// ([`Self::invocation`]), its result typed as the
-    /// reference. A reference an address builtin or `field_ref`
-    /// (`reference.address`) returns, a `rebind` of one
-    /// (`reference.rebind`), and a reference to a reference, are refused.
+    /// ([`Self::invocation`]), its result typed as the reference; an
+    /// address builtin's conversion ([`Self::address_op`]); or the
+    /// reference to the field a reflected `field_ref` names
+    /// ([`Self::reflected_place`]). A `rebind` of one (`reference.rebind`)
+    /// and a reference to a reference are refused.
     pub fn reference_handle(
         &mut self,
         ctx: &mut Context,
@@ -97,6 +100,14 @@ impl<'a> Emitter<'a> {
             return self.refuse("reference.nested");
         }
         let handle_ty = Some(Ty::new(TyKind::Ref(reference.clone())));
+        if let CheckedOp::FieldRef { step, .. } = &node.op {
+            let place = self.reflected_place(ctx, (call, node), step)?;
+            let handle_ty = Ty::new(TyKind::Ref(reference.clone()));
+            let origin = place.root;
+            return self.at(Some(node.location()), |this| {
+                this.place_reference(ctx, &place, &handle_ty, (&node.location(), origin))
+            });
+        }
         self.at(Some(node.location()), |this| {
             this.with_write_backs(ctx, |this, ctx| match &node.op {
                 CheckedOp::Call { name, .. } => {
@@ -107,9 +118,48 @@ impl<'a> Emitter<'a> {
                 }
                 op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
                 CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
+                CheckedOp::Address { op, .. } => {
+                    this.address_op(ctx, (call, node), op, (false, handle_ty))
+                }
                 _ => this.refuse(&producer_label(node)),
             })
         })
+    }
+
+    /// The place of the field `step` of the argument of the reflected
+    /// `field_ref` call `node`, which `call` evaluates.
+    pub fn reflected_place(
+        &mut self,
+        ctx: &mut Context,
+        (call, node): (&HirExpr, &CheckedExpr),
+        step: &ReflectedFieldStep,
+    ) -> Result<MirPlace, EmitError> {
+        let Some(argument) = call.children.first() else {
+            return self.refuse("reference.address");
+        };
+        let held = self
+            .tables
+            .materialized_temporary(argument.node)
+            .filter(|temporary| !self.owner_slots.contains_key(&temporary.owner));
+        let mut place = match held {
+            Some(temporary) => {
+                self.materialized_operand(ctx, argument, temporary, None)?;
+                let Some(slot) = self.owner_slots.get(&temporary.owner).copied() else {
+                    return self.refuse("place.materialized");
+                };
+                self.hidden_place(slot)?
+            }
+            None => self.lvalue(ctx, argument)?,
+        };
+        let step = match step {
+            ReflectedFieldStep::Named(name) => Proj::Field(name.clone()),
+            ReflectedFieldStep::At(index) => Proj::FieldAt(index.clone()),
+        };
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        place.project(step, ty);
+        Ok(place)
     }
 
     /// Whether the read of the reference the accessor chain `call` returns

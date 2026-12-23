@@ -15,18 +15,18 @@ use mojito_ast::ast::InfixOp;
 use pliron::context::Context;
 
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp, CheckedTransferDest,
-    ConversionSource, ImplicitOp, ValueCategory, VariantOp,
+    AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp,
+    CheckedTransferDest, ConversionSource, ImplicitOp, ValueCategory, VariantOp,
 };
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{
-    borrowed_ref_arguments, construction_origin_places, is_construction, place_fields,
-    pointer_origin_loans, pointer_place_loan, source_within, transfer_destination,
+    borrowed_ref_arguments, construction_origin_places, field_interior, is_construction,
+    place_fields, pointer_origin_loans, pointer_place_loan, source_within, transfer_destination,
     transferred_loans, view_type_interior_loans,
 };
 use mojito_ir::type_facts::carries_references;
 use mojito_ir::{MirInteriorOrigin, MirLoan, MirPlace};
-use mojito_types::origin::{OriginSeg, OwnerId};
+use mojito_types::origin::{Origin, OriginSeg, OwnerId};
 use mojito_types::types::Ty;
 
 use crate::calls::child;
@@ -151,6 +151,25 @@ impl Emitter<'_> {
                 Ok(Vec::new())
             }
             CheckedOp::Mlir { .. } => Ok(Vec::new()),
+            CheckedOp::Address {
+                op: AddressOp::MvalueAsLitRef { mutable },
+                ..
+            } => self.place_address_loans(used, node, *mutable),
+            CheckedOp::Variant {
+                op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
+                ..
+            } => {
+                let mut loans = Vec::new();
+                if holds_references {
+                    for operand in &used.children {
+                        loans.extend(self.aggregate_borrows(operand)?);
+                    }
+                }
+                Ok(loans)
+            }
+            CheckedOp::Address { .. } | CheckedOp::Variant { .. } | CheckedOp::Named { .. } => {
+                Ok(Vec::new())
+            }
             CheckedOp::Call { .. } => self.call_loans(used, node),
             op if op.is_method_call() => self.method_loans(used, node),
             CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),
@@ -375,6 +394,61 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// The loans the address of a place, built by
+    /// `__get_mvalue_as_litref(place)`, carries, as the lowering's
+    /// `place_address_loans` finds them: the place's, or the interior its
+    /// reference's origin names, and the owners a union origin adds.
+    fn place_address_loans(
+        &mut self,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        mutable: bool,
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        let Some(source) = expression.children.first() else {
+            return self.refuse("bind.aggregate_borrow");
+        };
+        let place = self.place(source)?;
+        let reference = node
+            .ty
+            .as_ref()
+            .and_then(|ty| ty.kind().pointer_or_lit_ref());
+        if let Some(reference) = &reference
+            && let Origin::Place(origin) = reference.origin.uncast()
+            && matches!(origin.path.last(), Some(OriginSeg::Subtree))
+        {
+            return Ok(pointer_place_loan(
+                (&mut self.owner_slots, &self.slot_tys),
+                origin,
+                mutable,
+                Some(place),
+                true,
+            ));
+        }
+        let root = place.root;
+        let mut loans = vec![MirLoan {
+            place,
+            mutable,
+            interior: None,
+            shared: true,
+            setup: false,
+        }];
+        if let Some(reference) = node.ty.as_ref().and_then(Ty::pointer_lit_ref)
+            && matches!(reference.origin.uncast(), Origin::Union(_))
+        {
+            loans.extend(
+                pointer_origin_loans(
+                    (&mut self.owner_slots, &self.slot_tys),
+                    &reference.origin,
+                    mutable,
+                )
+                .into_iter()
+                .flatten()
+                .filter(|loan| loan.place.root != root),
+            );
+        }
+        Ok(loans)
+    }
+
     /// The loans of the places the origin of the pointer call `node`'s
     /// contract returns names; `None` for any other result.
     fn contract_pointer_loans(&mut self, node: &CheckedExpr) -> Option<Vec<MirLoan>> {
@@ -472,14 +546,12 @@ impl Emitter<'_> {
         {
             return Ok(loans);
         }
-        if !named.is_empty() {
-            return self.refuse("loan.interior");
-        }
         let (_, borrow) = self.used(source, "bind")?;
+        let interior = field_interior(&place, named);
         loans.push(MirLoan {
             place,
             mutable: borrow == Some(true),
-            interior: None,
+            interior,
             shared: false,
             setup: false,
         });

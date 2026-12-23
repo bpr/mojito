@@ -25,8 +25,9 @@ use crate::mir::{
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_hir::hir::VarId;
+use mojito_ir::lifecycle_rules::variant_payload_ty;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, VariantIndex, struct_template};
+use mojito_types::types::{Ty, TyKind, struct_template};
 use std::collections::{HashMap, HashSet};
 
 /// Name the constructor of every copy and move in `function`, regions
@@ -43,12 +44,6 @@ pub fn name_constructors(function: &mut MirFunction, declarations: &MirDeclarati
         },
         declarations,
     );
-}
-
-/// The type of the payload a variant construction selects by `index` among
-/// `alternatives`; none for an index only an instantiation resolves.
-pub fn variant_payload_ty<'a>(alternatives: &'a [Ty], index: &VariantIndex) -> Option<&'a Ty> {
-    alternatives.get(index.known()?)
 }
 
 fn name_in_blocks(

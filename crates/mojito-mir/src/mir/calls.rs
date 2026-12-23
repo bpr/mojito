@@ -344,10 +344,11 @@ impl<'a> Flatten<'a> {
         bound: bool,
         lower: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let start = self.f.body.instrs.len();
-        // A converted operand's source is what its setup reads.
+        // A converted operand's source is what its setup reads. A walrus
+        // the read is rooted at stores where it is written, before `start`.
         let operand = expression.unconverted();
         let read = self.setup_read(operand);
+        let start = self.f.body.instrs.len();
         let pending = (!read
             && (bound && Self::setup_display(operand) || self.setup_reference(operand)))
         .then(|| SetupReference {

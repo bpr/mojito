@@ -86,6 +86,28 @@ pub enum MirIntrinsicSubscript {
     ComptimeList,
 }
 
+impl MirIntrinsicSubscript {
+    /// The storage a subscript no accessor serves on a `ty` reads.
+    pub fn of(ty: &Ty) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Tuple(_) | TyKind::RuntimePack(_) => Some(Self::TupleStorage),
+            TyKind::VariadicPack(_) => Some(Self::VariadicStorage),
+            TyKind::ComptimeList(_) => Some(Self::ComptimeList),
+            // `Slice.indices` has a public nominal Tuple type but crosses the
+            // VM intrinsic boundary as compiler-private `Value::Tuple`
+            // storage. A checker-selected public Tuple accessor carries a
+            // call contract and therefore never consults this fallback.
+            struct_ty
+                if struct_ty.as_non_simd_struct().is_some()
+                    && mojito_types::types::tuple_elements(ty).is_some() =>
+            {
+                Some(Self::TupleStorage)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A compile-time-known literal.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Const {

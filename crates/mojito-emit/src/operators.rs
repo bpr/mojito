@@ -679,6 +679,7 @@ impl<'a> Emitter<'a> {
         operand: &HirExpr,
         setup: &mut CallSetup,
     ) -> Result<Value, EmitError> {
+        self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
         let (value, start) = match self.setup_reference(operand, None) {
             Some(call) => self.awaiting_setup(call, |this| this.operator_operand(ctx, operand))?,
@@ -713,6 +714,7 @@ impl<'a> Emitter<'a> {
                     };
                     expression = inner;
                 }
+                CheckedOp::Named { .. } => return self.yields_destination(expression, node),
                 CheckedOp::Identifier(..) => {
                     if self.denoted_name(node).is_some() {
                         return false;
@@ -799,7 +801,7 @@ impl<'a> Emitter<'a> {
 
     /// The value of type `ty` moved out of `held`, the slot holding it, at
     /// `location`, which runs its type's `__moveinit__`.
-    fn move_out_held(
+    pub fn move_out_held(
         &mut self,
         ctx: &mut Context,
         held: VarId,
@@ -1168,6 +1170,7 @@ impl<'a> Emitter<'a> {
             return self.value(ctx, transfer);
         }
         if role.receiver && address.is_some() && (lent || read || !temporary) {
+            self.store_walrus_root(ctx, operand)?;
             let tail = self.block().deref(ctx).get_tail();
             let before = self.block().deref(ctx).iter(ctx).count();
             let (value, start) = match self.setup_reference(operand, None) {
@@ -1204,6 +1207,7 @@ impl<'a> Emitter<'a> {
             }
             binding => binding,
         };
+        self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
         let value = self.call_operand(ctx, setup, operand, binding)?;
         if address.is_none() && (self.setup_read(operand) || self.call_setup_read(operand)) {

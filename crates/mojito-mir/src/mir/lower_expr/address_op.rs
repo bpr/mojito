@@ -18,7 +18,13 @@ impl<'a> Flatten<'a> {
         let args = node.args();
         match (op, args.as_slice()) {
             (AddressOp::MvalueAsLitRef { .. }, [value]) => {
-                let place = self.place(*value);
+                // An mvalue a call returned by reference is that reference.
+                if value.reference_result().is_some() {
+                    return self.reference_handle(*value);
+                }
+                let place = self
+                    .lower_projected_reference_place(*value)
+                    .unwrap_or_else(|| self.place(*value));
                 let dest = self.fresh(node.location(), Some(place.root));
                 self.emit(MirInstr::MakeRef { dest, place });
                 dest

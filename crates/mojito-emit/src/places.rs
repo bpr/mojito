@@ -10,33 +10,36 @@
 //! temporary at the storage holding the temporary, as upstream projects an
 //! anonymous `lit.var.decl`, and a written-back subscript at the slot its
 //! getter loads ([`Emitter::write_back_place`]); each is built only where
-//! the place is built as an lvalue ([`Emitter::lvalue`]). A temporary the
-//! check materialized is its owner's slot once that slot is stored. Any
-//! other subscript, a variant's payload, and a `rebind` are refused by
-//! label.
+//! the place is built as an lvalue ([`Emitter::lvalue`]). So is one whose
+//! steps take ops ([`Emitter::takes_ops`]): a storage subscript no accessor
+//! serves (`self.storage[i]`), whose index is built and named by its
+//! register, and a walrus, whose store is ([`Emitter::walrus_place`]). A
+//! variant's payload is a step below its storage. A temporary the check
+//! materialized is its owner's slot once that slot is stored. A subscript
+//! through an accessor and a `rebind` are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention};
+use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention, VariantOp};
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
-use mojito_dialect::mojito::slot::PlaceAttr;
+use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::slots::MATERIALIZED_SLOT;
-use mojito_ir::{MirInteriorOrigin, MirLoan, MirPlace, Proj};
+use mojito_ir::{MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirPlace, Proj, Reg};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::OriginSeg;
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, TyKind};
 
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
-use crate::exprs::op_label;
+use crate::exprs::{Uses, op_label};
 use crate::write_backs::write_back;
 
 /// The slot a reference to `place` that stands where the place's read
@@ -93,6 +96,57 @@ impl Emitter<'_> {
                 .expression(used.node)
                 .and_then(write_back)
                 .is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` designates a place: a name, a walrus, or a
+    /// field, a payload, or a storage element of one.
+    pub fn lends_place(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "place") else {
+            return false;
+        };
+        let Some(node) = self.tables.expression(used.node) else {
+            return false;
+        };
+        match &node.op {
+            CheckedOp::Identifier(..) => true,
+            CheckedOp::Named { .. } => self.yields_destination(used, node),
+            CheckedOp::Index { .. } if node.op.selected_call().is_some() => false,
+            CheckedOp::Index { .. }
+            | CheckedOp::Member { .. }
+            | CheckedOp::Variant {
+                op: VariantOp::Project { .. } | VariantOp::Get { .. },
+                ..
+            } => used
+                .children
+                .first()
+                .is_some_and(|object| self.lends_place(object)),
+            _ => false,
+        }
+    }
+
+    /// Whether the place `expression` designates takes ops of its own to
+    /// reach: a walrus's store, or a storage subscript's index, at the root
+    /// or below a field or a payload step.
+    pub fn takes_ops(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "place") else {
+            return false;
+        };
+        let Some(node) = self.tables.expression(used.node) else {
+            return false;
+        };
+        match &node.op {
+            CheckedOp::Named { .. } => self.yields_destination(used, node),
+            CheckedOp::Index { .. } if node.op.selected_call().is_none() => true,
+            CheckedOp::Variant {
+                op: VariantOp::Project { .. } | VariantOp::Get { .. },
+                ..
+            }
+            | CheckedOp::Member { .. } => used
+                .children
+                .first()
+                .is_some_and(|object| self.takes_ops(object)),
             _ => false,
         }
     }
@@ -171,10 +225,12 @@ impl Emitter<'_> {
     ) -> Result<(Value, PlaceAttr, Vec<Ptr<Operation>>), EmitError> {
         let root = self.slot(place.root)?;
         let mut steps = Vec::new();
-        let no_index = |_| pliron::input_err_noloc!("a place's index is not emitted");
-        let (reference, attr) =
-            place_reference(ctx, self.name, (root, place), &no_index, &mut steps)
-                .map_err(|error| self.failed(&error))?;
+        let index = |reg: Reg| match self.indexes.get(&reg.0) {
+            Some(value) => Ok(*value),
+            None => pliron::input_err_noloc!("a place's index %r{} is not built", reg.0),
+        };
+        let (reference, attr) = place_reference(ctx, self.name, (root, place), &index, &mut steps)
+            .map_err(|error| self.failed(&error))?;
         Ok((reference, attr, steps))
     }
 
@@ -277,6 +333,87 @@ impl Emitter<'_> {
             .map_err(|error| self.failed(&error))
     }
 
+    /// The element that storage subscript `node`, which `expression`
+    /// evaluates, reads, as the lowering's `storage_element_read` and
+    /// intrinsic `Index` read it: a pack's element is loaded from its
+    /// place, and any other storage's is a `mojito.storage_get` of the
+    /// storage's value.
+    pub fn storage_read(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        let [object, index] = expression.children.as_slice() else {
+            return self.refuse("expr.Index");
+        };
+        let location = node.location();
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let object_ty = self
+            .tables
+            .expression(self.handled(object).node)
+            .and_then(|node| node.ty.as_ref());
+        let Some(intrinsic) = object_ty.and_then(MirIntrinsicSubscript::of) else {
+            return self.refuse("expr.Index");
+        };
+        if intrinsic == MirIntrinsicSubscript::VariadicStorage {
+            let place = self.lvalue(ctx, expression)?;
+            let ty = place.ty.clone().unwrap_or(ty);
+            let loaded = self.fresh(&location, Some(place.root));
+            self.interior_invalidations(ctx, expression)?;
+            let value = self.load_place_as(ctx, &place, &ty, loaded)?;
+            self.value_tys.insert(value, ty.clone());
+            if !uses.copy {
+                return Ok(value);
+            }
+            return self.copy_read(ctx, value, &ty, (&location, Some(place.root)));
+        }
+        let base = self.value(ctx, object)?;
+        let at = self.index_operand(ctx, index)?;
+        let dest = self.fresh(&location, None);
+        self.interior_invalidations(ctx, index)?;
+        self.interior_invalidations(ctx, expression)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = StorageGetOp::new(ctx, base, at, PayloadIntrinsic::import(intrinsic), handle)
+            .get_operation();
+        self.define(ctx, op, &[dest]);
+        Ok(op.deref(ctx).get_result(0))
+    }
+
+    /// The place step at `index`, a value of this body, which
+    /// [`Self::place_operand`] looks up by its register.
+    pub fn index_step(&mut self, index: Value) -> Result<Proj, EmitError> {
+        let Some(reg) = self.value_regs.get(&index).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        self.indexes.insert(reg, index);
+        Ok(Proj::Index(Reg(reg)))
+    }
+
+    /// The place name node `node`, whose slot is `slot`, roots.
+    pub fn slot_place(&mut self, slot: VarId, node: &CheckedExpr) -> MirPlace {
+        if let Some(loan) = self.aliases.get(&slot) {
+            let mut place = loan.place.clone();
+            place.through = Some(slot);
+            return place;
+        }
+        let mut place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
+        if place.root_ty.is_none() {
+            let ty = node
+                .binding
+                .and_then(|_| node.place_ty.clone())
+                .or_else(|| node.ty.clone());
+            place.root_ty.clone_from(&ty);
+            place.ty.clone_from(&ty);
+            if let Some(ty) = ty {
+                self.slot_tys.insert(slot, ty);
+            }
+        }
+        place
+    }
+
     /// The place `expression` designates, the ops reaching a call's
     /// reference result or an owned expression temporary built into `ctx`
     /// when given, else refused as `place.reference_result` or by the
@@ -341,8 +478,74 @@ impl Emitter<'_> {
                     None => self.refuse("access.write_back"),
                 }
             }
+            CheckedOp::Named { .. } if self.yields_destination(used, node) => {
+                match (ctx, self.walrus_destinations.get(&node.id)) {
+                    (Some(ctx), _) => self.walrus_place(ctx, (used, node)),
+                    (None, Some(place)) => Ok(place.clone()),
+                    (None, None) => self.refuse("place.Named"),
+                }
+            }
+            CheckedOp::Variant {
+                op: VariantOp::Project { index, .. } | VariantOp::Get { index, .. },
+                ..
+            } => {
+                let Some(storage) = used.children.first() else {
+                    return self.refuse("place.Variant");
+                };
+                let mut place = self.place_in(ctx, storage)?;
+                let Some(ty) = node.place_ty.clone().or_else(|| node.ty.clone()) else {
+                    return self.refuse("place.untyped");
+                };
+                place.project(Proj::Variant(index.clone()), ty);
+                Ok(place)
+            }
+            CheckedOp::Index { .. } if node.op.selected_call().is_none() => {
+                let [object, index] = used.children.as_slice() else {
+                    return self.refuse("place.Index");
+                };
+                let mut ctx = ctx;
+                let mut place = self.place_in(ctx.as_deref_mut(), object)?;
+                let step = match (self.exact_element(object, index), ctx) {
+                    (Some(element), _) => Proj::ConstIndex(element),
+                    (None, Some(ctx)) => {
+                        let index = self.index_operand(ctx, index)?;
+                        self.index_step(index)?
+                    }
+                    (None, None) => return self.refuse("place.Index"),
+                };
+                let Some(ty) = node.place_ty.clone().or_else(|| node.ty.clone()) else {
+                    return self.refuse("place.untyped");
+                };
+                place.project(step, ty);
+                Ok(place)
+            }
             op => self.refuse(&format!("place.{}", op_label(op))),
         }
+    }
+
+    /// The element of tuple `object` the integer literal `index` names.
+    fn exact_element(&self, object: &HirExpr, index: &HirExpr) -> Option<usize> {
+        let object = self.tables.expression(self.handled(object).node)?;
+        let TyKind::Tuple(_) = object.ty.as_ref()?.kind() else {
+            return None;
+        };
+        match &self.tables.expression(index.node)?.op {
+            CheckedOp::Int(value) => usize::try_from(value.to_u64()?).ok(),
+            _ => None,
+        }
+    }
+
+    /// The value of `index`, a storage subscript's, at `Int`.
+    fn index_operand(&mut self, ctx: &mut Context, index: &HirExpr) -> Result<Value, EmitError> {
+        let Some(at) = self
+            .tables
+            .expression(self.handled(index).node)
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        let value = self.value(ctx, index)?;
+        self.materialize_at(ctx, value, &Ty::int(), &at)
     }
 
     /// Whether `object`, a member's object, is an owned expression
@@ -435,24 +638,7 @@ impl Emitter<'_> {
     /// gives a name it bound, else as the name reads.
     fn name_place(&mut self, node: &CheckedExpr) -> Result<MirPlace, EmitError> {
         let slot = self.local_slot(node)?;
-        if let Some(loan) = self.aliases.get(&slot) {
-            let mut place = loan.place.clone();
-            place.through = Some(slot);
-            return Ok(place);
-        }
-        let mut place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
-        if place.root_ty.is_none() {
-            let ty = node
-                .binding
-                .and_then(|_| node.place_ty.clone())
-                .or_else(|| node.ty.clone());
-            place.root_ty.clone_from(&ty);
-            place.ty.clone_from(&ty);
-            if let Some(ty) = ty {
-                self.slot_tys.insert(slot, ty);
-            }
-        }
-        Ok(place)
+        Ok(self.slot_place(slot, node))
     }
 
     /// The payload path of interior domain `interior` when given, its root

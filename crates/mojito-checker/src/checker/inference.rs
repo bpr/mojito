@@ -274,7 +274,7 @@ impl Checker {
                         copyable: self.is_copyable(&ty),
                     });
                 }
-                self.record_at(expression.source_span()).ty = Some(ty);
+                self.record_walrus(expression, ty);
                 return Ok(());
             };
             self.register_named_bindings(value)?;
@@ -319,7 +319,7 @@ impl Checker {
             let destination = self
                 .lookup_ref_binding(name)
                 .map_or(existing, |reference| reference.referent.clone());
-            self.record_at(expression.source_span()).ty = Some(destination);
+            self.record_walrus(expression, destination);
             return Ok(());
         }
         match &expression.kind {
@@ -1921,6 +1921,15 @@ impl Checker {
         } else {
             Ok(default_literal(&ty))
         }
+    }
+
+    /// Record that walrus `expression` has type `ty`, and whether it yields
+    /// the value it stores rather than its destination.
+    fn record_walrus(&self, expression: &Expr, ty: Ty) {
+        let yields_value = self.register_passability(&ty) == RegisterPassability::Proven;
+        let mut facts = self.record_at(expression.source_span());
+        facts.ty = Some(ty);
+        facts.register_passable_result = yields_value;
     }
 
     /// A display or comprehension element's type, as

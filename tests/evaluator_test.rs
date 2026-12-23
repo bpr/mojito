@@ -1800,6 +1800,36 @@ fn walrus_updates_and_produces_its_value() {
     );
 }
 
+/// A register-passable walrus is the value it stored, which a later operand
+/// changing its target does not change; a memory one is its destination,
+/// read at the call's setup.
+#[test]
+fn walrus_operand_is_stored_where_it_is_written() {
+    assert_eq!(
+        output(include_str!("../assets/ok/walrus_operand_order.mojo")),
+        concat!(
+            "two 5 105\n",
+            "two 205 205\n",
+            "owned 5 105\n",
+            "owned 205 205\n",
+            "two 4 104\n",
+            "two 204 204\n",
+            "two 9 109\n",
+            "two 209 209\n",
+            "106\n",
+            "406\n",
+            "lend 104 104\n",
+            "copy 105\n",
+            "own 105 105\n",
+            "own 205 205\n",
+            "field 106 106\n",
+            "214\n",
+            "1\n",
+            "2\n",
+        )
+    );
+}
+
 #[test]
 fn unsafe_pointer_provenance_arithmetic_and_deallocation() {
     assert_eq!(

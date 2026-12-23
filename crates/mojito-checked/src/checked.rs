@@ -2010,10 +2010,13 @@ pub enum CheckedOp {
         Option<Box<CheckedCallee>>,
     ),
     /// A walrus `target := value`, its target an lvalue as an
-    /// assignment's is.
+    /// assignment's is. It `yields_value` when the check proved its type
+    /// register-passable: it is the value stored, as upstream's `emitWalrus`
+    /// loads one, where a memory type's is its destination.
     Named {
         target: CheckedNodeId,
         value: CheckedNodeId,
+        yields_value: bool,
     },
     /// A conditional expression. Its `result` is [`ResultConvention::Direct`]
     /// when the check proved it register-passable, so the arms yield it as
@@ -2350,6 +2353,7 @@ impl CheckedOp {
             | Self::Named {
                 target: left,
                 value: right,
+                yields_value: _,
             } => operands.extend([*left, *right]),
             Self::Index { object, index, .. } => {
                 operands.push(*object);
@@ -2599,11 +2603,16 @@ impl CheckedOp {
                 operands: map_ids(map, operands),
                 result: *result,
             },
-            Self::Named { target, value } => {
+            Self::Named {
+                target,
+                value,
+                yields_value,
+            } => {
                 let target = map.expression(*target);
                 Self::Named {
                     target,
                     value: map.expression(*value),
+                    yields_value: *yields_value,
                 }
             }
             Self::Infix(op, left, right, result, selected) => {
@@ -6708,6 +6717,14 @@ pub(crate) fn expression_node(
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
     let result = result_convention(facts, &op);
+    let op = match op {
+        CheckedOp::Named { target, value, .. } => CheckedOp::Named {
+            target,
+            value,
+            yields_value: facts.register_passable_result,
+        },
+        op => op,
+    };
     let op = op
         .with_result(result)
         .with_callee(node_callee(facts))

@@ -80,12 +80,16 @@
 //! lifted body's generator built beside the body's, and called by name or read as its
 //! `mojito.closure_make`. Each value is
 //! typed where it is built. An inline `__mlir_op` ([`mlir_ops`]) is the op
-//! it names over its operands' values. Every other construct is refused by
+//! it names over its operands' values, and so are the address builtins
+//! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
+//! walrus ([`walruses`]) stores where it is written and yields the value
+//! stored or its destination. Every other construct is refused by
 //! a stable label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
 //! emitter's ops are checked against the import's by exporting both
 //! (`tests/emit_test.rs`).
 
+mod address_ops;
 mod callables;
 mod calls;
 mod closures;
@@ -108,6 +112,8 @@ mod stores;
 mod subscripts;
 mod synthesized;
 mod thunks;
+mod variant_ops;
+mod walruses;
 mod write_backs;
 
 pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};

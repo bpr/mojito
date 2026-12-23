@@ -58,7 +58,7 @@ use mojito_types::mlir::{PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg, tuple_elements};
+use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub mod call_graph;
@@ -131,7 +131,8 @@ mod callable_values;
 pub use callable_values::{callable_targets, nested_instructions};
 mod calls;
 mod constructor_calls;
-pub use constructor_calls::{name_constructors, variant_payload_ty};
+pub use constructor_calls::name_constructors;
+pub use mojito_ir::lifecycle_rules::variant_payload_ty;
 mod copies;
 pub use copies::{Relocated, relocated_structs};
 mod teardown_calls;

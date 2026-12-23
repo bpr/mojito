@@ -114,6 +114,14 @@ pub fn fresh_temporary(node: &CheckedExpr) -> bool {
                     result: Some(_),
                     ..
                 }
+                | CheckedOp::Address {
+                    result: Some(_),
+                    ..
+                }
+                | CheckedOp::Variant {
+                    result: Some(_),
+                    ..
+                }
         )
 }
 

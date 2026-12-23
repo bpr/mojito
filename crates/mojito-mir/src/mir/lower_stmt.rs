@@ -1806,17 +1806,29 @@ impl<'a> Flatten<'a> {
         (value, value_place)
     }
 
-    /// The destination walrus `node` yields borrowed after its store, as
-    /// upstream's `emitWalrus` yields a memory lvalue's: its target — a
+    /// The destination walrus `node` yields borrowed after its store
+    /// ([`Self::walrus_stored_place`]), as upstream's `emitWalrus` yields a
+    /// memory type's: its target — a
     /// name, a field, a subscript through its getter's reference, a pointer
     /// dereference, or a call's reference result. The store lowers once, at
     /// the walrus's first lowering in its statement, where it is written;
     /// every later place or read of the walrus is the destination, a
     /// reference handle read through its materialized slot. `None` for any
-    /// other node, and for a subscript its setter stores, which is no
-    /// memory lvalue.
+    /// other node, for a walrus that yields the value it stored, and for a
+    /// subscript its setter stores, which is no memory lvalue.
     pub(in crate::mir) fn walrus_destination(&mut self, node: Node<'a>) -> Option<MirPlace> {
-        let CheckedOp::Named { target, value } = node.op() else {
+        match node.op() {
+            CheckedOp::Named {
+                yields_value: false,
+                ..
+            } => self.walrus_stored_place(node),
+            _ => None,
+        }
+    }
+
+    /// The place the walrus `node` stores through, its store lowered once.
+    pub(in crate::mir) fn walrus_stored_place(&mut self, node: Node<'a>) -> Option<MirPlace> {
+        let CheckedOp::Named { target, value, .. } = node.op() else {
             return None;
         };
         let (target, value) = (node.operand_of(*target)?, node.operand_of(*value)?);
@@ -1826,24 +1838,30 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.walrus_destinations.get(&node.id()) {
             return Some(place.clone());
         }
-        let place = if let CheckedOp::Identifier(name, _) = target.op() {
-            self.outside_call_setup(|this| this.walrus_name_store(value, target.checked, name));
-            self.pure_field_place(target)
-        } else {
-            match self.outside_call_setup(|this| this.lower_set_place(target, value)) {
-                Some(StoredDestination::Place(place)) => Some(place),
-                Some(StoredDestination::Reference(handle)) => {
-                    self.materialize_stored_reference(target, handle)
+        // The store lies at the walrus, whichever consumer reaches it first.
+        let place = self
+            .at(node.location(), |this| {
+                if let CheckedOp::Identifier(name, _) = target.op() {
+                    this.outside_call_setup(|this| {
+                        this.walrus_name_store(value, target.checked, name);
+                    });
+                    this.pure_field_place(target)
+                } else {
+                    match this.outside_call_setup(|this| this.lower_set_place(target, value)) {
+                        Some(StoredDestination::Place(place)) => Some(place),
+                        Some(StoredDestination::Reference(handle)) => {
+                            this.materialize_stored_reference(target, handle)
+                        }
+                        None => None,
+                    }
                 }
-                None => None,
-            }
-        }
-        .unwrap_or_else(|| {
-            self.emit(MirInstr::Unsupported(
-                "a walrus whose store lowers no destination".to_string(),
-            ));
-            MirPlace::root(self.var("$invalid_place"), None)
-        });
+            })
+            .unwrap_or_else(|| {
+                self.emit(MirInstr::Unsupported(
+                    "a walrus whose store lowers no destination".to_string(),
+                ));
+                MirPlace::root(self.var("$invalid_place"), None)
+            });
         self.walrus_destinations.insert(node.id(), place.clone());
         Some(place)
     }
