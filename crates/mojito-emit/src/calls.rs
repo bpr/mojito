@@ -925,9 +925,46 @@ impl Emitter<'_> {
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
             self.value_tys.insert(flag, Ty::bool());
-            self.error_region(ctx, flag, edge)?;
+            self.error_region(ctx, flag, (edge.slot, &edge.ty), edge.conversion.as_ref())?;
         }
         Ok(value)
+    }
+
+    /// The `kgen.call` of `callee` a forwarding thunk is, over `operands`,
+    /// the collector among them its operand `spread`, its result typed
+    /// `ty`: numbered before the flag of a raising frame's call, which
+    /// raises into the frame's own error slot, its error region after it,
+    /// every op at no location.
+    pub fn forwarding_call(
+        &mut self,
+        ctx: &mut Context,
+        callee: FuncSymbolAttr,
+        mut operands: Vec<Value>,
+        (spread, ty): (Option<usize>, &Ty),
+    ) -> Result<Value, EmitError> {
+        let mut types = vec![import_type(ctx, ty).map_err(|error| self.failed(&error))?];
+        let mut registers = vec![self.next_register()];
+        if let Some(slot) = self.error_slot {
+            operands.push(self.slot(slot)?);
+            let flag = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
+            types.insert(0, flag);
+            registers.insert(0, self.next_register());
+        }
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: import_spread(spread).map_err(|error| self.failed(&error))?,
+            param_args: Vec::new(),
+        };
+        let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
+        self.define_unspanned(ctx, op, &registers);
+        if let Some(slot) = self.error_slot {
+            let Some(error) = self.slot_tys.get(&slot).cloned() else {
+                return self.refuse("slot.untyped");
+            };
+            let flag = op.deref(ctx).get_result(0);
+            self.error_region(ctx, flag, (slot, &error), None)?;
+        }
+        Ok(op.deref(ctx).get_result(registers.len() - 1))
     }
 
     /// The `external_call` `node`, of `symbol`, which `expression`
@@ -2387,34 +2424,35 @@ impl Emitter<'_> {
         self.materialize_in_slot(ctx, expression, value, &ty)
     }
 
-    /// The error region of a call raising through `edge`, its flag
-    /// `flag`, as the lowering's `error_region` builds it: an `hlcf.if` on
+    /// The error region of a call raising an error of type `ty` into slot
+    /// `slot`, its flag `flag`, as the lowering's `error_region` builds it: an `hlcf.if` on
     /// the flag whose `then` marks the error slot initialized and raises
     /// to the `try` the call is in, or out of the function, through that
-    /// slot, or, when the edge converts its error, through the nearest
+    /// slot, or, given the error's `conversion`, through the nearest
     /// error slot, which it stores the converted error into; and whose
     /// `else` yields.
     fn error_region(
         &mut self,
         ctx: &mut Context,
         flag: Value,
-        edge: &RaiseEdge,
+        (slot, ty): (VarId, &Ty),
+        conversion: Option<&(ConversionMaterialization, SourceSpan)>,
     ) -> Result<(), EmitError> {
         let op = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
         self.in_region(ctx, (op, 0), |this, ctx| {
-            let place = MirPlace::root(edge.slot, Some(edge.ty.clone()));
+            let place = MirPlace::root(slot, Some(ty.clone()));
             let (reference, attr, steps) = this.place_operand(ctx, &place)?;
             let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
             this.define_after_steps(ctx, steps, marked, &[]);
-            if let Some((conversion, site)) = &edge.conversion {
-                let error = this.converted_error(ctx, (edge.slot, &edge.ty), conversion, site)?;
-                let exit = this.raise_exit(ctx, error, Some(&edge.ty))?;
+            if let Some((conversion, site)) = conversion {
+                let error = this.converted_error(ctx, (slot, ty), conversion, site)?;
+                let exit = this.raise_exit(ctx, error, Some(ty))?;
                 this.terminate(ctx, exit);
                 return Ok(());
             }
             let exit = match &this.raise_target {
                 Some(target) => {
-                    let Some((handler, _)) = target.handler(Some(&edge.ty)) else {
+                    let Some((handler, _)) = target.handler(Some(ty)) else {
                         return this.refuse("call.raise_unrouted");
                     };
                     TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation()

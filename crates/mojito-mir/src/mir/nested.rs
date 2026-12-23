@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ir::closures::{ForwardedArgument, forwarded_reference};
 use mojito_ir::storage_binders::StorageBinders;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -585,31 +586,7 @@ fn lower_closure_storage(
     let Some((name, _)) = storage.ty.kind().as_non_simd_struct() else {
         unreachable!("a closure's storage is a struct")
     };
-    let parameter_names: Vec<String> = captures
-        .iter()
-        .map(|capture| match capture.name.as_str() {
-            "self" => "__capture_self".to_string(),
-            name => name.to_string(),
-        })
-        .collect();
-    let parameters: Vec<FieldwiseParameter<'_>> = storage
-        .fields
-        .iter()
-        .zip(captures)
-        .zip(&parameter_names)
-        .map(|(((field, ty), capture), parameter)| FieldwiseParameter {
-            field,
-            parameter,
-            ty: ty.clone(),
-            convention: match capture.kind {
-                mojito_ast::ast::CaptureKind::Copy => None,
-                mojito_ast::ast::CaptureKind::Move => Some(ArgConvention::Var),
-                mojito_ast::ast::CaptureKind::Imm
-                | mojito_ast::ast::CaptureKind::Mut
-                | mojito_ast::ast::CaptureKind::Ref => Some(ArgConvention::Ref),
-            },
-        })
-        .collect();
+    let parameters = storage.initializer_parameters(captures);
     // The storage's initializers are declared before the storage itself,
     // whose register-passability none of them reads.
     let byref_result = declarations.initializer_byref_result(name, false);
@@ -625,22 +602,7 @@ fn lower_closure_storage(
         byref_result,
         functions,
     );
-    // Upstream's storage `__del__` is trivial exactly when the storage is
-    // trivially register-passable (`ClosureEmitter`'s
-    // `__unsafe_is_trivially_deinitable`), as are its copy and move, and
-    // its `liftClosure` synthesizes the fieldwise move and, for a copyable
-    // storage, copy; a trivially register-passable storage's are the value
-    // itself.
-    let synthesized: &[SynthesizedMember] =
-        match (storage.declared.trivially_register_passable(), copyable) {
-            (true, _) => &[],
-            (false, false) => &[SynthesizedMember::Destroy, SynthesizedMember::Move],
-            (false, true) => &[
-                SynthesizedMember::Destroy,
-                SynthesizedMember::Move,
-                SynthesizedMember::Copy,
-            ],
-        };
+    let synthesized = storage.lifecycle_members();
     for &member in synthesized {
         let byref_result = member.is_initializer() && byref_result;
         declarations.functions.push(synthesized_declaration(
@@ -787,90 +749,53 @@ fn lower_storage_call_witness(
     };
     let root = |var: usize, ty: &Ty| MirPlace::root(var as VarId, Some(ty.clone()));
     let mut instrs = Vec::new();
-    // The method takes the storage `read self`: by address when it is
-    // memory-only, as upstream's lifted closure method binds it.
-    let recv = if storage.declared.register_passable() {
-        let recv = register(&storage.ty);
-        instrs.push(MirInstr::LoadPlace {
-            dest: recv,
-            place: root(0, &storage.ty),
-        });
-        recv
-    } else {
-        let place = root(0, &storage.ty);
-        let handle = crate::mir::mir_place_handle_ty(
-            &place,
-            false,
-            Some(mojito_types::origin::Mutability::Immutable),
-        )
-        .unwrap_or_else(Ty::error);
-        let recv = register(&handle);
-        instrs.push(MirInstr::MakeRef { dest: recv, place });
-        recv
-    };
-    let mut args = Vec::new();
-    let mut spread = None;
-    for (index, (_, ty, convention)) in parameters.iter().enumerate() {
-        let var = index + 1;
-        let by_address = storage
-            .declared
-            .parameters_by_address
-            .get(index)
-            .copied()
-            .unwrap_or(false)
-            && *convention != Some(ArgConvention::Ref);
-        let mutability = if matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref)) {
-            mojito_types::origin::Mutability::Mutable
-        } else {
-            mojito_types::origin::Mutability::Immutable
-        };
-        let dest = register(&if by_address {
-            crate::mir::mir_place_handle_ty(&root(var, ty), false, Some(mutability))
-                .unwrap_or_else(Ty::error)
-        } else {
-            ty.clone()
-        });
-        // An owned parameter hands its storage on, as the method's owned
-        // argument binds it, and runs no move initializer.
-        instrs.push(if is_owned(convention) {
-            MirInstr::UseVar {
+    let mut forward = |var: usize, ty: &Ty, forwarded: ForwardedArgument| match forwarded {
+        ForwardedArgument::Owned => {
+            let dest = register(ty);
+            instrs.push(MirInstr::UseVar {
                 dest,
                 var: var as VarId,
                 mode: UseMode::Forward,
                 constructor: None,
-            }
-        } else if by_address {
-            // A by-address parameter forwards its own slot's address, as
-            // upstream's witness passes the `!lit.ref` it received.
-            MirInstr::MakeRef {
+            });
+            dest
+        }
+        ForwardedArgument::Address(mutability) => {
+            let place = root(var, ty);
+            let handle = crate::mir::mir_place_handle_ty(&place, false, Some(mutability))
+                .unwrap_or_else(Ty::error);
+            let dest = register(&handle);
+            instrs.push(MirInstr::MakeRef { dest, place });
+            dest
+        }
+        ForwardedArgument::Value => {
+            let dest = register(ty);
+            instrs.push(MirInstr::LoadPlace {
                 dest,
                 place: root(var, ty),
-            }
-        } else {
-            // A register-passable `read` parameter (the forwarded collector
-            // among them) forwards its value, as upstream's witness passes it.
-            MirInstr::LoadPlace {
-                dest,
-                place: root(var, ty),
-            }
-        });
+            });
+            dest
+        }
+    };
+    let recv = forward(0, &storage.ty, storage.forwarded_receiver());
+    let mut args = Vec::new();
+    let mut spread = None;
+    for (index, (_, ty, convention)) in parameters.iter().enumerate() {
+        let var = index + 1;
         // Every parameter forwards at its slot of the method's layout, the
         // positional collector as the spread pack and the `**kwargs`
         // collector as the forwarded one.
         if method.slot_parameter(var) == mojito_checked::declaration::SlotParameter::Variadic {
             spread = Some(args.len());
         }
-        args.push(dest);
+        args.push(forward(
+            var,
+            ty,
+            storage.forwarded_argument(index, *convention),
+        ));
     }
     // The method's reference result, as the witness returns it.
-    let reference = method
-        .returns_reference
-        .then(|| mojito_types::origin::RefTy {
-            referent: method.ret_ty.clone(),
-            origin: mojito_types::origin::Origin::Untracked { mutable: false },
-            mutability: mojito_types::origin::Mutability::Immutable,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        });
+    let reference = forwarded_reference(method);
     let dest = register(&reference.clone().map_or_else(
         || method.ret_ty.clone(),
         |reference| TyKind::Ref(reference).into(),

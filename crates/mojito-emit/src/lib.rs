@@ -78,9 +78,10 @@
 //! each nested `def` or lambda emitted where its declaration stands, as
 //! upstream's `ClosureEmitter` emits it, its lifted body's generator built
 //! beside the body's; a capturing one's storage built there over its
-//! captures ([`closure_storage`]), and called or read from its slot, any
-//! other called by name or read as its `mojito.closure_make`. Each value is
-//! typed where it is built. An inline `__mlir_op` ([`mlir_ops`]) is the op
+//! captures ([`closure_storage`]), its members and `__call__` witness
+//! synthesized beside its method ([`storage_members`]), and called or read
+//! from its slot, any other called by name or read as its
+//! `mojito.closure_make`. Each value is typed where it is built. An inline `__mlir_op` ([`mlir_ops`]) is the op
 //! it names over its operands' values, and so are the address builtins
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
 //! walrus ([`walruses`]) stores where it is written and yields the value
@@ -110,6 +111,7 @@ mod operators;
 mod places;
 mod references;
 mod stmts;
+mod storage_members;
 mod stores;
 mod subscripts;
 mod synthesized;

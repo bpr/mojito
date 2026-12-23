@@ -3,8 +3,7 @@
 //! function a lowering unit lowers to is emitted straight from its checked
 //! program, and each the emitter builds exports to the MIR lowering's text.
 //! A body holding a construct the emitter does not build yet is refused by
-//! its label and counted. No lowered function goes unemitted but the members
-//! synthesized for a closure's storage ([`is_storage_member`]).
+//! its label and counted. No lowered function goes unemitted.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -97,12 +96,11 @@ impl Lowered<'_> {
         }
     }
 
-    /// Each lowered function missing from `emitted`, but those no walk
-    /// emits yet.
+    /// Each lowered function missing from `emitted`.
     pub fn unemitted(&self, emitted: &HashSet<String>) -> impl Iterator<Item = Outcome> {
         self.functions
             .iter()
-            .filter(|(name, _)| !emitted.contains(name) && !is_storage_member(name))
+            .filter(|(name, _)| !emitted.contains(name))
             .map(|(name, _)| self.wrong(name, "no unit emits it"))
     }
 
@@ -149,16 +147,4 @@ fn verify_alone(ctx: &mut Context, op: Ptr<Operation>) -> pliron::result::Result
     let module = ModuleOp::new(ctx, name);
     op.insert_at_back(module.get_body(ctx, 0), ctx);
     verify_operation(module.get_operation(), ctx)
-}
-
-/// Whether the function `name` is a member synthesized for a closure's
-/// storage: its fieldwise initializer, a lifecycle member, or its
-/// `__call__` witness. No walk emits these until R3451.
-fn is_storage_member(name: &str) -> bool {
-    name.rsplit_once("$__storage.").is_some_and(|(_, member)| {
-        matches!(
-            member,
-            "__init__" | "__deinit__" | "__moveinit__" | "__copyinit__" | "__call__"
-        )
-    })
 }

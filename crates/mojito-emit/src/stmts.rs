@@ -173,7 +173,7 @@ impl Emitter<'_> {
             self.define(ctx, op, &[moved]);
         } else {
             let reg = self.fresh(&SourceSpan::new(None, DUMMY_SPAN), None).0;
-            self.define_unspanned(ctx, op, reg);
+            self.define_unspanned(ctx, op, &[reg]);
         }
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty.clone());

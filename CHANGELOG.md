@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds the members synthesized for a
+  capturing closure's storage: its fieldwise `__init__`, its destructor,
+  move, and copy, and the always-inline `__call__` that forwards to the
+  closure's body. Every function the lowering makes is now emitted or
+  refused by name. Over the corpus 503 more functions emit identically,
+  and 54 more of the library's. Compiled programs are unchanged (R3451).
+
 - The emitter (`mojito-emit`) now builds a capturing closure whose storage
   declares its enclosing compile-time parameters: every reference to one in
   its body, its defaults, and the closures nested in it moves to the

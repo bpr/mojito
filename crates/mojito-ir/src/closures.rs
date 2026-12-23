@@ -9,17 +9,20 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
-use mojito_ast::ast::CaptureKind;
+use mojito_ast::ast::{ArgConvention, CaptureKind};
 use mojito_checked::checked::{
     CheckedClosureStorage, CheckedDef, CheckedFnParam, CheckedNodeId, CheckedProgram,
     CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, ParamDecl, Ty, TyArg, TyKind};
+
+use crate::declare::{FieldwiseParameter, SynthesizedMember};
 
 /// A nested `def` lifted to a top-level function: the mangled name it
 /// becomes and the enclosing locals it captures.
@@ -112,6 +115,101 @@ impl ClosureStorage {
     pub fn moves_binders(&self) -> bool {
         self.param_decls != self.parameters
     }
+
+    /// The parameters of its fieldwise `__init__`, which the closure's
+    /// declaration calls over its `captures`: one per field, named after
+    /// the capture it keeps, a `var` capture's read, a moved one's owned,
+    /// and a reference one's a `ref` whose reference the field stores.
+    pub fn initializer_parameters<'a>(
+        &'a self,
+        captures: &'a [NestedCapture],
+    ) -> Vec<FieldwiseParameter<'a>> {
+        self.fields
+            .iter()
+            .zip(captures)
+            .map(|((field, ty), capture)| FieldwiseParameter {
+                field,
+                parameter: match capture.name.as_str() {
+                    "self" => "__capture_self",
+                    name => name,
+                },
+                ty: ty.clone(),
+                convention: match capture.kind {
+                    CaptureKind::Copy => None,
+                    CaptureKind::Move => Some(ArgConvention::Var),
+                    CaptureKind::Imm | CaptureKind::Mut | CaptureKind::Ref => {
+                        Some(ArgConvention::Ref)
+                    }
+                },
+            })
+            .collect()
+    }
+
+    /// The lifecycle members synthesized for it.
+    ///
+    /// Upstream's storage `__del__` is trivial exactly when the storage is
+    /// trivially register-passable (`ClosureEmitter`'s
+    /// `__unsafe_is_trivially_deinitable`), as are its copy and move, and
+    /// its `liftClosure` synthesizes the fieldwise move and, for a
+    /// copyable storage, copy; a trivially register-passable storage's are
+    /// the value itself.
+    pub fn lifecycle_members(&self) -> &'static [SynthesizedMember] {
+        match (
+            self.declared.trivially_register_passable(),
+            self.declared.copyable,
+        ) {
+            (true, _) => &[],
+            (false, false) => &[SynthesizedMember::Destroy, SynthesizedMember::Move],
+            (false, true) => &[
+                SynthesizedMember::Destroy,
+                SynthesizedMember::Move,
+                SynthesizedMember::Copy,
+            ],
+        }
+    }
+
+    /// How its `__call__` witness hands its own `self` to its method, which
+    /// takes the storage `read self`: by address when it is memory-only, as
+    /// upstream's lifted closure method binds it.
+    pub fn forwarded_receiver(&self) -> ForwardedArgument {
+        if self.declared.register_passable() {
+            ForwardedArgument::Value
+        } else {
+            ForwardedArgument::Address(Mutability::Immutable)
+        }
+    }
+
+    /// How its `__call__` witness hands its parameter `index`, its receiver
+    /// aside, of `convention` to its method.
+    pub fn forwarded_argument(
+        &self,
+        index: usize,
+        convention: Option<ArgConvention>,
+    ) -> ForwardedArgument {
+        let by_address = self.declared.parameters_by_address.get(index) == Some(&true);
+        match convention {
+            Some(ArgConvention::Var) => ForwardedArgument::Owned,
+            Some(ArgConvention::Ref) => ForwardedArgument::Value,
+            _ if !by_address => ForwardedArgument::Value,
+            Some(ArgConvention::Mut) => ForwardedArgument::Address(Mutability::Mutable),
+            _ => ForwardedArgument::Address(Mutability::Immutable),
+        }
+    }
+}
+
+/// How a storage's `__call__` witness hands one of its slots to the
+/// storage's method.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ForwardedArgument {
+    /// The slot's storage handed on, running no move initializer, as the
+    /// method's owned argument binds it.
+    Owned,
+    /// The slot's address, as mutable as this, as upstream's witness passes
+    /// the `!lit.ref` it received.
+    Address(Mutability),
+    /// A register-passable `read` parameter's value, the forwarded
+    /// collector's among them.
+    Value,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -488,6 +586,17 @@ pub fn storage_parameter(
         vec![storage.ty.clone()],
         vec![writes],
     )
+}
+
+/// The reference a storage's `__call__` witness returns of its `method`'s
+/// reference result; `None` for a method returning a value.
+pub fn forwarded_reference(method: &FunctionDeclaration) -> Option<RefTy> {
+    method.returns_reference.then(|| RefTy {
+        referent: method.ret_ty.clone(),
+        origin: Origin::Untracked { mutable: false },
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    })
 }
 
 /// The mutability each slot's `ref` handle of a nested function has, its

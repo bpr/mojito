@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3484**.
+Next free ID: **R3485**.
 
 ## Ordered Work
 
@@ -1422,8 +1422,10 @@ read in the enclosing body since R3448 (2026-12-23,
 storage's method, is framed there since R3449 (2026-12-23). The enclosing
 binders a storage declares as its own move to it in the emitted ops since
 R3450 (2026-12-23), by the rule MIR's lowering applies
-(`mojito_ir::storage_binders`). The R3284 census is
-`target/probes/r3284x/c2.tsv`.
+(`mojito_ir::storage_binders`). The storage's synthesized members and its
+`__call__` witness are emitted beside the method since R3451 (2026-12-23,
+`crates/mojito-emit/src/storage_members.rs`), so no closure construct is
+left out but R3452's. The R3284 census is `target/probes/r3284x/c2.tsv`.
 
 - [ ] **R3452 An inflated function value is not emitted**
 
@@ -1475,24 +1477,6 @@ R3450 (2026-12-23), by the rule MIR's lowering applies
     the same text.
   - Done when `emit-mir` of every `assets` fixture is byte-identical.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3451 A closure storage's synthesized members and `__call__`
-  witness are not emitted**
-
-  The census reaches no storage's `__init__`, `__deinit__`,
-  `__moveinit__`, `__copyinit__`, or `__call__` (`UNREACHED` in the R3284
-  census).
-  - `lower_closure_storage`'s fieldwise `__init__` and lifecycle members,
-    framed as a struct's are (`crates/mojito-emit/src/synthesized.rs`'s
-    `fieldwise_frame` and `lifecycle_frame`) and emitted beside the
-    storage's method by `Emitter::emit_closure`.
-  - `lower_storage_call_witness`, upstream's `emitStorageCallWitness`:
-    the always-inline forward to the method, each parameter forwarded by
-    value, by address, or owned, a collector as the spread pack, and its
-    error region.
-  - Probe: `nested_def_capture_storage.mojo`'s storages' members.
-  - Depends on R3450.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
@@ -3366,6 +3350,25 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     over two distinct lists, with `s += 5` through the result, prints `12
     12` for `q[0]` and the result, as at the pin.
   - Found while landing R2344 (2026-11-19).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3484 A nested `def`'s `ref[o]` clause cannot name an enclosing
+  origin parameter**
+
+  In `def refs[o: MutOrigin](ref[o] xs: Int, k: Int)`, a nested `def pick(i:
+  Int) {mut xs, k} -> ref[o] Int: return xs` is rejected ("Undefined
+  variable 'o'"), where the pin prints `6` for `pick(0) = 5` and `pick(0) +
+  k` over `k = 1`.
+  - Only the `ref[...]` clause of the nested signature fails. A nested
+    `Pointer[Int, o]` annotation, and `o` named in the nested body, run.
+  - Probe: `def pick(ref[o] y: Int) -> Int`, with no capture list, fails
+    alike, where the pin prints `4` for `pick(xs) + k` over `3` and `1`.
+  - Once it checks, it is the first closure whose `__call__` witness
+    returns a reference (`mojito_ir::closures::forwarded_reference`). Check
+    that the lowering and the emitter agree on it (`tests/emit_test.rs`'s
+    `emits_storage_members`).
+  - Found while landing R3451 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14028,12 +14031,15 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   'main$head$__storage.head' is received by address but passes a List[Int]
   value", and "carries 0 of its 2 compile-time arguments"), where the pin
   prints `13` for `head(zs)` over `[9]` and `k = 4`.
-  - The witness (`lower_storage_call_witness`,
-    `crates/mojito-mir/src/mir/nested.rs`) forwards the slot's value, and
-    never binds the method's implicit `ys_is_origin` and `ys_is_mut`.
+  - The witness forwards the slot's value
+    (`ClosureStorage::forwarded_argument`, `mojito_ir::closures`), and never
+    binds the method's implicit `ys_is_origin` and `ys_is_mut`.
   - Upstream's `emitStorageCallWitness` declares the method's own
     parameters and passes each argument as the method takes it.
-  - R3451 ports the witness to the emitter, so the fix belongs in both.
+  - Both lowerings read that rule: MIR's `lower_storage_call_witness`
+    (`crates/mojito-mir/src/mir/nested.rs`) and the emitter's
+    `Emitter::storage_call` (`crates/mojito-emit/src/storage_members.rs`).
+    The implicit binders' arguments are each lowering's own.
   - Found while landing R3449 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.

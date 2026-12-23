@@ -1032,12 +1032,6 @@ fn lower_fieldwise_members(
     functions: &mut Vec<(String, MirFunction)>,
 ) {
     let receiver = MirStructDeclaration::self_type(name, parameters);
-    // An immutable reference field stores an immutable handle, which an
-    // immutable argument can lend.
-    let mutable = |ty: &Ty| {
-        !matches!(ty.kind(), TyKind::Ref(reference)
-            if reference.mutability == mojito_types::origin::Mutability::Immutable)
-    };
     let mut instrs = Vec::new();
     let mut reg_types = HashMap::new();
     // The `out self` result follows the parameters ([`lower_struct_member`]).
@@ -1054,20 +1048,9 @@ fn lower_fieldwise_members(
             ty: Some(ty.clone()),
             through: None,
         };
-        if let Some(referent) = parameter.referent() {
-            let mutable = mutable(ty);
-            let reference: Ty = TyKind::Ref(mojito_types::origin::RefTy {
-                referent: referent.clone(),
-                origin: mojito_types::origin::Origin::Untracked { mutable },
-                mutability: if mutable {
-                    mojito_types::origin::Mutability::Mutable
-                } else {
-                    mojito_types::origin::Mutability::Immutable
-                },
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            })
-            .into();
-            reg_types.insert(reg.0, reference);
+        if let Some(reference) = parameter.stored_reference() {
+            let referent = reference.referent.clone();
+            reg_types.insert(reg.0, TyKind::Ref(reference).into());
             instrs.push(MirInstr::MakeRef {
                 dest: reg,
                 place: MirPlace {

@@ -128,7 +128,10 @@ captures, and calls and reads it there. The lifted body is that storage's
 method: it takes the storage as its leading `read` parameter, and binds
 each capture, at its head, to a reference to the field keeping it
 (`Emitter::capture_storage_prologue`), as upstream's
-`liftClosureIntoMethod` does. Once everything lifted under a storage is
+`liftClosureIntoMethod` does. The storage's synthesized members and its
+`__call__` witness are emitted beside that method (`storage_members.rs`),
+by the rules `mojito_ir::closures`' `ClosureStorage` states for both
+lowerings. Once everything lifted under a storage is
 emitted, each reference to an enclosing binder the storage declares as its
 own moves to it (`Emitter::own_storage_binders`), as `liftClosure` replaces
 them. A call of any other closure is

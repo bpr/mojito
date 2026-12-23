@@ -27,9 +27,10 @@ use mojito_checked::declarations::{CollectorParams, Declarations, link_declarati
 use mojito_checked::package::PackageDeclarations;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -423,6 +424,20 @@ impl FieldwiseParameter<'_> {
         }
     }
 
+    /// The reference a `ref` parameter stores into its field, one to its
+    /// referent, immutable where the field's is, so that an immutable
+    /// argument can lend it; `None` for any other parameter.
+    pub fn stored_reference(&self) -> Option<RefTy> {
+        let mutable = !matches!(self.ty.kind(), TyKind::Ref(reference)
+            if reference.mutability == Mutability::Immutable);
+        self.referent().map(|referent| RefTy {
+            referent,
+            origin: Origin::Untracked { mutable },
+            mutability: Mutability::of(mutable),
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+    }
+
     /// The type of its slot in the body: a `ref` parameter's referent,
     /// any other's field type.
     pub fn slot_ty(&self) -> Ty {
@@ -682,9 +697,9 @@ pub fn expression_thunk_declaration(
 /// The type a declaration declares a runtime argument of checked type `ty`
 /// at: a `ref` argument's `!lit.ref` type `reference` over it, as upstream
 /// types the argument, every other one's `ty`.
-pub fn declared_argument_ty(ty: Ty, reference: Option<mojito_types::origin::RefTy>) -> Ty {
+pub fn declared_argument_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
     match reference {
-        Some(reference) => Ty::lit_ref(mojito_types::origin::RefTy {
+        Some(reference) => Ty::lit_ref(RefTy {
             referent: ty,
             ..reference
         }),

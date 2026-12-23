@@ -66,7 +66,8 @@ use mojito_types::types::Ty;
 use crate::calls::AwaitedSetup;
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
-use crate::synthesized::{SynthesizedBody, fieldwise_frame, lifecycle_frame};
+use crate::storage_members::StorageCall;
+use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
 use crate::walruses::WalrusYield;
 use crate::write_backs::PendingWriteBack;
@@ -764,14 +765,16 @@ impl Emitter<'_> {
         op.insert_at_back(self.block, ctx);
     }
 
-    /// Append `op`, whose one result is register `reg` with no span, at
+    /// Append `op`, whose results are the registers `regs` with no span, at
     /// the construct's location.
-    pub fn define_unspanned(&mut self, ctx: &Context, op: Ptr<Operation>, reg: u32) {
-        let location = arguments_location(ctx, self.locate, &[None]);
+    pub fn define_unspanned(&mut self, ctx: &Context, op: Ptr<Operation>, regs: &[u32]) {
+        let location = arguments_location(ctx, self.locate, &vec![None; regs.len()]);
         op.deref_mut(ctx).set_loc(location);
-        let result = op.deref(ctx).get_result(0);
-        result.set_name(ctx, Some(register_name(reg)));
-        self.value_regs.insert(result, reg);
+        for (index, reg) in regs.iter().enumerate() {
+            let result = op.deref(ctx).get_result(index);
+            result.set_name(ctx, Some(register_name(*reg)));
+            self.value_regs.insert(result, *reg);
+        }
         let own = self.loc.clone().map(MirLoc::from);
         locate_op(ctx, self.locate, op, own.as_ref());
         op.insert_at_back(self.block, ctx);
@@ -1032,7 +1035,7 @@ impl Frame {
         let name = self.name.clone();
         let thunks = match &self.source {
             BodySource::Expression(_) => Ok(ComptimeThunks::of_expression(&name)),
-            BodySource::Statements | BodySource::Synthesized(_) => {
+            BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
                 ComptimeThunks::of(&self.cfg, &name, &self.scope.binders)
             }
         };
@@ -1166,7 +1169,9 @@ impl Frame {
                 thunks,
                 thunk_result: match &source {
                     BodySource::Expression(ty) => Some(ty.clone()),
-                    BodySource::Statements | BodySource::Synthesized(_) => None,
+                    BodySource::Statements
+                    | BodySource::Synthesized(_)
+                    | BodySource::StorageCall(_) => None,
                 },
                 owner_slots: captures
                     .owners
@@ -1223,6 +1228,7 @@ impl Frame {
                 BodySource::Synthesized(body) => {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
+                BodySource::StorageCall(call) => emitter.storage_call(ctx, call),
                 BodySource::Statements | BodySource::Expression(_) => {
                     emitter.region(ctx, &cfg.root)
                 }
@@ -1276,6 +1282,9 @@ pub enum BodySource {
     /// The fields a member the compiler synthesizes initializes, with no
     /// HIR.
     Synthesized(SynthesizedBody),
+    /// The forward of a closure storage's `__call__` witness to the
+    /// storage's method, with no HIR.
+    StorageCall(StorageCall),
 }
 
 /// A frame's named result: a declared `out` parameter or an initializer's
@@ -1597,9 +1606,13 @@ fn unit_functions(
                 });
             emit_defaults(ctx, input, sites)
         }
-        UnitFrame::Fieldwise(structure) => fieldwise_frame(input, &structure).emit(ctx, input),
+        UnitFrame::Fieldwise(structure) => {
+            let parameters = structure.fieldwise_parameters();
+            fieldwise_frame(input, &SynthesizedOwner::of(&structure), &parameters).emit(ctx, input)
+        }
         UnitFrame::Lifecycle(structure, member) => {
-            lifecycle_frame(input, &structure, member).emit(ctx, input)
+            let owner = SynthesizedOwner::of(&structure);
+            lifecycle_frame(input, &owner, &structure.fields(), member).emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
             let cfg = Cfg::build_checked_fn(checked, &[], &[root]);

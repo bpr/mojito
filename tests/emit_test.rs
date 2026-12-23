@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::compiler::CompiledProgram;
+use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::export_body;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::printable::Printable;
@@ -69,7 +70,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2119;
+const LIBRARY_EMITTED: usize = 2173;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -6328,6 +6329,201 @@ def main():
     );
 }
 
+/// The members synthesized for a closure's storage: its fieldwise
+/// `__init__`, reading, taking, and storing a reference to its captures;
+/// its lifecycle members, a trivially register-passable storage having
+/// none; and its `__call__` witness, forwarding a `read`, `mut`, or owned
+/// parameter, a `*args` pack, and a `**kwargs` dictionary, at the method's
+/// own compile-time parameters, and raising its error.
+#[test]
+fn emits_storage_members() {
+    let source = include_str!("../assets/ok/nested_def_capture_storage.mojo");
+    let members = storage_members(source);
+    for member in [
+        "copied$inc$__storage.__init__",
+        "copied$inc$__storage.__call__",
+        "moved$tag$__storage.__init__",
+        "moved$tag$__storage.__deinit__",
+        "moved$tag$__storage.__moveinit__",
+        "moved$tag$__storage.__call__",
+        "generic_body$scaled$__storage.__call__",
+    ] {
+        assert!(members.iter().any(|name| name == member), "{member}");
+    }
+    emits_as_lowered(
+        source,
+        &members.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let source = r#"
+@fieldwise_init
+struct Noisy(Movable):
+    var tag: Int
+
+    def __deinit__(deinit self):
+        print("del", self.tag)
+
+
+@fieldwise_init
+struct Handle(ImplicitlyCopyable, RegisterPassable):
+    var n: Int
+
+    def __init__(out self, *, copy: Self):
+        self.n = copy.n + 1
+
+
+@fieldwise_init
+struct Box(Copyable, Movable):
+    var n: Int
+    var items: List[Int]
+
+    def total(self, k: Int) -> Int:
+        def add(x: Int) {self, k} -> Int:
+            return self.n + self.items[0] + x + k
+
+        return add(1) + add(2)
+
+    def owned(var self) -> Int:
+        def add(x: Int) {var self^} -> Int:
+            return self.n + x
+
+        return add(1)
+
+
+def apply[F: def(Int) -> Int](f: F, a: Int) -> Int:
+    return f(a)
+
+
+def owns() -> Int:
+    var n = Noisy(3)
+    var h = Handle(4)
+
+    def use(x: Int) {var n^, var h} -> Int:
+        n.tag += x
+        return n.tag + h.n
+
+    def small(x: Int) {var h} -> Int:
+        return h.n + x
+
+    return use(1) + apply(use, 2) + small(1) + small.__call__(2)
+
+
+def collected(k: Int) raises -> Int:
+    var s = String("ab")
+
+    def total(*xs: Int, y: Int = 3) raises {k, s} -> Int:
+        var t = k + y + s.byte_length()
+        for x in xs:
+            t += x
+        if t > 1000:
+            raise Error("big")
+        return t
+
+    def words[*Ts: Writable](*args: *Ts) {mut s} -> Int:
+        s += "c"
+        return len(args) + s.byte_length()
+
+    return total(1, 2, y=5) + total() + words(1, "a")
+
+
+def keyed(k: Int) raises -> Int:
+    def f(x: Int, var **kw: Int) raises {k} -> Int:
+        return x + k + len(kw)
+
+    return k
+
+
+def nothing(var xs: List[Int]):
+    def show(s: String, var t: String, mut u: List[Int]) {xs}:
+        print(s, t, len(u), len(xs))
+
+    var u: List[Int] = [1]
+    show("a", "b", u)
+
+
+def generic[T: Copyable & Deinitable & Writable, n: Int](t: T) raises -> Int:
+    var xs = List[T]()
+    var ys = List[T]()
+
+    def go[m: Int, U: Copyable & Deinitable](u: U, w: T, var v: T) raises {t, var ys^} -> T:
+        ys.append(w.copy())
+        if m > n:
+            raise Error("m")
+        return v^
+
+    def inner(x: T) {t, xs} -> Int:
+        def leaf() {t, xs} -> Int:
+            return len(xs) + n
+
+        return leaf() + leaf()
+
+    return n
+
+
+def lane[n: SIMDLength](v: SIMD[DType.int32, n]) -> SIMD[DType.int32, n]:
+    def go(w: SIMD[DType.int32, n]) {v} -> SIMD[DType.int32, n]:
+        return v * w
+
+    return go(v)
+
+
+def chained() -> Int:
+    var y = 1
+
+    def step() {mut y} -> Int:
+        y += 1
+        return y
+
+    def twice() {step} -> Int:
+        return step() + step()
+
+    def held() {var step} -> Int:
+        return step()
+
+    return twice() + held() + y
+
+
+def lambdas() -> Int:
+    var y = 1
+    var s = String("ab")
+    var f = lambda (a: Int) {y, s} -> Int: a + y + s.byte_length()
+    comptime for i in range(2):
+        def add(x: Int) {mut y}:
+            y += x * i
+
+        add(2)
+    return f(2) + y
+
+
+def named(k: Int) -> Int:
+    def fill(x: Int, out r: String) {k}:
+        r = String(x + k)
+
+    return fill(3).byte_length()
+
+
+def main():
+    pass
+"#;
+    let members = storage_members(source);
+    for member in [
+        "owns$use$__storage.__call__",
+        "owns$small$__storage.__copyinit__",
+        "Box.total$add$__storage.__init__",
+        "keyed$f$__storage.__call__",
+        "generic$go$__storage.__moveinit__",
+        "generic$go$__storage.__call__",
+        "lane$go$__storage.__call__",
+        "chained$held$__storage.__init__",
+        "named$fill$__storage.__call__",
+    ] {
+        assert!(members.iter().any(|name| name == member), "{member}");
+    }
+    emits_as_lowered(
+        source,
+        &members.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+}
+
 #[test]
 fn emits_synthesized_members() {
     let source = r"
@@ -7166,6 +7362,25 @@ fn compile(source: &str) -> CompiledProgram {
     Compiler::default()
         .compile_source(source, Path::new("emit.mojo"))
         .expect("the probe compiles")
+}
+
+/// The members synthesized for the closure storages of `source`.
+fn storage_members(source: &str) -> Vec<String> {
+    let compiled = compile(source);
+    compiled
+        .mir()
+        .functions
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            name.contains("$__storage.")
+                && compiled
+                    .declarations()
+                    .function(name)
+                    .is_some_and(FunctionDeclaration::is_synthesized)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Emit `body` of `compiled` into `ctx`, exported: any function its

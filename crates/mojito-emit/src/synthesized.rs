@@ -1,5 +1,6 @@
-//! The members the compiler synthesizes for a struct, built field by field
-//! as upstream's `StructEmitter` builds them: the fieldwise `__init__`
+//! The members the compiler synthesizes for a struct, a closure's storage
+//! included ([`crate::storage_members`]), built field by field as
+//! upstream's `StructEmitter` builds them: the fieldwise `__init__`
 //! (`synthesizeFieldwiseInit`), and the memberwise copy and move
 //! constructors and destructor.
 //!
@@ -13,13 +14,13 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_checked::declaration::StructDeclaration;
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, VarId};
 use mojito_ir::call_contract::owned_convention;
@@ -27,7 +28,8 @@ use mojito_ir::closures::CaptureSlots;
 use mojito_ir::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::{MirPlace, Proj, UseMode};
-use mojito_types::types::{Ty, trivially_register_passable_leaf};
+use mojito_types::origin::RefTy;
+use mojito_types::types::{ParamDecl, Ty, TyKind, trivially_register_passable_leaf};
 
 use crate::closures::ClosureScope;
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitter, Frame, NamedResult};
@@ -41,22 +43,47 @@ pub struct SynthesizedBody {
     location: SourceSpan,
 }
 
-/// The frame of the fieldwise `__init__` synthesized for `structure`: one
-/// parameter per field, then the `out self` it stores each argument into.
-/// An owned argument moves in by its type's move constructor, and a `read`
-/// one is copied as the value itself.
-pub fn fieldwise_frame(input: &EmitInput<'_>, structure: &SynthesizedStruct<'_>) -> Frame {
-    let parameters = structure.fieldwise_parameters();
+/// The struct a synthesized member is of: its name, its compile-time
+/// parameters, and its location.
+pub struct SynthesizedOwner<'a> {
+    pub name: &'a str,
+    pub parameters: &'a [ParamDecl],
+    pub location: &'a SourceSpan,
+}
+
+impl<'a> SynthesizedOwner<'a> {
+    /// The checked struct `structure`.
+    pub fn of(structure: &'a SynthesizedStruct<'_>) -> Self {
+        Self {
+            name: &structure.declaration.name,
+            parameters: &structure.parameters,
+            location: &structure.location,
+        }
+    }
+}
+
+/// The frame of the fieldwise `__init__` synthesized for `owner`: one of
+/// `parameters` per field, then the `out self` it stores each argument
+/// into. An owned argument moves in by its type's move constructor, a
+/// `read` one is copied as the value itself, and a `ref` one, as a closure
+/// storage's reference capture takes its field, is stored as the reference.
+pub fn fieldwise_frame(
+    input: &EmitInput<'_>,
+    owner: &SynthesizedOwner<'_>,
+    parameters: &[FieldwiseParameter<'_>],
+) -> Frame {
     let fields = parameters
         .iter()
         .enumerate()
         .map(|(slot, parameter)| {
-            let mode = if owned_convention(parameter.convention) {
-                UseMode::Move
-            } else {
-                UseMode::Copy
+            let slot = slot as VarId;
+            let step = match parameter.stored_reference() {
+                Some(reference) => FieldStep::Reference(slot, reference),
+                None if owned_convention(parameter.convention) => {
+                    FieldStep::Argument(slot, UseMode::Move)
+                }
+                None => FieldStep::Argument(slot, UseMode::Copy),
             };
-            let step = FieldStep::Argument(slot as VarId, mode);
             (parameter.field.to_string(), parameter.ty.clone(), step)
         })
         .collect();
@@ -65,16 +92,17 @@ pub fn fieldwise_frame(input: &EmitInput<'_>, structure: &SynthesizedStruct<'_>)
         .map(|parameter| parameter.parameter.to_string())
         .collect();
     let types = parameters.iter().map(FieldwiseParameter::slot_ty).collect();
-    let symbol = format!("{}.__init__", structure.declaration.name);
-    synthesized_frame(input, structure, (symbol, true), (names, types), fields)
+    let symbol = format!("{}.__init__", owner.name);
+    synthesized_frame(input, owner, (symbol, true), (names, types), fields)
 }
 
-/// The frame of the lifecycle `member` synthesized for `structure`: the
-/// source an initializer copies or moves each field of, or the destructor's
-/// `deinit self`.
+/// The frame of the lifecycle `member` synthesized for `owner` over its
+/// `fields`: the source an initializer copies or moves each field of, or
+/// the destructor's `deinit self`.
 pub fn lifecycle_frame(
     input: &EmitInput<'_>,
-    structure: &SynthesizedStruct<'_>,
+    owner: &SynthesizedOwner<'_>,
+    fields: &[(String, Ty)],
     member: SynthesizedMember,
 ) -> Frame {
     let step = match member {
@@ -83,30 +111,30 @@ pub fn lifecycle_frame(
         SynthesizedMember::Destroy => None,
     };
     let fields = step.map_or_else(Vec::new, |step| {
-        structure
-            .fields()
-            .into_iter()
-            .map(|(name, ty)| (name, ty, step))
+        fields
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.clone(), step.clone()))
             .collect()
     });
     let source = member.source_parameter().map_or("self", |(name, _)| name);
-    let self_type =
-        StructDeclaration::self_type(&structure.declaration.name, &structure.parameters);
-    let symbol = member.symbol(&structure.declaration.name);
+    let self_type = StructDeclaration::self_type(owner.name, owner.parameters);
     synthesized_frame(
         input,
-        structure,
-        (symbol, member.is_initializer()),
+        owner,
+        (member.symbol(owner.name), member.is_initializer()),
         (vec![source.to_string()], vec![self_type]),
         fields,
     )
 }
 
 /// How a synthesized member initializes one field of its struct.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum FieldStep {
     /// From the caller's parameter in this slot, taken in this mode.
     Argument(VarId, UseMode),
+    /// To this reference to the referent of the caller's `ref` parameter in
+    /// this slot.
+    Reference(VarId, RefTy),
     /// By copying the field of the source in slot 0.
     Copied,
     /// By moving the field out of the source in slot 0.
@@ -130,17 +158,22 @@ impl Emitter<'_> {
             if let Some(result) = result {
                 for (name, ty, step) in &body.fields {
                     let place = |root| field_place(root, &result.ty, (name, ty));
-                    let value = match *step {
-                        FieldStep::Argument(slot, mode) => this.take_slot(ctx, slot, ty, mode)?,
+                    let value = match step {
+                        FieldStep::Argument(slot, mode) => this.take_slot(ctx, *slot, ty, *mode)?,
+                        FieldStep::Reference(slot, reference) => {
+                            let mut place = MirPlace::root(*slot, Some(reference.referent.clone()));
+                            place.through = Some(*slot);
+                            this.lend_place(ctx, &place, &TyKind::Ref(reference.clone()).into())?
+                        }
                         FieldStep::Copied => {
-                            let read = this.take_field(ctx, &place(0), ty, UseMode::Copy)?;
+                            let read = this.take_place(ctx, &place(0), ty, UseMode::Copy)?;
                             if trivially_register_passable_leaf(ty.kind()) {
                                 read
                             } else {
                                 this.copy_field(ctx, read, ty)?
                             }
                         }
-                        FieldStep::Moved => this.take_field(ctx, &place(0), ty, UseMode::Move)?,
+                        FieldStep::Moved => this.take_place(ctx, &place(0), ty, UseMode::Move)?,
                     };
                     this.store_into(ctx, &place(result.slot), value)?;
                 }
@@ -155,8 +188,8 @@ impl Emitter<'_> {
         })
     }
 
-    /// The value of slot `var`, of type `ty`, taken in `mode`.
-    fn take_slot(
+    /// The value of slot `var`, of type `ty`, taken in `mode`, with no span.
+    pub fn take_slot(
         &mut self,
         ctx: &mut Context,
         var: VarId,
@@ -179,9 +212,9 @@ impl Emitter<'_> {
         Ok(self.unspanned(ctx, Vec::new(), op))
     }
 
-    /// The value of the field `place`, of type `ty`: moved out of it, or
-    /// read for its copy.
-    fn take_field(
+    /// The value of `place`, of type `ty`, with no span: moved out of it, or
+    /// read.
+    pub fn take_place(
         &mut self,
         ctx: &mut Context,
         place: &MirPlace,
@@ -196,6 +229,19 @@ impl Emitter<'_> {
         } else {
             RefLoadOp::new(ctx, reference, Some(access), handle).get_operation()
         };
+        Ok(self.unspanned(ctx, steps, op))
+    }
+
+    /// The reference to `place`, typed `handle_ty`, with no span.
+    pub fn lend_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        handle_ty: &Ty,
+    ) -> Result<Value, EmitError> {
+        let (root, attr, steps) = self.place_operand(ctx, place)?;
+        let handle = import_type(ctx, handle_ty).map_err(|error| self.failed(&error))?;
+        let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
         Ok(self.unspanned(ctx, steps, op))
     }
 
@@ -217,27 +263,30 @@ impl Emitter<'_> {
     ) -> Value {
         self.place_steps(ctx, steps);
         let reg = self.next_register();
-        self.define_unspanned(ctx, op, reg);
+        self.define_unspanned(ctx, op, &[reg]);
         op.deref(ctx).get_result(0)
     }
 }
 
-/// The frame of the synthesized member `symbol` of `structure`, over its
+/// The frame of the synthesized member `symbol` of `owner`, over its
 /// caller's parameters `(names, types)`. An initializer's `out self`
-/// follows them, as its result.
+/// follows them, as its result, passed in memory when the member is
+/// declared so.
 fn synthesized_frame(
     input: &EmitInput<'_>,
-    structure: &SynthesizedStruct<'_>,
+    owner: &SynthesizedOwner<'_>,
     (symbol, initializer): (String, bool),
     (mut names, mut types): (Vec<String>, Vec<Ty>),
     fields: Vec<(String, Ty, FieldStep)>,
 ) -> Frame {
-    let name = &structure.declaration.name;
     let named_result = initializer.then(|| {
         let result = NamedResult {
             slot: names.len() as VarId,
-            ty: StructDeclaration::self_type(name, &structure.parameters),
-            in_memory: input.declarations.initializer_byref_result(name, false),
+            ty: StructDeclaration::self_type(owner.name, owner.parameters),
+            in_memory: input
+                .declarations
+                .function(&symbol)
+                .is_some_and(FunctionDeclaration::byref_result),
             receiver: true,
         };
         names.push("self".to_string());
@@ -260,7 +309,7 @@ fn synthesized_frame(
         returns_reference: false,
         source: BodySource::Synthesized(SynthesizedBody {
             fields,
-            location: structure.location.clone(),
+            location: owner.location.clone(),
         }),
     }
 }

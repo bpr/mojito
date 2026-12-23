@@ -139,11 +139,12 @@ impl Emitter<'_> {
     /// sees (its enclosing body's binders, then its region's `comptime
     /// for` indices and its own, and the closures registered there), after
     /// the functions lifted for its parameters' defaults, then those of the
-    /// closures it declares. A body with storage is the storage's method.
-    /// Each of these moves its references to the enclosing binders the
-    /// storage declares as its own ([`Self::own_storage_binders`]). A
-    /// declaration the walk reached already, or one another scope declares,
-    /// emits nothing.
+    /// closures it declares. A body with storage is the storage's method,
+    /// whose synthesized members come first and its `__call__` witness right
+    /// before it ([`crate::storage_members`]). Each of these moves its
+    /// references to the enclosing binders the storage declares as its own
+    /// ([`Self::own_storage_binders`]). A declaration the walk reached
+    /// already, or one another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
         let Some(position) = self
             .scope
@@ -405,8 +406,8 @@ impl Emitter<'_> {
                 binders: &binders,
                 ty: def.signature.param(index),
             });
-        let mut functions = emit_defaults(ctx, &input, sites);
         if info.storage.is_none() && !info.captures.is_empty() {
+            let functions = emit_defaults(ctx, &input, sites);
             let construct = refused(&info.mangled, "closure.captures_without_storage");
             self.closures.extend(functions);
             self.closures.push((info.mangled, Err(construct)));
@@ -426,6 +427,13 @@ impl Emitter<'_> {
                     location: statement.location(),
                 }
             });
+        let mut functions = storage
+            .as_ref()
+            .map_or_else(Vec::new, |storage| storage.emit_members(ctx, &input));
+        functions.extend(emit_defaults(ctx, &input, sites));
+        if let Some(storage) = &storage {
+            functions.extend(storage.emit_call_witness(ctx, &input, def));
+        }
         match ClosureScope::declared(node.children, binders, &self.scope.registry) {
             Ok(scope) => functions.extend(emit_closure_body(
                 ctx,
