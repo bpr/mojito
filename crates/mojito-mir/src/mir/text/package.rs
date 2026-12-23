@@ -60,7 +60,7 @@ use mojito_checked::package::{
     LoweredDeclaration, PackageScope, PackagedBody, Payload, ProgramConstants, ProgramOverloads,
     ReachedFailures,
 };
-use mojito_checked::unit::CheckedUnit;
+use mojito_checked::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_types::param_expr::ParamId;
@@ -433,6 +433,22 @@ impl PackageBodies {
             .filter(|_| generator == name || self.contains(name))
     }
 
+    /// The unit placing the function at `row` of the package's function
+    /// table, decoded through a view of the package of its own and not
+    /// lowered: what [`Self::get`] lowers that function from.
+    ///
+    /// # Errors
+    ///
+    /// The package holds no unit for the row, or its record does not
+    /// decode.
+    pub fn unit(&self, row: usize) -> Result<PackageUnit, String> {
+        let range = self
+            .package
+            .body_range(row)
+            .ok_or_else(|| "the package holds no unit for it".to_string())?;
+        self.decode(&range).map(|unit| self.unit_program(unit))
+    }
+
     /// How many bodies have been finished so far.
     pub fn materialized(&self) -> usize {
         self.decoded
@@ -753,12 +769,7 @@ impl PackageBodies {
     /// Decode the unit at `range` of the payload and lower it, through a
     /// view of the package of its own.
     fn lower(&self, range: &Range<usize>) -> LoweredUnit {
-        let unit = {
-            let _decode = timing::span("package.unit.decode");
-            self.payload
-                .decoding(|| CheckedUnit::decode(self.payload.get(range), &self.root))
-        };
-        let unit = match unit {
+        let unit = match self.decode(range) {
             Ok(unit) => unit,
             Err(error) => {
                 return LoweredUnit {
@@ -768,20 +779,42 @@ impl PackageBodies {
             }
         };
         let _lower = timing::span("package.unit.lower");
-        let view = self.view();
+        let unit = self.unit_program(unit);
+        let functions = crate::mir::lower_package_unit(&unit.program, &unit.declarations);
+        LoweredUnit {
+            functions,
+            reached: unit.reached.messages(&self.package),
+        }
+    }
+
+    /// The unit's record at `range` of the payload.
+    fn decode(&self, range: &Range<usize>) -> Result<CheckedUnit, String> {
+        let _decode = timing::span("package.unit.decode");
+        self.payload
+            .decoding(|| CheckedUnit::decode(self.payload.get(range), &self.root))
+    }
+
+    /// The checked program of `unit` alone, over a view of the package of
+    /// its own.
+    fn unit_program(&self, unit: CheckedUnit) -> PackageUnit {
+        let PackageView {
+            declarations,
+            scope,
+            reached,
+        } = self.view();
         let program = unit.program(
-            Arc::new(ProgramOverloads::importing(Some(view.scope.clone()))),
-            Arc::new(ProgramConstants::importing(Some(view.scope.clone()))),
+            Arc::new(ProgramOverloads::importing(Some(scope.clone()))),
+            Arc::new(ProgramConstants::importing(Some(scope))),
             &|name| {
-                view.declarations
+                declarations
                     .structure(name)
                     .map(|declaration| declaration.param_decls.clone())
             },
         );
-        let functions = crate::mir::lower_package_unit(&program, &view.declarations);
-        LoweredUnit {
-            functions,
-            reached: view.reached.messages(&self.package),
+        PackageUnit {
+            program,
+            declarations,
+            reached,
         }
     }
 
@@ -803,6 +836,17 @@ impl PackageBodies {
             reached,
         }
     }
+}
+
+/// One unit of a package, decoded: the checked program its lowering
+/// ([`crate::mir::lower_package_unit`]) and the emitter read, and the
+/// package's declarations it is read against.
+#[derive(Debug)]
+pub struct PackageUnit {
+    pub program: UnitProgram,
+    pub declarations: MirDeclarations,
+    /// The declarations either lookup reached that do not decode.
+    reached: ReachedFailures,
 }
 
 /// Why a package could not be written or read.

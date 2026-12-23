@@ -34,6 +34,8 @@ use native::{CompileOptions, DebugInfo, OptLevel, TrapCategory};
 
 mod dialect_path;
 mod emit;
+#[path = "../emit_support/mod.rs"]
+mod emit_support;
 mod round_trip;
 #[path = "../pliron_support/mod.rs"]
 mod support;

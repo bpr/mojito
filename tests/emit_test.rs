@@ -34,8 +34,18 @@
 //! synthesized for a struct; and the functions lifted for a parameter's
 //! default or a compile-time expression, and the `comptime` bindings and
 //! displays a body reads.
+//!
+//! The library's own bodies are compared the same way, every unit of the
+//! `std` package ([`library_bodies_emit_as_they_lower`]), under the
+//! [`LIBRARY_EMITTED`] ratchet. A program's bodies over the whole corpus
+//! are the heavy sweep's (`tests/heavy/emit.rs`).
 
+mod emit_support;
+
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::compiler::CompiledProgram;
@@ -44,9 +54,16 @@ use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
 use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
-use mojito::mir::MirProgram;
 use mojito::mir::text::disassemble_functions;
+use mojito::mir::text::package::PackageBodies;
+use mojito::mir::{MirProgram, lower_package_unit};
 use mojito::token::SourceSpan;
+
+use emit_support::{Lowered, Outcome, assert_emitted};
+
+/// The library bodies emitted identically, at least: each slice that
+/// builds more raises it.
+const LIBRARY_EMITTED: usize = 1666;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -4881,6 +4898,73 @@ fn refuses_a_gathered_type_dtype() {
         "def main():\n    var x: Float64 = 1.5\n    print(x.dtype)\n",
         &["main"],
     );
+}
+
+/// Every function each unit of the `std` package lowers to emits as it
+/// lowers, or is refused by its label.
+#[test]
+fn library_bodies_emit_as_they_lower() {
+    let package = mojito::package::bundled_std_package(false)
+        .expect("the bundled library imports")
+        .expect("the bundled library is packaged");
+    // One row of each unit, by where the unit's record starts.
+    let rows: BTreeMap<Option<usize>, usize> = (0..package.declarations.body_count())
+        .map(|row| {
+            let range = package.declarations.body_range(row);
+            (range.map(|range| range.start), row)
+        })
+        .collect();
+    let rows: Vec<usize> = rows.into_values().collect();
+    let next = AtomicUsize::new(0);
+    let outcomes = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(&row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let emitted = emit_package_unit(&package.bodies, row).unwrap_or_else(|error| {
+                        let name = package.declarations.body_name(row);
+                        vec![Outcome::Wrong(format!("std unit of `{name}`: {error}"))]
+                    });
+                    outcomes.lock().expect("no unit panics").extend(emitted);
+                }
+            });
+        }
+    });
+    let outcomes = outcomes.into_inner().expect("no unit panics");
+    assert_emitted(&outcomes, LIBRARY_EMITTED);
+}
+
+/// Emit every function of the package unit placing the function at `row`,
+/// and check that they are all it lowers to. Both read one decoded unit,
+/// whose nodes they name alike.
+fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<Vec<Outcome>, String> {
+    let unit = bodies.unit(row)?;
+    let functions = lower_package_unit(&unit.program, &unit.declarations)?;
+    let lowered = Lowered {
+        origin: "std",
+        functions: &functions,
+        declarations: &unit.declarations,
+    };
+    let input = EmitInput {
+        checked: unit.program.program(),
+        declarations: &unit.declarations,
+        locate: &mojito::locations::package_locate,
+    };
+    let lowering = unit
+        .program
+        .unit()
+        .ok_or("the unit's nodes are not of its kind")?;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let mut names = HashSet::new();
+    let mut outcomes = Vec::new();
+    for (name, body) in emit_unit(&mut ctx, &input, lowering) {
+        outcomes.push(lowered.outcome(&ctx, &name, body));
+        names.insert(name);
+    }
+    outcomes.extend(lowered.unemitted(&names));
+    Ok(outcomes)
 }
 
 fn compile(source: &str) -> CompiledProgram {

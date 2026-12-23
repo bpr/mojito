@@ -1732,6 +1732,16 @@ intro holds the stage's rules.
     `TrivialDispatch.call`.
   - Probe: `eval.ParamConstant` (1): `simd_non_power_of_two_width`'s
     `main`.
+  - Library bodies `library_bodies_emit_as_they_lower`
+    (`tests/emit_test.rs`) prints at labels above:
+    `expr.implicit.ParamAssert` (18), `eval.ParamConstant` (9), and
+    `arg.read_unreached` (8).
+  - Probe: three labels only the library reaches, one body each, printed
+    by the same test: `store.pointer_field`, a store into a pointer's
+    `_mlir_value` (`Pointer.__init__`), `method.builtin_copy`, a `.copy()`
+    the lowering makes a value read (`Tuple.__copyinit__`), and
+    `expr.comptime_name`, a local `comptime` name read in a lifted
+    function (`$comptime$SIMD.insert$c0`).
   - Probe: `store.retained_index` (0) and `expr.Named` (0), a written-back
     subscript whose index an accessor takes by `mut`, or is a walrus:
     `mut_idx` and `walrus` (`/home/bpr/claude/probes/r3458/z`).
@@ -1750,28 +1760,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
-  the library spells are never checked**
-
-  `tests/emit_test.rs` and `tests/heavy/emit.rs` emit a program's own
-  bodies only. Every library body is a package unit lowered when
-  elaboration reaches it (`PackageBodies::lower`), so nothing compares
-  the emitter with the lowering on the atomics, `pop.global_constant`,
-  `kgen.source_loc`, `kgen.struct.extract`, the ownership marks,
-  `__VariantStorage`'s ops, or most address builtins.
-  - Factor out of `PackageBodies::lower`
-    (`crates/mojito-mir/src/mir/text/package.rs`) the decoded
-    `UnitProgram` of a function row with the package view's
-    declarations, which `lower` keeps using.
-  - `tests/heavy/emit.rs` gains a sweep over every package unit: each
-    emitted through `emit_unit` with that program, those declarations,
-    and `locations::package_locate`, compared with
-    `lower_package_unit`'s text, under a `LIBRARY_EMITTED` ratchet.
-  - Record the library's first refusals in the pivot plan's W4.5a row.
-  - Done when the sweep runs over the library with no body differing.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3436 An owned or `mut` `VariadicPack` is not emitted**
 
@@ -1915,10 +1903,13 @@ intro holds the stage's rules.
     `mlir_op_pointer_ops`, `mlir_simd_lane_ops`, `mlir_pop_simd_shuffle*`,
     `llvm_intrinsic`, `bool_storage_primitives`, `builtin_rebind_param_list`),
     and the 5 refused as `expr.implicit.Rebind`.
-  - R3401's sweep covers the library-only kinds.
+  - Also label `eval.Mlir`, an inline op in statement position (20 library
+    bodies: `Tuple.reverse`, `forget_deinit`, `Atomic.store`).
+  - `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers the
+    library-only kinds: 63 library bodies are refused as `expr.Mlir`.
   - Done when the probes and the library bodies holding them export to
     the lowering's text.
-  - Depends on R3401.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
@@ -1954,8 +1945,13 @@ intro holds the stage's rules.
   - Probe: `lit_ref_of_reference_result`'s `first`,
     `rebind_reference_across_mut_argument`'s `rebind_ref`,
     `pointer_uninit_lvalue`, `reflection_field_ref`, and
-    `walrus_place_targets`' `P.bump`; R3401's sweep covers
+    `walrus_place_targets`' `P.bump`;
+    `library_bodies_emit_as_they_lower` (`tests/emit_test.rs`) covers
     `__VariantStorage`'s bodies.
+  - Probe: the library's `store.uninit_lvalue` (5 bodies: `Pointer.write`
+    and `unsafe_write`), the store through
+    `__get_address_as_uninit_lvalue`, and `expr.Index` (6: `Tuple.__eq__`
+    and its siblings), a read of tuple storage (`self.storage[i]`).
   - Done when the probes and the library's variant bodies export to the
     lowering's text.
   - Probe: the loans a method's view result carries into an argument
@@ -1965,7 +1961,7 @@ intro holds the stage's rules.
   - The corpus `init_with` probe's `main` also needs R3452 for its
     inflated lambda (`place.implicit.Inflate`), so pin a crafted probe
     without one.
-  - Depends on R3401, R3283 (the `init_with=` keyword), R3413
+  - Depends on R3283 (the `init_with=` keyword), R3413
     (`bound_call_from_indirect`).
   - Model: Opus, Planned.
 
@@ -2098,7 +2094,7 @@ intro holds the stage's rules.
     the emitter passes its slot's address (was R3431). Add it to
     `assets/ok` once the emitter is the pipeline.
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3398, R3401,
+  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3398,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
     R3457, R3458, R3424, R3418, R3426, R3427, R3428, R3429, R3432, R3436,
     R3437, R3438, R3439, R3440, R3441, R3463, R3464, R3465.

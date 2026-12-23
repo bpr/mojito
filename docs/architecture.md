@@ -126,9 +126,10 @@ built where it crosses to run time. It refuses
 every other construct, a closure's storage among them, by a stable
 label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
-the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
-sweep `tests/heavy/emit.rs`, each emitted body exporting to the MIR
-lowering's text. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
+the emitter shadows it, checked by `tests/emit_test.rs`, whose
+`library_bodies_emit_as_they_lower` sweeps every unit of the `std`
+package, and by the heavy corpus sweep `tests/heavy/emit.rs`, each emitted
+body exporting to the MIR lowering's text (`tests/emit_support`). In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
 it shares: signatures, types, thunks, globals, and the atomic and foreign
 call helpers

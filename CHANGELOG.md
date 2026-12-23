@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter's oracle now covers the standard library: a test emits every
+  unit of the `std` package and compares each function with the MIR
+  lowering. Of 2,266 functions 1,666 emit identically and none differs; the
+  rest hold constructs the emitter still refuses. The sweep found one defect,
+  now fixed: a library function taking `*args` was given a `VariadicPack` or
+  `VariadicList` type with no arguments (R3401).
+
 - The emitter (`mojito-emit`) now emits every function a unit lowers to: the
   fieldwise constructors and lifecycle members the compiler synthesizes, the
   functions lifted for evaluated defaults and compile-time expressions, and

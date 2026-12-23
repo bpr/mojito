@@ -1367,7 +1367,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
             entry.push(body_parameter_ty(
                 param,
                 ty.clone(),
-                input.declarations.collectors.decls(),
+                input.declarations.collector_decls(),
             ));
         }
         let result_name = params
