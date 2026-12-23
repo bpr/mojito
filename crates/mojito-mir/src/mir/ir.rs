@@ -3751,6 +3751,7 @@ mod tests {
     use mojito_ast::ast::Dtype;
     use mojito_ast::lang_items::LangItem;
     use mojito_types::symbol_ref::SymbolRef;
+    use mojito_types::types::GenericConstraint;
 
     #[test]
     fn only_an_instruction_free_of_effects_would_be_trivially_dead() {
