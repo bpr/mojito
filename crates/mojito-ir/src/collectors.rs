@@ -8,7 +8,9 @@
 //! `VariadicList` over their references. Which operands the collector
 //! takes ([`CollectedOperands`]), its type ([`collector_type`]) and kind
 //! ([`CollectorKind`]), the type of each element reference
-//! ([`element_lit_ref_type`]), and the order the places it borrows are
+//! ([`element_lit_ref_type`]), what a list's constructor takes
+//! ([`list_array_type`], [`array_lit_ref_type`],
+//! [`list_constructor_args`]), and the order the places it borrows are
 //! kept live after the call ([`kept_order`]) are decided here; the fill
 //! (`mojito_mir`'s `variadics`) and the emitter each build the ops.
 
@@ -17,8 +19,11 @@ use crate::call_shape::CallShape;
 use crate::place::MirPlace;
 use mojito_ast::call::{ArgSlot, CallSlots};
 use mojito_hir::hir::VarId;
+use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{ParamDecl, Ty, TyKind, names_binder, pack_spread};
+use mojito_types::types::{
+    AddressSpaceSlot, ArraySize, ParamDecl, Ty, TyArg, TyKind, names_binder, pack_spread,
+};
 
 /// The operands a call passes its callee's regular parameters and its
 /// positional collector, by the slots the call binds
@@ -131,6 +136,63 @@ pub fn element_lit_ref_type(element: &Ty, owned: bool) -> Ty {
 /// pack.
 pub const fn element_origin(mutable: bool) -> Origin {
     Origin::Untracked { mutable }
+}
+
+/// The type of the `!pop.array` holding the `length` element references of
+/// a list of `element`s.
+///
+/// # Panics
+///
+/// When `length` does not fit a `u64`.
+pub fn list_array_type(element: &Ty, owned: bool, length: usize) -> Ty {
+    TyKind::PopArray {
+        size: ArraySize::Known(u64::try_from(length).expect("a call's argument count fits a u64")),
+        element: element_lit_ref_type(element, owned),
+    }
+    .into()
+}
+
+/// The type of the reference to `array` a list's `@implicit` constructor
+/// takes: immutable, its origin untracked.
+pub fn array_lit_ref_type(array: &Ty) -> Ty {
+    Ty::lit_ref(RefTy {
+        referent: array.clone(),
+        origin: Origin::Untracked { mutable: false },
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    })
+}
+
+/// The arguments a list of `length` `element`s calls its `@implicit`
+/// constructor at, over `constructor`, that constructor's declared list.
+///
+/// They are the list's own, its `origin` the element references', then the
+/// constructor's `size` and the array's `container_origin`.
+///
+/// # Panics
+///
+/// When `length` does not fit an `Int`.
+pub fn list_constructor_args(
+    constructor: &[ParamDecl],
+    element: &Ty,
+    owned: bool,
+    length: usize,
+) -> Vec<TyArg> {
+    let length = i64::try_from(length).expect("a call's argument count fits an Int");
+    ParamDecl::apply_named(
+        constructor,
+        &[
+            ("elt_is_mutable", TyArg::value(CtValue::Bool(owned))),
+            ("origin", TyArg::origin(element_origin(owned))),
+            ("T", TyArg::Ty(element.clone())),
+            ("is_owned", TyArg::value(CtValue::Bool(owned))),
+            ("size", TyArg::value(CtValue::Index(length))),
+            (
+                "container_origin",
+                TyArg::origin(Origin::Untracked { mutable: false }),
+            ),
+        ],
+    )
 }
 
 /// The type of the collector a call builds for a callee collecting

@@ -29,20 +29,23 @@
 //! is marked destroyed once the list is built, which tells the lifetime
 //! check that neither the caller's normal nor its raise path destroys it
 //! again, and the callee's `VariadicList.__deinit__` destroys the element
-//! through its pointer. The marks are inputs to that check, which
+//! through its pointer. A borrowed list's value slot is a temporary the
+//! caller destroys after the call, as upstream's caller destroys an rvalue
+//! element, unless its value was read out of storage its owner keeps, whose
+//! slot is marked too. The marks are inputs to that check, which
 //! `lower-lit` erases, so a list built below it leaves them out. A
-//! `VariadicPack`'s value slot is a temporary the caller destroys after
-//! the call, as upstream's caller destroys an rvalue element.
+//! `VariadicPack`'s value slots follow the same rule.
 
 use crate::mir::{FuncRef, MirInstr, MirPlace, Reg};
 use mojito_ast::lang_items::LangMethod;
 pub use mojito_checked::declarations::ListDecls;
 use mojito_hir::hir::VarId;
-use mojito_ir::collectors::kept_order;
+use mojito_ir::collectors::{
+    array_lit_ref_type, kept_order, list_array_type, list_constructor_args,
+};
 pub use mojito_ir::collectors::{element_lit_ref_type, element_origin};
-use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, variadic_list_type};
+use mojito_types::origin::Mutability;
+use mojito_types::types::{Ty, TyKind, variadic_list_type};
 
 /// One element of the list a call builds.
 pub enum ListElement {
@@ -72,10 +75,10 @@ pub trait FrameTables {
 /// A built list, and what runs around the call passing it.
 ///
 /// `before` runs ahead of the call, `list` is the register the call passes,
-/// `ended` marks each slot of an owned list's elements destroyed once the
-/// list is built (only [`MirInstr::MarkDestroyed`]s), and `after` follows
-/// the call, keeping the borrowed elements, last to first, and the array
-/// live through it (only [`MirInstr::KeepAlive`]s). Concrete MIR holds
+/// `ended` marks each slot holding a value the call does not own destroyed
+/// once the list is built (only [`MirInstr::MarkDestroyed`]s), and `after`
+/// follows the call, keeping the borrowed elements and the call's own
+/// temporaries, last to first, and the array live through it (only [`MirInstr::KeepAlive`]s). Concrete MIR holds
 /// neither kind of marker.
 pub struct VariadicListConstruction {
     pub before: Vec<MirInstr>,
@@ -91,7 +94,9 @@ pub struct VariadicListConstruction {
 /// It is built as the call builds it ([`VariadicListConstruction`]): the
 /// element references' `!pop.array<size, …>`, empty for an empty call, in
 /// the `__passed_varargs__` slot, and the list's `@implicit` constructor
-/// called on the slot's `!lit.ref`.
+/// called on the slot's `!lit.ref`. `temporaries` are the value elements
+/// the call owns and destroys after it: none of an owned list's, which the
+/// list destroys, nor one read out of storage its owner keeps.
 ///
 /// # Panics
 ///
@@ -102,9 +107,9 @@ pub fn build_variadic_list(
     element: &Ty,
     owned: bool,
     elements: Vec<ListElement>,
+    temporaries: &[Reg],
 ) -> VariadicListConstruction {
     let reference_ty = element_lit_ref_type(element, owned);
-    let origin = element_origin(owned);
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut references = Vec::with_capacity(elements.len());
@@ -124,18 +129,16 @@ pub fn build_variadic_list(
                     &mut before,
                 );
                 references.push(reference);
-                ended.extend(slot);
+                if temporaries.contains(&value) {
+                    after.extend(slot.map(|var| MirInstr::KeepAlive { var }));
+                } else {
+                    ended.extend(slot);
+                }
             }
         }
     }
     let length = references.len();
-    let array_ty: Ty = TyKind::PopArray {
-        size: mojito_types::types::ArraySize::Known(
-            u64::try_from(length).expect("a call's argument count fits a u64"),
-        ),
-        element: reference_ty,
-    }
-    .into();
+    let array_ty = list_array_type(element, owned, length);
     let array = tables.fresh_register(array_ty.clone());
     before.push(MirInstr::MakeArray {
         dest: array,
@@ -145,12 +148,7 @@ pub fn build_variadic_list(
         tables,
         "__passed_varargs__".to_string(),
         (array, &array_ty),
-        Ty::lit_ref(RefTy {
-            referent: array_ty.clone(),
-            origin: Origin::Untracked { mutable: false },
-            mutability: Mutability::Immutable,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        }),
+        array_lit_ref_type(&array_ty),
         &mut before,
     );
     let list = tables.fresh_register(variadic_list_type(
@@ -158,7 +156,7 @@ pub fn build_variadic_list(
         element.clone(),
         owned,
         owned,
-        origin.clone(),
+        element_origin(owned),
     ));
     before.push(MirInstr::Call {
         dest: list,
@@ -168,28 +166,7 @@ pub fn build_variadic_list(
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,
-        // The constructor's whole declared list: the list's binders, its
-        // `origin` the element references', then its own `size` and the
-        // array's `container_origin`.
-        instantiated_args: ParamDecl::apply_named(
-            decls.constructor,
-            &[
-                ("elt_is_mutable", TyArg::value(CtValue::Bool(owned))),
-                ("origin", TyArg::origin(origin)),
-                ("T", TyArg::Ty(element.clone())),
-                ("is_owned", TyArg::value(CtValue::Bool(owned))),
-                (
-                    "size",
-                    TyArg::value(CtValue::Index(
-                        i64::try_from(length).expect("a call's argument count fits an Int"),
-                    )),
-                ),
-                (
-                    "container_origin",
-                    TyArg::origin(Origin::Untracked { mutable: false }),
-                ),
-            ],
-        ),
+        instantiated_args: list_constructor_args(decls.constructor, element, owned, length),
         spread: None,
         result: None,
     });

@@ -1060,6 +1060,11 @@ fn build_collector(
     };
     let collector = if let CollectorKind::List(element) = kind {
         let owned = shape.variadic_convention == Some(ArgConvention::Var);
+        let temporaries: Vec<Reg> = elements
+            .iter()
+            .copied()
+            .filter(|&register| !owned && owned_in(prelude, register))
+            .collect();
         let elements = elements
             .into_iter()
             .map(|register| {
@@ -1087,6 +1092,7 @@ fn build_collector(
             &element,
             owned,
             elements,
+            &temporaries,
         );
         prelude.extend(built.before);
         prelude.extend(built.ended);

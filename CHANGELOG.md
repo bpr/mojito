@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits the `VariadicList` a call or a
+  subscript passes a callee's homogeneous `*xs: T`: the element references
+  gathered in an array in the caller's frame, and the list's constructor
+  called on it. A variadic accessor's indexes (`g[1, 2]`, `g[1, 2] = v`) are
+  collected the same way. Over the corpus 140 more functions emit
+  identically, and 6 more of the library's (R3437).
+
+- A register-passable temporary passed to a homogeneous `*xs: T` is now
+  destroyed after the call, last to first, as the pin destroys it. Its
+  destructor never ran before.
+
 - The emitter (`mojito-emit`) now emits the owned `VariadicPack` a call
   passes a callee's `var *args`, which every tuple display's constructor
   takes: each element moved into a slot of the call's that the pack then

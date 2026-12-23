@@ -67,7 +67,7 @@ pub struct SubscriptDLValue {
     indexes: Vec<(CheckedNodeId, CheckedCallArgumentSource, Value, Held)>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// The augmented assignment `place OP= value`, its in-place dunder
     /// `inplace` when the check selected one.
     pub fn augmented_assignment(
@@ -154,7 +154,10 @@ impl Emitter<'_> {
             &'n CheckedCallContract,
             CheckedCallArgumentSource,
         ) -> Result<R, EmitError>,
-    ) -> Result<(OpenSetter<'e, 'n>, R), EmitError> {
+    ) -> Result<(OpenSetter<'e, 'n>, R), EmitError>
+    where
+        'a: 'n,
+    {
         let Some(contract) = node.op.selected_call() else {
             return self.refuse("store.setter_unselected");
         };
@@ -169,8 +172,8 @@ impl Emitter<'_> {
             .count();
         let value_source = CheckedCallArgumentSource::Keyword(keywords);
         sources.push(value_source);
-        let (callee, filled) = self.accessor_shape(target, (node, contract), &sources)?;
-        let lends = self.method_lends(&callee, contract, (filled.placed.len(), false))?;
+        let shape = self.accessor_shape(target, (node, contract), &sources)?;
+        let lends = self.accessor_lends(&shape, contract)?;
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver = self.setup_receiver(ctx, contract, object, (&mut setup, by_value, lends))?;
@@ -196,8 +199,7 @@ impl Emitter<'_> {
             value_source,
             call: AccessorCall {
                 contract,
-                callee,
-                filled,
+                shape,
                 receiver,
                 written,
                 edge: AccessorEdge::Opened(edge.map(Box::new)),
@@ -233,7 +235,9 @@ impl Emitter<'_> {
     /// The lvalue subscript `target`, whose core is `node`, forms over its
     /// value `getter` and `setter`, as upstream forms a `SubscriptDLValue`:
     /// the receiver as the getter takes it, then each raw index, each
-    /// evaluated once for both accessors.
+    /// evaluated once for both accessors. An index a variadic getter's
+    /// collector would take from the setter, which the lowering cannot
+    /// build either, is refused (`store.collected_index`).
     pub fn subscript_dlvalue(
         &mut self,
         ctx: &mut Context,
@@ -244,8 +248,8 @@ impl Emitter<'_> {
         let Some(object) = child(target, object) else {
             return self.refuse("call.operand");
         };
-        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
-        let lends = self.method_lends(&callee, getter, (filled.placed.len(), false))?;
+        let shape = self.accessor_shape(target, (node, getter), &sources)?;
+        let lends = self.accessor_lends(&shape, getter)?;
         let receiver = self.receiver(ctx, getter, object, lends)?;
         let place = self.value_places.get(&receiver).cloned();
         let raw = self.raw_indexes(
@@ -255,6 +259,13 @@ impl Emitter<'_> {
             [Some(getter), Some(setter)],
             true,
         )?;
+        if shape.collects.is_some()
+            && raw
+                .iter()
+                .any(|(_, value, _)| self.collector_takes(ctx, *value))
+        {
+            return self.refuse("store.collected_index");
+        }
         Ok(SubscriptDLValue {
             receiver,
             place,
@@ -278,11 +289,10 @@ impl Emitter<'_> {
         (getter, element): (&CheckedCallContract, &Ty),
     ) -> Result<MirPlace, EmitError> {
         let (written, sources) = self.adapted_indexes(ctx, target, lvalue, getter)?;
-        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
+        let shape = self.accessor_shape(target, (node, getter), &sources)?;
         let call = AccessorCall {
             contract: getter,
-            callee,
-            filled,
+            shape,
             receiver: lvalue.receiver,
             written,
             edge: AccessorEdge::AtCall,
@@ -290,7 +300,7 @@ impl Emitter<'_> {
         let location = node.location();
         let current = self.accessor(
             ctx,
-            node,
+            (target, node),
             call,
             (ResultRegister::Bounded, getter.result_ty.clone()),
             |this, ctx| this.call_boundary(ctx, getter, &location),
@@ -344,7 +354,7 @@ impl Emitter<'_> {
             (setter, value_source),
             StoredElement::Slot(element),
         )?);
-        let (callee, filled) = self.accessor_shape(target, (node, setter), &sources)?;
+        let shape = self.accessor_shape(target, (node, setter), &sources)?;
         let location = node.location();
         let span = self
             .value_spans
@@ -352,15 +362,14 @@ impl Emitter<'_> {
             .map_or_else(|| location.clone(), |(span, _)| span.clone());
         let call = AccessorCall {
             contract: setter,
-            callee,
-            filled,
+            shape,
             receiver,
             written,
             edge: AccessorEdge::AtCall,
         };
         self.accessor(
             ctx,
-            node,
+            (target, node),
             call,
             (ResultRegister::Late(span), Ty::none()),
             |this, ctx| this.call_boundary(ctx, setter, &location),
@@ -788,7 +797,7 @@ impl Emitter<'_> {
             .map_or_else(|| node.location(), |(span, _)| span.clone());
         self.accessor(
             ctx,
-            node,
+            (target, node),
             call,
             (ResultRegister::Late(span), Ty::none()),
             |this, ctx| {
@@ -877,8 +886,8 @@ impl Emitter<'_> {
         let Some(receiver) = child(target, object) else {
             return self.refuse("call.operand");
         };
-        let (callee, filled) = self.accessor_shape(target, (node, getter), &sources)?;
-        let lends = self.method_lends(&callee, getter, (filled.placed.len(), false))?;
+        let shape = self.accessor_shape(target, (node, getter), &sources)?;
+        let lends = self.accessor_lends(&shape, getter)?;
         let receiver = self.receiver(ctx, getter, receiver, lends)?;
         let raw = self.raw_indexes(
             ctx,
@@ -893,8 +902,7 @@ impl Emitter<'_> {
         }
         let call = AccessorCall {
             contract: getter,
-            callee,
-            filled,
+            shape,
             receiver,
             written,
             edge: AccessorEdge::AtCall,
@@ -902,7 +910,7 @@ impl Emitter<'_> {
         let location = node.location();
         self.accessor(
             ctx,
-            node,
+            (target, node),
             call,
             (ResultRegister::Bounded, getter.result_ty.clone()),
             |this, ctx| this.call_boundary(ctx, getter, &location),

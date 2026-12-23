@@ -106,7 +106,11 @@ address, or a value bound to a slot of the call's, gathered in a
 `lit.ref.pack.create` right after the defaults, its referents kept live
 after the call op; an owned pack's every element such a value, its slot
 marked destroyed, since the callee's pack destroys it; by the rules the
-fill shares, `mojito_ir::collectors`), and the closures a body declares: as
+fill shares, `mojito_ir::collectors`), or the `VariadicList` of a
+homogeneous one (the element references in a `pop.array.create` in the
+`__passed_varargs__` slot, and the call of the list's `@implicit`
+constructor on it), a variadic accessor's indexes among them, and the
+closures a body declares: as
 upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda without storage
 there, its lifted body's generator framed in the scope its declaration
@@ -3452,7 +3456,10 @@ variable it reads by copy, addressed in place (`copied_variable`), kept
 live past the call by a `KeepAlive` per place, last to first; a
 register-passable `read` parameter, like any other
 element, and every element of an owned collector, is moved into a fresh
-caller slot (`$list_element_r`), which an owned list then owns: the slot is
+caller slot (`$list_element_r`). A borrowed list's slot is a temporary the
+caller destroys after the call, as a pack's is, so it is kept live past the
+call with the borrowed places; one whose value was read out of storage its
+owner keeps, and every slot of an owned list, which then owns it, is
 `ownership.mark_destroyed` once the list is built (`VariadicListConstruction::ended`),
 so neither the caller's normal nor its raise path destroys it, and the callee's
 `VariadicList.__deinit__` destroys the element through its pointer; the marks

@@ -886,6 +886,7 @@ impl Emitter<'_> {
                     format!("{CALL_RESULT_SLOT}{}", filled[reservation])
                 }
                 SlotName::Element { prefix, register } => format!("{prefix}{register}"),
+                SlotName::PassedVarargs => "__passed_varargs__".to_string(),
             };
             let payload = PayloadVar {
                 name: name.clone(),
@@ -950,8 +951,11 @@ pub enum SlotName {
     /// register of the value reserved as this.
     CallResult(usize),
     /// A collected value's slot, `prefix` then the value's register
-    /// (`$pack_element_r<N>`).
+    /// (`$pack_element_r<N>`, `$list_element_r<N>`).
     Element { prefix: &'static str, register: u32 },
+    /// The slot of a list's element references, `__passed_varargs__` as
+    /// upstream names it.
+    PassedVarargs,
 }
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,

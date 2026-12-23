@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3470**.
+Next free ID: **R3471**.
 
 ## Ordered Work
 
@@ -1273,7 +1273,7 @@ into four tracks so each loop run lands in a day.
   - Counterpart: the lowering seeds its `owner_vars` with `cfg.aliases`
     (`crates/mojito-mir/src/mir.rs`), so such a name reads the aliased
     slot.
-  - Label: `expr.name` (23 corpus bodies).
+  - Label: `expr.name` (24 corpus bodies).
   - Probe: `match_sequence_as_register_element`'s `main` (a case's `as`
     binding), and `match_enum_cases_optional`'s `describe`.
   - Done when the probes' ops export to the lowering's text.
@@ -1608,7 +1608,7 @@ intro holds the stage's rules.
   - Lever: port the rest of the lowering's `element_owners`
     (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
     the op to the slots its operands read.
-  - Label: `collector.owner` (11 bodies).
+  - Label: `collector.owner` (12 bodies).
   - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
     `main`, and `truthiness_raising_bool`'s `main`.
   - Done when the probes' ops export to the lowering's text.
@@ -1649,10 +1649,10 @@ intro holds the stage's rules.
     (`p[i=x.get()]`), read by the lowering at the subscript's setup
     (`access.keyword_reference_index`, `Emitter::reads_method_reference`
     in `subscripts.rs`, 1 body): `pointer_write_repr`'s `prefix`.
-  - Probe: a pack element reading the `Bool` reference a call returns
-    (`print(t[0])`, `print(first(False))`), which the lowering passes
+  - Probe: a pack or list element reading the `Bool` reference a call
+    returns (`print(t[0])`, `print(first(False))`), which the lowering passes
     uncopied (`collector.bool_reference`, `Emitter::reads_bool_reference`
-    in `calls.rs`, 21 bodies): `generic_struct_tuple_field`'s `main`,
+    in `calls.rs`, 22 bodies): `generic_struct_tuple_field`'s `main`,
     `tuple_reverse_concat`'s `main`,
     `comptime_for_aggregate_binder`'s `generic`,
     `variadic_pack_origin_register_temporary`'s `main`, and
@@ -1762,27 +1762,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3437 A homogeneous `VariadicList` is not emitted**
-
-  The emitter refuses a collector of a homogeneous `*xs: T`.
-  - Counterpart of `build_variadic_list` (`variadics.rs`): the element
-    references in an `!pop.array` (`array.create`), its
-    `__passed_varargs__` slot, and the `VariadicList.__init__` call at its
-    instantiated arguments.
-  - A `read` list's elements are addressed as a pack's are, and an owned
-    list's are slots, marked destroyed.
-  - Also the variadic subscript accessor (`place_subscript_operands`,
-    `variadic_subscript_collector`).
-  - Label: `call.variadic.list` (168 bodies).
-  - Probe: `refuses_what_it_does_not_build`'s `homog` in
-    `tests/emit_test.rs`.
-  - Probe: `trait_requirement_variadic_collector`'s `total`, a list
-    passed through a bound's witness.
-  - Probe: `variadic_subscript_collector`'s `main` (`call.variadic`).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the `read` pack and its postlude).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3438 A display construction is not emitted**
 
@@ -4119,6 +4098,38 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `strkey`, `destr` (`/home/bpr/claude/probes/r3458/x`) and `destr_same`
     (`z`).
   - Found while landing R1503 (2026-10-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3470 A compound store through a variadic getter does not compile
+  when an index is a variable or a temporary that owns memory**
+
+  Problem: `g[b, 1] += 3` over a value `__getitem__(self, *idx: Int)` and a
+  `__setitem__` prints its result at the pin. Mojito stops with "invalid
+  checked program: binding of None to a slot of type Int".
+  - Cause: an augmented store evaluates each index once, into one register
+    the getter's and the setter's calls both read. The getter's argument
+    fill (`build_collector` in `crates/mojito-mir/src/mir/call_defaults.rs`)
+    takes that register over: it replaces the variable's read by its address
+    (`borrowed_element`, `copied_variable`), or moves an owned temporary into
+    the list's slot. The setter then reads a register nothing defines.
+  - The fill sees only what comes before the call, so it cannot tell that the
+    setter reads the register too.
+  - Lever: upstream's `SubscriptDLValue` holds each index as a value both
+    accessor calls address. `hold_shared_temporary` (`mir/calls.rs`) already
+    does so for an index an accessor reads by address, so let it also hold
+    one an accessor collects, and let each call read a variable anew.
+  - An index that is a literal, an `Int` temporary, or a `read` parameter of
+    a register-passable type works (`emits_variadic_subscripts` in
+    `tests/emit_test.rs`).
+  - The emitter refuses the same indexes (`store.collected_index`,
+    `Emitter::subscript_dlvalue` in `crates/mojito-emit/src/stores.rs`). No
+    test reaches the refusal, since the lowering fails first. Remove it with
+    the fix.
+  - Probes, over `Int` and `String` indexes: `g[b, 1] += 3` with a local
+    `b`, `g[h.n, h.n + 1] += 3`, `n[k] += "z"` with a `read` `String`, and
+    `n[k, k + "x"] += "z"`.
+  - Found while landing R3437 (2026-12-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

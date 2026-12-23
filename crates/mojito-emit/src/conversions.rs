@@ -609,7 +609,8 @@ impl Emitter<'_> {
                 Some(CollectorOperand {
                     position,
                     postlude,
-                    location: location.clone(),
+                    span: location.clone(),
+                    location: Some(location.clone()),
                 })
             }
             _ => None,

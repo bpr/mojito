@@ -1,7 +1,9 @@
 //! The collector a call passes its callee's positional `*args`, the
 //! counterpart of upstream's `emitRemainingPosOperands`: a
 //! heterogeneous `*args: *Ts` takes a `VariadicPack` over the
-//! `!lit.ref.pack` of its operands' references (`lit.ref.pack.create`).
+//! `!lit.ref.pack` of its operands' references (`lit.ref.pack.create`),
+//! and a homogeneous `*xs: T` a `VariadicList` over the `!pop.array` of
+//! them (`pop.array.create`).
 //!
 //! Each collected operand is emitted where the call evaluates it, as
 //! every other operand is ([`crate::calls`]). At the call, right after the
@@ -24,9 +26,15 @@
 //! slot of the call's, marked destroyed once the pack is built, since the
 //! callee's pack destroys it, and nothing is kept live after the call.
 //!
-//! A homogeneous `VariadicList` (`call.variadic.list`) and a collector
-//! whose type the call does not close (`call.variadic.unbound`) are
-//! refused.
+//! A list's element references are gathered in an array in the caller's
+//! frame (`__passed_varargs__`), whose reference the list's `@implicit`
+//! constructor (`VariadicList.__init__`) is called on
+//! ([`Emitter::reference_list`]). It addresses the operands a pack does,
+//! but for a value read through a reference or out of another, which it
+//! binds to a slot as it does any value with no place of its own.
+//!
+//! A collector whose type the call does not close
+//! (`call.variadic.unbound`) is refused.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
@@ -36,33 +44,41 @@ use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::ArgConvention;
+use mojito_ast::lang_items::LangMethod;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
+use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::RefPackCreateOp;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::location::{RegSpan, span_location};
+use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
 use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, VarStoreAttr};
+use mojito_dialect::pop::array::ArrayCreateOp;
 use mojito_dialect::transforms::check_lifetimes::register_ends::{OwnedResults, owned_results_of};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::VarId;
 use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::CallShape;
 use mojito_ir::collectors::{
-    CollectorKind, collector_type, element_lit_ref_type, element_origin, kept_order,
+    CollectorKind, array_lit_ref_type, collector_type, element_lit_ref_type, element_origin,
+    kept_order, list_array_type, list_constructor_args,
 };
+use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::{MirPlace, UseMode};
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind, bound_variadic_pack_type, default_literal};
+use mojito_types::types::{
+    Ty, TyKind, bound_variadic_pack_type, default_literal, variadic_list_type,
+};
 
 use crate::emitter::{EmitError, Emitter, SlotName};
 
-/// What keeps a pack's referents live through its call, built right after
+/// What keeps a collector's referents live through its call, built right after
 /// the call op ([`Emitter::postlude`]): each slot a whole root kept alive
 /// (`None`), and each part of one referenced again (`Some`), in order
-/// ([`mojito_ir::collectors::kept_order`]).
+/// ([`mojito_ir::collectors::kept_order`] for a pack's).
 #[derive(Default)]
 pub struct Postlude(Vec<(VarId, Option<MirPlace>)>);
 
@@ -90,15 +106,20 @@ impl Emitter<'_> {
         let kind = collector_type(&shape.param_decls, element, bindings, operand_types)
             .as_ref()
             .and_then(CollectorKind::of);
+        let values: Vec<Value> = elements.iter().map(|(value, _)| *value).collect();
+        let owned = shape.variadic_convention == Some(ArgConvention::Var);
         let element_types = match kind {
             Some(CollectorKind::Pack(element_types)) => element_types,
-            Some(CollectorKind::List(_)) => return self.refuse("call.variadic.list"),
+            Some(CollectorKind::List(element)) => {
+                return self.at(Some(location.clone()), |this| {
+                    this.reference_list(ctx, &values, (&element, owned), location)
+                });
+            }
             None => return self.refuse("call.variadic.unbound"),
         };
         if element_types.len() != elements.len() {
             return self.refuse("call.variadic.unbound");
         }
-        let owned = shape.variadic_convention == Some(ArgConvention::Var);
         let mutable = owned || shape.variadic_convention == Some(ArgConvention::Mut);
         let pack_ty = bound_variadic_pack_type(
             self.declarations.collector_decls().pack,
@@ -108,23 +129,37 @@ impl Emitter<'_> {
             owned,
             element_origin(mutable),
         );
-        let values: Vec<Value> = elements.iter().map(|(value, _)| *value).collect();
         self.at(Some(location.clone()), |this| {
             let passed = PackPassing { owned, mutable };
             this.reference_pack(ctx, &values, (&pack_ty, &element_types, passed), location)
         })
     }
 
+    /// Whether a borrowed collector takes `value` from any later reader: it
+    /// addresses the place `value` was read from in the read's stead, or
+    /// moves the storage `value` owns into a slot of its own.
+    pub fn collector_takes(&self, ctx: &Context, value: Value) -> bool {
+        let Some(ty) = self.value_tys.get(&value) else {
+            return false;
+        };
+        if self.owns_value(ctx, value) {
+            return owns_droppable_storage(ty);
+        }
+        !self.reads_value_parameter(ctx, value)
+            && self.element_address(ctx, value, ty, None).is_some()
+    }
+
     /// The `lit.ownership.use` of each whole root `postlude` keeps and
-    /// the `mojito.ref_make` of each part of one, at `location`, as the
-    /// lowering's fill follows a call with them.
+    /// the `mojito.ref_make` of each part of one, spanned at `span` and
+    /// located at `location`, else at the construct, as the lowering's fill
+    /// follows a call with them.
     pub fn postlude(
         &mut self,
         ctx: &mut Context,
         Postlude(kept): Postlude,
-        location: &SourceSpan,
+        (span, location): (&SourceSpan, Option<SourceSpan>),
     ) -> Result<Vec<Ptr<Operation>>, EmitError> {
-        self.at(Some(location.clone()), |this| {
+        self.at(location, |this| {
             let mut ops = Vec::with_capacity(kept.len());
             for (var, place) in kept {
                 let Some(place) = place else {
@@ -134,7 +169,7 @@ impl Emitter<'_> {
                 };
                 let referent = place.ty.clone().unwrap_or_else(Ty::none);
                 let ty = element_lit_ref_type(&referent, false);
-                let result = this.reserve_filled(location);
+                let result = this.reserve_filled(span);
                 let (root, attr, steps) = this.place_operand(ctx, &place)?;
                 let handle = import_type(ctx, &ty).map_err(|error| this.failed(&error))?;
                 let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
@@ -148,6 +183,130 @@ impl Emitter<'_> {
             }
             Ok(ops)
         })
+    }
+
+    /// The `VariadicList` of `element`s, `owned` for a `var *xs`, over
+    /// `values`, as the lowering's `build_variadic_list` builds it: each
+    /// element's reference, a value bound to a slot of the call's; the
+    /// `pop.array.create` of the references in its `__passed_varargs__`
+    /// slot; the call of the list's `@implicit` constructor on that slot's
+    /// reference; then the slot of each value the call does not own marked
+    /// destroyed; with what keeps the borrowed elements' slots and those of
+    /// the call's own temporaries, last to first, and the array live
+    /// through the call. An owned list addresses no operand where it lies,
+    /// and destroys every element itself.
+    fn reference_list(
+        &mut self,
+        ctx: &mut Context,
+        values: &[Value],
+        (element, owned): (&Ty, bool),
+        location: &SourceSpan,
+    ) -> Result<(Value, Postlude), EmitError> {
+        let temporary: Vec<bool> = values
+            .iter()
+            .map(|value| !owned && self.owns_value(ctx, *value))
+            .collect();
+        let mut elements = Vec::with_capacity(values.len());
+        for value in values {
+            let address = self
+                .element_address(ctx, *value, element, None)
+                .filter(|address| {
+                    !owned
+                        && matches!(address, Address::Load { .. } | Address::Slot { .. })
+                        && !self.reads_value_parameter(ctx, *value)
+                });
+            elements.push(match address {
+                Some(address) => Ok(self
+                    .address(ctx, address, (element, false), location)?
+                    .pointer),
+                None => Err(*value),
+            });
+        }
+        for pointer in elements.iter().flatten() {
+            self.number_late(*pointer);
+        }
+        let mut references = Vec::with_capacity(elements.len());
+        let mut kept = Vec::new();
+        let mut ended = Vec::new();
+        for (value, temporary) in elements.into_iter().zip(temporary) {
+            match value {
+                Ok(pointer) => {
+                    references.push(pointer);
+                    if let Some(place) = self.value_places.get(&pointer) {
+                        kept.push(place.root);
+                        kept.extend(place.through);
+                    }
+                }
+                Err(value) => {
+                    let (pointer, slot) = self.bind_element(
+                        ctx,
+                        (value, "$list_element_r"),
+                        (element, owned),
+                        location,
+                    )?;
+                    references.push(pointer);
+                    if temporary {
+                        kept.push(slot);
+                    } else {
+                        ended.push((slot, element));
+                    }
+                }
+            }
+        }
+        let length = references.len();
+        let array_ty = list_array_type(element, owned, length);
+        let array = self.reserve_filled(location);
+        let handle = import_type(ctx, &array_ty).map_err(|error| self.failed(&error))?;
+        let op = ArrayCreateOp::new(ctx, references, handle).get_operation();
+        self.define_filled(ctx, op, &[array]);
+        let array = op.deref(ctx).get_result(0);
+        self.value_tys.insert(array, array_ty.clone());
+        let (array, array_slot) = self.bind_value(
+            ctx,
+            (array, SlotName::PassedVarargs),
+            (&array_ty, array_lit_ref_type(&array_ty)),
+            location,
+        )?;
+        let list = self.construct_list(ctx, array, (element, owned, length), location)?;
+        self.mark_ended(ctx, ended)?;
+        kept.reverse();
+        kept.push(array_slot);
+        let kept = kept.into_iter().map(|slot| (slot, None)).collect();
+        Ok((list, Postlude(kept)))
+    }
+
+    /// The call of the `@implicit` constructor of an `owned` list of
+    /// `length` `element`s on `array`, the reference to its element
+    /// references' array, at the list's instantiated arguments.
+    fn construct_list(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        (element, owned, length): (&Ty, bool, usize),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let decls = self.declarations.list_decls();
+        let list_ty = variadic_list_type(
+            decls.list,
+            element.clone(),
+            owned,
+            owned,
+            element_origin(owned),
+        );
+        let arguments = list_constructor_args(decls.constructor, element, owned, length);
+        let list = self.reserve_filled(location);
+        let callee = self.callee_symbol(ctx, LangMethod::VariadicListInit.symbol(), &arguments)?;
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args: Vec::new(),
+        };
+        let handle = import_type(ctx, &list_ty).map_err(|error| self.failed(&error))?;
+        let op = CallOp::new(ctx, callee, gap, vec![array], vec![handle]).get_operation();
+        self.define_filled(ctx, op, &[list]);
+        let list = op.deref(ctx).get_result(0);
+        self.value_tys.insert(list, list_ty);
+        Ok(list)
     }
 
     /// The `VariadicPack` of type `pack_ty` over `values`, of types
@@ -214,7 +373,12 @@ impl Emitter<'_> {
                     kept.extend(borrowed.kept);
                 }
                 Err(value) => {
-                    let (pointer, slot) = self.bind_element(ctx, value, (ty, mutable), location)?;
+                    let (pointer, slot) = self.bind_element(
+                        ctx,
+                        (value, "$pack_element_r"),
+                        (ty, mutable),
+                        location,
+                    )?;
                     references.push(pointer);
                     kept.extend(owners);
                     if shallow {
@@ -243,34 +407,52 @@ impl Emitter<'_> {
         self.define_filled(ctx, op, &[pack]);
         let pack = op.deref(ctx).get_result(0);
         self.value_tys.insert(pack, pack_ty.clone());
+        self.mark_ended(ctx, ended)?;
+        Ok((pack, Postlude(kept_order(kept, slots))))
+    }
+
+    /// The `lit.ownership.mark_destroyed` of each slot `ended`, with its
+    /// type, whose value the collector took or its owner keeps.
+    fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<(VarId, &Ty)>) -> Result<(), EmitError> {
         for (slot, ty) in ended {
             let place = MirPlace::root(slot, Some(ty.clone()));
             let (reference, attr, steps) = self.place_operand(ctx, &place)?;
             let op = MarkDestroyedOp::new(ctx, reference, Some(attr)).get_operation();
             self.define_after_steps(ctx, steps, op, &[]);
         }
-        Ok((pack, Postlude(kept_order(kept, slots))))
+        Ok(())
     }
 
     /// Bind `value`, an element of type `ty`, to a slot of the call's
-    /// (`$pack_element_r<N>` after its register) at `location`, as the
-    /// lowering's `bind_value` binds it: its `lit.var.store`, then the
-    /// slot's reference, numbered first.
+    /// (`prefix` then its register) at `location`, and address it
+    /// ([`Self::bind_value`]).
     fn bind_element(
         &mut self,
         ctx: &mut Context,
-        value: Value,
+        (value, prefix): (Value, &'static str),
         (ty, mutable): (&Ty, bool),
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
         let Some(register) = self.value_regs.get(&value).copied() else {
             return self.refuse("collector.unnumbered");
         };
+        let name = SlotName::Element { prefix, register };
+        let reference = element_lit_ref_type(ty, mutable);
+        self.bind_value(ctx, (value, name), (ty, reference), location)
+    }
+
+    /// Bind `value`, of type `ty`, to a slot of the call's named `name` at
+    /// `location`, as the lowering's `bind_value` binds it: its
+    /// `lit.var.store`, then the slot's reference, typed `reference_ty` and
+    /// numbered first.
+    fn bind_value(
+        &mut self,
+        ctx: &mut Context,
+        (value, name): (Value, SlotName),
+        (ty, reference_ty): (&Ty, Ty),
+        location: &SourceSpan,
+    ) -> Result<(Value, VarId), EmitError> {
         let result = self.reserve_filled(location);
-        let name = SlotName::Element {
-            prefix: "$pack_element_r",
-            register,
-        };
         let slot = self.filled_slot(ctx, ty, name)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
@@ -281,7 +463,6 @@ impl Emitter<'_> {
         self.define(ctx, op, &[]);
         let place = MirPlace::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
-        let reference_ty = element_lit_ref_type(ty, mutable);
         let handle = import_type(ctx, &reference_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
         self.define_filled(ctx, op, &[result]);

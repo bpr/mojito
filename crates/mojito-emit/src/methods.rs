@@ -346,7 +346,8 @@ impl<'a> Emitter<'a> {
                 Some(CollectorOperand {
                     position: position + usize::from(direct),
                     postlude,
-                    location: location.clone(),
+                    span: location.clone(),
+                    location: Some(location.clone()),
                 })
             }
             _ => None,

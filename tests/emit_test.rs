@@ -33,8 +33,9 @@
 //! comprehensions, their clauses, filters, and insertions; and the members
 //! synthesized for a struct; and the functions lifted for a parameter's
 //! default or a compile-time expression, and the `comptime` bindings and
-//! displays a body reads; and the `VariadicPack` a call passes its
-//! callee's `*args`, borrowed or owned, a tuple display's among them.
+//! displays a body reads; and the `VariadicPack` or `VariadicList` a
+//! call or a subscript passes its callee's `*args`, borrowed or owned, a
+//! tuple display's among them.
 //!
 //! The library's own bodies are compared the same way, every unit of the
 //! `std` package ([`library_bodies_emit_as_they_lower`]), under the
@@ -64,7 +65,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1695;
+const LIBRARY_EMITTED: usize = 1701;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -3723,6 +3724,309 @@ fn emits_owned_packs() {
     );
 }
 
+/// Homogeneous `*xs: T` lists: places, literals, temporaries, transfers,
+/// reference results, and `ref` bindings passed to one, a default filled
+/// beside one, an empty one, a raising callee, and a method's.
+const VARIADIC_LISTS: &str = "\
+struct L(Copyable):
+    var s: String
+    var n: Int
+
+    def __init__(out self):
+        self.s = \"l\"
+        self.n = 3
+
+    def total(self, *xs: Int) -> Int:
+        return len(xs) + self.n
+
+    def owned(self, var *xs: String) -> Int:
+        return len(xs)
+
+    def name(self) -> ref[self.s] String:
+        return self.s
+
+
+def total(*xs: Int) -> Int:
+    return len(xs)
+
+
+def joined(*xs: String) -> Int:
+    return len(xs)
+
+
+def taken(var *xs: String) -> Int:
+    return len(xs)
+
+
+def tagged(tag: String, *xs: Int, scale: Int = 2) -> Int:
+    return len(xs) * scale
+
+
+def generic[T: Copyable](*xs: T) -> Int:
+    return len(xs)
+
+
+def risky(*xs: String) raises -> Int:
+    return len(xs)
+
+
+def mk() -> String:
+    return \"m\"
+
+
+def ints(a: Int) -> Int:
+    var b = 4
+    return total(a, 2, b, a + b)
+
+
+def empty() -> Int:
+    return total() + joined()
+
+
+def strings(s: String, l: L) -> Int:
+    var t = String(\"t\")
+    return joined(s, t, l.s, \"lit\", mk(), l.name())
+
+
+def fields(l: L) -> Int:
+    return total(l.n, l.n)
+
+
+def moved(var s: String, t: String) -> Int:
+    return taken(s^, t.copy(), \"lit\", mk())
+
+
+def filled() -> Int:
+    return tagged(\"a\", 1, 2) + tagged(\"b\", 1, scale=4)
+
+
+def generics(s: String, n: Int) -> Int:
+    return generic(s, s) + generic(n, 2)
+
+
+def raising(s: String) raises -> Int:
+    return risky(s, \"x\")
+
+
+def method(l: L, var s: String) -> Int:
+    return l.total(1, l.n) + l.owned(s^, mk())
+
+
+def refs(mut l: L) -> Int:
+    ref r = l.s
+    ref n = l.n
+    return joined(r, l.s) + total(n, l.n)
+
+
+def bound(l: L):
+    var s = joined(l.s)
+    _ = s
+
+
+def elems(v: List[String], n: List[Int]) -> Int:
+    return joined(v[0], v[1]) + total(n[0], n[1])
+
+
+def mutable(mut a: Int, mut s: String) -> Int:
+    return total(a, a) + joined(s, s)
+
+
+def main() raises:
+    var l = L()
+    print(ints(1), empty(), strings(\"s\", l), fields(l), moved(\"a\", \"b\"))
+    print(filled(), generics(\"a\", 2), raising(\"r\"), method(l, \"z\"))
+    print(refs(l))
+    bound(l)
+    print(elems([\"a\", \"b\"], [1, 2]))
+    var a = 1
+    var s = String(\"q\")
+    print(mutable(a, s))
+";
+
+#[test]
+fn emits_variadic_lists() {
+    emits_as_lowered(
+        VARIADIC_LISTS,
+        &[
+            "ints", "empty", "strings", "fields", "moved", "filled", "generics", "raising",
+            "method", "refs", "bound", "elems", "mutable",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/trait_requirement_variadic_collector.mojo"),
+        &["total", "scaled", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/variadic_list_temporary_destroyed.mojo"),
+        &["main"],
+    );
+}
+
+/// Variadic accessors: reads, stores, a raising setter's, compound stores
+/// through values and references, a pack's, one reached through a bound,
+/// and destructured leaves.
+const VARIADIC_SUBSCRIPTS: &str = "\
+struct Grid(Copyable):
+    var last: Int
+
+    def __init__(out self):
+        self.last = 0
+
+    def __getitem__(self, *idx: Int) -> Int:
+        var s = 0
+        for i in idx:
+            s += i
+        return s + self.last
+
+    def __setitem__(mut self, *idx: Int, value: Int):
+        var s = 0
+        for i in idx:
+            s += i
+        self.last = s * value
+
+
+struct Named:
+    var s: String
+
+    def __init__(out self):
+        self.s = \"n\"
+
+    def __getitem__(self, *idx: String) raises -> String:
+        var s = self.s.copy()
+        for i in idx:
+            s += i
+        return s
+
+    def __setitem__(mut self, *idx: String, value: String) raises:
+        self.s = value.copy()
+
+
+struct Refd:
+    var a: Int
+
+    def __init__(out self):
+        self.a = 1
+
+    def __getitem__(ref self, *idx: Int) -> ref[self.a] Int:
+        return self.a
+
+
+struct Packed:
+    def __init__(out self):
+        pass
+
+    def __getitem__[*Ts: Writable](self, *idx: *Ts) -> Int:
+        return 7
+
+
+trait Indexed:
+    def __getitem__(self, *idx: Int) -> Int:
+        ...
+
+
+struct Impl(Indexed):
+    def __init__(out self):
+        pass
+
+    def __getitem__(self, *idx: Int) -> Int:
+        return len(idx)
+
+
+def reads(g: Grid, a: Int) -> Int:
+    var b = 2
+    return g[a, b, 3] + g[5] + g[a + b, g.last]
+
+
+def stores(mut g: Grid, a: Int):
+    g[1, a] = 10
+    g[a] = a
+    g[a, a, a] = g[1, 2]
+
+
+def augmented(mut g: Grid, a: Int):
+    g[1, a] += 3
+
+
+def named(mut n: Named, k: String) raises -> String:
+    n[k, \"b\"] = \"v\"
+    n[k] = \"w\"
+    return n[k, \"c\"]
+
+
+def refd(mut r: Refd, i: Int) -> Int:
+    r[i, 1] = 9
+    r[i] += 4
+    return r[i, 0]
+
+
+def packed(p: Packed, s: String) -> Int:
+    return p[1, s] + p[\"a\"]
+
+
+def bounded[T: Indexed](t: T) -> Int:
+    return t[1, 2] + t[3]
+
+
+def pair(mut g: Grid):
+    g[1, 2], g[3] = (4, 5)
+
+
+def temps(mut g: Grid, a: Int):
+    g[a + 1, 2] += 3
+    g[4, 5] += a
+
+
+def bump(mut x: Int):
+    x += 1
+
+
+def back(mut g: Grid, a: Int):
+    bump(g[a, 1])
+
+
+def main() raises:
+    var g = Grid()
+    print(reads(g, 1))
+    stores(g, 2)
+    print(g.last)
+    augmented(g, 2)
+    print(g.last)
+    temps(g, 2)
+    back(g, 2)
+    print(g.last)
+    var n = Named()
+    print(named(n, \"k\"))
+    var r = Refd()
+    print(refd(r, 1))
+    print(packed(Packed(), \"s\"), bounded(Impl()))
+    pair(g)
+    print(g.last)
+";
+
+#[test]
+fn emits_variadic_subscripts() {
+    emits_as_lowered(
+        VARIADIC_SUBSCRIPTS,
+        &[
+            "reads",
+            "stores",
+            "augmented",
+            "named",
+            "refd",
+            "packed",
+            "bounded",
+            "pair",
+            "temps",
+            "back",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/variadic_subscript_collector.mojo"),
+        &["main"],
+    );
+}
+
 /// A tuple holding a `Pointer`, consumed by the method called on it, keeps
 /// the loans it carries, and an argument converted from a reference result
 /// reads it at the call's setup.
@@ -4674,13 +4978,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = parameterized(S())\n",
         "parameterized",
         "method.parameterized",
-    );
-    refuses(
-        "def total(*xs: Int) -> Int:\n    return len(xs)\n\n\
-         def homog(a: Int) -> Int:\n    return total(a, 2)\n\n\
-         def main():\n    _ = homog(1)\n",
-        "homog",
-        "call.variadic.list",
     );
     refuses(
         "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\

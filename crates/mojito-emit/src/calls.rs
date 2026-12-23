@@ -315,11 +315,13 @@ impl CallTarget {
 
 /// The collector a call passes its callee's `*args`
 /// ([`Emitter::collecting_call_op`]): its operand position, and the
-/// postlude keeping its referents live, at the call's `location`.
+/// postlude keeping its referents live, its values spanned at the call's
+/// `span`, its ops at the call's `location`, the construct's when `None`.
 pub struct CollectorOperand {
     pub position: usize,
     pub postlude: Postlude,
-    pub location: SourceSpan,
+    pub span: SourceSpan,
+    pub location: Option<SourceSpan>,
 }
 
 impl Emitter<'_> {
@@ -528,7 +530,8 @@ impl Emitter<'_> {
                 Some(CollectorOperand {
                     position,
                     postlude,
-                    location: location.clone(),
+                    span: location.clone(),
+                    location: Some(location.clone()),
                 })
             }
             _ => None,
@@ -808,11 +811,9 @@ impl Emitter<'_> {
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
-        if let Some(CollectorOperand {
-            postlude, location, ..
-        }) = collector
-        {
-            let kept = self.postlude(ctx, postlude, &location)?;
+        if let Some(collector) = collector {
+            let placed = (&collector.span, collector.location);
+            let kept = self.postlude(ctx, collector.postlude, placed)?;
             if let Some(last) = kept.last() {
                 self.postludes.insert(op, *last);
             }

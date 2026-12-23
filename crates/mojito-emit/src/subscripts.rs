@@ -43,10 +43,13 @@ use mojito_hir::hir::HirExpr;
 use mojito_ir::MirParamArg;
 use mojito_ir::call_bindings::reads_receiver_by_value;
 use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
-use mojito_ir::call_shape::{resolve_callee, subscript_keyword_names};
+use mojito_ir::call_defaults::DefaultBindings;
+use mojito_ir::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
-use crate::calls::{CallSetup, CallTarget, RaiseEdge, binding, child, raise_conversion};
+use crate::calls::{
+    CallSetup, CallTarget, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
+};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -67,17 +70,25 @@ pub enum ResultRegister {
 }
 
 /// A subscript's accessor call built from its operands
-/// ([`Emitter::accessor`]): the contract the check selected, the callee
-/// it calls, where it passes the written operands, the receiver, and the
-/// written operands, its indexes in source order, then a setter's value,
-/// and where its raise edge is made.
+/// ([`Emitter::accessor`]): the contract the check selected, its shape,
+/// the receiver, and the written operands, its indexes in source order,
+/// then a setter's value, and where its raise edge is made.
 pub struct AccessorCall<'c> {
     pub contract: &'c CheckedCallContract,
-    pub callee: MethodCallee,
-    pub filled: FilledCall,
+    pub shape: AccessorShape<'c>,
     pub receiver: Value,
     pub written: Vec<Value>,
     pub edge: AccessorEdge,
+}
+
+/// The callee an accessor call calls and where it passes the written
+/// operands ([`Emitter::accessor_shape`]), with, for a variadic accessor
+/// (`__getitem__(self, *idx: Int)`), what the collector of its overflow
+/// closes over ([`Emitter::written_collector`]).
+pub struct AccessorShape<'a> {
+    pub callee: MethodCallee,
+    pub filled: FilledCall,
+    pub collects: Option<(ShapedCallee<'a>, DefaultBindings)>,
 }
 
 /// Where an accessor call's raise edge is made, which numbers its flag.
@@ -99,14 +110,15 @@ pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) ->
     }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// Subscript read `node`, which `expression` evaluates, through the
     /// accessor the check selected, as the lowering's `index_expr` and
     /// `multi_index_expr` build it and `call_subscript_accessors` makes it
     /// a call: the receiver, read at the call's setup when the accessor
     /// reads it by value; the indexes in source order, each as the
     /// parameter it binds takes it, a keyword one passed at its parameter
-    /// ([`Self::place_subscript_operands`]); the call's raise flag,
+    /// ([`Self::place_subscript_operands`]), a variadic accessor's
+    /// overflow in a collector ([`crate::collectors`]); the call's raise flag,
     /// numbered before its result; each index's interior invalidations,
     /// keyword ones included, then the subscript's; and the call
     /// of the accessor over the receiver and the indexes, with no
@@ -146,45 +158,66 @@ impl Emitter<'_> {
         expression: &HirExpr,
         (node, contract): (&CheckedExpr, &CheckedCallContract),
         sources: &[CheckedCallArgumentSource],
-    ) -> Result<(MethodCallee, FilledCall), EmitError> {
+    ) -> Result<AccessorShape<'a>, EmitError> {
         let (object, _, _) = self.subscript_operands(node)?;
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
         let callee = self.method_callee(&contract.target)?;
         let arguments = accessor_arguments(node, contract);
-        let filled =
+        let (filled, collects) =
             self.place_subscript_operands(&callee, receiver, contract, sources, &arguments)?;
-        Ok((callee, filled))
+        Ok(AccessorShape {
+            callee,
+            filled,
+            collects,
+        })
     }
 
-    /// The call `call` of an accessor of subscript `node`, typed `ty`, its
-    /// result reserved by `result`, as the lowering's `index_expr`,
+    /// Whether the call of the accessor `shape`, bound by `contract`, lends
+    /// its receiver immutably ([`Self::method_lends`]).
+    pub fn accessor_lends(
+        &self,
+        shape: &AccessorShape<'_>,
+        contract: &CheckedCallContract,
+    ) -> Result<bool, EmitError> {
+        let operands = (shape.filled.placed.len(), shape.collects.is_some());
+        self.method_lends(&shape.callee, contract, operands)
+    }
+
+    /// The call `call` of an accessor of subscript `node`, which
+    /// `expression` evaluates or stores into, typed `ty`, its result
+    /// reserved by `result`, as the lowering's `index_expr`,
     /// `multi_index_expr`, and subscript stores build it and
     /// `call_subscript_accessors` makes it a call: the compile-time
     /// arguments it carries; its raise flag, numbered before its result;
-    /// the invalidations `invalidate` makes; the defaults it fills, a
-    /// setter's spanned at its value's span and located at the store, as
-    /// the fill builds a store's; then
+    /// the invalidations `invalidate` makes; the defaults it fills, then
+    /// the collector of a variadic accessor's indexes, a
+    /// setter's spanned at its value's span and located where its call is,
+    /// as the fill builds a store's; then
     /// the call over the receiver and the operands, with no transfers,
     /// its error region after it when it raises. An accessor taking no
     /// run-time index is passed none ([`Self::compile_time_index`]).
     pub fn accessor(
         &mut self,
         ctx: &mut Context,
-        node: &CheckedExpr,
+        (expression, node): (&HirExpr, &CheckedExpr),
         call: AccessorCall<'_>,
         (result, ty): (ResultRegister, Ty),
         invalidate: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<Value, EmitError> {
         let AccessorCall {
             contract,
-            callee,
-            filled,
+            shape,
             receiver,
             written,
             edge,
         } = call;
+        let AccessorShape {
+            callee,
+            filled,
+            collects,
+        } = shape;
         let (_, indexes, _) = self.subscript_operands(node)?;
         let arguments = accessor_arguments(node, contract);
         let mut operands: Vec<Value> = filled
@@ -205,6 +238,10 @@ impl Emitter<'_> {
             Vec::new()
         };
         let count = if compile_time { 0 } else { filled.placed.len() };
+        let spread = collects.as_ref().and_then(|_| filled.collector_position());
+        // A declared accessor's `kgen.call` passes its receiver as operand
+        // 0; a witness's call carries it apart.
+        let leading = usize::from(matches!(callee, MethodCallee::Direct(_)));
         let location = node.location();
         let edge = match edge {
             AccessorEdge::Opened(edge) => edge.map(|edge| *edge),
@@ -218,7 +255,7 @@ impl Emitter<'_> {
             ctx,
             (contract, &arguments),
             callee,
-            (receiver, count, None),
+            (receiver, count, spread),
             &ty,
         )?;
         match &mut target {
@@ -234,24 +271,51 @@ impl Emitter<'_> {
         let dest = dest.unwrap_or_else(|| self.fresh(&location, None));
         let stored = written
             .last()
+            .filter(|_| matches!(result, ResultRegister::Late(_)))
             .and_then(|value| self.value_spans.get(value))
             .map(|(span, _)| span.clone());
-        let defaults = match (&result, stored) {
-            (ResultRegister::Late(_), Some(span)) => {
-                let mark = self.block().deref(ctx).get_tail();
-                let defaults = self.filled_defaults_spanned(ctx, &filled.defaults, &span)?;
-                self.locate_appended(ctx, mark);
-                defaults
-            }
-            _ => self.filled_defaults(ctx, &filled.defaults, &location)?,
+        // A store's setter lies at the store, unless its raise flag, which
+        // its call defines first, locates it at the subscript.
+        let placed = (stored.is_none() || edge.is_some()).then(|| location.clone());
+        let mark = self.block().deref(ctx).get_tail();
+        let mut defaults = match &stored {
+            Some(span) => self.filled_defaults_spanned(ctx, &filled.defaults, span)?,
+            None => self.filled_defaults(ctx, &filled.defaults, &location)?,
         };
+        let collector = match (collects, spread) {
+            (Some((callee, bindings)), Some(position)) => {
+                let span = stored.as_ref().unwrap_or(&location);
+                let (collector, postlude) = self.written_collector(
+                    ctx,
+                    (expression, &indexes, &written),
+                    (&filled, callee, &bindings),
+                    span,
+                )?;
+                defaults.push(collector);
+                Some(CollectorOperand {
+                    position: position + leading,
+                    postlude,
+                    span: span.clone(),
+                    location: placed.clone(),
+                })
+            }
+            _ => None,
+        };
+        if stored.is_some() {
+            self.at(placed, |this| this.locate_appended(ctx, mark));
+        }
         let operands = if compile_time {
             operands
         } else {
             filled.operands(&written, &defaults)
         };
         let operands = std::iter::once(receiver).chain(operands).collect();
-        let value = self.call_op(ctx, target, operands, (dest, ty), (edge.as_ref(), None))?;
+        let value = self.collecting_call_op(
+            ctx,
+            (target, operands, collector),
+            (dest, ty),
+            (edge.as_ref(), None),
+        )?;
         if let DefiningEntity::Op(call) = value.defining_entity() {
             self.subscript_calls.insert(call);
         }
@@ -303,10 +367,11 @@ impl Emitter<'_> {
     /// ([`Emitter::place_filled`]): each keyword operand at the parameter
     /// its contract binds that keyword to
     /// ([`mojito_ir::call_shape::subscript_keyword_names`]), as the
-    /// lowering's fill places it. A subscript without keywords of an
-    /// accessor that does not resolve, or a variadic one, passes them as
-    /// written; one with keywords is refused (`call.keywords`,
-    /// `call.variadic`).
+    /// lowering's fill places it; with, for a variadic accessor, that
+    /// callee and the bindings its collector closes over. A subscript
+    /// without keywords of an accessor that does not resolve passes them
+    /// as written; one with keywords is refused (`call.keywords`), as is
+    /// an accessor collecting `**kwargs` (`call.variadic.keywords`).
     pub fn place_subscript_operands(
         &self,
         target: &MethodCallee,
@@ -314,22 +379,11 @@ impl Emitter<'_> {
         contract: &CheckedCallContract,
         sources: &[CheckedCallArgumentSource],
         arguments: &[TyArg],
-    ) -> Result<FilledCall, EmitError> {
+    ) -> Result<(FilledCall, Option<(ShapedCallee<'a>, DefaultBindings)>), EmitError> {
         let keywords = sources
             .iter()
             .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
             .count();
-        let unplaced = |construct: &str| {
-            if keywords == 0 {
-                Ok(FilledCall {
-                    placed: (0..sources.len()).collect(),
-                    defaults: Vec::new(),
-                    collected: None,
-                })
-            } else {
-                self.refuse(construct)
-            }
-        };
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
         let receiver_ty = self
             .tables
@@ -341,10 +395,19 @@ impl Emitter<'_> {
             contract.refined_bound.as_deref(),
             self.declarations,
         ) else {
-            return unplaced("call.keywords");
+            return if keywords == 0 {
+                let as_written = FilledCall {
+                    placed: (0..sources.len()).collect(),
+                    defaults: Vec::new(),
+                    collected: None,
+                };
+                Ok((as_written, None))
+            } else {
+                self.refuse("call.keywords")
+            };
         };
-        if callee.variadic().is_some() || callee.kw_variadic().is_some() {
-            return unplaced("call.variadic");
+        if callee.kw_variadic().is_some() {
+            return self.refuse("call.variadic.keywords");
         }
         let Some(names) = subscript_keyword_names(&contract.arguments, callee, keywords) else {
             return self.refuse("call.keywords");
@@ -359,11 +422,10 @@ impl Emitter<'_> {
                 _ => positional.push(index),
             }
         }
-        self.place_filled(
-            callee,
-            || self.callee_bindings((&resolved, callee), receiver_ty, arguments),
-            (positional, named),
-        )
+        let bindings = || self.callee_bindings((&resolved, callee), receiver_ty, arguments);
+        let filled = self.place_filled(callee, bindings, (positional, named))?;
+        let collects = filled.collected.as_ref().map(|_| (callee, bindings()));
+        Ok((filled, collects))
     }
 
     /// [`Self::subscript_call_returning`]'s call: the receiver, read at
@@ -403,8 +465,8 @@ impl Emitter<'_> {
             return self.refuse("access.keyword_reference_index");
         }
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        let (callee, filled) = self.accessor_shape(expression, (node, contract), &sources)?;
-        let lends_immutably = self.method_lends(&callee, contract, (filled.placed.len(), false))?;
+        let shape = self.accessor_shape(expression, (node, contract), &sources)?;
+        let lends_immutably = self.accessor_lends(&shape, contract)?;
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver_value = self.setup_receiver(
@@ -427,22 +489,27 @@ impl Emitter<'_> {
         };
         let call = AccessorCall {
             contract,
-            callee,
-            filled,
+            shape,
             receiver: receiver_value,
             written,
             edge: AccessorEdge::AtCall,
         };
         let location = node.location();
         let own = node.effects.invalidations.clone();
-        self.accessor(ctx, node, call, (ResultRegister::Fresh, ty), |this, ctx| {
-            for index in &indexes {
-                if let Some(operand) = child(expression, *index) {
-                    this.interior_invalidations(ctx, operand)?;
+        self.accessor(
+            ctx,
+            (expression, node),
+            call,
+            (ResultRegister::Fresh, ty),
+            |this, ctx| {
+                for index in &indexes {
+                    if let Some(operand) = child(expression, *index) {
+                        this.interior_invalidations(ctx, operand)?;
+                    }
                 }
-            }
-            this.invalidate(ctx, &own, &location, None)
-        })
+                this.invalidate(ctx, &own, &location, None)
+            },
+        )
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`

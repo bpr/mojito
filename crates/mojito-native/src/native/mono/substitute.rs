@@ -1308,6 +1308,7 @@ fn array_literal_construction(
             .into_iter()
             .map(mojito_mir::mir::variadics::ListElement::Value)
             .collect(),
+        &[],
     );
     let none = frame.fresh_register(Ty::none());
     let marker = frame.fresh_register(Ty::none_type());
