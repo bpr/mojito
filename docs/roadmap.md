@@ -1276,28 +1276,8 @@ check resolved, its operator dunders included, as the `kgen.call`
 `call_resolved_methods` makes of the lowering's `call.method`. The labels
 and counts below are the R3282 census's, over 14,741 corpus bodies. The
 `waist` track's intro holds the stage's rules.
-
-
-- [ ] **R3432 A chained comparison's computed middle is passed to its next
-  link by address**
-
-  The lowering stores a middle operand that no `Read` use binds
-  (`m > k + 50 < 1000`) into a `$mat_r<N>` slot and passes the next link's
-  receiver its address, where a lone `k + 50 < 1000` and a parameter middle
-  pass the register-passable value as upstream's `read` of one does.
-  - Cause: `chain_link_sides` (`crates/mojito-ir/src/call_bindings.rs`)
-    reads such a receiver as by address, since its node records no read
-    by value, and `chain_link_address`
-    (`crates/mojito-mir/src/mir/lower_expr/ctrl.rs`) materializes it.
-  - The emitter's `chain_address` (`crates/mojito-emit/src/operators.rs`)
-    does the same, so the two change together.
-  - Probe: `target/probes/r3430b/middle_by_address.mojo` (prints `True`;
-    `emit-mir` shows a `pop.stack_allocation` for `k + 50`), and
-    `CHAINED_COMPARISONS`' `operator_middle` (`tests/emit_test.rs`).
-  - Done when the middle passes as a value in both and the probe still
-    prints `True`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+Its last entry, a chained comparison's computed middle, landed as R3432
+(2026-12-23).
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Closures
 

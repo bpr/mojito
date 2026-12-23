@@ -1694,6 +1694,11 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+A chained comparison's link records whether its dunder takes a `read`
+receiver by value (`CheckedCompareLink::receiver_by_value`), since a middle
+operand's own node records no read. The text is unchanged; the package
+format moves to `mojito-package 361` (R3432).
+
 Schema 1.291 gives a `try` its `finally` region back, `finalbody:
 present(<region>)`, written only when the `try` holds one: MIR lowering
 keeps it as `lit.try`'s `finally`, and the dialects' `lower-semantic-cf`,

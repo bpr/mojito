@@ -667,18 +667,23 @@ impl Checker {
             // The method call reads its receiver, the right operand of a
             // reflected link, where it lies through its retained place; a
             // link reads it as an operator operand.
-            if call
+            let receiver_by_value = if call
                 .as_ref()
                 .is_some_and(|call| reads(call.receiver_convention))
             {
                 let receiver = if reflected { right } else { left };
-                self.borrow_operator_operand(receiver, &self.chain_operand_ty(receiver)?);
-            }
+                let receiver_ty = self.chain_operand_ty(receiver)?;
+                self.borrow_operator_operand(receiver, &receiver_ty);
+                !self.memory_only(&receiver_ty)
+            } else {
+                false
+            };
             links.push(CheckedCompareLink {
                 target,
                 call,
                 instantiated_args,
                 reflected,
+                receiver_by_value,
                 left_adjustments,
                 right_adjustments,
                 interior_invalidations,

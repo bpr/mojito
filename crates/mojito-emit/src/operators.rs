@@ -970,8 +970,7 @@ impl<'a> Emitter<'a> {
         let left_operand = index
             .checked_sub(1)
             .map_or(chain.first, |previous| chain.rest[previous].1);
-        let receiver = if reflected { operand } else { left_operand };
-        let sides = chain_link_sides(link, contract, self.reads_by_value(receiver));
+        let sides = chain_link_sides(link, contract);
         let callee = self.method_callee(target)?;
         let lends_immutably = self.method_lends(&callee, contract, (1, false))?;
         let argument_ty = contract

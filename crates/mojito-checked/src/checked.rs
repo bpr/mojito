@@ -698,13 +698,18 @@ impl std::fmt::Display for ComptimeSequence {
 /// carries as upstream's call carries its own effects. A `reflected` link
 /// is answered by its right operand's mirrored comparison
 /// (`0 < v` is `v.__gt__(0)`, [`InfixOp::reflected_comparison_dunder`]):
-/// its call's receiver is the right operand and its argument the left.
+/// its call's receiver is the right operand and its argument the left. A
+/// `read` receiver of a register-passable type is passed by value
+/// (`receiver_by_value`), as each argument's convention in `call` says of
+/// it: a middle operand is held for both of its links, so its own node
+/// records no read of it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCompareLink {
     pub target: Option<String>,
     pub call: Option<Box<CheckedCallContract>>,
     pub instantiated_args: Vec<mojito_types::types::TyArg>,
     pub reflected: bool,
+    pub receiver_by_value: bool,
     pub left_adjustments: Vec<CheckedCallValueAdjustment>,
     pub right_adjustments: Vec<CheckedCallValueAdjustment>,
     pub interior_invalidations: Vec<InteriorInvalidation>,

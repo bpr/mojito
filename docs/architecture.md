@@ -4733,7 +4733,10 @@ middle's copy reads what the link wrote. An operand a link passes by
 address passes its place's reference unread, the read it was lowered as
 converted in place, as a lone operator's operand is
 (`Flatten::chain_link_address`), and a middle so addressed is read again
-from that place by the next link. Which operands a link lends or takes by
+from that place by the next link. A `read` receiver of a register-passable
+type passes as a value, a computed middle (`m > k + 50 < 1000`) included:
+the link records it (`CheckedCompareLink::receiver_by_value`), since a
+middle, held for both of its links, has no read of its own. Which operands a link lends or takes by
 address, and how a chain binds each operand, is one rule the lowering and
 the emitter share (`mojito_ir::call_bindings::{chain_link_sides,
 chain_link_binding, chain_operand_binding}`); the emitter builds the chain

@@ -3337,6 +3337,9 @@ def places_eq() -> Bool:
 def operator_middle(m: Int, k: Int) -> Bool:
     return m > k + 50 < 1000
 
+def computed_middles(m: Int, x: Float64) -> Bool:
+    return m < side(4) < side(5) < 9 and 0 < x * 2.0 < 100
+
 @fieldwise_init
 struct Bumped(ImplicitlyCopyable):
     var v: Int
@@ -3791,6 +3794,7 @@ fn emits_chained_comparisons() {
             "temporaries_ne",
             "places_eq",
             "operator_middle",
+            "computed_middles",
             "lent_field_middle",
             "lent_middles",
             "lent_receivers",

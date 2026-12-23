@@ -1212,10 +1212,9 @@ impl<'a> Flatten<'a> {
         let left_operand = index
             .checked_sub(1)
             .map_or(first, |previous| rest[previous].1);
-        let receiver = if reflected { operand } else { left_operand };
-        let sides = link.zip(contract).map(|(link, contract)| {
-            mojito_ir::call_bindings::chain_link_sides(link, contract, receiver.reads_by_value())
-        });
+        let sides = link
+            .zip(contract)
+            .map(|(link, contract)| mojito_ir::call_bindings::chain_link_sides(link, contract));
         let (left_lends, right_lends) = sides.as_ref().map_or((false, false), |sides| {
             (sides.left_lends, sides.right_lends)
         });

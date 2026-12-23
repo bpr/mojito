@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A chained comparison's computed middle (`m > k + 50 < 1000`,
+  `a < f() < b`) is now passed to its next link as a value when its type is
+  register-passable, as a lone comparison passes it and as Mojo does.
+  Before, it was stored in a slot and passed by address. Output is
+  unchanged (R3432).
+
 - An operator whose dunder returns a view or a pointer of its operand (`b +
   1`, `1 + b`, `-b` over `def __add__(self, k: Int) -> View[origin_of(self)]`)
   now keeps that operand alive, as the method call it stands for does and as

@@ -158,20 +158,16 @@ pub struct LinkSides {
 }
 
 /// How chain link `link`, whose dunder `contract` selected, binds its
-/// operands ([`LinkSides`]), its receiver register-passable as
-/// `receiver_reads_by_value` records of the operand.
+/// operands ([`LinkSides`]), its receiver register-passable as the link
+/// records ([`CheckedCompareLink::receiver_by_value`]).
 #[must_use]
-pub fn chain_link_sides(
-    link: &CheckedCompareLink,
-    contract: &CheckedCallContract,
-    receiver_reads_by_value: bool,
-) -> LinkSides {
+pub fn chain_link_sides(link: &CheckedCompareLink, contract: &CheckedCallContract) -> LinkSides {
     let receiver_lent = lends_receiver(contract);
     let argument_lent = lends_argument(contract);
     let receiver_by_address = if receiver_lent {
         Some(Mutability::Mutable)
     } else {
-        receiver_by_address(contract, receiver_reads_by_value)
+        receiver_by_address(contract, link.receiver_by_value)
     };
     let argument_by_address = if argument_lent {
         Some(Mutability::Mutable)
@@ -1474,6 +1470,7 @@ mod tests {
             call: Some(Box::new(contract)),
             instantiated_args: Vec::new(),
             reflected,
+            receiver_by_value: true,
             left_adjustments: Vec::new(),
             right_adjustments: Vec::new(),
             interior_invalidations: Vec::new(),
@@ -1483,7 +1480,7 @@ mod tests {
     #[test]
     fn chain_link_mut_argument_lends_its_right_operand() {
         let contract = contract(None, Some(ArgConvention::Mut));
-        let sides = chain_link_sides(&link(contract.clone(), false), &contract, true);
+        let sides = chain_link_sides(&link(contract.clone(), false), &contract);
         assert!(sides.right_lends && !sides.left_lends);
         assert_eq!(sides.right_by_address, Some(Mutability::Mutable));
         assert_eq!(sides.left_by_address, None);
@@ -1492,11 +1489,26 @@ mod tests {
     #[test]
     fn reflected_chain_link_swaps_its_lent_operands() {
         let receiver = contract(Some(ArgConvention::Mut), None);
-        let sides = chain_link_sides(&link(receiver.clone(), true), &receiver, true);
+        let sides = chain_link_sides(&link(receiver.clone(), true), &receiver);
         assert!(sides.right_lends && !sides.left_lends);
         let argument = contract(None, Some(ArgConvention::Mut));
-        let sides = chain_link_sides(&link(argument.clone(), true), &argument, true);
+        let sides = chain_link_sides(&link(argument.clone(), true), &argument);
         assert!(sides.left_lends && !sides.right_lends);
+    }
+
+    #[test]
+    fn chain_link_receiver_is_by_address_only_when_memory_only() {
+        let contract = contract(None, None);
+        let by_value = link(contract.clone(), false);
+        assert_eq!(chain_link_sides(&by_value, &contract).left_by_address, None);
+        let memory_only = CheckedCompareLink {
+            receiver_by_value: false,
+            ..link(contract.clone(), true)
+        };
+        assert_eq!(
+            chain_link_sides(&memory_only, &contract).right_by_address,
+            Some(Mutability::Immutable)
+        );
     }
 
     #[test]

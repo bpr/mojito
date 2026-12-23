@@ -8831,6 +8831,24 @@ fn chained_comparison_operands_pass_their_address_unread() {
 }
 
 #[test]
+fn chained_comparison_computed_middle_passes_by_value() {
+    // A register-passable middle no place holds is its next link's receiver
+    // by value, as a lone operator's is, never the address of a slot.
+    let mir = checked_program_mir(
+        "def side(n: Int) -> Int:\n    return n\n\ndef f(m: Int, k: Int) -> Bool:\n    return m > k + 50 < side(9) < 1000\n\ndef main():\n    print(f(100, 3))\n",
+    );
+    let function = mir_function(&mir, "f");
+    let instructions = nested_instructions(&function.body);
+    assert!(
+        !instructions.iter().any(|instruction| matches!(
+            instruction,
+            MirInstr::MakeRef { .. } | MirInstr::DefVar { .. }
+        )),
+        "{instructions:#?}"
+    );
+}
+
+#[test]
 fn static_call_operand_interns_no_receiver_slot() {
     let mir = driver_mir(
         r"
