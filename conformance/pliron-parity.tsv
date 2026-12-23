@@ -295,6 +295,7 @@ assets/ok/comptime_if_template_served.mojo	main	exe-differential	sanitized
 assets/ok/comptime_if_untaken_arm_unevaluated.mojo	main	exe-differential	sanitized
 assets/ok/comptime_inline_simd_type_application.mojo	main	exe-differential	sanitized
 assets/ok/comptime_int_annotated_module_constant.mojo	main	exe-differential	sanitized
+assets/ok/comptime_int_float_literal_mix.mojo	main	exe-differential	sanitized
 assets/ok/comptime_int_simd_length.mojo	main	exe-differential	sanitized
 assets/ok/comptime_int_truediv.mojo	main	exe-differential	sanitized
 assets/ok/comptime_lambda_initializer.mojo	main	exe-differential	sanitized
@@ -1683,6 +1684,7 @@ assets/ok/struct_value_pack_method_read.mojo	main	exe-differential	sanitized
 assets/ok/struct_value_param_application.mojo	main	exe-differential	sanitized
 assets/ok/struct_value_param_frozen.mojo	main	exe-differential	sanitized
 assets/ok/struct_value_parameter_declared_type_reads.mojo	main	exe-differential	sanitized
+assets/ok/subscript_index_taken_by_mut.mojo	main	exe-differential	sanitized
 assets/ok/subscript_store_setter_by_element_type.mojo	main	exe-differential	sanitized
 assets/ok/subscript_store_value_before_keyword_index.mojo	main	exe-differential	sanitized
 assets/ok/subscript_write_back.mojo	main	exe-differential	sanitized

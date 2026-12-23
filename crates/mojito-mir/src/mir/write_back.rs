@@ -209,7 +209,7 @@ impl<'a> Flatten<'a> {
             let raw = self.reload_augmented_source(
                 index.raw,
                 &index.place,
-                Self::checked_call_source_mutates(&plan.getter, index.source),
+                Self::setter_rereads_index((&plan.getter, setter), index.source),
                 index.node.location(),
             );
             let adjusted = self.apply_checked_call_value_adjustments(

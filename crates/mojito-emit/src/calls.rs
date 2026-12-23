@@ -470,7 +470,7 @@ impl Emitter<'_> {
             && node.op.callable_target().is_none()
             && let Some(source) = child(expression, keyword.value)
         {
-            return self.copy_construction(ctx, node, name, source);
+            return self.copy_construction(ctx, (expression, node), name, (source, keyword));
         }
         self.refuse_call_shapes(node, result.as_ref())?;
         let target = match node.op.callable_target() {
@@ -741,8 +741,9 @@ impl Emitter<'_> {
     /// the lowering's `initializer_witness_call` builds it: the
     /// `kgen.call_param` of that witness, which takes no receiver, its
     /// `out self` the result, over a `copy=` source's read
-    /// ([`Self::copy_source`]). It makes no invalidations and raises
-    /// nothing. Any other keyword, which the lowering's
+    /// ([`Self::copy_source`]), or its value when no simple place holds it
+    /// ([`Self::unplaced_copy_source`]). It makes no invalidations and
+    /// raises nothing. Any other keyword, which the lowering's
     /// `lower_call_keywords` builds, is refused.
     pub fn initializer_witness_call(
         &mut self,
@@ -770,10 +771,11 @@ impl Emitter<'_> {
                 let Some(source) = child(expression, keyword.value) else {
                     return self.refuse("call.operand");
                 };
-                if !self.simple_place(source) {
-                    return self.refuse("call.keywords");
+                if self.simple_place(source) {
+                    vec![self.copy_source(ctx, node, source)?.0]
+                } else {
+                    self.unplaced_copy_source(ctx, (expression, node), keyword)?
                 }
-                vec![self.copy_source(ctx, node, source)?.0]
             }
             _ => return self.refuse("call.keywords"),
         };
@@ -1286,8 +1288,9 @@ impl Emitter<'_> {
             && node.op.result() == Some(ResultConvention::Slot)
     }
 
-    /// The reference `ref` binding `place`'s slot holds, passed to a
-    /// `read` parameter at `location`, as the lowering's
+    /// The reference `ref` binding `place`'s slot holds, passed at
+    /// `location` to a parameter that wants it as mutable as `wanted`, as
+    /// the lowering's
     /// `forward_stored_handle` forwards the binding's read: the read
     /// numbered and the handle it would go through built, left unread
     /// ([`Emitter::slot_handle`]), then the stored handle's
@@ -1295,7 +1298,7 @@ impl Emitter<'_> {
     pub fn stored_handle_operand(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        (place, wanted): (&MirPlace, Mutability),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let (
@@ -1304,10 +1307,7 @@ impl Emitter<'_> {
                 place: handle_place,
                 handle,
             }),
-        ) = (
-            place.ty.clone(),
-            stored_handle(place, true, Mutability::Immutable),
-        )
+        ) = (place.ty.clone(), stored_handle(place, true, wanted))
         else {
             return self.refuse("arg.untyped_place");
         };
@@ -1420,21 +1420,33 @@ impl Emitter<'_> {
     /// is read or addressed fresh, as `copy_construction_keywords` builds
     /// it, originating in the place's root, and a `ref` binding's slot
     /// passes the reference it holds ([`mojito_ir::stored_handle`]). A
-    /// source no simple place holds is refused.
+    /// source no simple place holds is the call's keyword operand
+    /// ([`Self::unplaced_copy_source`]).
     fn copy_construction(
         &mut self,
         ctx: &mut Context,
-        node: &CheckedExpr,
+        (expression, node): (&HirExpr, &CheckedExpr),
         name: &str,
-        source: &HirExpr,
+        (source, keyword): (&HirExpr, &CheckedKwArg),
     ) -> Result<Value, EmitError> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
-        if !self.simple_place(source) {
-            return self.refuse("call.copy_source");
-        }
-        let (read, place_ty, by_address) = self.copy_source(ctx, node, source)?;
+        let (read, place_ty, by_address) = if self.simple_place(source) {
+            self.copy_source(ctx, node, source)?
+        } else {
+            let operands = self.unplaced_copy_source(ctx, (expression, node), keyword)?;
+            let [read] = operands[..] else {
+                return self.refuse("call.operand");
+            };
+            let read_ty = self
+                .value_tys
+                .get(&read)
+                .cloned()
+                .unwrap_or_else(|| ty.clone());
+            let by_address = matches!(read_ty.kind(), TyKind::Ref(_));
+            (read, read_ty, by_address)
+        };
         let call_location = node.location();
         let dest = self.fresh(&call_location, None);
         self.invalidate_argument(ctx, source)?;
@@ -1876,7 +1888,7 @@ impl Emitter<'_> {
     /// reads as a value when its call's setup reads it, as the lowering's
     /// `setup_reference` decides: not borrowed, not a temporary the check
     /// materialized, and not an origin-bearing pointer; an `@implicit`
-    /// conversion's, its source's; a direct call's
+    /// conversion's or a `rebind`'s, its source's; a direct call's
     /// not by address or retained, an accessor chain's rooted at a place
     /// ([`Self::chain_root_reads_place`]), an invoked value's always.
     pub fn setup_reference(
@@ -1895,7 +1907,7 @@ impl Emitter<'_> {
         if let Some((_, source)) = self.converted(operand) {
             return self.setup_reference(source, None);
         }
-        let (borrowed, borrow) = self.used(operand, "arg").ok()?;
+        let (borrowed, borrow) = self.used(unrebound(self.tables, operand), "arg").ok()?;
         let (_, call) = self.read_reference(borrowed)?;
         let node = self.tables.expression(call.node)?;
         if borrow.is_some() || node.ty.as_ref().is_some_and(origin_bearing_pointer) {
@@ -1977,6 +1989,7 @@ impl Emitter<'_> {
                     || self.unplaced_constant(read)
                     || self.type_constant(read)
                     || self.inflates(read)
+                    || self.temporary_root(read)
                 {
                     let by_address = bound.unwrap_or(*by_address);
                     return self.temporary_operand(
@@ -2021,7 +2034,10 @@ impl Emitter<'_> {
             CheckedOp::Implicit {
                 op: ImplicitOp::Construct(_),
                 ..
-            } => self.temporary_operand(ctx, setup, (operand, operand), binding, false),
+            } => {
+                let by_address = matches!(binding, Some(OperandBinding::Read { by_address: true }));
+                self.temporary_operand(ctx, setup, (operand, operand), binding, by_address)
+            }
             CheckedOp::Implicit {
                 op: ImplicitOp::MaterializeTemporary(_),
                 ..
@@ -2096,7 +2112,7 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         if place_holds_reference(place, self.ref_bindings.contains(&place.root)) {
-            return self.stored_handle_operand(ctx, place, location);
+            return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
         }
         let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
         if self.whole_reference_parameter(place) {
@@ -2151,8 +2167,7 @@ impl Emitter<'_> {
     /// mutable reference ([`Self::retained_operand`]), as the lowering's
     /// `retains_place` takes precedence over the `read`. A `^` transfer
     /// the check bound to the `read` lends its operand's place, as a plain
-    /// read does. A copy read by address, and a place no reference reaches
-    /// read by address away from the setup, are refused. `bound` is the
+    /// read does. A copy read by address is refused. `bound` is the
     /// callee's binding of the operand, by address or not, when it binds
     /// it as a read.
     pub fn place_read(
@@ -2213,9 +2228,6 @@ impl Emitter<'_> {
                 return self.refuse("arg.read_copy");
             }
             let place = self.place(read)?;
-            if !at_setup && !self.reference_reaches(&place) && !self.names_closure(read) {
-                return self.refuse("arg.read_unreached");
-            }
             self.addressed_read(ctx, read, &place, &node.location())?
         } else if !copies && self.borrows_reference_result(read) {
             self.uncopied_reference_value(ctx, read)?
@@ -2815,12 +2827,41 @@ impl Emitter<'_> {
         })
     }
 
-    /// Whether `expression` is the name of a closure, whose storage a call
-    /// reads where it lies.
-    fn names_closure(&self, expression: &HirExpr) -> bool {
-        self.tables
-            .expression(self.handled(expression).node)
-            .is_some_and(|node| self.named_closure(node).is_some())
+    /// Whether a copy the check makes lies over the read `expression` is
+    /// under the uses over it.
+    pub fn copies_value(&self, expression: &HirExpr) -> bool {
+        let handled = self.handled(expression).node;
+        let mut at = expression;
+        while at.node != handled {
+            if self.copies(at) {
+                return true;
+            }
+            let Some(next) = at.children.first() else {
+                return false;
+            };
+            at = next;
+        }
+        false
+    }
+
+    /// The operand of copy construction `node`'s `copy=` argument `keyword`
+    /// over a source no simple place holds, built in a setup of its own, as
+    /// the lowering's `lower_call_keywords` builds it.
+    fn unplaced_copy_source(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        keyword: &CheckedKwArg,
+    ) -> Result<Vec<Value>, EmitError> {
+        let mut setup = CallSetup::default();
+        let operands = self.keyword_operands(
+            ctx,
+            (expression, node),
+            (std::slice::from_ref(keyword), true),
+            &mut setup,
+        )?;
+        self.close_setup(ctx, node, setup);
+        Ok(operands)
     }
 
     /// Whether `expression` is a copy the check makes of a place.

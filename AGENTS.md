@@ -238,8 +238,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   their entry's track only when that entry depends on them.
 - When a track's intro names an entry that collects small leftovers, a
   session adds a small leftover to that entry as a probe bullet instead of
-  filing a new one. Stage W4 of the `waist` tracks names one: the bullet on
-  small leftovers in the `waist` track's intro has its ID and size limit.
+  filing a new one.
 - Write `docs/roadmap.md` entries for a human reader: one problem per
   checkbox, its first sentence stating the issue (or that it is not to be
   fixed, and why), then short bullets — never a semicolon-chained paragraph.

@@ -159,7 +159,12 @@ impl Emitter<'_> {
             );
         }
         if let ConversionSource::Borrow { mutable } = conversion.source {
-            return self.view_conversion(ctx, conversion, (source, &location), (mutable, uses));
+            return self.view_conversion(
+                ctx,
+                (id, conversion),
+                (source, &location),
+                (mutable, uses),
+            );
         }
         if conversion.source == ConversionSource::Owned {
             let value = self.value(ctx, source)?;
@@ -695,7 +700,8 @@ impl Emitter<'_> {
         if self.names_place(source) && !self.rooted_at_temporary(source) {
             let place = self.place(source)?;
             if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
-                let reference = self.stored_handle_operand(ctx, &place, &location)?;
+                let reference =
+                    self.stored_handle_operand(ctx, (&place, Mutability::Immutable), &location)?;
                 return Ok(ReadSource::Reference(reference));
             }
             if self.whole_reference_parameter(&place) {
@@ -729,8 +735,8 @@ impl Emitter<'_> {
         Ok(ReadSource::Unheld(value))
     }
 
-    /// The view conversion `conversion` of `source`, at `location`, whose
-    /// constructor's `ref [origin]` parameter borrows the named place the
+    /// The view conversion `conversion`, node `id`, of `source`, at
+    /// `location`, whose constructor's `ref [origin]` parameter borrows the named place the
     /// source designates, as the lowering's `borrowed_conversion_source`
     /// and `apply_conversion` build it: the place's mutable reference,
     /// narrowed to the place's own mutability, numbered where the source is
@@ -741,25 +747,27 @@ impl Emitter<'_> {
     /// originating in the place's root; then the result held in a hidden
     /// slot (`$conv_view_r<N>`, or its call-result slot when the
     /// constructor returns it through memory) carrying the borrow's loan,
-    /// and read out of it as `uses` takes it.
+    /// and read out of it as `uses` takes it. A source that names no place
+    /// lends the storage its value was read from, whose loans are those of
+    /// the hidden handle the place goes through, else one of the whole
+    /// place, recorded for the conversion ([`Self::aggregate_borrows`]).
     fn view_conversion(
         &mut self,
         ctx: &mut Context,
-        conversion: &ImplicitConstruct,
+        (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, location): (&HirExpr, &SourceSpan),
         (mutable, uses): (bool, Uses),
     ) -> Result<Value, EmitError> {
         if conversion.source_literal.is_some() || conversion.materialization.is_some() {
             return self.refuse("conversion.borrow_literal");
         }
-        if !self.names_place(source) {
-            return self.refuse("conversion.borrow_source");
-        }
-        let placed = !self.reaches_reference_result(source) && !self.rooted_at_unstored(source);
+        let placed = self.names_place(source)
+            && !self.reaches_reference_result(source)
+            && !self.rooted_at_unstored(source);
         let place = self.lvalue(ctx, source)?;
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
         let at_read = if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
-            Some(self.stored_handle_operand(ctx, &place, location)?)
+            Some(self.stored_handle_operand(ctx, (&place, Mutability::Immutable), location)?)
         } else if self.whole_reference_parameter(&place) {
             let read = self.handled(source);
             self.value(ctx, read)?;
@@ -799,7 +807,30 @@ impl Emitter<'_> {
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;
-        let loans = self.view_loans(source, mutable)?;
+        let loans = if self.names_place(source) {
+            self.view_loans(source, mutable)?
+        } else if let Some(handle) = place.through {
+            self.aggregate_loans
+                .get(&handle)
+                .into_iter()
+                .flatten()
+                .map(|loan| MirLoan {
+                    setup: false,
+                    ..loan.clone()
+                })
+                .collect()
+        } else {
+            vec![MirLoan {
+                place,
+                mutable,
+                interior: None,
+                shared: false,
+                setup: false,
+            }]
+        };
+        if !self.names_place(source) {
+            self.conversion_view_loans.insert(id, loans.clone());
+        }
         self.held_result(ctx, conversion, (built, reg), (loans, location), uses)
     }
 

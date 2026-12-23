@@ -466,7 +466,8 @@ impl Checker {
     /// index once and passes the one value to both accessors, so restoring
     /// this snapshot after each accessor's selection keeps what the
     /// operand's own check recorded (a construction, a decided operation)
-    /// and drops only what that selection adapted on it.
+    /// and drops only what that selection, or an earlier read of the same
+    /// subscript, adapted on it.
     pub(super) fn check_shared_subscript_operands(
         &self,
         place: &Expr,
@@ -476,6 +477,11 @@ impl Checker {
             .filter(|index| !index.is_slice_literal())
             .collect::<Vec<_>>();
         for operand in &operands {
+            // A read of the same subscript checked earlier left the index
+            // the getter's conversion, which is not the operand's own.
+            if let Some(facts) = self.emitter.borrow_mut().get_mut(&operand.source_span()) {
+                facts.implicit_conversion = None;
+            }
             self.infer(operand)?;
         }
         let sources = operands

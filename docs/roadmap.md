@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3492**.
+Next free ID: **R3494**.
 
 ## Ordered Work
 
@@ -1233,9 +1233,6 @@ entry names its slice there.
   `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`, and
   `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
   in a day.
-- W4's small leftovers go to R3464 (`waist-w4b-operands`) as probe bullets,
-  never to entries of their own: a shape the emitter refuses in under 25
-  corpus bodies whose cause no open entry names (the owner, 2026-12-22).
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1323,11 +1320,10 @@ Track: `waist-w4b-operands`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`: operand shapes the
 R3417 census reached once `print`'s pack was emitted, where the emitter's
-ops differ from the lowering's and the emitter refuses them, and
-R3464, which collects the stage's small leftovers. The `waist` track's
-intro holds the stage's rules.
+ops differ from the lowering's and the emitter refuses them. The `waist`
+track's intro holds the stage's rules.
 The seven shapes that read or anchored a value where the lowering does not
-landed as R3463 (2026-12-23).
+landed as R3463, and the stage's small leftovers as R3464 (2026-12-23).
 
 - [ ] **R3465 A memory-only `and`/`or` received by address passes its value,
   not its result slot**
@@ -1356,77 +1352,6 @@ landed as R3463 (2026-12-23).
     lowering's text (`tests/emit_test.rs`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3464 The emitter's small leftovers: refusals of a few bodies each
-  that no other entry owns**
-
-  The R3459 census (`target/probes/r3459/full3.tsv`, 15,266 corpus bodies)
-  refuses 67 bodies at labels no entry names. This entry holds them, and
-  collects what later W4 sessions leave.
-  - A W4 session adds a leftover here as a probe bullet (its label, count,
-    and a body) when it is refused in under 25 corpus bodies and no open
-    entry names its cause. It files no entry of its own.
-  - It runs last before R3286. Take a fresh census first: an entry that
-    landed since may have closed a label.
-  - If what is left outgrows one session, land what fits and split the
-    rest by cause, not by label.
-  - Probe: `place.Call` (2), a place rooted at a compile-time call:
-    `type_pack_runtime_read`'s `main`, `typelist_of_alias`' `main`.
-  - Probe: `arg.read_unreached` (28), a by-address operand whose place no
-    reference reaches: `pointer_place_address`' `main`,
-    `forwarded_capturing_callable_parameter`'s `outer`,
-    `pointer_address_counts_bytes`' `main`.
-  - Probe: `conversion.borrow_source` (7), a view conversion of a source
-    that is no place: `string_element_view_conversion`'s `join`,
-    `tuple_elements_passed_mut`'s `main`.
-  - Probe: `expr.Transfer` (2) and `eval.Transfer` (1):
-    `transfer_after_closing_paren`'s `main`,
-    `conditional_type_converts_to_arm`'s `eliminate_by_argument`,
-    `discarded_transfer_destroyed_in_place`'s `main`.
-  - Probe: `call.copy_source` (2), a copy construction from a source that
-    is no simple place: `copy_construction_synthesized`'s `main`.
-  - Probe: `receiver.rebind` and `place.rebind` (1 each):
-    `conditional_type_comptime_if_refines`' `subscripted` and
-    `TrivialDispatch.call`.
-  - Probe: `eval.ParamConstant` (1): `simd_non_power_of_two_width`'s
-    `main`.
-  - Probe: `call_value.omitted` (3), a call through a held function that
-    leaves out a defaulted argument: `evaluated_default_argument`'s `main`,
-    `instance_method_value`'s `main` and `S.via_self`.
-    - The lowering's fill finds the function a local holds
-      (`callable_targets`, over the finished body), whose declaration names
-      the default. The emitter reads the function type, which names none.
-    - The same rule gathers `*args` (`call_value.variadic`, which R3474
-      keeps from being reached).
-  - Probe: `expr.name` (1), a module `comptime` over a mixed `IntLiteral`
-    and `FloatLiteral` operation (`comptime tau = 2 * pi`), which nothing
-    folds as it does `2.0 * 3.5` or `2 * 3`: `std_numerics_nan_classes`'
-    `main`.
-    - The lowering reads a slot named `tau` that no op declares or stores.
-      Only its `FloatLiteral` type's value reaches the elaborator. Upstream
-      reads the constant, so fold the declaration first.
-  - Library bodies `library_bodies_emit_as_they_lower`
-    (`tests/emit_test.rs`) prints at labels above:
-    `eval.ParamConstant` (9) and `arg.read_unreached` (9).
-  - Probe: three labels of one library body each, printed by the same
-    test: `store.pointer_field`, a store into a pointer's
-    `_mlir_value` (`Pointer.__init__`), `method.builtin_copy`, a `.copy()`
-    the lowering makes a value read (`Tuple.__copyinit__`, and the corpus's
-    `pointer_declared_casts` `main`), and
-    `expr.comptime_name`, a local `comptime` name read in a lifted
-    function (`$comptime$SIMD.insert$c0`).
-  - Probe: a field of a value walrus's result read where the emitter wants
-    a place or a borrow (0 corpus bodies, found by R3441's probes,
-    `target/probes/r3441/w.mojo`): `(t := r).x + 1` and `(t := r).x < 1`
-    (`place.Named`), and `(t := b.reg()).x` over a method returning a
-    reference (`expr.implicit.Borrow`). `print((t := r).x)` is emitted.
-  - Probe: `store.retained_index` (0), a written-back subscript whose index
-    an accessor takes by `mut`: `mut_idx`
-    (`/home/bpr/claude/probes/r3458/z`).
-  - Done when the census refuses no corpus body at a label only this entry
-    names.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 3
 
@@ -1474,7 +1399,8 @@ intro holds the stage's rules.
   - Drop the dead reads the emitter builds only to match the lowering's
     text, which upstream emits none of: a whole reference parameter's
     referent read before its fresh `ref.make` (`place_read`'s
-    `addressed_read`, `read_source`, `view_conversion`), and the read
+    `addressed_read`, `read_source`, `view_conversion`,
+    `retained_index`), and the read
     and unread handle before a stored handle's `ref.make`
     (`Emitter::stored_handle_operand`).
   - The artifact reader exports the module it read only for the MIR
@@ -1502,7 +1428,7 @@ intro holds the stage's rules.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3398,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
     R3457, R3458, R3424, R3418, R3426, R3427, R3428, R3429, R3432, R3436,
-    R3437, R3438, R3439, R3440, R3441, R3463, R3464, R3465.
+    R3437, R3438, R3439, R3440, R3441, R3463, R3465, R1084, R3474.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -4085,6 +4011,21 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The lever: a function literal type that keeps its declaration's
     default attributes, which the check records on the variable's type and
     the fill reads instead of tracing the register.
+  - The same gap fails a call that leaves out a default after its variable
+    held one function twice over (`var r = use if c else use; r()`), where
+    the pin prints the default.
+  - The type also decides which assignments the pin takes: a function with no
+    default assigns to a variable whose type has one, which Mojito rejects,
+    and a variable annotated `def(Int) thin -> Int` takes a function with a
+    default but not a call leaving it out, where Mojito rejects the
+    assignment.
+  - Probes: `hf1`, `hf2`, `hf4`, and `hf9` in
+    `/home/bpr/claude/probes/r3464/fx`, each `.pin` beside its `.mojo`.
+  - The emitter refuses such a call (`call_value.omitted` in
+    `crates/mojito-emit/src/callables.rs`), since the function type it reads
+    names no default: `evaluated_default_argument`'s `main`, and
+    `instance_method_value`'s `main` and `S.via_self`. Read the default from
+    the type there. The emitter never needs `callable_targets`.
   - Found while landing R1077 (2026-10-16).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -8444,6 +8385,45 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3492 A compile-time operation on an `IntLiteral` and a
+  `FloatLiteral` folds, or fails to, unlike the pin**
+
+  `comptime v = 2 < 3.5` and `2 == 2.0` run and print `True`, where the pin
+  rejects both with "function instantiation failed". `7 // 2.5`, `7 % 2.5`,
+  and `2 ** 2.5`, which the pin rejects the same way, fail with "read of
+  uninitialized memory" on the VM and print `0` natively.
+  - The other order has one gap: `2.5 ** 2` prints `6.25` at the pin, fails
+    on the VM, and prints `0.0` natively. `//`, `%`, `<`, and `==` match.
+  - Cause: `fold_infix` (`crates/mojito-types/src/param_expr/fold.rs`)
+    decides which mixed operations fold. At the pin the declared operators
+    do: `IntLiteral` takes a `FloatLiteral` for `+`, `-`, `*`, and `/`
+    alone. An operation `fold_infix` does not fold passes the check as a
+    constant nothing computes.
+  - Report an operation that does not fold at the check, whatever the
+    operands, so no constant reaches a body without a value.
+  - Probes: `op_a` to `op_g`, `mix1`, and `fi_1` to `fi_6` in
+    `/home/bpr/claude/probes/r3464/fx`.
+  - Found while landing R3464 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3493 A tuple assignment does not initialize a variable declared
+  without a value**
+
+  `var y: Int`, `var z: Int`, then `z, y = 8, 9` and a read of `y` is
+  rejected with "variable 'y' may be uninitialized", where the pin prints
+  the values. `y = 9` alone is accepted.
+  - Cause: the check drops a variable from its `uninitialized` set at a
+    plain assignment only (`crates/mojito-checker/src/checker/statements.rs`),
+    never at a name leaf of a destructuring assignment
+    (`checker/destructure.rs`).
+  - Probes: `un1` (two names), `un2` (a name beside `xs[0]`), `un3` (a
+    parenthesized target), and `un4` (a `String`, and a call's tuple) in
+    `/home/bpr/claude/probes/r3464/fx`.
+  - Found while landing R3464 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3491 A struct field's `= value` is parsed and thrown away, where the
   pin rejects it**

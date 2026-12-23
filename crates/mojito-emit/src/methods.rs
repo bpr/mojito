@@ -90,6 +90,7 @@ use crate::calls::{
 use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
+use crate::exprs::Uses;
 use crate::loans::CalledOn;
 use crate::write_backs::write_back;
 
@@ -168,7 +169,11 @@ impl<'a> Emitter<'a> {
                     .as_ref()
                     .is_some_and(|ty| builtin_copy_is_value_read(ty.kind()))
             {
-                return self.refuse("method.builtin_copy");
+                let uses = Uses {
+                    copy: self.copies_value(receiver),
+                    ..Uses::default()
+                };
+                return self.operand(ctx, self.handled(receiver), uses);
             }
         }
         if let Some(type_name) = self.type_receiver(receiver) {
@@ -611,7 +616,8 @@ impl<'a> Emitter<'a> {
     /// returns through memory, then read there, or passed by its
     /// reference; a register temporary taken by address materialized in a
     /// hidden `$mat_r<N>` slot; a temporary the check materialized, its
-    /// owner's slot; a field of an expression temporary, its value; a
+    /// owner's slot; a field of an expression temporary or of a value
+    /// walrus, its value; a
     /// `rebind`'s receiver ([`Self::rebound_receiver`]); a `^` lending its
     /// place to a reading method, its operand's; a `deinit` receiver,
     /// what the call consumes ([`Self::consuming_receiver`]). A copy under
@@ -642,7 +648,12 @@ impl<'a> Emitter<'a> {
         });
         let location = core_node.location();
         if let Some(rebind) = uses.rebind {
-            return self.rebound_receiver(ctx, (core, core_node), rebind, wanted);
+            return self.rebound_receiver(
+                ctx,
+                (core, core_node),
+                (rebind, uses.borrowed == Some(true)),
+                wanted,
+            );
         }
         if matches!(
             core_node.op,
@@ -673,6 +684,10 @@ impl<'a> Emitter<'a> {
                 if self.rooted_at_unstored(core) {
                     let place = self.lvalue(ctx, core)?;
                     return self.place_receiver(ctx, &place, (&location, core_node), wanted);
+                }
+                if self.rooted_at_value_walrus(core) {
+                    let value = self.value(ctx, core)?;
+                    return self.addressed_value(ctx, core, value, wanted);
                 }
                 if self.rooted_at_temporary(core) {
                     if wanted.is_some() {
@@ -778,14 +793,7 @@ impl<'a> Emitter<'a> {
                 .get(&raw)
                 .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
         match place.filter(|_| reload) {
-            Some(place) => {
-                let Some(ty) = place.ty.clone() else {
-                    return self.refuse("expr.untyped");
-                };
-                let value = self.load_place(ctx, place, &ty, (&location, place.root))?;
-                self.value_tys.insert(value, ty);
-                Ok(value)
-            }
+            Some(place) => self.reload(ctx, place, &location),
             None => Ok(raw),
         }
     }
@@ -1367,7 +1375,9 @@ impl<'a> Emitter<'a> {
     /// The receiver `core`, node `core_node`, under `rebind[dest]` node
     /// `rebind`, passes, as the lowering's `lower_call_receiver` builds it
     /// through `Node::rebound_place` and `rebind_value`: a name's or
-    /// field's place followed by a rebind step to `dest`; a call's result,
+    /// field's place, a call's reference result's, lent as `written`
+    /// says, or a storage subscript's followed by a rebind step to `dest`;
+    /// a call's result,
     /// typed as the rebind's operand, rebound to `dest`, then held in its
     /// call-result slot when it returns through memory. The method takes
     /// either by address when `wanted`. Any other rebound receiver is
@@ -1376,7 +1386,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (core, core_node): (&HirExpr, &CheckedExpr),
-        rebind: CheckedNodeId,
+        (rebind, written): (CheckedNodeId, bool),
         wanted: Option<Address>,
     ) -> Result<Value, EmitError> {
         let Some(rebind) = self.tables.expression(rebind) else {
@@ -1391,6 +1401,19 @@ impl<'a> Emitter<'a> {
         };
         let location = core_node.location();
         match &core_node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            } => {
+                let place = self
+                    .reference_result_place(ctx, core, (false, written))?
+                    .rebound(dest);
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
+            CheckedOp::Index { .. } if core_node.op.selected_call().is_none() => {
+                let place = self.lvalue(ctx, core)?.rebound(dest);
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
             CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
                 if self.reaches_reference_result(core) || self.rooted_at_temporary(core) {
                     return self.refuse("receiver.rebind");

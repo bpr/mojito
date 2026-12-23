@@ -73,7 +73,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2245;
+const LIBRARY_EMITTED: usize = 2266;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -8063,6 +8063,189 @@ fn emits_bindings_of_interior_references() {
     emits_as_lowered(
         include_str!("../assets/ok/template_method_reference_local.mojo"),
         &["Shelf.peek"],
+    );
+}
+
+/// Bodies over operands an entry's own label once refused: a place read by
+/// address that no reference reaches; a compile-time call read in place; a
+/// parameter constant and a transfer as statements; a built-in `.copy()`; a
+/// transfer of a lambda and of a rebound place; a rebound receiver; a view
+/// conversion of an element or a call's result; a copy construction from a
+/// temporary; and a folded mixed literal.
+#[test]
+fn emits_operands_without_a_simple_place() {
+    for (fixture, bodies) in [
+        (
+            include_str!("../assets/ok/pointer_place_address.mojo"),
+            &["main"][..],
+        ),
+        (
+            include_str!("../assets/ok/forwarded_capturing_callable_parameter.mojo"),
+            &["outer", "Runner.apply"],
+        ),
+        (
+            include_str!("../assets/ok/type_pack_runtime_read.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/typelist_of_alias.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/simd_non_power_of_two_width.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/discarded_transfer_destroyed_in_place.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/pointer_declared_casts.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/transfer_after_closing_paren.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/conditional_type_converts_to_arm.mojo"),
+            &["eliminate_by_argument"],
+        ),
+        (
+            include_str!("../assets/ok/conditional_type_comptime_if_refines.mojo"),
+            &["subscripted", "TrivialDispatch.call"],
+        ),
+        (
+            include_str!("../assets/ok/string_element_view_conversion.mojo"),
+            &["join", "first", "main"],
+        ),
+        (
+            include_str!("../assets/ok/tuple_elements_passed_mut.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/reference_result_view_conversion.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/copy_construction_synthesized.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/type_param_copy_construction.mojo"),
+            &["main"],
+        ),
+        (
+            include_str!("../assets/ok/comptime_int_float_literal_mix.mojo"),
+            &["half", "main"],
+        ),
+    ] {
+        emits_as_lowered(fixture, bodies);
+    }
+}
+
+/// A copy construction whose source is an `@implicit` conversion or a
+/// call's result, of a declared type and of a type parameter.
+#[test]
+fn emits_copy_constructions_from_temporaries() {
+    emits_as_lowered(
+        r"
+struct P(Copyable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def __init__(out self, *, copy: Self):
+        self.x = copy.x
+
+
+struct Wrapped(Copyable):
+    var p: P
+
+    def __init__(out self, *, copy: Self):
+        self.p = copy.p.copy()
+
+    @implicit
+    def __init__(out self, p: P):
+        self.p = p.copy()
+
+
+def converted(p: P) -> Int:
+    var t = Wrapped(copy=Wrapped(p))
+    return t.p.x
+
+
+def generic[T: Copyable & Deinitable](p: T) -> T:
+    return T(copy=p.copy())
+
+
+def main():
+    var p = P(1)
+    print(converted(p), generic(p).x)
+",
+        &["converted", "generic", "main"],
+    );
+}
+
+/// An index an accessor takes by `mut` is passed as its place, which each
+/// accessor addresses or reads for itself.
+#[test]
+fn emits_indexes_taken_by_mut() {
+    emits_as_lowered(
+        include_str!("../assets/ok/subscript_index_taken_by_mut.mojo"),
+        &[
+            "places",
+            "elements",
+            "keys",
+            "converted",
+            "receiver",
+            "main",
+        ],
+    );
+}
+
+/// A field of a value walrus's result, read under an operator, compared,
+/// and over a method returning a reference.
+#[test]
+fn emits_fields_of_value_walruses() {
+    emits_as_lowered(
+        r"
+@fieldwise_init
+struct R(TrivialRegisterPassable):
+    var x: Int
+    var b: Bool
+
+
+struct Box:
+    var r: R
+
+    def __init__(out self):
+        self.r = R(5, True)
+
+    def reg(self) -> ref[self.r] R:
+        return self.r
+
+
+def ref_field(b: Box) -> Int:
+    var t = R(9, True)
+    return (t := b.reg()).x
+
+
+def op_field(r: R) -> Int:
+    var t = R(9, True)
+    return (t := r).x + 1
+
+
+def cmp_field(r: R) -> Bool:
+    var t = R(9, True)
+    return (t := r).x < 1
+
+
+def main():
+    print(ref_field(Box()), op_field(R(1, True)), cmp_field(R(1, True)))
+",
+        &["ref_field", "op_field", "cmp_field"],
     );
 }
 

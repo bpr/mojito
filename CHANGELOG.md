@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `comptime tau = 2 * 3.5` now folds: `+`, `-`, `*`, and `/` of an
+  `IntLiteral` by a `FloatLiteral` make a `FloatLiteral`, as at the pin.
+  Before, reading `tau` failed with "untyped variable slot" (R3464).
+
+- `c[r] += 5` now works when `r` is a `ref` binding of a list's element and
+  `c`'s `__getitem__` takes its index by `mut`, as at the pin. Before, it
+  failed with "dereference of dangling Pointer". So does `r[i] += 5` when
+  `r` names a list's element whose `__getitem__` takes `mut self` and whose
+  `__setitem__` takes `self` by value (R3464).
+
+- `f(c[i])` over a `mut` parameter now works when `c`'s `__getitem__`
+  converts the index and its `__setitem__` takes it by `mut`. Before, it
+  failed with "invalid checked program" (R3464).
+
+- The emitter (`mojito-emit`) now builds the operand shapes that were left:
+  places read by address, `(lambda ...)^`, views of an element, copies of a
+  temporary, and an index taken by `mut`. Over the corpus 50 more functions
+  emit identically, and every function of the library does (R3464).
+
 - `ref r = xs[0]` over a `__getitem__` that returns a value no longer
   borrows `xs`, so moving `xs` while `r` is live is accepted, as at the
   pin. A returned view still borrows it (R3463).

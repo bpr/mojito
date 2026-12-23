@@ -1032,7 +1032,7 @@ impl<'a> Flatten<'a> {
         let setter_raw_index = self.reload_augmented_source(
             raw_index,
             &index_place,
-            Self::checked_call_source_mutates(&plan.getter, index_source),
+            Self::setter_rereads_index((&plan.getter, setter), index_source),
             index.location(),
         );
         let adjusted = self.apply_checked_call_value_adjustments(
@@ -1191,7 +1191,7 @@ impl<'a> Flatten<'a> {
                 let reloaded = self.reload_augmented_source(
                     register,
                     &operand.place,
-                    Self::checked_call_source_mutates(&plan.getter, operand.source),
+                    Self::setter_rereads_index((&plan.getter, setter), operand.source),
                     operand.span.clone(),
                 );
                 let adjusted = self.apply_checked_call_value_adjustments(

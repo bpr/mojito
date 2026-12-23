@@ -239,7 +239,10 @@ impl Emitter<'_> {
     /// ([`Self::subscript_store`]), an uninitialized address through its
     /// pointer ([`Self::store_uninitialized`]), and a reflected
     /// `field_ref` into the field it names ([`Self::reflected_place`]). A
-    /// store into a pointer's value or its pointee is refused. The answer
+    /// store into a pointer's `_mlir_value` stores the whole pointer, the
+    /// value converted to its type, as the lowering's
+    /// `lower_pointer_field_store` does. A store into a pointer's pointee
+    /// is refused. The answer
     /// is what the store wrote through, which a walrus yields.
     pub fn store_place(
         &mut self,
@@ -272,17 +275,13 @@ impl Emitter<'_> {
             self.store_uninitialized(ctx, (designated, core), element, value)?;
             return Ok(Stored::NoPlace);
         }
-        if let CheckedOp::Member { field, .. } = &core.op
-            && field == MLIR_VALUE_FIELD
-            && designated.children.first().is_some_and(|object| {
-                self.tables
-                    .expression(self.tables.held(object.node))
-                    .and_then(|object| object.ty.as_ref())
-                    .is_some_and(Ty::is_pointer)
-            })
-        {
-            return self.refuse("store.pointer_field");
-        }
+        let pointer = match &core.op {
+            CheckedOp::Member { field, .. } if field == MLIR_VALUE_FIELD => designated
+                .children
+                .first()
+                .filter(|object| self.pointer_valued(object)),
+            _ => None,
+        };
         let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
             return self.refuse("expr.unchecked");
         };
@@ -299,6 +298,21 @@ impl Emitter<'_> {
             .unwrap_or(core);
         let invalidations = evaluated.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
+        if let Some(object) = pointer {
+            let place = self.lvalue(ctx, object)?;
+            let Some(node) = self.tables.expression(self.handled(object).node) else {
+                return self.refuse("expr.unchecked");
+            };
+            let ty = node.ty.clone().unwrap_or_else(Ty::none);
+            let retyped = self.fresh(&node.location(), None);
+            let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+            let op = mojito_dialect::import::pointer_conversion(ctx, src, handle);
+            self.define(ctx, op, &[retyped]);
+            let src = op.deref(ctx).get_result(0);
+            self.value_tys.insert(src, ty);
+            self.store_at(ctx, &place, src)?;
+            return Ok(Stored::Place(place));
+        }
         let place = match element {
             Some(plan) => {
                 self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
@@ -1206,7 +1220,9 @@ impl Emitter<'_> {
     /// call's reference result is the reference alone, its referent
     /// neither read nor copied. A subscript through a value getter is that
     /// accessor's call, and a `pop.array` value op is its operands alone
-    /// ([`Self::discard_array_op`]). Any other expression is refused.
+    /// ([`Self::discard_array_op`]). A transfer is owned, and dropped in a
+    /// hidden slot of its own when its type owns storage. Any other
+    /// expression is refused.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
@@ -1235,6 +1251,8 @@ impl Emitter<'_> {
                     | CheckedOp::Address { .. }
                     | CheckedOp::Variant { .. }
                     | CheckedOp::Named { .. }
+                    | CheckedOp::Transfer { .. }
+                    | CheckedOp::ParamConstant { .. }
             )
         {
             return self.refuse(&format!("eval.{}", op_label(&node.op)));
@@ -1245,6 +1263,30 @@ impl Emitter<'_> {
             .is_some_and(|contract| contract.reference_result.is_some())
         {
             return self.refuse("eval.reference_result");
+        }
+        if matches!(node.op, CheckedOp::Transfer { verdict, .. }
+            if verdict != Some(mojito_checked::checked::TransferVerdict::TrivialCopy))
+        {
+            let uses = Uses {
+                owned: true,
+                ..Uses::default()
+            };
+            let value = self.operand(ctx, expression, uses)?;
+            let ty = self
+                .value_tys
+                .get(&value)
+                .cloned()
+                .or_else(|| node.ty.clone());
+            if let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied())
+                && mojito_ir::move_lattice::owns_droppable_storage(&ty)
+            {
+                self.hidden_slot(
+                    ctx,
+                    value,
+                    (&format!("{}{reg}", mojito_ir::slots::CALL_RESULT_SLOT), &ty),
+                )?;
+            }
+            return Ok(());
         }
         let value = self.value(ctx, expression)?;
         self.result_storage(ctx, expression, value)?;

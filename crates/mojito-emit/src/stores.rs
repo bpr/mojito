@@ -17,13 +17,14 @@ use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
-use mojito_ir::{Const, MirPlace};
+use mojito_ir::{Const, MirPlace, place_holds_reference, place_value_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 
 use crate::calls::{CallSetup, CallTail, binding, child, raise_conversion};
 use crate::closure_storage::CallCaptures;
 use crate::emitter::{EmitError, Emitter};
+use crate::places::read_origin;
 use crate::subscripts::{AccessorCall, AccessorEdge, ResultRegister};
 use crate::walruses::Stored;
 
@@ -292,7 +293,7 @@ impl<'a> Emitter<'a> {
         lvalue: &SubscriptDLValue,
         (getter, element): (&CheckedCallContract, &Ty),
     ) -> Result<MirPlace, EmitError> {
-        let (written, sources) = self.adapted_indexes(ctx, target, lvalue, getter)?;
+        let (written, sources) = self.adapted_indexes(ctx, target, lvalue, (getter, None))?;
         let shape = self.accessor_shape(target, (node, getter), &sources)?;
         let call = AccessorCall {
             contract: getter,
@@ -345,7 +346,8 @@ impl<'a> Emitter<'a> {
             (lvalue.receiver, lvalue.place.as_ref()),
             getter_mutates,
         )?;
-        let (mut written, mut sources) = self.adapted_indexes(ctx, target, lvalue, setter)?;
+        let (mut written, mut sources) =
+            self.adapted_indexes(ctx, target, lvalue, (setter, Some(getter)))?;
         let keywords = sources
             .iter()
             .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
@@ -910,7 +912,13 @@ impl<'a> Emitter<'a> {
         )?;
         let mut written = Vec::new();
         for ((operand, value, held), source) in raw.into_iter().zip(&sources) {
-            written.push(self.adapted_index(ctx, getter, *source, (operand, value), held)?);
+            written.push(self.adapted_index(
+                ctx,
+                (getter, None),
+                *source,
+                (operand, value),
+                &held,
+            )?);
         }
         let call = AccessorCall {
             contract: getter,
@@ -937,7 +945,7 @@ impl<'a> Emitter<'a> {
     /// value of its core. When `held`, a temporary either accessor reads
     /// by address is held in a hidden `$mat_r<N>` slot of its own
     /// ([`Self::hold_index`]). An index either accessor takes as a place is
-    /// refused (`store.retained_index`).
+    /// held by its place ([`Self::retained_index`]).
     fn raw_indexes<'e>(
         &mut self,
         ctx: &mut Context,
@@ -951,14 +959,17 @@ impl<'a> Emitter<'a> {
             let Some(operand) = child(target, *index) else {
                 return self.refuse("call.operand");
             };
-            let retained = accessors.iter().flatten().any(|accessor| {
-                accessor
-                    .arguments
-                    .iter()
-                    .any(|argument| argument.source == *source && argument.requires_place)
-            });
-            if retained {
-                return self.refuse("store.retained_index");
+            let retained = accessors
+                .iter()
+                .flatten()
+                .any(|accessor| requires_place(accessor, *source));
+            let read = self
+                .converted(operand)
+                .map_or(operand, |(_, source)| source);
+            if retained && (self.lends_place(read) || self.reaches_reference_result(read)) {
+                let (value, place) = self.retained_index(ctx, read, (accessors[0], *source))?;
+                raw.push((operand, value, Held::Place(place)));
+                continue;
             }
             let value = if let Some((reference, call)) = self.read_reference(operand) {
                 let Some(location) = self
@@ -995,22 +1006,92 @@ impl<'a> Emitter<'a> {
         Ok(raw)
     }
 
+    /// The raw index `operand`, serving `source`, which an accessor takes as
+    /// a place, and that place, as the lowering's
+    /// `lower_augmented_argument_source` retains it: the place's reference
+    /// where its read would lie when the `first` accessor takes one, since
+    /// `address_definition` turns the read into it; else its read. The next
+    /// accessor reads the place again ([`Self::adapted_index`]).
+    fn retained_index(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+        (first, source): (Option<&CheckedCallContract>, CheckedCallArgumentSource),
+    ) -> Result<(Value, MirPlace), EmitError> {
+        let Some(node) = self.tables.expression(operand.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let place = self.lvalue(ctx, operand)?;
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let ty = place_value_ty(&place, binds_root).cloned();
+        let ty = ty.unwrap_or_else(Ty::error);
+        let wanted = first.and_then(|first| index_address(first, source, &ty));
+        let location = node.location();
+        if self.reaches_reference_result(operand) || self.takes_ops(operand) {
+            let value = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
+            return Ok((value, place));
+        }
+        let holds = place_holds_reference(&place, binds_root);
+        let value = match wanted {
+            Some(wanted) if holds => {
+                self.stored_handle_operand(ctx, (&place, wanted), &location)?
+            }
+            Some(wanted) if !self.whole_reference_parameter(&place) => {
+                let handle_ty = self.place_handle_ty(&place, wanted)?;
+                self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)))?
+            }
+            _ => self.value(ctx, self.core(operand))?,
+        };
+        Ok((value, place))
+    }
+
+    /// The operand at `place` read again at `location` once an accessor may
+    /// have written it, as the lowering's `reload_augmented_source` reads
+    /// it: a `ref` binding's referent through the reference its slot holds
+    /// ([`Self::referent`]), any other place's load.
+    pub fn reload(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let (Some(slot_ty), Some(ty)) = (&place.ty, place_value_ty(place, binds_root).cloned())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        let value = if place_holds_reference(place, binds_root) {
+            self.referent(ctx, place.root, (slot_ty, &ty), location)?
+        } else {
+            self.load_place(ctx, place, &ty, (location, place.root))?
+        };
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
     /// The indexes of `lvalue`, subscript `target`'s, each as accessor
-    /// `contract` takes it ([`Self::adapted_index`]), and the source each
-    /// serves.
+    /// `contract`, called after `earlier`, takes it
+    /// ([`Self::adapted_index`]), and the source each serves.
     fn adapted_indexes(
         &mut self,
         ctx: &mut Context,
         target: &HirExpr,
         lvalue: &SubscriptDLValue,
-        contract: &CheckedCallContract,
+        (contract, earlier): (&CheckedCallContract, Option<&CheckedCallContract>),
     ) -> Result<(Vec<Value>, Vec<CheckedCallArgumentSource>), EmitError> {
         let (mut written, mut sources) = (Vec::new(), Vec::new());
-        for &(index, source, value, held) in &lvalue.indexes {
-            let Some(operand) = child(target, index) else {
+        for (index, source, value, held) in &lvalue.indexes {
+            let (source, operand) = (*source, child(target, *index));
+            let Some(operand) = operand else {
                 return self.refuse("call.operand");
             };
-            written.push(self.adapted_index(ctx, contract, source, (operand, value), held)?);
+            written.push(self.adapted_index(
+                ctx,
+                (contract, earlier),
+                source,
+                (operand, *value),
+                held,
+            )?);
             sources.push(source);
         }
         Ok((written, sources))
@@ -1026,14 +1107,19 @@ impl<'a> Emitter<'a> {
     /// accessors ([`Self::hold_index`]) is passed as the slot's reference
     /// when it is one, else adapted from the slot's load; an accessor that
     /// would adapt the reference, or take the load's own reference, is
-    /// refused (`aug.held_index`).
+    /// refused (`aug.held_index`). An index held by its place
+    /// ([`Self::retained_index`]) is addressed or read there afresh by an
+    /// accessor that takes the place, or once `earlier`, the accessor
+    /// called before this one, may have written it, as the lowering's
+    /// `setter_rereads_index` decides; else an accessor takes what the
+    /// index was read as.
     fn adapted_index(
         &mut self,
         ctx: &mut Context,
-        contract: &CheckedCallContract,
+        (contract, earlier): (&CheckedCallContract, Option<&CheckedCallContract>),
         source: CheckedCallArgumentSource,
-        (operand, value): (&HirExpr, Value),
-        held: Held,
+        (operand, mut value): (&HirExpr, Value),
+        held: &Held,
     ) -> Result<Value, EmitError> {
         let Some(location) = self
             .tables
@@ -1055,7 +1141,34 @@ impl<'a> Emitter<'a> {
             .map_or(&[][..], |argument| argument.adjustments.as_slice());
         let by_address = OperandBinding::of_argument(contract, source)
             == Some(OperandBinding::Read { by_address: true });
-        if held == Held::Reference {
+        if let Held::Place(place) = held {
+            let retains = requires_place(contract, source);
+            let reread = earlier.is_some_and(|earlier| retains || writes_index(earlier, source));
+            let addressed = self
+                .value_tys
+                .get(&value)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
+            if addressed && !reread {
+                return Ok(value);
+            }
+            let binds_root = self.ref_bindings.contains(&place.root);
+            let holds = place_holds_reference(place, binds_root);
+            let ty = place_value_ty(place, binds_root).cloned();
+            let ty = ty.unwrap_or_else(Ty::error);
+            if let Some(wanted) = index_address(contract, source, &ty) {
+                if holds {
+                    return self.stored_handle_operand(ctx, (place, wanted), &location);
+                }
+                let Some(node) = self.tables.expression(operand.node) else {
+                    return self.refuse("expr.unchecked");
+                };
+                return self.receiver_of_place(ctx, place, (&location, node), Some(wanted));
+            }
+            if reread {
+                value = self.reload(ctx, place, &location)?;
+            }
+        }
+        if matches!(held, Held::Reference) {
             if !adjustments.is_empty() || !by_address {
                 return self.refuse("aug.held_index");
             }
@@ -1072,7 +1185,7 @@ impl<'a> Emitter<'a> {
         if !by_address {
             return Ok(value);
         }
-        if held == Held::Loaded && value == raw {
+        if matches!(held, Held::Loaded) && value == raw {
             return self.refuse("aug.held_index");
         }
         let Some(ty) = self.value_tys.get(&value).cloned() else {
@@ -1150,13 +1263,49 @@ enum StoredElement<'p> {
 }
 
 /// How a raw subscript index is held for the getter and the setter it is
-/// evaluated once for
-/// ([`Emitter::hold_index`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// evaluated once for: in a slot of its own ([`Emitter::hold_index`]), or
+/// by the place an accessor takes it as ([`Emitter::retained_index`]).
+#[derive(Clone)]
 enum Held {
     No,
     Reference,
     Loaded,
+    Place(MirPlace),
+}
+
+/// How mutable a reference to the place of an index typed `ty` `contract`
+/// takes at `source`: a mutable one as a place, an immutable one read by
+/// address as it is, none by value.
+fn index_address(
+    contract: &CheckedCallContract,
+    source: CheckedCallArgumentSource,
+    ty: &Ty,
+) -> Option<Mutability> {
+    if requires_place(contract, source) {
+        Some(Mutability::Mutable)
+    } else {
+        passes_as_is(contract, source, ty).then_some(Mutability::Immutable)
+    }
+}
+
+/// Whether `contract` takes the index at `source` as a place.
+fn requires_place(contract: &CheckedCallContract, source: CheckedCallArgumentSource) -> bool {
+    contract
+        .arguments
+        .iter()
+        .any(|argument| argument.source == source && argument.requires_place)
+}
+
+/// Whether `contract` may write the index at `source`, as the lowering's
+/// `checked_call_source_mutates` decides.
+fn writes_index(contract: &CheckedCallContract, source: CheckedCallArgumentSource) -> bool {
+    contract.arguments.iter().any(|argument| {
+        argument.source == source
+            && matches!(
+                argument.convention,
+                Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
+            )
+    })
 }
 
 /// Whether `contract` passes an index typed `ty` at `source` as it is, by

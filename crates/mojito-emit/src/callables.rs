@@ -49,6 +49,7 @@ use mojito_ir::closures::generic_callable_param_decls;
 use mojito_ir::instantiation::peel_refs;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::{Const, MirPlace, Proj, UseMode, place_holds_reference};
+use mojito_types::origin::Mutability;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
 use crate::calls::{
@@ -318,7 +319,7 @@ impl Emitter<'_> {
             && self.runtime_aliases.contains(&place.root)
             && place_holds_reference(place, self.ref_bindings.contains(&place.root))
         {
-            return self.stored_handle_operand(ctx, place, location);
+            return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
         }
         self.place_receiver(ctx, place, (location, node), Some(Address::IMMUTABLE))
     }

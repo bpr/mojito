@@ -3171,7 +3171,10 @@ or a written-back subscript evaluates once for its getter and setter is
 held in one slot when either takes a temporary by address
 (`Flatten::hold_shared_temporary`, `mir/calls.rs`), and each call passes
 that slot's address (`Flatten::address_index_operand`), as upstream passes
-the one temporary's `!lit.ref` to both. A destructured tuple place is
+the one temporary's `!lit.ref` to both. An index either accessor takes by
+`mut` or `ref` is held by its place, and the setter reads that place again,
+or takes its own reference to it, when the getter may have written it or
+the setter takes the place (`Flatten::setter_rereads_index`). A destructured tuple place is
 addressed per element extraction (`Flatten::destructured_base`,
 `mir/lower_stmt.rs`), one a reference reaches (`h.l[0]`, `p[]`) or a field
 of a temporary (`H().p`) through the place that reference or temporary

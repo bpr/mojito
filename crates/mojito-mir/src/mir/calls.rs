@@ -1178,6 +1178,8 @@ impl<'a> Flatten<'a> {
         if !retain_place {
             return (self.expr_without_call_value_adjustments(expression), None);
         }
+        // The other accessor may convert the index the place is retained for.
+        let expression = expression.unconverted();
         if let Some(place) = self.simple_place(expression) {
             return (
                 self.expr_without_call_value_adjustments(expression),
@@ -1232,7 +1234,22 @@ impl<'a> Flatten<'a> {
             .any(|argument| argument.source == source && argument.requires_place)
     }
 
-    pub(super) fn checked_call_source_mutates(
+    /// Whether the `setter` of a subscript whose `getter` ran first reads
+    /// the index at `source` from its place again: the getter may have
+    /// written it, or the setter takes the place itself, whose reference is
+    /// its own, never the getter's operand's.
+    pub(super) fn setter_rereads_index(
+        (getter, setter): (
+            &mojito_checked::checked::CheckedCallContract,
+            &mojito_checked::checked::CheckedCallContract,
+        ),
+        source: mojito_checked::checked::CheckedCallArgumentSource,
+    ) -> bool {
+        Self::checked_call_source_mutates(getter, source)
+            || Self::checked_call_source_requires_place(setter, source)
+    }
+
+    fn checked_call_source_mutates(
         contract: &mojito_checked::checked::CheckedCallContract,
         source: mojito_checked::checked::CheckedCallArgumentSource,
     ) -> bool {
@@ -1422,20 +1439,30 @@ impl<'a> Flatten<'a> {
         self.emit_interior_invalidation_facts(&contract.boundary.invalidations, site, None);
     }
 
+    /// The operand `raw` read again from `place` when `reread`: a `ref` binding's referent through the reference
+    /// its slot holds ([`Self::read_slot`]), any other place's load.
     #[allow(clippy::ref_option, reason = "TODO: take Option<&T>")]
     pub(super) fn reload_augmented_source(
         &mut self,
         raw: Reg,
         place: &Option<MirPlace>,
-        mutated: bool,
+        reread: bool,
         site: SourceSpan,
     ) -> Reg {
-        if !mutated {
+        if !reread {
             return raw;
         }
         let Some(place) = place else {
             return raw;
         };
+        if self.place_holds_reference(place) {
+            let value = self.read_slot(place.root, site, None);
+            let ty = self.place_value_ty(place).cloned();
+            self.f
+                .reg_types
+                .insert(value.0, ty.unwrap_or_else(Ty::error));
+            return value;
+        }
         let value = self.fresh_typed(
             site,
             Some(place.root),

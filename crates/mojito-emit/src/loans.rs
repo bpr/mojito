@@ -61,7 +61,8 @@ impl Emitter<'_> {
     /// materialization, a truthiness test, an operator calling no dunder
     /// the check selected, a comparison chain, a function
     /// read as a value, an inline op, an unpacked pack, and any other
-    /// implicit operation that is not a use carry none; a slot's read, the
+    /// implicit operation that is not a use carry none, nor does a local
+    /// `comptime` name; a slot's read, the
     /// loans its value holds, unless it is the referent read through a
     /// reference of a type holding no reference of its own; a transfer,
     /// its operand's; a field read, its object's when its type can hold a
@@ -179,6 +180,7 @@ impl Emitter<'_> {
                     None => self.refuse("bind.aggregate_borrow"),
                 }
             }
+            CheckedOp::Identifier(..) if self.comptime_name(node) => Ok(Vec::new()),
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =

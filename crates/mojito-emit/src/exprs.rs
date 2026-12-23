@@ -73,7 +73,6 @@ use mojito_types::types::{
     simd_length_of_image, simd_storage, storage_simd,
 };
 
-use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::operators::contracted;
 
@@ -1293,7 +1292,8 @@ impl<'a> Emitter<'a> {
     /// result, or below an owned expression temporary, as the lowering's
     /// `load_temporary_field` reads it, reads the place below the result's
     /// hidden slot or the temporary's storage ([`Self::lvalue`]), its
-    /// copy, typed as the node, originating in no slot.
+    /// copy, typed as the node, originating in no slot. A field of a value
+    /// walrus is taken out of the walrus's value.
     fn member_read(
         &mut self,
         ctx: &mut Context,
@@ -1322,7 +1322,7 @@ impl<'a> Emitter<'a> {
             && let CheckedOp::Member { field, .. } = &node.op
             && let Some(object) = expression.children.first()
         {
-            let base = self.value(ctx, object)?;
+            let base = self.value(ctx, self.handled(object))?;
             let Some(ty) = node.ty.clone() else {
                 return self.refuse("expr.untyped");
             };
@@ -1530,8 +1530,9 @@ impl<'a> Emitter<'a> {
 
     /// The transfer `x^` node `node` is, of the operand `operand` under a
     /// `read` over it, as the lowering's `transfer` lowers it: a trivial
-    /// value's copy, which leaves its source initialized; a temporary's own
-    /// value; otherwise the whole local slot moved out, running its type's
+    /// value's copy, which leaves its source initialized; a field's or a
+    /// `rebind`'s place moved out; the value of an operand that names no
+    /// place; otherwise the whole local slot moved out, running its type's
     /// `__moveinit__`, or forwarded with no initializer to a consumer that
     /// owns it.
     fn transfer(
@@ -1559,7 +1560,11 @@ impl<'a> Emitter<'a> {
         };
         let name = match &transferred.op {
             CheckedOp::Identifier(..) => transferred,
-            CheckedOp::Member { .. } => {
+            CheckedOp::Member { .. }
+            | CheckedOp::Implicit {
+                op: ImplicitOp::Rebind { .. },
+                ..
+            } if self.lends_place(operand) => {
                 let place = self.place(operand)?;
                 return self.move_place(ctx, &place, node);
             }
@@ -1577,10 +1582,9 @@ impl<'a> Emitter<'a> {
                 let place = self.lvalue(ctx, operand)?;
                 return self.move_place(ctx, &place, node);
             }
-            _ if fresh_temporary(transferred) => {
+            _ => {
                 return self.value(ctx, operand);
             }
-            _ => return self.refuse("expr.Transfer"),
         };
         let slot = self.local_slot(name)?;
         if ((slot as usize) < self.n_params || self.ref_bindings.contains(&slot))

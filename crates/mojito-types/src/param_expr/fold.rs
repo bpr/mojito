@@ -148,6 +148,14 @@ pub fn fold_infix(op: InfixOp, left: &CtValue, right: &CtValue) -> Result<CtValu
         (CtValue::FloatLiteral(a), CtValue::IntLiteral(b)) => {
             fold_float_literal(op, a, &FloatLiteral::from_int(b)).map(CtValue::FloatLiteral)
         }
+        (CtValue::IntLiteral(a), CtValue::FloatLiteral(b))
+            if matches!(
+                op,
+                InfixOp::Add | InfixOp::Sub | InfixOp::Mul | InfixOp::Div
+            ) =>
+        {
+            fold_float_literal(op, &FloatLiteral::from_int(a), b).map(CtValue::FloatLiteral)
+        }
         (CtValue::Float(a), literal @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))) => {
             fold_float(op, f64::from_bits(*a), machine_float(literal)?)
         }
@@ -1027,6 +1035,33 @@ mod tests {
         CtValue::Simd {
             dtype,
             lanes: vec![lane],
+        }
+    }
+
+    /// The pin folds a mixed literal operation of these four alone.
+    #[test]
+    fn an_int_literal_beside_a_float_literal_folds() {
+        let float = |text| {
+            CtValue::FloatLiteral(FloatLiteral::parse_decimal(text).expect("a float literal"))
+        };
+        let seven = CtValue::IntLiteral(IntLiteral::from(7_i64));
+        for (op, folded) in [
+            (InfixOp::Add, "9.5"),
+            (InfixOp::Sub, "4.5"),
+            (InfixOp::Mul, "17.5"),
+            (InfixOp::Div, "2.8"),
+        ] {
+            assert_eq!(
+                fold_infix(op, &seven, &float("2.5")).ok(),
+                Some(float(folded)),
+                "7 {op:?} 2.5"
+            );
+        }
+        for op in [InfixOp::FloorDiv, InfixOp::Mod, InfixOp::Pow] {
+            assert!(
+                fold_infix(op, &seven, &float("2.5")).is_err(),
+                "7 {op:?} 2.5"
+            );
         }
     }
 

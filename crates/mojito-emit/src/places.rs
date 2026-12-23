@@ -17,8 +17,8 @@
 //! variant's payload is a step below its storage. A temporary the check
 //! materialized is its owner's slot once that slot is stored, and a field
 //! below one no slot holds yet stores it first, as an lvalue
-//! ([`Emitter::unstored_place`]). A subscript through an accessor and a
-//! `rebind` are refused by label.
+//! ([`Emitter::unstored_place`]). A `rebind`'s place is its operand's
+//! retyped. A subscript through an accessor is refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -115,6 +115,13 @@ impl Emitter<'_> {
         };
         match &node.op {
             CheckedOp::Identifier(..) => true,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Rebind { .. },
+                ..
+            } => used
+                .children
+                .first()
+                .is_some_and(|object| self.lends_place(object)),
             CheckedOp::Named { .. } => self.yields_destination(used, node),
             CheckedOp::Index { .. } if node.op.selected_call().is_some() => false,
             CheckedOp::Index { .. }
@@ -220,11 +227,12 @@ impl Emitter<'_> {
     /// The node `expression` computes under the uses over it, the
     /// lowering's node handle for it, and the capability the outermost
     /// borrow over it lends it with, if one does: a call's reference
-    /// result is its read ([`ImplicitOp::ReadReference`]), and a temporary
-    /// the check materialized whose owner's slot holds it is its
+    /// result is its read ([`ImplicitOp::ReadReference`]), a `rebind` is
+    /// itself ([`ImplicitOp::Rebind`]), and a temporary the check
+    /// materialized whose owner's slot holds it is its
     /// [`ImplicitOp::MaterializeTemporary`]. Any other materialized
-    /// temporary, a `rebind`, and any other implicit operation are
-    /// refused, each under `prefix`.
+    /// temporary and any other implicit operation are refused, each under
+    /// `prefix`.
     pub fn used<'e>(
         &self,
         expression: &'e HirExpr,
@@ -257,7 +265,7 @@ impl Emitter<'_> {
                     return self.refuse(&format!("{prefix}.materialized"));
                 }
                 ImplicitOp::ReadReference { .. } => return Ok((expression, borrow)),
-                ImplicitOp::Rebind { .. } => return self.refuse(&format!("{prefix}.rebind")),
+                ImplicitOp::Rebind { .. } => return Ok((expression, borrow)),
                 _ => return self.refuse(&format!("{prefix}.{}", op_label(&node.op))),
             }
             let Some(operand) = expression.children.first() else {
@@ -481,6 +489,13 @@ impl Emitter<'_> {
         match &node.op {
             CheckedOp::Identifier(..) => self.name_place(node),
             CheckedOp::Implicit {
+                op: ImplicitOp::Rebind { dest, .. },
+                ..
+            } => match used.children.first() {
+                Some(operand) => Ok(self.place_in(ctx, operand)?.rebound(dest)),
+                None => self.refuse("place.rebind"),
+            },
+            CheckedOp::Implicit {
                 op: ImplicitOp::ReadReference { .. },
                 ..
             } => match ctx {
@@ -608,7 +623,7 @@ impl Emitter<'_> {
     /// ([`fresh_temporary`]) or a parameter constant, under the uses over
     /// it, that is no reference result and no temporary the check
     /// materialized.
-    fn temporary_root(&self, object: &HirExpr) -> bool {
+    pub fn temporary_root(&self, object: &HirExpr) -> bool {
         if self.tables.materialized_temporary(object.node).is_some() {
             return false;
         }
