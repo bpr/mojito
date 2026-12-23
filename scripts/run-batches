@@ -7,7 +7,7 @@ one batch, its `--task`/`--only` IDs the batch's entries. An ID no longer on
 the roadmap has landed and is dropped; a batch with none left is skipped.
 
 Each batch runs:
-  1. `scripts/claude_loop.py --model opus --plan-fable-on-opus --task ID ... -n 0`.
+  1. `scripts/claude_loop.py --task ID ... -n 0`.
      A task the loop could not finish is noted and the run goes on (the
      loop already committed its work and skips what waits on it).
   2. The batch's residue: every roadmap entry its sessions filed (a "Found
@@ -346,7 +346,7 @@ def file_growth_entry(number: int, ids: list[str], output: str, log: Path,
         f"Concrete instructions {total.group(1) if total else 'grew'} over batch {number}",
         "The elaborated corpus grew past `scripts/run-batches`' `--max-growth`, and the "
         "growth was accepted into the baseline.",
-        bullets, summary, model="Fable, Not Planned",
+        bullets, summary, model="Opus, Planned",
     )
 
 
@@ -436,8 +436,8 @@ def wait(seconds: int) -> None:
 
 def loop_command(ids: list[str], only: bool = False) -> list[str]:
     flag = "--only" if only else "--task"
-    return [sys.executable, "scripts/claude_loop.py", "--model", "opus",
-            "--plan-fable-on-opus", *[a for i in ids for a in (flag, i)], "-n", "0"]
+    return [sys.executable, "scripts/claude_loop.py",
+            *[a for i in ids for a in (flag, i)], "-n", "0"]
 
 
 def open_ids(ids: list[str]) -> list[str]:

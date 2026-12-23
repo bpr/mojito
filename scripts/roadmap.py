@@ -43,7 +43,7 @@ NEXT_ID_RE = re.compile(r"(?P<pre>Next free ID: \*\*R)(?P<num>\d+)(?P<post>\*\*)
 DEPENDS_RE = re.compile(r"^  - Depends on\b(?P<text>.*(?:\n    .*)*)", re.MULTILINE)
 WAITS_RE = re.compile(r"^  - Waits on\b(?P<text>.*(?:\n    .*)*)", re.MULTILINE)
 MODEL_RE = re.compile(
-    r"^  - Model: (?P<model>Opus|Fable), (?P<plan>Planned|Not Planned)\.?\s*$", re.MULTILINE
+    r"^  - Model: (?P<model>Opus), (?P<plan>Planned|Not Planned)\.?\s*$", re.MULTILINE
 )
 ID_RE = re.compile(r"\bR(\d+)\b")
 ALL_IN_TRACK = "every other entry in this track"
@@ -237,7 +237,7 @@ def lint(rm: Roadmap) -> list[str]:
         if e.waits_on is not None and (not e.waits_on or ID_RE.search(e.waits_on)):
             errors.append(f"{where}: its `Waits on` bullet must name an outside event, not an ID")
         if e.model is None:
-            errors.append(f"{where}: needs a `  - Model: Opus|Fable, Planned|Not Planned.` bullet")
+            errors.append(f"{where}: needs a `  - Model: Opus, Planned|Not Planned.` bullet")
         for dep in e.depends:
             if dep == e.id:
                 errors.append(f"{where}: depends on itself")

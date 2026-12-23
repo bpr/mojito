@@ -80,7 +80,7 @@ before that existed, so they run here, ahead of anything else.
 - MIR pass cases that fail at HEAD: R2275.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2244 --task R2248 --task R2249 --task R2250 --task R2251 \
   --task R2262 --task R2263 --task R2264 \
   --task R2272 --task R2273 --task R2274 --task R2275
@@ -106,7 +106,7 @@ lists, and keeps a struct's origin arguments in a tail after the others.
   `Pointer[mut, T, origin]` is spelled in this order.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2045 --task R2139 --task R2126 --task R2127 --task R2128 --task R762 \
   --task R763
 ```
@@ -126,7 +126,7 @@ continues the built-ins batch, whose R1681 planned it.
   wrong-output bug on both backends today.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2203 --task R2204 --task R2205 --task R2206 --task R1665 \
   --task R2196
 ```
@@ -147,7 +147,7 @@ the struct.
   move the read-through off `TyKind::Ref` at each binding position.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2024 --task R2207 --task R2208 --task R2209 --task R2210
 ```
 
@@ -168,7 +168,7 @@ defaults and forwarding calls by syntax.
   replaces a syntax rewrite and a second check pass.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2215 --task R2216 --task R2217 --task R758 --task R640 \
   --task R769
 ```
@@ -186,7 +186,7 @@ grammars for them.
 - When syntax changes, `docs/grammar.md` is updated first.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R2134 --task R2135 --task R2136 --task R2137
 ```
 
@@ -198,12 +198,12 @@ a span-keyed map, then walks the syntax again (`finalize`,
 gap left above the waist. The MIR text and the package bytes must not
 change.
 - R764 to R767 cite plan files that are no longer in the tree
-  (`R624-…-plan.md`, `R625-…-plan.md`). `--plan-fable-on-opus` writes a
-  new plan before each Fable session. Expect the first session to do
+  (`R624-…-plan.md`, `R625-…-plan.md`). `--auto-plan-all` writes a
+  new plan before each session. Expect the first session to do
   mostly planning.
 - R768 deletes `CheckedDeclaration`, which repeats the statement nodes.
 
 ```sh
-scripts/claude_loop.py --model opus --plan-fable-on-opus -n 0 \
+scripts/claude_loop.py -n 0 \
   --task R764 --task R765 --task R766 --task R767 --task R768
 ```

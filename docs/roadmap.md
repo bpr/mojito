@@ -189,7 +189,7 @@ the `pmir` track, staged in
   - Accepted into the baseline by `scripts/run-batches`; fix it in a regressions pass (fix the pass that stopped folding, not the lowering).
   - Filed by `scripts/run-batches` (2026-11-22).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2522 1 fixture stopped elaborating after batch 4**
 
@@ -211,7 +211,7 @@ the `pmir` track, staged in
   - Accepted into the baseline by `scripts/run-batches`; fix it in a regressions pass (fix the pass that stopped folding, not the lowering).
   - Filed by `scripts/run-batches` (2026-11-21).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2193 Concrete instructions grew 4.49% over batches 5 to 7**
 
@@ -243,7 +243,7 @@ the `pmir` track, staged in
     ratchet measures from the larger total. Refresh it again when a fix
     shrinks the total.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2214 Concrete instructions grew 1.49% in batch 8**
 
@@ -380,7 +380,7 @@ the `pmir` track, staged in
     `inline_cost` (`crates/mojito-dialect/src/transforms/inline_cost.rs`).
   - Found while landing R3018 (2026-12-09).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3014 A generic callee returning its `mut` parameter's value
   costs one more in `inline_cost` than at the pin's first run**
@@ -398,7 +398,7 @@ the `pmir` track, staged in
     (`crates/mojito-dialect/src/transforms/inline_cost.rs`).
   - Found while closing R3009 (2026-12-09), narrowed by R3019.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2107 The pin's first `InlineParametric` does not splice a
   callee whose body calls a plain callee it refuses for size, by a rule not
@@ -436,7 +436,7 @@ the `pmir` track, staged in
     refused.
   - Pin it with an `assets/type_error` fixture through R2108's trace.
   - Depends on R3011 (a package body's first-run state).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2108 The pin keeps a `nodebug` callee its second
   `InlineParametric` spliced two plain callees into, when its caller
@@ -491,7 +491,7 @@ the `pmir` track, staged in
     ×2 +4, beside its INLINED counterpart at +3.
   - Depends on R2107 (which sites the second run splices) and R2057
     (second-run prices of cleaned bodies).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 ### Native Backend
 
@@ -594,7 +594,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     `module_env.rs::declare_function`, the call operands, closure thunks,
     and the `calls.rs` contract ABI then read it.
   - Depends on R2434 (a caller's register must carry the space it passes).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2093 Natively, a typed error with fields raised across a call
   stops the backend**
@@ -692,7 +692,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   - A `comptime if` over such a value folds on the VM's compile-time
     evaluation and already runs natively (`assets/ok/std_plugin_hooks.mojo`).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1265 pliron 0.20.0's DCE panics when it queues one block
   argument twice**
@@ -980,7 +980,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     harness all move together.
   - Depends on nothing. Every later change that needs an ABI bump joins this
     entry instead of waiting on it.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2032 Natively, a raising initializer read as a function value
   is unsupported**
@@ -1274,7 +1274,7 @@ into four tracks so each loop run lands in a day.
     binding), and `match_enum_cases_optional`'s `describe`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2a: Method Calls
 
@@ -1318,7 +1318,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     the reference.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 
 - [ ] **R3413 Calls of a function value are not emitted**
@@ -1348,7 +1348,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `twice`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3412.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3431 A truthiness test of a memory-only `and`/`or` or conditional
   result passes the value to a by-address `__bool__`**
@@ -1406,7 +1406,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `template_method_defaulted_argument`'s `Tag.joined`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3429 A reflected operator's result has no loans the emitter
   finds**
@@ -1427,7 +1427,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `"…" + s` (`String.__radd__`) to `Error`'s initializer.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3426 Four uses of a reference result in a place or a binding
   are not emitted**
@@ -1452,7 +1452,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     Counterpart: `lower_return_value`'s forwarded-handle branch.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3428 A view a subscripted container's element lends is not
   emitted**
@@ -1469,7 +1469,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `Bag.mark`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
@@ -1505,7 +1505,7 @@ intro holds the stage's rules.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3459 (a destructuring clause).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3458 A written-back subscript is not emitted**
 
@@ -1533,7 +1533,7 @@ intro holds the stage's rules.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3459 A destructuring assignment is not emitted**
 
@@ -1561,7 +1561,7 @@ intro holds the stage's rules.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3394 Synthesized members, fieldwise constructors, requirement
   defaults, and compile-time thunks are not emitted**
@@ -1585,7 +1585,7 @@ intro holds the stage's rules.
   - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
     lower.
   - Depends on R3284 (nested functions), R3391 (member frames).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Closures
 
@@ -1619,7 +1619,7 @@ refused by `closure.*` labels. The R3284 census is
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3448 A closure's storage is not built in the enclosing body**
 
@@ -1652,7 +1652,7 @@ refused by `closure.*` labels. The R3284 census is
     `closure.lambda_storage`, and 2 at `call.captures`.
   - Done when the probes' ops export to the MIR lowering's text.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3449 A closure storage's method is not framed**
 
@@ -1678,7 +1678,7 @@ refused by `closure.*` labels. The R3284 census is
   - Probe: `closure_storage_values.mojo`'s `stored$a$__storage.a`, and
     `nested_def_capture_storage.mojo`.
   - Depends on R3448.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3450 A closure storage's enclosing binders are not moved to its
   own in emitted ops**
@@ -1697,7 +1697,7 @@ refused by `closure.*` labels. The R3284 census is
     `param_decls` (`follow_moved_contracts`).
   - Probe: `generic_nested_def_captures.mojo`'s storages.
   - Depends on R3449.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3453 Nested functions and closure storages are declared while
   bodies lower**
@@ -1716,7 +1716,7 @@ refused by `closure.*` labels. The R3284 census is
     to that order.
   - Done when `emit-mir` of every `assets` fixture is byte-identical.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3451 A closure storage's synthesized members and `__call__`
   witness are not emitted**
@@ -1733,7 +1733,7 @@ refused by `closure.*` labels. The R3284 census is
     error region.
   - Probe: `nested_def_capture_storage.mojo`'s storages' members.
   - Depends on R3450, R3394.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
 
@@ -1803,7 +1803,7 @@ intro holds the stage's rules.
     `match_sequence_fixed_length`'s `main`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3437 (the owned `VariadicList`).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3439 A spread argument is not emitted**
 
@@ -1821,7 +1821,7 @@ intro holds the stage's rules.
     `pack_concat_call`'s `total_with_ends`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3436 (an owned pack).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3440 A `**kwargs` keyword collector is not emitted**
 
@@ -1989,7 +1989,7 @@ intro holds the stage's rules.
   - Record the library's first refusals in the pivot plan's W4.5a row.
   - Done when the sweep runs over the library with no body differing.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3402 Inline MLIR ops are not emitted**
 
@@ -2016,7 +2016,7 @@ intro holds the stage's rules.
   - Done when the probes and the library bodies holding them export to
     the lowering's text.
   - Depends on R3401.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
   places with a subscript or payload step are not emitted**
@@ -2064,7 +2064,7 @@ intro holds the stage's rules.
     without one.
   - Depends on R3401, R3283 (the `init_with=` keyword), R3413
     (`bound_call_from_indirect`).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR
   instructions**
@@ -2220,7 +2220,7 @@ The `waist` track's intro holds the stage's rules.
     track (`AGENTS.md`, "Size every track").
   - Done when the plan is written and its stages are filed.
   - Depends on R3286 (W4.11).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 ### Move The Waist: Packages Hold A `lit.package`
 
@@ -2241,7 +2241,7 @@ intro holds the stage's rules.
   - Done when the standard library round-trips through it.
   - Waits on a Pliron release with a bytecode.
   - Depends on R3286 (W4.11).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3456 An artifact is read from text, which costs three times
   format 1's read**
@@ -2440,7 +2440,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `origins/exclusivity.rs` reads `is_nested_origins_read_only`.
   - Found while landing R2917 (2026-12-07).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2969 A call that takes a value whose type names a mutable origin
   does not invalidate that origin's interiors**
@@ -2472,7 +2472,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     it sites-first with `scripts/smoke --suites` and `scripts/focused`.
   - Found while landing R2922 (2026-12-07).
   - Depends on R2959.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2938 A struct type over an origin binder prints its implicit
   `_mlir_origin` binder's origin as a second argument**
@@ -2676,7 +2676,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     destroys the tail first (`drop 3`, `finally 2`, `drop 2`).
   - Found while landing R826 (2026-10-14).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R718 A struct prefix operator's operand lives as long as its
   result**
@@ -2850,7 +2850,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     rejected with a type mismatch on the result.
   - Reading `t[0]` without a transform prints.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1295 A partly built `self` dies as one value, where upstream
   tracks each of its fields**
@@ -3040,7 +3040,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `conformance/probes/sequence_nested_ref_redeclared_in_try.mojo`.
   - Found while planning R1138 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1240 A getter on a field of a read-only `match` anchor conflicts
   with the anchor**
@@ -3492,7 +3492,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `conformance/probes/variadic_list_getitem_origin.mojo`.
   - Found while landing R743 (2026-10-23).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1952 `StringSpan`'s canonicalizing constructor
   `__init__(other: StringSpan, out self: StringSpan[ImmOrigin(other.origin)])`
@@ -3622,7 +3622,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     both `#[ignore]`d on this entry.
   - Found in the 2026-10-24 overnight-gate triage.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2389 An `Origin` construction from a raw origin read is not an
   origin argument**
@@ -3645,7 +3645,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     Pointer origin … found a runtime value"; the pin runs it.
   - Found while landing R2386 (2026-11-19).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2387 A returned reference's mutability is not checked against
   the `ref` result's**
@@ -3700,7 +3700,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     is "type 'Origin[false]' has no field 'equals'"; the pin prints `True`
     for `k[ImmStaticOrigin]()`.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
 
@@ -3722,7 +3722,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     as `Origin::Param` is.
   - Probe: the line above.
   - Depends on R2422, R2420 (the declared member resolves).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2391 A raw origin is no compile-time value**
 
@@ -3741,7 +3741,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     field '_mlir_origin'"; the pin prints `False`.
   - Found while landing R2344 (2026-11-19).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2392 `origin_of(x)` is not an expression of type `Origin`**
 
@@ -3785,7 +3785,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the shape above.
   - Found while landing R2344 (2026-11-19).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2944 A temporary `match` subject is destroyed before a case's
   `var` binding that dies at the same use**
@@ -3840,7 +3840,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     upstream's origin liveness does. The end-of-value branch of
     `access_conflict` (`mir::loan_lattice`) then goes.
   - Depends on R3275 (one copy of the check).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3434 A loan transferred into an argument passed by keyword is
   not installed**
@@ -4186,7 +4186,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     binds"). The pin prints `6`, then `True` and `False`.
   - Found while planning R1166 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1625 A written-back subscript is loaded once where an augmented
   store loads it twice**
@@ -4323,7 +4323,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     values (R1299), and its `other_type: type_of(Pointer[Self.T,
     origin=_, …])` bound is a struct metatype (R1176).
   - Depends on R2429, R1299, R1176.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2020 A module `comptime` constant annotated `Int` over a
   `SIMDLength` constant reads as the `SIMDLength`**
@@ -4467,7 +4467,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     stored, and a non-raising context rejects.
   - Found while planning R1136 (2026-10-20).
   - Depends on R1374.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1231 A lambda called in an augmented assignment's value is a
   compiler invariant violation**
@@ -4583,7 +4583,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `docs/features.md`'s `match` row names this entry.
   - Found while landing R1140 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1119 `Defaultable` supplies a default `__init__()`**
 
@@ -4604,7 +4604,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     writes an empty `__init__` that upstream's leaves to `Defaultable`.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R503 A call through a callable local reads a same-spelled
   sibling's slot**
@@ -4686,7 +4686,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     holds only under its premise; expect it to shrink.
   - Found while landing R1364 (2026-10-27).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R792 `conforms_to` takes only a parameter name and one trait**
 
@@ -4980,7 +4980,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `hasher.mojo`, `_ahash.mojo`, `_fnv1a.mojo`, plus every
     `hasher.update(...)` call site).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R37 A trivial value handed to a `var` parameter beside a pack is always
   ambiguous**
@@ -5494,7 +5494,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2110 (2026-11-12).
   - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2142 A callable default cannot apply an earlier generic callable
   parameter**
@@ -5532,7 +5532,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     * 2`.
   - Found while landing R2111 (2026-11-12).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2155 A nested `def` reading a capture-free sibling `def` as a
   value takes it for a captured local**
@@ -6361,7 +6361,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `utils/numerics.mojo`, `math/math.mojo`, and `simd.mojo`.
   - Restore that test's whole-program check with the fix.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1115 `where <cond> else "<message>"` is the preferred constraint
   message**
@@ -6646,7 +6646,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Preserve an allocation graph when supporting materializable shared storage;
     cyclic memory currently rejects explicitly.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R480 A `comptime if` over an element of a vector-valued binder
   takes the wrong arm**
@@ -7019,7 +7019,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     "run-time attribute local" clauses this entry retires.
   - Found while planning R1630 (2026-10-29).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2621 A `#interp.pointer<N>` attribute is outside the
   `__mlir_attr` subset, so upstream's `_Null` cannot be ported**
@@ -7073,7 +7073,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `f[Int, Bool, Int]()`.
   - Found while landing R1184 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1473 A member read through a construction that takes arguments is
   rejected**
@@ -7237,7 +7237,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `AnyStruct[Int]`.
   - Found while landing R1167 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1695 A value binder typed by a trait parameter is not inferred,
   aliased, or read through**
@@ -7259,7 +7259,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `conforms_to(X, Self.Trait)` over such a binder, which
     `TargetPluginSelector._find` reads (R1694).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1696 A `TypeList` member read in a struct member or a module
   alias fails**
@@ -7415,7 +7415,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (found while landing R2536).
   - Found while landing R1704 (2026-11-12).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2152 A function symbol over a binder is no parameter expression**
 
@@ -7436,7 +7436,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R452 (2026-11-12).
   - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2153 A struct's `comptime` member holding a function is no value
   of its function type**
@@ -7486,7 +7486,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `is_unbound_parametric_function` check rejects it.
   - Found while landing R1707 (2026-11-12).
   - Depends on R1706, R2147.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2149 A compile-time call through a callable binder is not
   applied**
@@ -7504,7 +7504,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     folds to (R1707); a binder folds only per instance.
   - Found while planning R1707 (2026-11-12).
   - Depends on R2696 (callable binders become applications).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2175 A non-struct type has no metatype**
 
@@ -7561,7 +7561,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `print(S[2].w)`: `2` at the pin.
   - Found while landing R1990 (2026-11-08).
   - Depends on R511.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R388 A type over a lifted application is spelled by its function's
   name in a diagnostic**
@@ -7977,7 +7977,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `conformance/probes/comptime_for_destructuring_target.mojo`.
   - Found while landing R1138 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1956 A `SIMDLength` binder read as `Int(n)` in a result type is
   never bound by the elaborator**
@@ -8000,7 +8000,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R1835 (2026-11-06), whose plan recorded the
     argument-and-result shape failing before it.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1846 A `SIMD[…]` type application before `SIMD`'s shell
   registers reads its brackets positionally**
@@ -8018,7 +8018,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     test.
   - Found while landing R1788 (2026-11-02).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1782 A float literal narrowed past its format's range is `inf`,
   where the pin's `float_literal_convert` gives `nan`**
@@ -8117,7 +8117,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (2026-10-03). The request path landed with the `comptime if` entry the
     same day (`Specializer::demand_application`).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R272 A reflected field-name list is an `Array` of `String`, not
   of `StaticString`**
@@ -8226,7 +8226,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`proposition_constraint`'s `Expr` operand).
   - Depends on R1951, whose pack operand this generalizes to a computed
     list.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R348 A spread of a computed list binds only `Tuple`**
 
@@ -8400,7 +8400,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     len(b)` prints `2`.
   - Found while landing R793 (2026-10-14).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1680 `reflect[T].name()` spells an origin-parametric type with
   Mojito's parameter list, not upstream's**
@@ -8509,7 +8509,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `bit_width_of[Int, CompilationTarget._unknown()]()` stop the same way.
   - Found while landing R1634 (2026-10-30).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1754 A compile-time `List + List` over two `comptime` values is
   rejected**
@@ -8551,7 +8551,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `std.sys.info` omits for this reason.
   - Found while landing R1635 (2026-10-31).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1756 The bundled library rejects a lifted `comptime if` that
   reads `Self()` in a struct with an infer-only parameter**
@@ -8578,7 +8578,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Restores `SIMD`'s `_is_sm_9x_or_newer` guards with R1754.
   - Found while landing R1635 (2026-10-31).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1757 `__get_current_function_name()` is undefined**
 
@@ -8780,7 +8780,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2603 (2026-11-25).
   - Depends on R2864 (Pliron materializes through the shared
     materializer, so the String arm changes in one place).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2962 A literal divided by an alias of a `max` call does not
   fold**
@@ -9082,7 +9082,7 @@ Track: `divergences`.
     route only that site's output, then correct the two headers.
   - Ledger name: `ctfe-body-print`.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2230 `reflect[T].name()` spells a struct-valued parameter as its
   construction, where the pin prints the value**
@@ -9490,7 +9490,7 @@ Track: `divergences`.
     (`TString[origins, //, *Ts]`), which the capability ledger has long
     named as the missing shape.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1144 A `var` case binding that is a named subject's last use stays
   a copy**
@@ -9605,7 +9605,7 @@ Track: `divergences`.
     as runtime type names already do.
   - Found while landing R605 (2026-10-10).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R744 A conditional expression copies a place arm that is not
   `ImplicitlyCopyable`**
@@ -9786,7 +9786,7 @@ Track: `divergences`.
   - A bare read suggests `materialize`; a call argument suggests evaluating the whole call with `comptime`.
   - `TypeError` has no diagnostic-note channel.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R442 `TString` is in scope in user code, where the pin has no such
   name**
@@ -10098,7 +10098,7 @@ Track: `divergences`.
     (`stdlib/std/builtin/debug_assert.mojo`'s header note).
   - Found while landing R190 (2026-10-19).
   - Depends on R177.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R178 Mojito's `for` yields the iterable's `Element` where the pin
   yields the iterator's `Iter.Element`**
@@ -10199,7 +10199,7 @@ Track: `divergences`.
   - The other two are texts to match.
   - Ledger name: `string-subscript-element`.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R188 `sp[byte=i]` and `s[codepoint=i]` yield a byte value and a
   `Codepoint`, where the pin yields one-byte and one-codepoint views**
@@ -10217,7 +10217,7 @@ Track: `divergences`.
     bundled ones take `Int` only (found while landing R1564, 2026-11-07).
   - Depends on R183, the same declaration change on the positional
     subscript.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R189 `String.split` returns owned strings where the pin returns
   views, so assigning over the split source runs only in Mojito**
@@ -10236,7 +10236,7 @@ Track: `divergences`.
     `String`s for it, where the pin's returns views of the path (found
     while landing R2919, 2026-12-07).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R193 Two live interior references from `ref self` accessors on one
   owner are accepted, though the pin invalidates the first**
@@ -10390,7 +10390,7 @@ Track: `divergences`.
     reject a bad template while the program compiles.
   - Found while landing R421 (2026-10-06).
   - Depends on R213.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R514 `rebind` between distinct structs of one lowered layout is
   rejected, where the pin accepts it**
@@ -10964,7 +10964,7 @@ Track: `divergences`.
     the pin; the second needs R2069.
   - Found while landing R1955 (2026-11-09).
   - Depends on R2069.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2071 An `__mlir_op` application in a `comptime` initializer is a
   compile-time value, where the pin's is dynamic**
@@ -11065,7 +11065,7 @@ Track: `divergences`.
     (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
     load of it stays refused.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2222 A `SIMD` lane of `DType.uint256` or `DType.int256` is
   refused**
@@ -11101,7 +11101,7 @@ Track: `divergences`.
     (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
     load of it stays refused.
   - Depends on R2219, R2224.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2224 `SIMD.cast` omits upstream's float8, `float8_e8m0fnu`,
   sub-byte, and GPU `bfloat16` branches**
@@ -11218,7 +11218,7 @@ Track: `divergences`.
     origin.
   - Found while landing R2419 (2026-11-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2442 A local `Pointer[T, _]` annotation is rejected, where
   upstream takes the initializer's origin**
@@ -11282,7 +11282,7 @@ Track: `divergences`.
     (`stdlib/std/string.mojo`); on landing, take back upstream's spelling.
   - Found while landing R2408 (2026-11-21).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2970 A view whose struct type names an interior origin but holds
   no reference is not invalidated**
@@ -11478,7 +11478,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     prints `True` for `print(R(True).b)` at the pin and traps here.
   - Found while landing R3278 (2026-12-21).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3332 The VM loads a compile-time fragment once per application,
   where upstream compiles each concrete function once**
@@ -11518,7 +11518,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the 56 fixtures of `target/probes/r3274/sites-fixtures.txt`,
     which hold every elision kind, keep their output.
   - Depends on R3275.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3382 Destructor calls are emitted after the whole destructor
   insertion, where upstream emits each at its death**
@@ -11538,7 +11538,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the `elaborate-drops` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3383 A register-passable value's destructor takes it by value,
   where upstream stores it to a var and passes a reference**
@@ -11556,7 +11556,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the pin's `lit.call` of `__del__` on a register-passable
     struct (`mojo build --emit` on a pin probe in the pixi env).
   - Depends on R3275.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3384 Copies and moves stay uses until drop elaboration's end,
   where upstream emits each as its constructor's call**
@@ -11573,7 +11573,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the `elaborate-drops` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275, R3381.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3395 A `finally`'s copies keep the names of the compile-time
   parameters it declares, where upstream renames each copy's but the
@@ -11684,7 +11684,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Splitting needs places past a split slot to read alike, here a field
     slot holding a reference the body's `ref.read` loads.
   - Depends on R2182.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1308 An inlined initializer's `out self` is a slot of its own the
   caller forwards, where upstream binds the caller's destination**
@@ -11701,7 +11701,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     one allocation.
   - Found while landing R1267 (2026-10-23).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3020 A register-passable initializer's `out self` is caller
   storage in MIR, where upstream builds it as the value it returns**
@@ -11780,7 +11780,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     callee stays a slot read the erasure does not reach.
   - Found while landing R2312 (2026-11-17).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3100 `MirParamArg` keeps a `value` register field that no site
   sets**
@@ -11814,7 +11814,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     and `verify_inflated_bound_call` by an inflated callee's signature.
   - Found while landing R2319 (2026-11-18).
   - Depends on R3129, R3136, R1496.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2333 A membership link inside a chained comparison does not
   call `__contains__`**
@@ -11872,7 +11872,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     accepts it.
   - Found while landing R2324 (2026-11-18).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3127 The verifier holds a method `call` to neither its receiver
   type nor its reference result's mutability, and accepts an undeclared
@@ -11913,7 +11913,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     for a `VariadicList[String]` register: the verifier accepts it.
   - Found while landing R2324 (2026-11-18).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2337 A sized-integer index into a `Some[Indexer]` accessor
   passes a value where the template takes an address**
@@ -12011,7 +12011,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `owner_vars` maps each to, or to an unbound origin; then the permit is
     deleted.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R626 A method overload's losing candidates leave their argument
   facts in the checker's stores**
@@ -12088,7 +12088,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `rg 'owned_pack_slot|infer_unbound_pack_construction'` finds
     nothing.
   - Depends on R2197.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1929 A read collector cannot keep alive the owner of an element
   read through a call's reference result**
@@ -12143,7 +12143,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `mojito.fn_decl`'s `method` flag tells a receiver from a
     parameter spelled `self` (`docs/notes/hlcf-dialect.md` §Gaps).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2452 A `#lit.struct` field attribute is read only at an `index`
   or `i1` field**
@@ -12259,7 +12259,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     p._mlir_value}`, once R1299 lands.
   - Found while landing R2429 (2026-11-21).
   - Depends on R1299.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2461 A call result's type names an origin it holds no loan on
   unless an argument lent it**
@@ -12276,7 +12276,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the `mk` program above, with a `D` whose `__deinit__` prints.
   - Found while landing R2429 (2026-11-21).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2462 A `Pointer` annotation in a signature cannot name a
   parameter's place**
@@ -12353,7 +12353,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The mut-to-imm coercion is `coerces`'s pointer arm today; the struct
     arm rejects it without the declared implicit `__init__` (R2443).
   - Depends on R2487, R2513, R2443.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2502 Pointer arms beside a struct arm answer what the struct arm
   already answers**
@@ -12682,7 +12682,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     arguments with origins set aside, so one side holding none passes.
   - Found while landing R2364 (2026-11-19).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R611 A package unit's facts name the package check's binding
   owners**
@@ -12702,7 +12702,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     declaration on decode; then the permit goes.
   - Found while landing R604's first slices (2026-10-10).
   - Depends on R561.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R609 A type's identity below the check is its structure, not its
   storage**
@@ -12720,7 +12720,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     takes it.
   - Found while landing R585 (2026-10-10).
   - Depends on R610.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R610 A type carries decorations its identity leaves out**
 
@@ -12739,7 +12739,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     types.
   - Found while landing R585 (2026-10-10).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R586 A register's type is a hash-map entry, not a register-indexed slot**
 
@@ -12859,7 +12859,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Related: R581 drops the mask the directory row restates.
   - Found while landing R574 (2026-10-10).
   - Depends on R3171.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R788 A local compile-time binding of a non-application parameter expression still stores a slot**
 
@@ -12870,7 +12870,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - A binding inside a lifted thunk (`EnclosingBinders::lifted`) also keeps a dead slot today; drop it in the same change.
   - Found while landing R523 (2026-10-13).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R900 A reflected field-name list read at an `Array` is built by
   the elaborator's list-literal construction**
@@ -12904,7 +12904,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     what this entry removes.
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R306 A scalar `range(...)` is typed by a checker rule where the
   pin declares infer-only overloads**
@@ -12996,7 +12996,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     ("keyword arguments are not supported here"). Drop the import when
     this lands.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R800 A compile-time subscript of a value pack is a checker rule, not
   `ParameterList.__getitem_param__`**
@@ -13028,7 +13028,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     R1168, 2026-10-20).
   - Found while landing R494 (2026-10-13).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1489 A pack's list type displays its infer-only parameter and
   the bare pack**
@@ -13082,7 +13082,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R1168 (2026-10-20).
   - Depends on R1181 (`tabulate`) and R806 (an alias read through the
     struct).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R378 A function lifted for a compile-time expression evaluates
   again each local `comptime` binding it reads**
@@ -13103,7 +13103,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Bind each such binding's one application in the instance, and read an
     element of it as a parameter expression over that value.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1471 MIR builds a compile-time value's expression from its node
   beside the expression the check compiled**
@@ -13219,7 +13219,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: key a declaration by the whole type it declares, as upstream
     keys an instance.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1959 A literal reaches an implicit constructor's parameter
   through a second conversion, where upstream converts once**
@@ -13389,7 +13389,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the pin.
   - Found while landing R1763 (2026-10-31).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2144 A generic function's type is apart from the generator type,
   where upstream has one**
@@ -13406,7 +13406,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     text. Split it on planning if it outgrows one session.
   - Found while landing R2111 (2026-11-12).
   - Depends on R1768 (the contract's binders move to slot form first).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2052 A builtin body folds in one pass after signatures check,
   where upstream folds an inline-builtin call on demand**
@@ -13459,7 +13459,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `assets/ok/simd_inferred_width_binding.mojo` and
     `simd_inferred_width_from_argument.mojo` over `V` instead of `SIMD`.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2047 An `__mlir_attr` spelled at `: i1` reads as a `Bool`, not
   an `i1`**
@@ -13586,7 +13586,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     defaults), R571 (`ref`-returning defaults), R1124 (a runtime
     `consume_elements` handler), and R1378 (a capture-list closure as a
     value).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1408 `__EnumStorage` is a compiler intrinsic with a `u32` tag,
   where upstream's is a library struct with an explicit tag**
@@ -13629,7 +13629,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing `enum` (2026-10-25).
   - Depends on R1392 (`pop` ops in `__mlir_op`), R221
     (`Pointer.unsafe_bitcast`), and R1316 (`!kgen.pointer` values).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3206 `Variant`'s storage is the compiler intrinsic
   `__VariantStorage`, where upstream's is the library
@@ -13671,7 +13671,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     code; once it is ported, that function has no `Variant` input.
   - Found landing R3202 (2026-12-16).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1409 An enum's default `Writable` text is generated per enum, where
   upstream's `_enum_reflection_write_to` writes any `EnumLike`**
@@ -13745,7 +13745,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `reflect[T]`'s bracket attribute is keyed by the checker's
     `T_PARAMS` table (`reflection_subject`), not a bundled declaration.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2028 `Tuple`'s storage is a non-copyable
   `storage: __RuntimeTuple[*Self.Ts]`, where upstream's is
@@ -13765,7 +13765,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `__mlir_type[\`!kgen.struct<:\`, type_of(Self.Ts.values), Self.Ts.values, \`>\`]`.
   - Found while landing R359 (2026-11-08).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R360 `TString` owns a `Tuple` of its parts, where the pin's borrows
   a pack beside its encoded literal text**
@@ -13783,7 +13783,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `format_string` parameter beside the interpolations.
   - The pin's shape needs an origin-carrying struct over a borrowed pack.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R36 `Layout` carries its alignment as a runtime field**
 
@@ -13853,7 +13853,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `assets/ok/std_plugin_hooks.mojo` keeps printing the pin's
     output.
   - Depends on R1695, R1696, R1700, R1697, R1701, and R223 (`downcast`).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1698 `PluginHooks`'s static hooks `abort_fn` and
   `debug_assert_emit_fn` are undeclared**
@@ -13921,7 +13921,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `conformance/stdlib-names.tsv`.
   - Found while landing R1383 (2026-10-26), refiled from R269.
   - Depends on R77 and R1210.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1616 A conformer's mismatched method keeps the trait's default out**
 
@@ -14067,7 +14067,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     through its source capability") where the pin prints `1`.
   - Found while landing R1894 (2026-11-05).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1945 A nested `def` without a capture list calls a sibling
   capture-list closure, which the pin rejects**
@@ -14257,7 +14257,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: `tests/dialect_passes/sccp/elif_argument_constant.mlir` and
     `match_next_argument_constant.mlir` fold where the pin keeps.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1227 A comprehension lowers in MIR as an expression, so its
   clause cannot run a sequence or place target**
@@ -14284,7 +14284,7 @@ follow-ups the landed producer stages filed come last.
     comprehension's temporary view does not keep `d` alive.
   - Found while landing R1138 (2026-10-20).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R892 HIR's block arena is a `petgraph` `StableGraph` that holds no
   edge**
@@ -14330,7 +14330,7 @@ follow-ups the landed producer stages filed come last.
     `callee_removed_params`, their text fields (a MIR schema bump), and
     their `mojito.body` fields.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3106 `mir::verify` does not check that every register a body
   reads is defined**
@@ -14423,7 +14423,7 @@ follow-ups the landed producer stages filed come last.
     in a `@staticmethod def go()` prints `bye` and `2` at the pin.
   - Found while landing R1910 (2026-11-06).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1495 A refined type parameter is not a type**
 
@@ -14447,7 +14447,7 @@ follow-ups the landed producer stages filed come last.
     until R1496.
   - Found while landing R1365 (2026-10-27).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R1496 A call through a refined bound records the bound beside its
   receiver instead of in the receiver's type**
@@ -14471,7 +14471,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: the dialect carries the bound as `refined_bound` on
     `mojito.call_method` (`docs/notes/hlcf-dialect.md` §Gaps).
   - Depends on R1495.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2559 An `unsafe_mut_cast` destination and an `Origin` `mut=`
   recovery are read by their spelling, not built**
@@ -14648,7 +14648,7 @@ follow-ups the landed producer stages filed come last.
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
     out.
   - Depends on R3136.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
   splices `Bool.__eq__`**
@@ -14665,7 +14665,7 @@ follow-ups the landed producer stages filed come last.
     the related fixture), and call the declared dunder instead.
   - Found while landing R3019 (2026-12-09).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3010 A `copy()` at a built-in is no call of upstream's
   `Copyable.copy`, so `inline_cost` prices it unlike the pin**
@@ -14700,7 +14700,7 @@ follow-ups the landed producer stages filed come last.
   - Found while closing R2104 (2026-12-09).
   - Depends on R1275 (`copy()` becomes upstream's `@inline(.always)`
     `Copyable.copy` default first).
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
 
@@ -14749,7 +14749,7 @@ follow-ups the landed producer stages filed come last.
     typed `!lit.ref<T, untracked>`, since the declaration has no binder for
     the enclosing place it names.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3169 A declaration's `ref` result is a flag beside a bare result
   type, where upstream's is `refresult` over a `!lit.ref` result**
 
@@ -14765,7 +14765,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: the readers are `.ret_ty` (51) and `.returns_reference` (38),
     most through `Signature::ret_ty` and `returns_reference`.
   - Depends on R3168.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3170 A call keeps `refresult`, `reference_result`, and
   `recv_writes` facts its callee's signature types**
 
@@ -14782,7 +14782,7 @@ follow-ups the landed producer stages filed come last.
     `mojito.call_method`, restates the callee's or the requirement's
     receiver convention (`MirDeclarations::witness_requirement`).
   - Depends on R3169, R3085.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3171 MIR's function type keeps `ref` contracts beside bare
   argument types, and no implicit-origin count**
 
@@ -14805,7 +14805,7 @@ follow-ups the landed producer stages filed come last.
     (`rg -n "FuncTy \{" crates`); a nested function type's origins use
     `depth > 0`; `Origin::SelfParam` folds into R3168's `Origin::Implicit`.
   - Depends on R3168, R3169.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3174 MIR keeps an argument's convention as its source spelling,
   where upstream's function type holds the convention its signature
   resolves**
@@ -14862,7 +14862,7 @@ follow-ups the landed producer stages filed come last.
     register-passable type within the limit as its value, at the callee's
     parameter and at each call.
   - Depends on R3174.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3334 An owned argument passes by value before elaboration, where
   upstream's caller passes it `owned_in_mem`**
 
@@ -14885,7 +14885,7 @@ follow-ups the landed producer stages filed come last.
     The caller half then loads it back for a register-passable type within
     the limit, as upstream's `applyValueTransform` does at a call.
   - Depends on R3174 (the resolved conventions).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 - [ ] **R3176 MIR's argument list keeps whether an argument has a default
   and no collector's name, where upstream's pog holds both**
 
@@ -14928,7 +14928,7 @@ follow-ups the landed producer stages filed come last.
     function type is `thin`, its captures one origin set whose members'
     mutability says what `CaptureAccess` says today.
   - Depends on R1772.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3071 MIR's generator types are not upstream's one
   `!kgen.generator`**
@@ -15009,7 +15009,7 @@ follow-ups the landed producer stages filed come last.
     materializes, is the same gap. No elaborated body of the corpus and
     no std package register holds one.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3079 MIR's conditions are `Bool` values, not upstream's
   `!kgen.scalar<bool>`**
@@ -15037,7 +15037,7 @@ follow-ups the landed producer stages filed come last.
     where upstream compares `!kgen.scalar<bool>` lanes into one
     (`dialect_census --calls`, R3056).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3080 MIR labels every source loop, where upstream's are
   unlabeled**
@@ -15199,7 +15199,7 @@ follow-ups the landed producer stages filed come last.
   - Related: R3088 (generic binding on the call), R1947 (closure
     captures), R1431 (promoted nested functions).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters
   itself, where upstream binds them first**
@@ -15350,7 +15350,7 @@ follow-ups the landed producer stages filed come last.
     mode, so probe the behavior the mark decides instead.
   - Found while landing R1074 (2026-12-14).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3093 MIR spells one constant in several `Const` forms, where
   upstream's constant is its attribute alone**
@@ -15475,7 +15475,7 @@ follow-ups the landed producer stages filed come last.
     plan before a session takes it.
   - Found while landing R3054 (2026-12-11).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3364 A reference made of a place crosses as the `mojito.ref_make`
   gap, since MIR's slots carry no origin**
@@ -15599,7 +15599,7 @@ follow-ups the landed producer stages filed come last.
     witness reuses them.
   - Found landing R3115 (2026-12-13).
   - Depends on R3087.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 - [ ] **R3124 A copy of compiler-private tuple or `Variant` storage whose
   copy runs code stays a `value.copy`, where upstream calls the storage's
   copy initializer**
@@ -15619,7 +15619,7 @@ follow-ups the landed producer stages filed come last.
     copy initializer where the type has one.
   - Found landing R3115 (2026-12-13).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3125 Lowering builds a subscript as an instruction the argument
   fill rewrites, and MIR still declares it, where upstream's call binding
@@ -15671,7 +15671,7 @@ follow-ups the landed producer stages filed come last.
     index is the parameter expression `n + 1`.
   - Found landing R3116 (2026-12-13).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3142 MIR fuses a consuming load and its destroy into
   `pointer.destroy`, where upstream's discard of
@@ -15705,7 +15705,7 @@ follow-ups the landed producer stages filed come last.
     and delete `MirInstr::PointerStorageDestroy` and its reader arms.
   - Found landing R3118 (2026-12-14).
   - Depends on R3123.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3324 An initializer's witness is folded before the elaborator's
   walk into a scalar's zero or a value copy, where upstream concretizes it
@@ -15728,7 +15728,7 @@ follow-ups the landed producer stages filed come last.
     members' calls.
   - Found landing R3322 (2026-12-18).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3325 The elaborator expands a pack concatenation, an indirect
   pack load, and an LLVM intrinsic's pack operand per instance, where
@@ -15755,7 +15755,7 @@ follow-ups the landed producer stages filed come last.
     lowering, and drop the concrete verifier's concat check.
   - Found landing R3247 (2026-12-18).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3144 A stack allocation made after `lower-lit` marks no
   lifetime**
@@ -15805,7 +15805,7 @@ follow-ups the landed producer stages filed come last.
   - Done when an artifact prints with its given names erased and runs
     alike.
   - Depends on R3286, R3148.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3148 A raising MIR body allocates its own error slot, where
   upstream's callee writes the caller's `byref_error` argument**
@@ -15840,7 +15840,7 @@ follow-ups the landed producer stages filed come last.
     (`kgen::ops::concrete_signature`).
   - Depends on R3147: the `byref_error` input is a signature fact, held
     once.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3203 A concrete body keeps its source declaration, where
   upstream's `kgen.func` keeps only its concrete signature**
@@ -15906,7 +15906,7 @@ follow-ups the landed producer stages filed come last.
   - R548 (forwarding a homogeneous collector with `*xs`) and R2336 (a
     spread pack against its collector) touch the same operand.
   - Depends on R3147: the collector's argument type is a signature fact.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3152 A MIR location is a byte span and the variable it originates
   in, where upstream's is a file, line, and column**
@@ -15925,7 +15925,7 @@ follow-ups the landed producer stages filed come last.
     `#mojito.span`.
   - Depends on R3145: an op's location is its own before its form
     changes.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3153 MIR keeps every declaration flat beside the generators,
   where upstream nests a function in its struct and file module and
@@ -15958,7 +15958,7 @@ follow-ups the landed producer stages filed come last.
     still reads, and at which stage MIR keeps the nesting upstream keeps.
   - Depends on R3146: a generator's signature is its declaration's before
     the declaration moves.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3154 A `comptime for` iterates by parameter expressions over its
   binder, where upstream's `hlcf.comptime_for` names its iterator's
@@ -15978,7 +15978,7 @@ follow-ups the landed producer stages filed come last.
     does, and read the loop variable where the body reads it rather than
     from the op.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3155 A generic capture-list closure called with explicit
   compile-time arguments names an undeclared storage symbol, so the call
@@ -16022,7 +16022,7 @@ follow-ups the landed producer stages filed come last.
     (`transforms::method_calls::read_reference_result`), so the fix lands
     in both copies.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3211 MIR's struct field address drops its container's address
   space**
@@ -16206,7 +16206,7 @@ follow-ups the landed producer stages filed come last.
     keyed by `mojito.loans_establish` markers and stale them at
     `mojito.interiors_invalidate`.
   - Depends on R3373 (the end-of-value branch goes first).
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 
@@ -16383,7 +16383,7 @@ residue found inside a task moves to the task that owns its fix.
     `m2`, where the pin rejects it: since R1200 an element is typed by its
     list, and the bundled list is `Movable`.
   - Depends on R2024.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1122 `Tuple[Int, Int](init_with=mk)` rejects a generic `def`
   whose result type is not written dependently**
@@ -16396,7 +16396,7 @@ residue found inside a task moves to the task that owns its fix.
     check does not close `Self.Ts[idx]` at each index before comparing.
   - Non-movable elements wait on R1121.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1123 `Tuple.first_of[T]()` returns the first element of type `T`**
 
@@ -16488,7 +16488,7 @@ residue found inside a task moves to the task that owns its fix.
   non-fieldwise `__eq__`.
   - Structural equality is exact for every prelude key type.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R198 The typing probe re-checks the CTFE subprogram for every
   VM-bound expression**
@@ -16497,7 +16497,7 @@ residue found inside a task moves to the task that owns its fix.
   VM-bound expression, a compile-time cost upstream does not pay.
   - No lever is named.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2091 The bundled `Iterator` lacks upstream's `nth` default**
 
@@ -16614,7 +16614,7 @@ residue found inside a task moves to the task that owns its fix.
   - The public `Tuple` is the one compiler-known template whose `*Ts`
     absorbs every argument.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R208 A public Tuple as an explicit type argument does not conform
   to `Deinitable`**
@@ -16648,7 +16648,7 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on R1509
     (a `type_of(...)` receiver), R495 (its symbolic spelling), R340 (`Self.__len__()` in a header), and
     R344.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R210 A lambda parameter annotated `String` reports an unknown
   type**
@@ -16959,14 +16959,14 @@ residue found inside a task moves to the task that owns its fix.
     (`docs/performance.md`).
   - No lever is named.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R144 Time, random, and testing slices**
 
   Goal: deterministic testable cores, with host-dependent behavior behind
   runtime services.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R427 `ord` is undefined**
 
@@ -17380,7 +17380,7 @@ Track: `tooling`.
   - R148, R149, and R150 are named costs under the same goal and land in
     any order.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R148 A carried checker pass still copies every fact it keeps**
 
@@ -17412,7 +17412,7 @@ Track: `tooling`.
   Goal: checked CLI/build configuration recorded in artifacts and
   diagnostics.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R152 Compiled package artifacts**
 
@@ -17420,21 +17420,21 @@ Track: `tooling`.
   - Per-directory resolution order: source package, `.mojoc`, source module,
     legacy `.mojopkg`.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R153 Debugging metadata and inspection**
 
   Goal: stack/source diagnostics, MIR inspection, and debugger-oriented
   value rendering.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R154 Testing tools**
 
   Goal: Mojito-native assertions, expected-error tests, and
   differential-harness integration.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R156 Three `comptime_test` callable-argument tests stop in
   elaboration**
@@ -17508,7 +17508,7 @@ Track: `tooling`.
   conformance from the crates.io archive alone.
   - It stays last whatever else moves.
   - Depends on every other entry in this track.
-  - Model: Fable, Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R439 The VM runs `format` about fifteen times slower than the Rust
   formatter it replaced**
@@ -17520,7 +17520,7 @@ Track: `tooling`.
     `Optional[Int]` round trip alone costs about 0.13 ms in the VM.
   - Found while landing R421 (2026-10-06).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 ### Code Organization Follow-Ups *(behavior-preserving)*
 
@@ -17619,12 +17619,11 @@ Every entry is written for a human reader who has not seen the code.
 - Run `scripts/roadmap.py lint` after editing this file. It checks IDs,
   tracks, the Depends and Model bullets, and dependency cycles.
 - Every checkbox carries a **Model:** bullet — a complexity estimate, never a
-  sort key — whose value is exactly one of `Opus, Planned`, `Opus, Not
-  Planned`, `Fable, Planned`, or `Fable, Not Planned`, and nothing else. Fable
-  is for work that changes a contract, spans phases, or has no named lever;
-  Opus is for work whose site and rule are both known. Planned means the entry
-  needs a plan before code; Not Planned means it is taken as-is. Any rationale
-  goes in its own bullet before the Model bullet.
+  sort key — whose value is exactly `Opus, Planned` or `Opus, Not Planned`,
+  and nothing else. Planned means the entry needs a plan before code: work
+  that changes a contract, spans phases, or has no named lever. Not Planned
+  means it is taken as-is: work whose site and rule are both known. Any
+  rationale goes in its own bullet before the Model bullet.
 
 ## Working Rule
 

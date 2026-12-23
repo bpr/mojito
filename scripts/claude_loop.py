@@ -71,19 +71,17 @@ still run first. `--only` runs exactly the named entries, in work order. `--star
 keeps to that range: an entry filed while it runs waits for a later run, even
 one that sorts inside the range.
 
-Each entry's `Model:` bullet, `Opus|Fable, Planned|Not Planned`, picks the
-Claude model and whether the task is planned first. A `Planned` entry with no
+Every task runs on `--model`, Opus unless it says otherwise; the model an
+entry's `Model:` bullet names is not read. The bullet's `Planned|Not Planned`
+says whether the task is planned first. A `Planned` entry with no
 plan file at the repository root gets a plan session before the session that
 carries it out, which is handed the plan; a plan pass that fails or writes no
 plan file leaves the task unexecuted. `--no-auto-plan` skips that pass,
-`--auto-plan-all` gives it to `Not Planned` entries too, `--plan-fable-on-opus`
-gives it only to a `Fable` entry that runs on Opus, and a plan file
+`--auto-plan-all` gives it to `Not Planned` entries too, and a plan file
 already at the root is handed to the executing session either way. A plan
 counts only while its name matches the entry's current title: one left under
 the same ID by an entry since rewritten in place is stale, so the entry counts
 as unplanned, and its plan pass reads the old plan as background.
-`--model Opus` or `--model Fable` overrides every entry's model choice (say,
-when Fable usage runs out); planning still follows the bullet.
 
 Usage:
   scripts/claude_loop.py --list [--track pmir]
@@ -95,8 +93,7 @@ Usage:
   scripts/claude_loop.py --plan -n 3          # plan the next three instead
   scripts/claude_loop.py --no-auto-plan       # execute Planned entries unplanned
   scripts/claude_loop.py --auto-plan-all      # plan every entry, then execute it
-  scripts/claude_loop.py --model opus --plan-fable-on-opus  # plan Fable entries Opus runs
-  scripts/claude_loop.py --model opus -n 0    # run every entry on Opus
+  scripts/claude_loop.py --model claude-opus-5-5  # run on another model, by its ID
   scripts/claude_loop.py --dry-run -n 2       # print prompts, run nothing
   scripts/claude_loop.py --no-commit          # leave the work uncommitted
   scripts/claude_loop.py --no-smoke           # skip the smoke check after each task
@@ -164,11 +161,7 @@ OUTAGE_RESUME_PROMPT = (
     "instructions, and finish it.\n"
 )
 
-MODELS = {
-    "Opus": "claude-opus-5-5[1m]",
-    "Fable": "claude-fable-5-1",
-}
-MODEL_ALIASES = {name.lower(): name for name in MODELS}
+MODELS = {"opus": "claude-opus-5-6[1m]"}
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import roadmap  # noqa: E402
@@ -716,33 +709,27 @@ class Smoke:
         return failing, report, time.monotonic() - began
 
 
-def model_name(args, task: Task) -> str:
-    """The model the task runs on: `--model` when given, else the entry's
-    `Model:` bullet, else `--default-model`."""
-    if args.model:
-        return MODEL_ALIASES.get(args.model.lower(), args.model)
-    return task.model or args.default_model
-
-
-def model_for(args, task: Task) -> str:
-    name = model_name(args, task)
-    return {"Opus": args.opus_model, "Fable": args.fable_model}.get(name, name)
-
-
 def modes_for(args, task: Task) -> list[str]:
     """The task's sessions in order: `"plan"` writes the plan file only,
     `"execute"` carries the task out. A `Planned` entry (any entry, under
-    `--auto-plan-all`, and a `Fable` entry run on Opus, under
-    `--plan-fable-on-opus`) with no plan file yet is planned before it is
-    carried out."""
+    `--auto-plan-all`) with no plan file yet is planned before it is carried
+    out."""
     if args.plan:
         return ["plan"]
-    downgraded = task.model == "Fable" and model_name(args, task) == "Opus"
-    wants_plan = (task.planned or args.auto_plan_all
-                  or (args.plan_fable_on_opus and downgraded))
+    wants_plan = task.planned or args.auto_plan_all
     if wants_plan and not args.no_auto_plan and not plan_path(task).exists():
         return ["plan", "execute"]
     return ["execute"]
+
+
+def model_id(name: str) -> str:
+    """The claude model ID `--model` names: a `MODELS` name or an ID itself."""
+    if ident := MODELS.get(name.lower()):
+        return ident
+    if name.startswith("claude-"):
+        return name
+    raise argparse.ArgumentTypeError(
+        f"{name!r} is neither {' nor '.join(MODELS)} nor a claude-… model ID")
 
 
 def main() -> int:
@@ -758,14 +745,9 @@ def main() -> int:
     p.add_argument("--until", metavar="ID", help="stop after this entry")
     p.add_argument("--list", action="store_true", help="list the work order and exit")
     p.add_argument("--dry-run", action="store_true", help="print each prompt instead of running it")
-    p.add_argument("--model", metavar="Opus|Fable|ID",
-                   help="use this model for every task, ignoring Model: bullets: "
-                        "Opus or Fable (any case, mapped through --opus-model/--fable-model) "
-                        "or a literal claude model ID")
-    p.add_argument("--opus-model", default=MODELS["Opus"])
-    p.add_argument("--fable-model", default=MODELS["Fable"])
-    p.add_argument("--default-model", choices=MODELS, default="Opus",
-                   help="model for an entry with no Model: bullet")
+    p.add_argument("--model", metavar="opus|ID", type=model_id, default="opus",
+                   help="the model every task runs on: opus (the default, any case) "
+                        "or a claude model ID")
     p.add_argument("--plan", action="store_true",
                    help="write each task's plan file instead of carrying the task out")
     auto_plan = p.add_mutually_exclusive_group()
@@ -774,9 +756,6 @@ def main() -> int:
     auto_plan.add_argument("--auto-plan-all", action="store_true",
                            help="give every entry without a plan file a plan session first, "
                                 "Not Planned ones included")
-    auto_plan.add_argument("--plan-fable-on-opus", action="store_true",
-                           help="also give a plan session to a Fable entry that runs on Opus "
-                                "(through --model), Not Planned or not")
     p.add_argument("--permission-mode", default="bypassPermissions")
     p.add_argument("--claude", default="claude", help="claude executable")
     p.add_argument("--claude-arg", action="append", default=[],
@@ -864,17 +843,15 @@ def main() -> int:
         for mode in modes:
             prompt = build_prompt(current, mode, True if "plan" in modes else None,
                                   waited.get(current.id))
-            model = model_for(args, current)
-
             if args.dry_run:
-                print(f"== {current.describe()}\n== model {model} ({mode})\n{prompt}")
+                print(f"== {current.describe()}\n== model {args.model} ({mode})\n{prompt}")
                 continue
             committing = commit and mode == "execute"
             untracked_before = untracked_files() if committing else set()
             msg_before = read_commit_msg()
-            label = f"{current.id} {model_name(args, current)}, {mode}"
+            label = f"{current.id} {args.model}, {mode}"
             began = time.time()
-            outcome = run_session(args, current, model, label, prompt)
+            outcome = run_session(args, current, args.model, label, prompt)
             if stopped(outcome):
                 stopped_by = (current, outcome)
                 break
@@ -902,7 +879,7 @@ def main() -> int:
                                    "into entries it depends on, give it a `Waits on` bullet "
                                    "naming the outside event it needs, or rewrite it as not "
                                    "doable")
-                if smoke and not smoke.after(args, current, model, label, outcome, committing):
+                if smoke and not smoke.after(args, current, args.model, label, outcome, committing):
                     reasons.append(f"`scripts/smoke --suites` fails on {', '.join(sorted(smoke.added))}, "
                                    f"which passed before the task, after {args.smoke_fix} "
                                    f"repair session(s); see {smoke.log.relative_to(ROOT)}")
