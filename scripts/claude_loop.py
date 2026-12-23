@@ -194,14 +194,17 @@ def pending(args, done: set[str], troubled: dict[str, Unfinished],
 
 def run_order(args, rm: roadmap.Roadmap, fixed: set[str] | None) -> list[Task]:
     """The open entries this run is for, in work order, kept to `fixed`, the
-    `--start`/`--until` range, when there is one."""
+    `--start`/`--until` range, when there is one.
+
+    A track whose section is gone has no entries: the session that landed its
+    last one deletes the section. `main` rejects a track unknown at launch."""
     if args.only:
         named = [e for e in rm.open() if e.id in args.only]
         order = [e for e in rm.work_order(named) if e.id in args.only]
     elif args.task:
         order = rm.work_order([e for e in rm.open() if e.id in args.task])
     else:
-        order = rm.work_order(rm.track_roots(args.track))
+        order = rm.work_order([e for e in rm.open() if args.track in (None, e.track)])
     return [t for t in order if fixed is None or t.id in fixed]
 
 
@@ -780,6 +783,7 @@ def main() -> int:
     if not (args.list or args.dry_run or args.memory_max == "none"):
         enter_memory_scope(args.memory_max)
     rm = roadmap.parse()
+    rm.track_roots(args.track)  # exits when there is no such track
     args.task = [rm.find(i).id for i in args.task or []]
     args.only = [rm.find(i).id for i in args.only or []]
     args.start, args.until = (rm.find(i).id if i else None for i in (args.start, args.until))
