@@ -5939,7 +5939,8 @@ def slotted(k: Int) -> Int:
         return twice(x) + k
 
     def lent(x: Int) {twice} -> Int:
-        return twice(x) + 1
+        var h = twice
+        return h(x) + 1
 
     var g = twice
     return both(3) + twice(1) + g(4) + lent(2)
@@ -5947,15 +5948,248 @@ def slotted(k: Int) -> Int:
 def main():
     pass
 ";
-    emits_as_lowered(source, &["slotted", "slotted$twice"]);
+    emits_as_lowered(
+        source,
+        &[
+            "slotted",
+            "slotted$twice",
+            "slotted$both$__storage.both",
+            "slotted$lent$__storage.lent",
+        ],
+    );
 }
 
 #[test]
-fn refuses_closure_storage_methods() {
+fn emits_closure_storage_methods() {
+    emits_as_lowered(
+        include_str!("../assets/ok/closure_storage_values.mojo"),
+        &["stored$a$__storage.a"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nested_def_capture_storage.mojo"),
+        &[
+            "copied$inc$__storage.inc",
+            "copied$twice$__storage.twice",
+            "referenced$get$__storage.get",
+            "moved$tag$__storage.tag",
+            "mutated$get$__storage.get",
+            "generic_body$scaled$__storage.scaled",
+            "generic_body$sum$__storage.sum",
+        ],
+    );
+    let source = r#"
+@fieldwise_init
+struct Noisy(Movable):
+    var tag: Int
+    var name: String
+
+    def __deinit__(deinit self):
+        print("del", self.tag)
+
+
+@fieldwise_init
+struct Box(Copyable, Movable):
+    var n: Int
+    var items: List[Int]
+
+    def total(self, k: Int) -> Int:
+        def add(x: Int) {self, k} -> Int:
+            return self.n + self.items[0] + x + k
+
+        return add(1) + add(2)
+
+    def grow(mut self):
+        def push(x: Int) {mut self}:
+            self.items.append(x)
+            self.n += x
+
+        push(4)
+        push(5)
+
+
+def defaults(k: Int) -> Int:
+    var s = String("abc")
+
+    def f(x: Int, y: Int = 2, *, z: Int = len([1, 2, 3])) {s, k} -> Int:
+        return x + y * z + k + s.byte_length()
+
+    return f(1) + f(1, 3) + f(2, z=5)
+
+
+def moves() -> Int:
+    var n = Noisy(3, "three")
+    var xs: List[Int] = [1, 2]
+
+    def use(x: Int) {var n^, var xs^} -> Int:
+        n.tag += x
+        xs.append(x)
+        return n.tag + len(xs) + n.name.byte_length()
+
+    return use(1) * 100 + use(2)
+
+
+def borrowed(mut xs: List[Int]) -> Int:
+    var t = 0
+    ref first = xs[0]
+
+    def bump(i: Int) {mut first, mut t} -> Int:
+        first += 1
+        t += first + i
+        return t
+
+    return bump(1) + bump(1)
+
+
+def deep(k: Int) -> Int:
+    var y = 1
+    var s = String("q")
+
+    def outer(x: Int) {mut y, s, k} -> Int:
+        var z = x * 2
+
+        def inner(w: Int) {mut y, s, z} -> Int:
+            y += w
+
+            def leaf() {y, z, s} -> Int:
+                return y + z + s.byte_length()
+
+            return leaf() + leaf()
+
+        var g = lambda (a: Int) {z, k} -> Int: a + z + k
+        return inner(x) + inner(1) + g(3)
+
+    return outer(2) + outer(3) + y
+
+
+def main():
+    pass
+"#;
+    emits_as_lowered(
+        source,
+        &[
+            "Box.total$add$__storage.add",
+            "Box.grow$push$__storage.push",
+            "$default$defaults$f$__storage.f$z",
+            "defaults$f$__storage.f",
+            "moves$use$__storage.use",
+            "borrowed$bump$__storage.bump",
+            "deep$outer$__storage.outer",
+            "deep$outer$__storage.outer$inner$__storage.inner",
+            "deep$outer$__storage.outer$inner$__storage.inner$leaf$__storage.leaf",
+        ],
+    );
+}
+
+#[test]
+fn emits_captured_siblings() {
+    let source = r#"
+def copied() -> Int:
+    var y = 10
+
+    def inner(x: Int) {var y} -> Int:
+        return x + y
+
+    def outer(x: Int) {var inner} -> Int:
+        var g = inner
+        var l = [inner, g]
+        return g(x) + l[0](x)
+
+    y = 3
+    return outer(1) + inner(2)
+
+
+def bracket() -> Int:
+    var y = 10
+
+    def scaled[k: Int](x: Int) {var y} -> Int:
+        return x * k + y
+
+    def outer(x: Int) {scaled} -> Int:
+        return scaled[2](x) + scaled[3](x)
+
+    return outer(1)
+
+
+def mutating() -> Int:
+    var y = 1
+
+    def step() {mut y} -> Int:
+        y += 1
+        return y
+
+    def twice() {step} -> Int:
+        var a = step()
+        return a + step()
+
+    var r = twice()
+    return r + y
+
+
+def closures(k: Int) -> Int:
+    var t = 0
+    comptime for i in range(2):
+        def add(x: Int) {mut t, k}:
+            t += x * k
+
+        add(2)
+        add(3)
+    return t
+
+
+def collected(k: Int) -> Int:
+    var s = String("ab")
+
+    def total(*xs: Int) {k, s} -> Int:
+        var t = k + s.byte_length()
+        for x in xs:
+            t += x
+        return t
+
+    return total(1, 2, 3) + total()
+
+
+def conditional(flag: Bool) -> Int:
+    var s = String("hello")
+
+    def f(x: Int) {s, flag} -> Int:
+        var t = s if flag else String("no")
+        while t.byte_length() < x:
+            t += "."
+        return t.byte_length() if flag and x > 2 else -x
+
+    return f(8) + f(1)
+
+
+def main():
+    pass
+"#;
+    emits_as_lowered(
+        source,
+        &[
+            "copied$inner$__storage.inner",
+            "copied$outer$__storage.outer",
+            "bracket$outer$__storage.outer",
+            "mutating$twice$__storage.twice",
+            "closures$add$__storage.add",
+            "collected$total$__storage.total",
+            "conditional$f$__storage.f",
+        ],
+    );
+}
+
+/// A storage declaring its enclosing binders as its own moves every
+/// reference to them, in its method and in each function lifted under it.
+#[test]
+fn refuses_moved_storage_binders() {
     refuses(
-        "def outer() -> Int:\n    var y = 1\n\n    def inner() {var y} -> Int:\n        return y\n\n    return inner()\n\n\ndef main():\n    print(outer())\n",
-        "outer$inner$__storage.inner",
-        "closure.method",
+        include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
+        "in_closure$cl$__storage.cl",
+        "closure.binders",
+    );
+    refuses(
+        include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
+        "in_closure$cl$__storage.cl$inner",
+        "closure.binders",
     );
 }
 
@@ -6037,7 +6271,7 @@ def main():
     refuses(
         include_str!("../assets/ok/nested_unread_enclosing_instances.mojo"),
         "$default$defaulted$inner$__storage.inner$y",
-        "closure.default",
+        "closure.binders",
     );
 }
 

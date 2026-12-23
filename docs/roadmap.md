@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3482**.
+Next free ID: **R3484**.
 
 ## Ordered Work
 
@@ -1329,7 +1329,8 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `augmented_lambda_value`, `walrus_reference_destination`, and
     `string_iadd_view_operand`, which stop here since R3403.
   - Probe: `closure_storage_method_binders`' `string_state`, which stops
-    here since R3448.
+    here since R3448, and its `string_state$both$__storage.both`, since
+    R3449.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1417,9 +1418,10 @@ body beside the enclosing one (`emit_unit`), and calls it by
 name or reads it as its `mojito.closure_make`. The analysis both read is
 `mojito_ir::closures`. A capturing closure's storage is built, called, and
 read in the enclosing body since R3448 (2026-12-23,
-`crates/mojito-emit/src/closure_storage.rs`); its lifted body, the
-storage's method, is refused by the `closure.*` labels. The R3284 census is
-`target/probes/r3284x/c2.tsv`.
+`crates/mojito-emit/src/closure_storage.rs`), and its lifted body, the
+storage's method, is framed there since R3449 (2026-12-23). A storage that
+moves its enclosing binders is refused as `closure.binders`. The R3284
+census is `target/probes/r3284x/c2.tsv`.
 
 - [ ] **R3452 An inflated function value is not emitted**
 
@@ -1451,43 +1453,17 @@ storage's method, is refused by the `closure.*` labels. The R3284 census is
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3449 A closure storage's method is not framed**
-
-  The emitter refuses the lifted body of a capturing closure, its
-  storage's method, as `closure.method` (173 lifted bodies in the R3284
-  census).
-  - Counterpart of `lower_nested_node`'s storage path, framed by
-    `emit_closure_body`: the `self` parameter (`__closure_self` when a
-    capture is `self`, `storage_parameter`), then the capture locals after
-    the parameters and named result.
-  - Counterpart of `Flatten::capture_storage_prologue`: each capture's
-    field reference of `self`, a reference field's stored handle read,
-    and its `ref_bindings`.
-  - The captured bindings map to their slots (`capture_slots`' owners
-    into `owner_slots`), the immutable captures are the shadow set of
-    `Cfg::build_checked_fn_with_captures` (`capture_parameters`), and a
-    captured sibling's storage is called through its capture's slot
-    (`storage_place`, the emitter's `closure_receiver`).
-  - A captured sibling read as a value goes through its capture's slot
-    too, a run-time reference (`load_nested_closure`'s alias arms), refused
-    as `closure.captured_read` (`Emitter::closure_value`).
-  - The closures nested in a storage's method are reached once it is
-    framed (`capturing_lambda_storage.mojo`'s
-    `inside$outer$__storage.outer$$lambda$…`).
-  - Covers storages whose binders need no move; R3450 moves the rest.
-  - Probe: `closure_storage_values.mojo`'s `stored$a$__storage.a`, and
-    `nested_def_capture_storage.mojo`.
-  - Depends on R3448.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3450 A closure storage's enclosing binders are not moved to its
   own in emitted ops**
 
   Upstream's `liftClosure` declares the storage's parameters and replaces
   every use of the enclosing binders once the body is emitted; the
-  emitter applies no such move, so 62 storages whose binders move
-  (`own_storage_binders`, `param_decls != parameters`) emit their
-  enclosing binders.
+  emitter applies no such move, so it refuses every function lifted under a
+  storage whose binders move (`ClosureStorage::moves_binders`) as
+  `closure.binders`: 33 corpus functions and 12 of the library's.
+  - The refusal is made once the functions are emitted
+    (`Emitter::emit_declared`), so removing it shows each one's
+    difference in the sweeps.
   - Move `StorageBinders`' type rule below MIR (`moved`, `moved_expr`,
     `move_decls`, `move_constraint`, `own_parameter_bindings`' use),
     leaving MIR's `MutTypeVisitor` impl a thin adapter.
@@ -1497,9 +1473,11 @@ storage's method, is refused by the `closure.*` labels. The R3284 census is
     `param_decls` (`follow_moved_contracts`).
   - Probe: `generic_nested_def_captures.mojo`'s storages.
   - Probe: the function lifted for a default of a closure with storage,
-    whose binders move with the storage (`closure.default`, 4 functions,
-    `crates/mojito-emit/src/closures.rs`): `evaluated_default_argument`'s
-    `outer`.
+    whose binders move with the storage (3 functions):
+    `evaluated_default_argument`'s `outer`.
+  - Probe: a closure nested in such a storage's method,
+    `nested_callable_symbol_scopes.mojo`'s
+    `in_closure$cl$__storage.cl$inner`.
   - Depends on R3449.
   - Model: Opus, Not Planned.
 
@@ -14026,8 +14004,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3479 A closure over an enclosing compile-time parameter cannot
-  subscript a list it captures immutably**
+- [ ] **R3479 A closure with a second capture, or over an enclosing
+  compile-time parameter, cannot subscript a list it captures immutably**
 
   `def made[N: Int]()` over `var pieces: List[Int] = [1, 2]`, with `def f(x:
   Int) {pieces} -> Int: return pieces[x] + N`, fails MIR verification of
@@ -14038,10 +14016,51 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     no enclosing binder.
   - A `comptime for` index named in the body fails the same way:
     `pieces[x] + j`, twice over, prints `5` at the pin.
-  - Suspect: moving the enclosing binders to the storage's own
-    (`own_storage_binders`, `crates/mojito-mir/src/mir/nested.rs`) against
-    the promoted origin's mutability. Confirm it before changing the rule.
+  - A second capture is enough, with no binder in reach: `def g(i: Int)
+    {xs, k} -> Int: return xs[i] + k` over a local list and a parameter,
+    where the pin prints `6`. `{xs, var k}` fails too, and `{xs}` alone
+    runs.
+  - Probe: over `{xs, s}`, `Span(xs)[0]`, `s.as_bytes()`, and `for ref x in
+    xs` fail alike, where `for x in xs` and a comprehension run.
+  - So the binders' move (`own_storage_binders`) is not the only cause.
+    Check first how the method's verifier looks up the mutability of an
+    origin parameter among several.
   - Found while landing R3448 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3482 A captured sibling closure cannot be passed by address in
+  the closure capturing it**
+
+  `def outer(x: Int) {inner} -> Int: return apply(inner, x)`, over a
+  sibling `inner` with a capture list and `apply[F: def(Int) -> Int](f: F,
+  a: Int)`, fails MIR verification ("argument 0 of 'apply' is received by
+  address but passes a passed$inner$__storage value"), where the pin runs
+  it.
+  - The storage is read by value through the reference its capture's slot
+    holds. A by-address `read` parameter wants that reference, as a call of
+    the sibling by name already passes it (`Flatten::storage_place`).
+  - It fails for a register-passable storage (`{y}`) and a memory-only one
+    (`{var s}`) alike. Passing `inner` where it is declared runs.
+  - Once it lowers, check the emitter builds the same operand.
+  - Found while landing R3449 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3483 A capturing closure cannot take a `ref` parameter**
+
+  `def head(ref ys: List[Int]) {k} -> Int: return ys[0] + k` fails MIR
+  verification of its storage's `__call__` witness ("argument 0 of
+  'main$head$__storage.head' is received by address but passes a List[Int]
+  value", and "carries 0 of its 2 compile-time arguments"), where the pin
+  prints `13` for `head(zs)` over `[9]` and `k = 4`.
+  - The witness (`lower_storage_call_witness`,
+    `crates/mojito-mir/src/mir/nested.rs`) forwards the slot's value, and
+    never binds the method's implicit `ys_is_origin` and `ys_is_mut`.
+  - Upstream's `emitStorageCallWitness` declares the method's own
+    parameters and passes each argument as the method takes it.
+  - R3451 ports the witness to the emitter, so the fix belongs in both.
+  - Found while landing R3449 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -3,8 +3,8 @@
 //! function a lowering unit lowers to is emitted straight from its checked
 //! program, and each the emitter builds exports to the MIR lowering's text.
 //! A body holding a construct the emitter does not build yet is refused by
-//! its label and counted. No lowered function goes unemitted but those of a
-//! closure's storage ([`Lowered::is_of_storage`]).
+//! its label and counted. No lowered function goes unemitted but the members
+//! synthesized for a closure's storage ([`is_storage_member`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -16,7 +16,6 @@ use mojito::dialect::types::ExportContext;
 use mojito::emit::EmitError;
 use mojito::mir::text::disassemble_functions;
 use mojito::mir::{MirDeclarations, MirFunction, MirProgram};
-use mojito::symbol::{LiftedOwner, lifted_owner};
 
 /// What emitting one body gave.
 pub enum Outcome {
@@ -94,24 +93,8 @@ impl Lowered<'_> {
     pub fn unemitted(&self, emitted: &HashSet<String>) -> impl Iterator<Item = Outcome> {
         self.functions
             .iter()
-            .filter(|(name, _)| !emitted.contains(name) && !self.is_of_storage(name))
+            .filter(|(name, _)| !emitted.contains(name) && !is_storage_member(name))
             .map(|(name, _)| self.wrong(name, "no unit emits it"))
-    }
-
-    /// Whether the function `name` is a member of a closure's storage, a
-    /// closure declared in one, or a function lifted from the body of
-    /// either, which is numbered within the function declaring the closure.
-    /// No walk emits these until R3449.
-    fn is_of_storage(&self, name: &str) -> bool {
-        let is_member = |name: &str| name.contains("$__storage");
-        is_member(name)
-            || matches!(lifted_owner(name), Some(LiftedOwner::Numbered(owner))
-            if self.functions.iter().any(|(member, _)| {
-                is_member(member)
-                    && member
-                        .strip_prefix(owner)
-                        .is_some_and(|rest| rest.starts_with('$'))
-            }))
     }
 
     fn wrong(&self, name: &str, what: &str) -> Outcome {
@@ -149,4 +132,16 @@ pub fn assert_emitted(outcomes: &[Outcome], ratchet: usize) {
         same >= ratchet,
         "{same} bodies emit as they lower ({total} refused), fewer than {ratchet}"
     );
+}
+
+/// Whether the function `name` is a member synthesized for a closure's
+/// storage: its fieldwise initializer, a lifecycle member, or its
+/// `__call__` witness. No walk emits these until R3451.
+fn is_storage_member(name: &str) -> bool {
+    name.rsplit_once("$__storage.").is_some_and(|(_, member)| {
+        matches!(
+            member,
+            "__init__" | "__deinit__" | "__moveinit__" | "__copyinit__" | "__call__"
+        )
+    })
 }

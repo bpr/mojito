@@ -491,7 +491,7 @@ impl<'a> Emitter<'a> {
 
     /// Store `handle`, a reference typed `ty`, into slot `slot`, a binding
     /// of it.
-    fn store_handle(
+    pub fn store_handle(
         &mut self,
         ctx: &mut Context,
         handle: Value,

@@ -352,7 +352,7 @@ impl Emitter<'_> {
                 transfer.dest,
                 (roots.receiver, &roots.arguments),
                 &self.owner_slots,
-                self.cfg.n_params,
+                self.n_params,
             ) else {
                 continue;
             };
@@ -529,8 +529,7 @@ impl Emitter<'_> {
             return Ok(loans);
         }
         let place = self.place(source)?;
-        if (self.runtime_aliases.contains(&place.root)
-            && (place.root as usize) >= self.cfg.n_params)
+        if (self.runtime_aliases.contains(&place.root) && (place.root as usize) >= self.n_params)
             || loans.iter().any(|loan| {
                 loan.place.root == place.root && loan.place.is_whole_root() && place.is_whole_root()
             })

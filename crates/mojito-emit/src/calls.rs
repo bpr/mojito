@@ -1263,7 +1263,7 @@ impl Emitter<'_> {
     /// Whether `place` is the whole of one of the frame's reference
     /// parameters, reached through nothing.
     pub fn whole_reference_parameter(&self, place: &MirPlace) -> bool {
-        (place.root as usize) < self.cfg.n_params
+        (place.root as usize) < self.n_params
             && place.is_whole_root()
             && place.through.is_none()
             && self.runtime_aliases.contains(&place.root)

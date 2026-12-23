@@ -383,7 +383,7 @@ impl<'a> Emitter<'a> {
             };
             self.vars
                 .iter()
-                .take(self.cfg.n_params)
+                .take(self.n_params)
                 .position(|var| var == name)
                 .map(|slot| slot as VarId)
         });
@@ -391,7 +391,7 @@ impl<'a> Emitter<'a> {
             (Some(bound), None) => Ok(bound),
             (Some(bound), Some(slot)) if bound == slot => Ok(slot),
             (None, Some(slot))
-                if (slot as usize) < self.cfg.n_params
+                if (slot as usize) < self.n_params
                     && !self.owner_slots.values().any(|bound| *bound == slot) =>
             {
                 self.owner_slots.insert(binding, slot);
@@ -433,7 +433,7 @@ impl<'a> Emitter<'a> {
                 || self
                     .vars
                     .iter()
-                    .take(self.cfg.n_params)
+                    .take(self.n_params)
                     .any(|var| var == spelling)
         })
     }
@@ -1525,7 +1525,7 @@ impl<'a> Emitter<'a> {
             _ => return self.refuse("expr.Transfer"),
         };
         let slot = self.local_slot(name)?;
-        if ((slot as usize) < self.cfg.n_params || self.ref_bindings.contains(&slot))
+        if ((slot as usize) < self.n_params || self.ref_bindings.contains(&slot))
             && self.runtime_aliases.contains(&slot)
         {
             let slot_ty = self.slot_tys.get(&slot).cloned();

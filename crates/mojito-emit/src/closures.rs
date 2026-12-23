@@ -10,18 +10,21 @@
 //! closure the walk never evaluates, a lambda in a compile-time argument,
 //! is emitted once the walk ends ([`Emitter::emit_unreached_closures`]).
 //!
-//! The body of a closure with storage, its storage's method, is refused by
-//! label: `closure.method`, and `closure.default` for the functions lifted
-//! for its defaults. So are `closure.storage_unheld` for a closure whose
-//! storage no slot of the body holds, `closure.captured_read` for one read
-//! as a value through a capture of it, `closure.captures_without_storage`
-//! for a body capturing without storage, and `closure.unregistered` for a
-//! declaration no scope registers.
+//! The body of a capturing closure is its storage's method
+//! ([`crate::closure_storage::StorageReceiver`]). Where that storage
+//! declares its enclosing binders as its own
+//! ([`ClosureStorage::moves_binders`]), every function lifted under it is
+//! refused as `closure.binders`. So are, by label,
+//! `closure.storage_unheld` for a closure whose storage no slot of the body
+//! holds, `closure.captures_without_storage` for a body capturing without
+//! storage, and `closure.unregistered` for a declaration no scope
+//! registers.
 
 use std::collections::HashMap;
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
@@ -32,14 +35,18 @@ use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::binders::EnclosingBinders;
-use mojito_ir::closures::{NestedInfo, NestedNode, analyze_root_children, def_of, scope_registry};
+use mojito_ir::closures::{
+    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, capture_parameters, def_of,
+    scope_registry, shadowed_captures,
+};
 use mojito_ir::declare::DefaultSite;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{Ty, TyArg};
 
 use crate::calls::{FunctionCall, unnamed_param_args};
-use crate::emitter::{EmitError, EmitInput, Emitter, emit_closure_body, failed};
+use crate::closure_storage::StorageReceiver;
+use crate::emitter::{EmitError, EmitInput, Emitter, emit_closure_body, failed, refused};
 use crate::thunks::emit_defaults;
 
 /// The closures a body sees: the binders its declaration begins with,
@@ -128,9 +135,10 @@ impl Emitter<'_> {
     /// sees (its enclosing body's binders, then its region's `comptime
     /// for` indices and its own, and the closures registered there), after
     /// the functions lifted for its parameters' defaults, then those of the
-    /// closures it declares. A body with storage is refused as
-    /// `closure.method`, and its defaults as `closure.default`. A declaration the walk reached already, or one
-    /// another scope declares, emits nothing.
+    /// closures it declares. A body with storage is the storage's method.
+    /// Each of these is refused as `closure.binders` where the storage
+    /// moves its enclosing binders to its own. A declaration the walk
+    /// reached already, or one another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
         let Some(position) = self
             .scope
@@ -275,7 +283,8 @@ impl Emitter<'_> {
     /// The value of the closure `info` read by node `node`, typed `ty`, else
     /// as the closure's function type, else as the node, as the lowering's
     /// `load_nested_closure` reads it: the slot holding it, read by a shared
-    /// borrow, when its declaration made one, unless the compile-time
+    /// borrow when its declaration made one, and through the reference a
+    /// capture's slot holds, unless the compile-time
     /// `arguments` a bracket bound select an instance of its own; else a
     /// `mojito.closure_make` of its lifted body at them
     /// ([`Self::made_closure`]). A closure whose storage no frame holds is
@@ -304,10 +313,13 @@ impl Emitter<'_> {
         };
         let location = node.location();
         match held {
-            Some(slot)
-                if self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot) =>
-            {
-                self.refuse("closure.captured_read")
+            Some(slot) if self.runtime_aliases.contains(&slot) => {
+                let Some(slot_ty) = self.slot_tys.get(&slot).cloned() else {
+                    return self.refuse("expr.untyped");
+                };
+                let value = self.referent(ctx, slot, (&slot_ty, &ty), &location)?;
+                self.value_tys.insert(value, ty);
+                Ok(value)
             }
             Some(slot) => self.borrowed_slot(ctx, slot, &ty, &location),
             None if info.storage.is_some() => self.refuse("closure.storage_unheld"),
@@ -365,12 +377,6 @@ impl Emitter<'_> {
         let Some(info) = self.scope.registry.get(&node.binding).cloned() else {
             return;
         };
-        let refused = |construct: &str| {
-            Err(EmitError::Refused {
-                body: info.mangled.clone(),
-                construct: construct.to_string(),
-            })
-        };
         let def = def_of(self.program, node.node);
         let binders = self
             .scope
@@ -394,36 +400,49 @@ impl Emitter<'_> {
                 binders: &binders,
                 ty: def.signature.param(index),
             });
-        // A default of a closure with storage reads binders its storage
-        // declares, not the function lifted for it.
-        let defaults =
-            emit_defaults(ctx, &input, sites)
-                .into_iter()
-                .map(|(name, body)| match &info.storage {
-                    Some(_) => (name, refused("closure.default")),
-                    None => (name, body),
-                });
-        self.closures.extend(defaults);
-        if info.storage.is_some() {
-            self.closures
-                .push((info.mangled.clone(), refused("closure.method")));
+        let mut functions = emit_defaults(ctx, &input, sites);
+        if info.storage.is_none() && !info.captures.is_empty() {
+            let construct = refused(&info.mangled, "closure.captures_without_storage");
+            self.closures.extend(functions);
+            self.closures.push((info.mangled, Err(construct)));
             return;
         }
-        if !info.captures.is_empty() {
-            self.closures.push((
-                info.mangled.clone(),
-                refused("closure.captures_without_storage"),
-            ));
-            return;
+        let statement = self.tables.statement(node.node);
+        let storage = info
+            .storage
+            .as_ref()
+            .zip(statement)
+            .map(|(storage, statement)| {
+                let (_, writes) = capture_parameters(&info.captures, &self.scope.registry);
+                StorageReceiver {
+                    storage,
+                    captures: &info.captures,
+                    shadowed: shadowed_captures(&info.captures, &writes),
+                    location: statement.location(),
+                }
+            });
+        match ClosureScope::declared(node.children, binders, &self.scope.registry) {
+            Ok(scope) => functions.extend(emit_closure_body(
+                ctx,
+                &input,
+                (&info.mangled, def),
+                storage,
+                scope,
+            )),
+            Err(message) => functions.push(failed(&info.mangled, message)),
         }
-        let scope = match ClosureScope::declared(node.children, binders, &self.scope.registry) {
-            Ok(scope) => scope,
-            Err(message) => {
-                self.closures.push(failed(&info.mangled, message));
-                return;
+        if info
+            .storage
+            .as_ref()
+            .is_some_and(ClosureStorage::moves_binders)
+        {
+            for (name, body) in &mut functions {
+                if let Ok(op) = body {
+                    Operation::erase(*op, ctx);
+                    *body = Err(refused(name, "closure.binders"));
+                }
             }
-        };
-        self.closures
-            .extend(emit_closure_body(ctx, &input, (&info.mangled, def), scope));
+        }
+        self.closures.extend(functions);
     }
 }

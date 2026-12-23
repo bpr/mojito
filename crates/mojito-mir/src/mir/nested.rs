@@ -1395,12 +1395,7 @@ fn lower_nested_node(
             .any(|capture| capture.kind == mojito_ast::ast::CaptureKind::Move);
         lower_storage_call_witness(storage, &parameters, writes_self, out, declarations);
     }
-    let immutable_captures: HashSet<String> = captures
-        .iter()
-        .zip(&capture_writes)
-        .filter(|(capture, writes)| capture.kind == mojito_ast::ast::CaptureKind::Imm && !**writes)
-        .map(|(capture, _)| capture.name.clone())
-        .collect();
+    let immutable_captures = shadowed_captures(captures, &capture_writes);
     let ncfg = Cfg::build_checked_fn_with_captures(checked, &names, immutable_captures, &def.body);
     // Every lifted slot takes its checker-owned storage type. In particular,
     // an intermediate closure may only forward a captured sibling closure to
@@ -1410,7 +1405,7 @@ fn lower_nested_node(
         .enumerate()
         .map(|(slot, ty)| (slot as VarId, ty.clone()))
         .collect();
-    let capture_slots = capture_slots(
+    let capture_slots = CaptureSlots::of(
         captures,
         storage.as_ref(),
         if storage.is_some() { capture_locals } else { 0 },
@@ -1477,43 +1472,6 @@ fn lower_nested_node(
     enclosing
         .closures
         .push_storage_scope(storage_scope, method_end);
-}
-
-/// The slots `captures` bind in a lifted body, from slot `first` on: each
-/// a local holding a reference to its field of `storage` when the body
-/// takes it, at `location`, else each a leading reference parameter.
-fn capture_slots(
-    captures: &[NestedCapture],
-    storage: Option<&ClosureStorage>,
-    first: usize,
-    location: SourceSpan,
-) -> CaptureSlots {
-    let slot = |index: usize| (first + index) as VarId;
-    CaptureSlots {
-        owners: captures
-            .iter()
-            .enumerate()
-            .map(|(index, capture)| (capture.binding, slot(index)))
-            .collect(),
-        storage: storage.map(|storage| CaptureStorage {
-            slot: 0,
-            ty: storage.ty.clone(),
-            fields: captures
-                .iter()
-                .zip(&storage.fields)
-                .zip(&storage.declared.fields)
-                .enumerate()
-                .map(|(index, ((capture, (field, ty)), declared))| CaptureField {
-                    slot: slot(index),
-                    field: field.clone(),
-                    ty: ty.clone(),
-                    mutable: capture.kind == mojito_ast::ast::CaptureKind::Move,
-                    reference: declared.reference.is_some(),
-                })
-                .collect(),
-            location,
-        }),
-    }
 }
 
 /// Return the named `out` result at every exit that returns nothing else:

@@ -27,7 +27,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, VarId};
 use mojito_ir::MirPlace;
 use mojito_ir::binders::EnclosingBinders;
-use mojito_ir::closures::{NestedInfo, thunk_callables};
+use mojito_ir::closures::{CaptureSlots, NestedInfo, thunk_callables};
 use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
 use mojito_ir::declare::{DefaultSite, ParameterDefault};
 use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
@@ -304,6 +304,7 @@ impl LiftedExpression<'_> {
                 read_params: HashSet::new(),
                 handle_binders: HashMap::new(),
                 named_result: None,
+                captures: CaptureSlots::default(),
                 returns_reference: false,
                 source: BodySource::Expression(self.ty.clone()),
             }

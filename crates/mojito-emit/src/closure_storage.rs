@@ -6,7 +6,11 @@
 //! ([`Emitter::closure_storage`]), a lambda's in a slot of its own
 //! ([`Emitter::lambda_slot`]), and the receiver a call of the closure passes
 //! its lifted body, a method of the storage
-//! ([`Emitter::closure_receiver`]).
+//! ([`Emitter::closure_receiver`]). That body takes the storage as its
+//! `self` ([`StorageReceiver`]) and reaches each capture through a
+//! reference to the field keeping it, as upstream's
+//! `liftClosureIntoMethod` rewires a capture's uses
+//! ([`Emitter::capture_storage_prologue`]).
 //!
 //! A call records the accesses it makes to the owners the closures it calls
 //! capture, and keeps those owners alive past its op ([`CallCaptures`]): a
@@ -16,22 +20,52 @@
 use std::collections::HashSet;
 
 use pliron::context::Context;
+use pliron::op::Op;
 use pliron::value::Value;
 
 use mojito_ast::ast::CaptureKind;
 use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmtId};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::origin::PayloadSeg;
+use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
+use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::closures::{ClosureStorage, NestedCapture, NestedInfo};
+use mojito_ir::closures::{
+    CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
+};
 use mojito_ir::slots::BINDING_SLOT_TAG;
-use mojito_ir::{MirLoan, MirPlace};
+use mojito_ir::{MirLoan, MirPlace, Proj};
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::{CallTarget, child};
 use crate::emitter::{EmitError, Emitter};
+
+/// The storage a closure's lifted body is a method of, which it takes as
+/// its leading `read` parameter, and the captures its fields hold.
+pub struct StorageReceiver<'a> {
+    pub storage: &'a ClosureStorage,
+    pub captures: &'a [NestedCapture],
+    /// The captures an assignment in the body shadows rather than writes.
+    pub shadowed: HashSet<String>,
+    /// The closure's declaration, where its captures are bound.
+    pub location: SourceSpan,
+}
+
+impl StorageReceiver<'_> {
+    /// The storage parameter's name, `self` unless a capture is, and type.
+    pub fn parameter(&self) -> (String, Ty) {
+        let (names, _, _) = storage_parameter(self.storage, self.captures);
+        (names.concat(), self.storage.ty.clone())
+    }
+
+    /// The slots the captures bind, from slot `first` on.
+    pub fn capture_slots(&self, first: usize) -> CaptureSlots {
+        let location = self.location.clone();
+        CaptureSlots::of(self.captures, Some(self.storage), first, location)
+    }
+}
 
 /// What the closures a call reaches add to it: the accesses it makes to the
 /// owners they capture, each root slot one of its trailing operands, and
@@ -45,6 +79,40 @@ pub struct CallCaptures {
 }
 
 impl Emitter<'_> {
+    /// Bind each capture slot of a body taking its closure's `storage`, at
+    /// the body's head, to a reference to the field keeping it, as the
+    /// lowering's `capture_storage_prologue` binds it: the handle a
+    /// reference field stores, loaded out of a borrow of the field, else a
+    /// reference to the owned field. Every use of the capture goes through
+    /// it.
+    pub fn capture_storage_prologue(
+        &mut self,
+        ctx: &mut Context,
+        storage: &CaptureStorage,
+    ) -> Result<(), EmitError> {
+        let origin = (&storage.location, storage.slot);
+        for capture in &storage.fields {
+            let handle_ty = capture.handle_ty();
+            let mut place = MirPlace::root(storage.slot, Some(storage.ty.clone()));
+            place.project(Proj::Field(capture.field.clone()), capture.ty.clone());
+            let handle = if capture.stores_handle() {
+                let borrow_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+                let borrow = self.place_reference(ctx, &place, &borrow_ty, origin)?;
+                let read = self.fresh(&storage.location, Some(storage.slot));
+                let ty = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
+                let op = RefLoadOp::new(ctx, borrow, None, ty).get_operation();
+                self.define(ctx, op, &[read]);
+                op.deref(ctx).get_result(0)
+            } else {
+                self.place_reference(ctx, &place, &handle_ty, origin)?
+            };
+            self.slot_tys.insert(capture.slot, handle_ty.clone());
+            self.bind_reference(ctx, capture.slot)?;
+            self.store_handle(ctx, handle, capture.slot, &handle_ty)?;
+        }
+        Ok(())
+    }
+
     /// The closure node `node` names or, a lambda, declares.
     pub fn named_closure(&self, node: &CheckedExpr) -> Option<&NestedInfo> {
         match &node.op {

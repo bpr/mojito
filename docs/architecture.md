@@ -118,10 +118,16 @@ closures a body declares: as
 upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda there, its lifted
 body's generator framed in the scope its declaration sees and returned
-beside the body's (a storage's method is not framed yet), over the closure
+beside the body's, over the closure
 analysis it shares with the lowering (`mojito_ir::closures`). It builds a
 capturing closure's storage in a slot, by its `__init__` over the
-captures, and calls and reads it there; a call of any other closure is
+captures, and calls and reads it there. The lifted body is that storage's
+method: it takes the storage as its leading `read` parameter, and binds
+each capture, at its head, to a reference to the field keeping it
+(`Emitter::capture_storage_prologue`), as upstream's
+`liftClosureIntoMethod` does. A storage that declares its enclosing
+binders as its own is refused, with everything lifted under it, until the
+emitter moves them. A call of any other closure is
 direct, and its value is a `mojito.closure_make`. Each call op names the
 owners it accesses through the closures it reaches, and keeps alive those
 they capture (`CallTail`, `CallCaptures`). A closure the walk never evaluates, a lambda
@@ -135,7 +141,7 @@ the emitter and the lowering find by one rule
 binding of a parameter expression has no slot and no op: each read is the
 expression, as upstream's alias is its value attribute, and a display is
 built where it crosses to run time. It refuses
-every other construct, a closure's storage among them, by a stable
+every other construct, a closure storage's synthesized members among them, by a stable
 label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs`, whose

@@ -6,7 +6,7 @@
 //! upstream's `ClosureEmitter` reads a closure's declaration where its
 //! body is emitted. Both MIR's lowering and the emitter read them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use mojito_ast::ast::CaptureKind;
@@ -15,6 +15,8 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
+use mojito_common::token::SourceSpan;
+use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, ParamDecl, Ty, TyArg, TyKind};
@@ -103,6 +105,15 @@ pub struct ClosureStorage {
     pub declared: CheckedClosureStorage,
 }
 
+impl ClosureStorage {
+    /// Whether the storage declares binders of its enclosing declarations
+    /// as its own, so its members, its method, and every function lifted
+    /// from it move their references to them once lowered.
+    pub fn moves_binders(&self) -> bool {
+        self.param_decls != self.parameters
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct NestedCapture {
     pub name: String,
@@ -152,6 +163,118 @@ impl NestedNode {
     /// The checked default node of the parameter at `index`.
     pub fn default(&self, index: usize) -> Option<CheckedNodeId> {
         self.defaults.get(index).copied().flatten()
+    }
+}
+
+/// The frame slots a lifted nested body binds its captures to.
+///
+/// Each capture's checked binding and the slot spelling it: a leading
+/// reference parameter of a body without storage, or a local of a body
+/// taking its closure's storage ([`CaptureStorage`]).
+#[derive(Default)]
+pub struct CaptureSlots {
+    pub owners: Vec<(OwnerId, VarId)>,
+    pub storage: Option<CaptureStorage>,
+}
+
+impl CaptureSlots {
+    /// The slots `captures` bind in a lifted body, from slot `first` on:
+    /// each a local holding a reference to its field of `storage` when the
+    /// body takes it, at `location`, else each a leading reference
+    /// parameter.
+    pub fn of(
+        captures: &[NestedCapture],
+        storage: Option<&ClosureStorage>,
+        first: usize,
+        location: SourceSpan,
+    ) -> Self {
+        let slot = |index: usize| (first + index) as VarId;
+        Self {
+            owners: captures
+                .iter()
+                .enumerate()
+                .map(|(index, capture)| (capture.binding, slot(index)))
+                .collect(),
+            storage: storage.map(|storage| CaptureStorage {
+                slot: 0,
+                ty: storage.ty.clone(),
+                fields: captures
+                    .iter()
+                    .zip(&storage.fields)
+                    .zip(&storage.declared.fields)
+                    .enumerate()
+                    .map(|(index, ((capture, (field, ty)), declared))| CaptureField {
+                        slot: slot(index),
+                        field: field.clone(),
+                        ty: ty.clone(),
+                        mutable: capture.kind == CaptureKind::Move,
+                        reference: declared.reference.is_some(),
+                    })
+                    .collect(),
+                location,
+            }),
+        }
+    }
+
+    /// How many of the frame's slots hold a capture's reference to its
+    /// field, which are no parameters.
+    pub fn locals(&self) -> usize {
+        self.storage
+            .as_ref()
+            .map_or(0, |storage| storage.fields.len())
+    }
+}
+
+/// The storage parameter of a lifted body.
+///
+/// The frame's last slots, one per capture, each hold a reference to the
+/// storage's field keeping it, made at the head of the body, as upstream's
+/// `liftClosureIntoMethod` rewires a capture's uses to a `RefStructGEROp`
+/// of `self` (and a `RefLoadOp` of a reference capture's stored reference).
+pub struct CaptureStorage {
+    /// The storage parameter's slot.
+    pub slot: VarId,
+    pub ty: Ty,
+    pub fields: Vec<CaptureField>,
+    pub location: SourceSpan,
+}
+
+/// The field of a [`CaptureStorage`] keeping one capture.
+pub struct CaptureField {
+    /// The capture's slot.
+    pub slot: VarId,
+    pub field: String,
+    pub ty: Ty,
+    /// Whether a write through the capture may reach an owned field.
+    pub mutable: bool,
+    /// Whether the field is declared a reference field
+    /// ([`mojito_checked::checked::CheckedStorageField::reference`]), whose
+    /// stored handle the capture's slot binds.
+    pub reference: bool,
+}
+
+impl CaptureField {
+    /// Whether the capture's slot binds the handle the field stores, else
+    /// a reference to the field.
+    pub fn stores_handle(&self) -> bool {
+        self.reference && matches!(self.ty.kind(), TyKind::Ref(_))
+    }
+
+    /// The type of the reference the capture's slot holds: the field's own
+    /// when it stores one, else one to the owned field.
+    pub fn handle_ty(&self) -> Ty {
+        if self.stores_handle() {
+            return self.ty.clone();
+        }
+        TyKind::Ref(RefTy {
+            referent: self.ty.clone(),
+            origin: Origin::Untracked {
+                mutable: self.mutable,
+            },
+            mutability: Mutability::of(self.mutable),
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into()
     }
 }
 
@@ -328,6 +451,18 @@ pub fn capture_parameters<S: BuildHasher>(
             ),
         })
         .unzip()
+}
+
+/// The names of `captures` an assignment in the body shadows rather than
+/// writes: the immutable ones no call of the body may write (`writes`,
+/// [`capture_parameters`]).
+pub fn shadowed_captures(captures: &[NestedCapture], writes: &[bool]) -> HashSet<String> {
+    captures
+        .iter()
+        .zip(writes)
+        .filter(|(capture, writes)| capture.kind == CaptureKind::Imm && !**writes)
+        .map(|(capture, _)| capture.name.clone())
+        .collect()
 }
 
 /// The leading parameter of a body taking its closure's `storage`, whose

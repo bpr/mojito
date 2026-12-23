@@ -1024,7 +1024,7 @@ impl Emitter<'_> {
         }
         if matches!(core.op, CheckedOp::Identifier(..)) {
             let slot = self.local_slot(core)?;
-            if (slot as usize) >= self.cfg.n_params
+            if (slot as usize) >= self.n_params
                 && self.runtime_aliases.contains(&slot)
                 && self.ref_bindings.contains(&slot)
                 && let Some(slot_ty) = self.slot_tys.get(&slot).cloned()
@@ -1275,8 +1275,7 @@ impl Emitter<'_> {
         self.flush_anchors(ctx)?;
         let through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
-        let typed_argument =
-            (dest as usize) < self.cfg.n_params && self.slot_tys.contains_key(&dest);
+        let typed_argument = (dest as usize) < self.n_params && self.slot_tys.contains_key(&dest);
         if !through_reference
             && !typed_argument
             && let Some(ty) = self

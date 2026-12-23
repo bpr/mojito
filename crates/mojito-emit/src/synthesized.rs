@@ -23,6 +23,7 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, VarId};
 use mojito_ir::call_contract::owned_convention;
+use mojito_ir::closures::CaptureSlots;
 use mojito_ir::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::{MirPlace, Proj, UseMode};
@@ -255,6 +256,7 @@ fn synthesized_frame(
         read_params: HashSet::new(),
         handle_binders: HashMap::new(),
         named_result,
+        captures: CaptureSlots::default(),
         returns_reference: false,
         source: BodySource::Synthesized(SynthesizedBody {
             fields,

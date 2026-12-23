@@ -50,6 +50,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr, VarId};
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::call_bindings::lends_parameter_immutably;
+use mojito_ir::closures::CaptureSlots;
 use mojito_ir::comptime_thunks::ComptimeThunks;
 use mojito_ir::declare::{
     DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
@@ -63,6 +64,7 @@ use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 
 use crate::calls::AwaitedSetup;
+use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::synthesized::{SynthesizedBody, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
@@ -125,6 +127,14 @@ pub fn failed(body: &str, message: String) -> Emitted {
     (body.to_string(), Err(error))
 }
 
+/// A refusal of `construct` in the body `body`.
+pub fn refused(body: &str, construct: &str) -> EmitError {
+    EmitError::Refused {
+        body: body.to_string(),
+        construct: construct.to_string(),
+    }
+}
+
 /// Every function lowering unit `unit` lowers to, in the order the lowering
 /// builds them.
 ///
@@ -185,20 +195,23 @@ pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<
         read_params: HashSet::new(),
         handle_binders: HashMap::new(),
         named_result: None,
+        captures: CaptureSlots::default(),
         returns_reference: false,
         source: BodySource::Statements,
     };
     frame.emit(ctx, input)
 }
 
-/// The generator of the closure without storage `def`, whose lifted body
-/// is `symbol`, framed in `scope`, and those of the closures it declares
-/// ([`crate::closures`]): the caller's parameters, then its named
-/// result, as `lower_nested_node` frames a body without storage.
+/// The generator of the closure `def`, whose lifted body is `symbol`,
+/// framed in `scope`, and those of the closures it declares
+/// ([`crate::closures`]): the storage it is a method of (`storage`), then
+/// the caller's parameters, its named result, and a slot for each capture
+/// the storage holds, as `lower_nested_node` frames it.
 pub fn emit_closure_body(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     (symbol, def): (&str, &CheckedDef),
+    storage: Option<StorageReceiver<'_>>,
     scope: ClosureScope,
 ) -> Vec<Emitted> {
     Callable {
@@ -209,7 +222,7 @@ pub fn emit_closure_body(
         owner: None,
         statements: &def.body,
         captures: false,
-        scope: Some(scope),
+        closure: Some((scope, storage)),
     }
     .emit(ctx, input)
 }
@@ -219,6 +232,9 @@ pub struct Emitter<'a> {
     pub name: &'a str,
     pub tables: &'a CheckedTables,
     pub cfg: &'a Cfg,
+    /// How many of the frame's leading slots are its parameters and its
+    /// named result, those holding its captures aside.
+    pub n_params: usize,
     pub declarations: &'a Declarations,
     pub locate: Locate<'a>,
     /// The program's overload sets, which tell a function's name read as
@@ -991,8 +1007,8 @@ pub enum SlotName {
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,
 /// its binders and closures, the error it raises, its `ref` parameters, its
-/// named result, whether it returns a reference, and what its body is
-/// built from.
+/// named result, the slots its captures bind, whether it returns a
+/// reference, and what its body is built from.
 pub struct Frame {
     pub name: String,
     pub cfg: Cfg,
@@ -1003,6 +1019,7 @@ pub struct Frame {
     pub read_params: HashSet<VarId>,
     pub handle_binders: HashMap<VarId, Mutability>,
     pub named_result: Option<NamedResult>,
+    pub captures: CaptureSlots,
     pub returns_reference: bool,
     pub source: BodySource,
 }
@@ -1050,6 +1067,7 @@ impl Frame {
             read_params,
             handle_binders,
             named_result,
+            captures,
             returns_reference,
             source,
         } = self;
@@ -1123,6 +1141,7 @@ impl Frame {
                 name: &name,
                 tables: &cfg.checked,
                 cfg: &cfg,
+                n_params: cfg.n_params - captures.locals(),
                 declarations: input.declarations,
                 locate: input.locate,
                 overloads: input.checked.overloads(),
@@ -1149,7 +1168,12 @@ impl Frame {
                     BodySource::Expression(ty) => Some(ty.clone()),
                     BodySource::Statements | BodySource::Synthesized(_) => None,
                 },
-                owner_slots: cfg.aliases.clone(),
+                owner_slots: captures
+                    .owners
+                    .iter()
+                    .copied()
+                    .chain(cfg.aliases.iter().map(|(binding, slot)| (*binding, *slot)))
+                    .collect(),
                 value_tys: HashMap::new(),
                 value_places: HashMap::new(),
                 value_spans: HashMap::new(),
@@ -1192,14 +1216,17 @@ impl Frame {
                 loc: None,
                 block,
             };
-            let walked = match &source {
+            let bound = captures.storage.as_ref().map_or(Ok(()), |storage| {
+                emitter.capture_storage_prologue(ctx, storage)
+            });
+            let walked = bound.and_then(|()| match &source {
                 BodySource::Synthesized(body) => {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
                 BodySource::Statements | BodySource::Expression(_) => {
                     emitter.region(ctx, &cfg.root)
                 }
-            };
+            });
             emitter.emit_unreached_closures(ctx);
             closures.append(&mut emitter.closures);
             walked?;
@@ -1299,7 +1326,8 @@ struct Receiver(Option<ArgConvention>);
 /// What a body is framed from: its symbol, its checked signature and
 /// declared parameters, its receiver's convention when it has `self`,
 /// the struct or trait it is a member of, its statements, whether it
-/// captures, and, for a closure, the scope its declaration frames it in.
+/// captures, and, for a closure, the scope its declaration frames it in and
+/// the storage it is a method of.
 struct Callable<'a, P> {
     symbol: &'a str,
     signature: &'a CheckedSignature,
@@ -1308,7 +1336,7 @@ struct Callable<'a, P> {
     owner: Option<MemberOwner<'a>>,
     statements: &'a [CheckedStmtId],
     captures: bool,
-    scope: Option<ClosureScope>,
+    closure: Option<(ClosureScope, Option<StorageReceiver<'a>>)>,
 }
 
 impl<P: DeclaredParam> Callable<'_, P> {
@@ -1318,9 +1346,10 @@ impl<P: DeclaredParam> Callable<'_, P> {
     /// collector's slot typed as its body binds it (`body_parameter_ty`),
     /// then the named result; the owner's binders before the callable's.
     /// A handle binder is a regular parameter's, counted over regular
-    /// parameters only. A closure's binders and closures are its
-    /// declaration's scope's; any other body's are its owner's, then its
-    /// own, and those of the closures it declares.
+    /// parameters only. A closure's storage is its leading `read`
+    /// parameter, and its captures follow the named result. A closure's
+    /// binders and closures are its declaration's scope's; any other body's
+    /// are its owner's, then its own, and those of the closures it declares.
     fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let symbol = self.symbol.to_string();
         match self.frame(input) {
@@ -1339,8 +1368,10 @@ impl<P: DeclaredParam> Callable<'_, P> {
             owner,
             statements,
             captures,
-            scope,
+            closure,
         } = self;
+        let (scope, storage) =
+            closure.map_or((None, None), |(scope, storage)| (Some(scope), storage));
         let refuse = |construct: &str| Err(refused(symbol, construct));
         let Some(effect) = signature.effect.as_ref() else {
             return refuse("frame.unchecked");
@@ -1395,6 +1426,13 @@ impl<P: DeclaredParam> Callable<'_, P> {
             names.push("self".to_string());
             entry.push(self_ty);
         }
+        if let Some(storage) = &storage {
+            let (name, ty) = storage.parameter();
+            convention_of(0, None, None);
+            names.push(name);
+            entry.push(ty);
+        }
+        // A closure's storage is no argument its contract counts.
         let leading = usize::from(receiver.is_some());
         let mut position = 0;
         for (index, param) in params.iter().enumerate() {
@@ -1452,6 +1490,14 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 })
             }
         };
+        let (captures, shadowed) = match storage {
+            Some(storage) => {
+                let captures = storage.capture_slots(names.len());
+                names.extend(storage.captures.iter().map(|capture| capture.name.clone()));
+                (captures, storage.shadowed)
+            }
+            None => (CaptureSlots::default(), HashSet::new()),
+        };
         let scope = match scope {
             Some(scope) => scope,
             None => ClosureScope::of_unit(
@@ -1469,7 +1515,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
         };
         Ok(Frame {
             name: symbol.to_string(),
-            cfg: Cfg::build_checked_fn(input.checked, &names, statements),
+            cfg: Cfg::build_checked_fn_with_captures(input.checked, &names, shadowed, statements),
             params: entry,
             scope,
             error: effect
@@ -1479,17 +1525,10 @@ impl<P: DeclaredParam> Callable<'_, P> {
             read_params,
             handle_binders,
             named_result,
+            captures,
             returns_reference: effect.returns_reference,
             source: BodySource::Statements,
         })
-    }
-}
-
-/// A refusal of `construct` in the body `body`.
-fn refused(body: &str, construct: &str) -> EmitError {
-    EmitError::Refused {
-        body: body.to_string(),
-        construct: construct.to_string(),
     }
 }
 
@@ -1525,7 +1564,7 @@ fn unit_functions(
                 owner: None,
                 statements: &def.body,
                 captures: !def.captures.is_empty(),
-                scope: None,
+                closure: None,
             };
             functions.extend(callable.emit(ctx, input));
             functions
@@ -1601,7 +1640,7 @@ fn member_functions<P: DeclaredParam>(
         owner: Some(owner),
         statements: member.statements,
         captures: false,
-        scope: None,
+        closure: None,
     };
     functions.extend(callable.emit(ctx, input));
     functions

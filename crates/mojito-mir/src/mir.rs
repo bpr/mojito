@@ -42,9 +42,9 @@ use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
 use mojito_ir::binders::EnclosingBinders;
 use mojito_ir::closures::{
-    ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_root_children,
-    capture_parameters, def_of, generic_callable_param_decls, nested_handle_binders,
-    scope_registry, storage_parameter, thunk_callables,
+    CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, NestedNode,
+    analyze_root_children, capture_parameters, def_of, generic_callable_param_decls,
+    nested_handle_binders, scope_registry, shadowed_captures, storage_parameter, thunk_callables,
 };
 use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
 pub use mojito_ir::declare::{Declared, declare_program};
@@ -2717,37 +2717,17 @@ impl<'a> Flatten<'a> {
     /// slot, else a handle to the owned field.
     fn capture_storage_prologue(&mut self, storage: &CaptureStorage) -> Vec<MirOp> {
         let outer = std::mem::take(&mut self.f.body);
-        for CaptureField {
-            slot,
-            field,
-            ty: field_ty,
-            mutable,
-            reference,
-        } in &storage.fields
-        {
-            let reference_ty: Ty = match field_ty.kind() {
-                TyKind::Ref(_) if *reference => field_ty.clone(),
-                _ => TyKind::Ref(mojito_types::origin::RefTy {
-                    referent: field_ty.clone(),
-                    origin: mojito_types::origin::Origin::Untracked { mutable: *mutable },
-                    mutability: if *mutable {
-                        mojito_types::origin::Mutability::Mutable
-                    } else {
-                        mojito_types::origin::Mutability::Immutable
-                    },
-                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                })
-                .into(),
-            };
+        for capture in &storage.fields {
+            let handle_ty = capture.handle_ty();
             let mut place = MirPlace::root(storage.slot, Some(storage.ty.clone()));
-            place.project(Proj::Field(field.clone()), field_ty.clone());
-            let dest = if *reference && matches!(field_ty.kind(), TyKind::Ref(_)) {
+            place.project(Proj::Field(capture.field.clone()), capture.ty.clone());
+            let handle = if capture.stores_handle() {
                 self.load_field_handle(storage.location.clone(), place)
             } else {
                 let borrow = self.fresh_typed(
                     storage.location.clone(),
                     Some(storage.slot),
-                    reference_ty.clone(),
+                    handle_ty.clone(),
                 );
                 self.emit(MirInstr::MakeRef {
                     dest: borrow,
@@ -2755,12 +2735,12 @@ impl<'a> Flatten<'a> {
                 });
                 borrow
             };
-            self.var_types.insert(*slot, reference_ty.clone());
-            self.bind_reference(*slot);
+            self.var_types.insert(capture.slot, handle_ty.clone());
+            self.bind_reference(capture.slot);
             self.emit(MirInstr::DefVar {
-                var: *slot,
-                src: dest,
-                binding_ty: Some(reference_ty),
+                var: capture.slot,
+                src: handle,
+                binding_ty: Some(handle_ty),
                 in_place: false,
             });
         }
@@ -2978,43 +2958,6 @@ impl<'a> Flatten<'a> {
     }
 }
 
-/// The frame slots a lifted nested body binds its captures to: each
-/// capture's checked binding and the slot spelling it, a leading reference
-/// parameter of a lambda's body, or a local of a body taking its
-/// closure's storage ([`CaptureStorage`]).
-#[derive(Default)]
-struct CaptureSlots {
-    owners: Vec<(mojito_types::origin::OwnerId, VarId)>,
-    storage: Option<CaptureStorage>,
-}
-
-/// The storage parameter of a lifted body: the frame's last slots, one per
-/// capture, each hold a reference to the storage's field keeping it, made
-/// at the head of the body, as upstream's `liftClosureIntoMethod` rewires
-/// a capture's uses to a `RefStructGEROp` of `self` (and a `RefLoadOp` of
-/// a reference capture's stored reference).
-struct CaptureStorage {
-    /// The storage parameter's slot.
-    slot: VarId,
-    ty: Ty,
-    fields: Vec<CaptureField>,
-    location: SourceSpan,
-}
-
-/// The field of a [`CaptureStorage`] keeping one capture.
-struct CaptureField {
-    /// The capture's slot.
-    slot: VarId,
-    field: String,
-    ty: Ty,
-    /// Whether a write through the capture may reach an owned field.
-    mutable: bool,
-    /// Whether the field is declared a reference field
-    /// ([`mojito_checked::checked::CheckedStorageField::reference`]), whose
-    /// stored handle the capture's slot binds.
-    reference: bool,
-}
-
 /// [`lower_cfg`] with a nested-`def` registry in scope: a call of a registered
 /// nested `def` by name is a direct call of its lifted function (its storage
 /// or captures prepended), and a first-class use of it makes its closure.
@@ -3048,11 +2991,7 @@ fn lower_cfg_nested(
         var_names: cfg.vars.clone(),
         // A body's capture locals follow its parameters and value
         // parameters.
-        n_params: cfg.n_params
-            - captures
-                .storage
-                .as_ref()
-                .map_or(0, |storage| storage.fields.len()),
+        n_params: cfg.n_params - captures.locals(),
         entry_regs: Vec::new(),
         ref_bindings: BTreeSet::new(),
         var_tys: HashMap::new(),
