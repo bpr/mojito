@@ -383,12 +383,7 @@ pub fn lower_lit_artifact(
     crate::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
     let module = import::import_parametric_program(ctx, program, locate)
         .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
-    crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
-    let mut findings = lower_lit_module(ctx, module, &program.declarations)
-        .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
-    if !findings.is_empty() {
-        return Err(findings.remove(0));
-    }
+    lower_artifact_module(ctx, module, &program.declarations)?;
     let imported = program.declarations.imported.clone();
     let mut lowered = export_program(ctx, &ExportContext::default(), module, &|_| {
         imported.clone()
@@ -400,6 +395,25 @@ pub fn lower_lit_artifact(
     lowered.invariant_errors = std::mem::take(&mut program.invariant_errors);
     *program = lowered;
     Ok(())
+}
+
+/// Lower the bodies of the artifact module `module`, declared by
+/// `declarations`, that keep their slots, as [`lower_lit_artifact`] lowers
+/// a program's: a body already lowered holds nothing to lower.
+///
+/// # Errors
+///
+/// A refusal of `lower-lit`, or the verifier's finding after it, naming
+/// the stage.
+pub fn lower_artifact_module(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &Declarations,
+) -> std::result::Result<(), String> {
+    crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
+    let findings = lower_lit_module(ctx, module, declarations)
+        .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
+    findings.into_iter().next().map_or(Ok(()), Err)
 }
 
 /// Run [`PIPELINE`] over the generators of `module`, each pass timed under

@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::BodySignature;
 use mojito_types::param_expr::{ParamError, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
@@ -418,20 +417,6 @@ pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
             .as_residual()
             .is_some_and(|expr| !expr.is_closed_application()),
     }
-}
-/// The types `function` names in its signature, `signature` being its,
-/// and in its slots and registers.
-pub(super) fn function_types<'a>(
-    function: &'a MirFunction,
-    signature: Signature<'a>,
-) -> impl Iterator<Item = Ty> + 'a {
-    signature
-        .param_tys(function)
-        .into_iter()
-        .chain(signature.declaration().map(|_| signature.ret_ty()))
-        .chain(signature.error_ty().cloned())
-        .chain(function.var_tys.values().cloned())
-        .chain(function.reg_types.values().cloned())
 }
 
 /// Reject an instance the verifier's concrete mode refuses, naming the

@@ -113,11 +113,11 @@
 //! holds yet, worded for the shadow it is in ([`Shadow`]), and import
 //! refuses every shape export would not give back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::TypeAttr;
+use pliron::builtin::attributes::{StringAttr, TypeAttr};
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::FunctionType;
@@ -139,18 +139,22 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
+use mojito_ir::parameter_rules::declaration_without_arguments;
 use mojito_ir::{
     Const, ErrorSlot, MirCaptureAccess, MirPlace, MirRefinedBound, MirWitness, Proj, Raises, Reg,
 };
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{LoweredMir, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
+use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CaptureAccess;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, kgen_simd_slots};
 
+use crate::export::body_removals;
+use crate::header::GeneratorHeader;
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
     ComptimeIfOp, ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp,
@@ -187,7 +191,7 @@ use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
-use crate::lit::traits::import_trait;
+use crate::lit::traits::{TraitDeclOp, import_trait};
 use crate::lit::var::{Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::location::{Locate, arguments_location, locate_op};
 use crate::lowering_detail::{Placement, PlacementFor};
@@ -213,8 +217,9 @@ use crate::mojito::slot::{
 };
 use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
-    CalleeArgs, CalleeParams, PayloadErrorSlot, PayloadParamId, TryErrorSlotsAttr,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
+    ATTR_KEY_MOJITO_SYMBOL, BodyAttr, CalleeArgs, CalleeParams, PayloadErrorSlot, PayloadParamId,
+    TryErrorSlotsAttr,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
@@ -237,9 +242,10 @@ use crate::pop::simd::{
     ShuffleOp, SimdSelectOp, SplatOp, import_mask,
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
-use crate::rewriter::named_values;
+use crate::rewriter::{named_values, nested_ops};
 use crate::transforms::callees::{PackageCallee, unique_identifier, witness_signature};
-use crate::types::{import_ty_args, import_type, read};
+use crate::transforms::remove_unused_params::clone_without_removed_arguments;
+use crate::types::{ExportContext, import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
 pub const MODULE_NAME: &str = "main";
@@ -374,9 +380,82 @@ impl<'a> GeneratorModule<'a> {
         )
     }
 
+    /// The generators the module `module` already holds, declared by
+    /// `declarations`: an artifact's, as it was read. The module links no
+    /// package. With `place`, each is placed for that reader
+    /// ([`Self::placed`]).
+    ///
+    /// # Errors
+    ///
+    /// A module linking a package, an op that names no symbol, and a refusal
+    /// of the placement.
+    pub fn of_module(
+        ctx: &Context,
+        module: ModuleOp,
+        declarations: &'a Declarations,
+        locate: Locate<'a>,
+        place: Option<(Locate<'a>, PlacementFor)>,
+    ) -> Result<Self> {
+        if declarations.imported.is_some() {
+            return input_err_noloc!("a module linking a package is built from its program");
+        }
+        let mut built = Self {
+            module,
+            declarations,
+            crossing: Crossing {
+                locate,
+                shadow: Shadow::Elaborated,
+            },
+            legalizer: Legaliser::default(),
+            callees: Callees {
+                declarations,
+                signatures: HashMap::new(),
+            },
+            symbols: HashMap::new(),
+            placement: place.map(|(place, reader)| Placement::of(reader, place, locate)),
+        };
+        for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+            // The names the import legalized, in its order, so a symbol
+            // made later is distinct from each.
+            for symbol in declared_symbols(ctx, op) {
+                built.legalizer.legalise(&symbol);
+            }
+            let function = Operation::is_op::<GeneratorOp>(op, ctx);
+            if function || Operation::is_op::<ExternGeneratorOp>(op, ctx) {
+                built.symbols.insert(Signature::of(ctx, op)?.symbol, op);
+            }
+            if function {
+                built.place(ctx, op)?;
+            }
+        }
+        Ok(built)
+    }
+
     /// The module itself.
     pub const fn module(&self) -> ModuleOp {
         self.module
+    }
+
+    /// The declarations of the program the module stands for, its
+    /// package's behind them.
+    pub const fn declarations(&self) -> &'a Declarations {
+        self.declarations
+    }
+
+    /// The header of each generator the module holds, by name.
+    ///
+    /// # Errors
+    ///
+    /// A header that does not read ([`GeneratorHeader::of`]).
+    pub fn headers(&self, ctx: &Context) -> Result<BTreeMap<String, GeneratorHeader>> {
+        let params = ExportContext::default();
+        let mut headers = BTreeMap::new();
+        for (name, &op) in &self.symbols {
+            if let Some(header) = GeneratorHeader::of(ctx, &params, op)? {
+                headers.insert(name.clone(), header);
+            }
+        }
+        Ok(headers)
     }
 
     /// The symbol of the function op standing for `name`, an instance the
@@ -489,38 +568,41 @@ impl<'a> GeneratorModule<'a> {
         Ok(op)
     }
 
-    /// The generator standing for `name`, a body the program and its
-    /// package do not hold: the module's own once imported, else
-    /// `function` declared by `declaration`, imported at the module's end,
-    /// as upstream's `RemoveUnusedParams` adds the `_REMOVED_ARG` clone of
-    /// a generator beside it.
+    /// The generator `name` without the arguments its run of
+    /// `remove-unused-params` removed, and its declaration: the clone the
+    /// module already holds, else one made of the generator at the module's
+    /// end, as upstream's `RemoveUnusedParams` adds the `_REMOVED_ARG` clone
+    /// of a generator beside it. `declaration` declares the generator, which
+    /// the module holds.
     ///
     /// # Errors
     ///
-    /// Every refusal of a body's import.
-    pub fn import_generator(
+    /// When the module holds no `name`, its body reads an argument it
+    /// removed, or the clone's declaration does not import.
+    pub fn without_removed_arguments(
         &mut self,
         ctx: &mut Context,
         name: &str,
-        function: &MirFunction,
         declaration: &FunctionDeclaration,
-    ) -> Result<Ptr<Operation>> {
-        if let Some(op) = self.function(name) {
-            return Ok(op);
+    ) -> Result<(Ptr<Operation>, FunctionDeclaration)> {
+        let Some(op) = self.function(name) else {
+            return input_err_noloc!("the module holds no generator `{name}`");
+        };
+        let clone = removed_argument_symbol(name);
+        let declaration = FunctionDeclaration {
+            lowered_name: clone.clone(),
+            ..declaration_without_arguments(declaration, &body_removals(ctx, op).0)
+        };
+        if let Some(made) = self.function(&clone) {
+            return Ok((made, declaration));
         }
-        let op = import_function(
-            ctx,
-            self.crossing,
-            &mut self.legalizer,
-            &mut self.callees,
-            name,
-            function,
-            Some(declaration),
-        )?;
-        self.place(ctx, op)?;
-        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-        self.symbols.insert(name.to_string(), op);
-        Ok(op)
+        let made = clone_without_removed_arguments(ctx, self.module, op, &declaration)?;
+        let symbol = self.legalizer.legalise(&clone);
+        if let Some(generator) = Operation::get_op::<GeneratorOp>(made, ctx) {
+            generator.set_symbol_name(ctx, symbol);
+        }
+        self.symbols.insert(clone, made);
+        Ok((made, declaration))
     }
 
     /// Import the ops of `fragment`'s body before `before`, an op of a
@@ -1133,6 +1215,25 @@ pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId
         owner: id.owner.to_string(),
         slot: id.slot as u64,
     }
+}
+
+/// The names the import legalizes for the module-level op `op`, in its
+/// order: its own, and, for a trait, each of its requirements'.
+fn declared_symbols(ctx: &Context, op: Ptr<Operation>) -> Vec<String> {
+    let requirements = if Operation::is_op::<TraitDeclOp>(op, ctx) {
+        nested_ops(ctx, op)
+    } else {
+        Vec::new()
+    };
+    std::iter::once(op)
+        .chain(requirements)
+        .filter_map(|op| {
+            op.deref(ctx)
+                .attributes
+                .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
+                .map(|symbol| symbol.as_str().to_string())
+        })
+        .collect()
 }
 
 /// Declare each of `declarations`' traits, then each of its structs, at

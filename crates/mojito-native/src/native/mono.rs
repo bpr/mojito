@@ -4,8 +4,9 @@
 //! It holds the worklist of instances, their keys and names, the bindings
 //! that close a template's types and parameter expressions, the
 //! compile-time applications it runs on the VM, struct discovery, and the
-//! decisions an instance's sites take. It reads verified, drop-elaborated MIR templates and their checked
-//! declarations, and never mutates the canonical MIR artifact.
+//! decisions an instance's sites take. It reads the header of each generator
+//! the elaborator clones ([`mojito_dialect::header`]) and the checked
+//! declarations, never a body: what needs one is the elaborator's.
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
@@ -28,6 +29,9 @@ pub(in crate::native) use infer::CallReceiver;
 use infer::ReceiverCall;
 pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
+use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::printable::Printable;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     ConcreteMir, Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
@@ -266,7 +270,7 @@ pub(in crate::native) struct InstanceKey {
     /// generic parameters.
     owner: Option<String>,
     /// Whether the instance is of the generator a direct call names, with
-    /// its template's unused arguments ([`MirFunction::removed_args`])
+    /// its template's unused arguments (`GeneratorHeader::removed_args`)
     /// removed: upstream's `_REMOVED_ARG` clone. Every other use of such a
     /// template instantiates the full generator, keyed by every parameter.
     reduced: bool,
@@ -362,10 +366,11 @@ pub(in crate::native) enum DirectReceiver {
 }
 
 pub(in crate::native) struct Specializer<'a> {
-    source: &'a MirProgram,
+    /// The program's declarations, its package's behind them.
+    source: &'a MirDeclarations,
     /// The target every layout query is answered for.
     target: Option<&'a NativeTarget>,
-    functions: bodies::Bodies<'a>,
+    functions: headers::Headers<'a>,
     declarations: Catalog<'a, MirFunctionDeclaration>,
     structs: Catalog<'a, MirStructDeclaration>,
     struct_catalog: Rc<StructCatalog>,
@@ -771,10 +776,10 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
 }
 
 mod availability;
-mod bodies;
 mod catalog;
 mod equiv;
 mod gather;
+mod headers;
 mod indirect;
 mod infer;
 mod instances;

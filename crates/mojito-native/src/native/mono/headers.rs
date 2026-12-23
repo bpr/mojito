@@ -1,24 +1,23 @@
-//! The bodies an elaboration instantiates: the program's own, and an
-//! imported package's, each lowered from its unit the first time the
-//! elaboration reaches it, and both looked up by name or name prefix, as
-//! upstream's symbol table finds a callee's overload set.
-//!
-//! Every body keeps its structured control flow, as upstream's generators
-//! keep `hlcf`.
+//! The generators an elaboration clones, each by its header
+//! ([`GeneratorHeader`]): the module's own, and an imported package's,
+//! each read the first time the elaboration looks it up, and both looked up
+//! by name or name prefix, as upstream's symbol table finds a callee's
+//! overload set.
 
+use mojito_dialect::header::GeneratorHeader;
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{MirFunction, MirProgram};
 use mojito_symbol::symbol::{CallableCandidate, CallableLookup, OV_SEP};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 
-/// Every function body an elaboration may instantiate, by name: the
-/// program's own, each with its position in the program, shadowing the
-/// package's.
-pub(super) struct Bodies<'a> {
-    resident: BTreeMap<&'a str, (usize, &'a MirFunction)>,
+/// The header of every generator an elaboration may clone, by name: the
+/// module's own, shadowing the package's.
+pub(super) struct Headers<'a> {
+    resident: BTreeMap<String, GeneratorHeader>,
     package: Option<&'a PackageBodies>,
+    /// Each package generator's header, once read.
+    imported: RefCell<HashMap<String, GeneratorHeader>>,
     /// Every package function a lookup found, by its row in package order,
     /// then how far its name extends its generator's: a `_REMOVED_ARG`
     /// clone a body's finish made shares its generator's row
@@ -26,17 +25,17 @@ pub(super) struct Bodies<'a> {
     reached: RefCell<BTreeMap<(usize, usize), String>>,
 }
 
-impl<'a> Bodies<'a> {
-    /// The bodies of `program`.
-    pub(super) fn new(program: &'a MirProgram) -> Self {
+impl<'a> Headers<'a> {
+    /// The headers of a module's generators, `resident`, with `package`'s
+    /// behind them: a callee the module does not define is the package's.
+    pub(super) fn new(
+        resident: BTreeMap<String, GeneratorHeader>,
+        package: Option<&'a PackageBodies>,
+    ) -> Self {
         Self {
-            resident: program
-                .functions
-                .iter()
-                .enumerate()
-                .map(|(index, (name, function))| (name.as_str(), (index, function)))
-                .collect(),
-            package: None,
+            resident,
+            package,
+            imported: RefCell::default(),
             reached: RefCell::default(),
         }
     }
@@ -47,22 +46,22 @@ impl<'a> Bodies<'a> {
         self.reached.borrow().values().cloned().collect()
     }
 
-    /// These bodies with `package`'s behind them: a callee the program
-    /// does not define is the package's.
-    pub(super) const fn importing(mut self, package: &'a PackageBodies) -> Self {
-        self.package = Some(package);
-        self
-    }
-
-    /// The template of `name`: its body, with its structured control flow.
-    pub(super) fn get(&self, name: &str) -> Option<&'a MirFunction> {
-        self.resident
-            .get(name)
-            .map(|&(_, function)| function)
-            .or_else(|| {
-                self.note(name);
-                self.package?.get(name)
-            })
+    /// The header of `name`'s generator.
+    pub(super) fn get(&self, name: &str) -> Option<GeneratorHeader> {
+        if let Some(header) = self.resident.get(name) {
+            return Some(header.clone());
+        }
+        if !self.note(name) {
+            return None;
+        }
+        if let Some(header) = self.imported.borrow().get(name) {
+            return Some(header.clone());
+        }
+        let header = GeneratorHeader::of_package_body(self.package?, name)?;
+        self.imported
+            .borrow_mut()
+            .insert(name.to_string(), header.clone());
+        Some(header)
     }
 
     pub(super) fn contains_key(&self, name: &str) -> bool {
@@ -72,16 +71,13 @@ impl<'a> Bodies<'a> {
     /// Every function whose name starts with `prefix`, by its name and
     /// runtime parameter count, the program's own first, decoding no
     /// package body.
-    pub(super) fn prefixed(
-        &self,
-        prefix: String,
-    ) -> impl Iterator<Item = CallableCandidate<'a>> + '_ {
+    pub(super) fn prefixed(&self, prefix: String) -> impl Iterator<Item = CallableCandidate<'_>> {
         let package = self
             .package
             .map(|package| package.functions_prefixed(&prefix))
             .into_iter()
             .flatten()
-            .filter(|(name, _)| !self.resident.contains_key(name))
+            .filter(|(name, _)| !self.resident.contains_key(*name))
             .inspect(|(name, _)| {
                 self.note(name);
             })
@@ -89,9 +85,9 @@ impl<'a> Bodies<'a> {
         self.resident
             .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
             .take_while(move |(name, _)| name.starts_with(prefix.as_str()))
-            .map(|(name, (_, function))| CallableCandidate {
+            .map(|(name, header)| CallableCandidate {
                 name,
-                n_params: function.n_params,
+                n_params: header.n_params,
             })
             .chain(package)
     }
@@ -110,7 +106,7 @@ impl<'a> Bodies<'a> {
     }
 }
 
-impl Bodies<'_> {
+impl Headers<'_> {
     /// Record `name` as reached when it is a package function, answering
     /// whether it is one.
     fn note(&self, name: &str) -> bool {
@@ -126,7 +122,7 @@ impl Bodies<'_> {
     }
 }
 
-impl CallableLookup for Bodies<'_> {
+impl CallableLookup for Headers<'_> {
     fn contains(&self, name: &str) -> bool {
         self.contains_key(name)
     }

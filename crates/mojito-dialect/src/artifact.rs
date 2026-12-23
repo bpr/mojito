@@ -77,13 +77,13 @@ impl fmt::Display for ArtifactError {
 
 impl std::error::Error for ArtifactError {}
 
-/// An artifact read: MIR text, or the dialects' module exported.
+/// An artifact read: MIR text, or the dialects' module.
 #[derive(Debug)]
 pub enum ReadArtifact {
     /// A MIR text artifact (major 1), with its source map.
-    MirText(ParsedArtifact),
-    /// A module artifact, exported to the program it stands for.
-    Module(MirProgram),
+    MirText(Box<ParsedArtifact>),
+    /// A module artifact.
+    Module(Box<ModuleArtifact>),
 }
 
 impl ReadArtifact {
@@ -92,8 +92,29 @@ impl ReadArtifact {
     pub fn program(self) -> MirProgram {
         match self {
             Self::MirText(parsed) => parsed.program,
-            Self::Module(program) => program,
+            Self::Module(artifact) => artifact.program,
         }
+    }
+}
+
+/// A module artifact as it was read: the module an elaboration clones its
+/// generators from, and the program it stands for.
+pub struct ModuleArtifact {
+    /// What holds the module.
+    pub ctx: Context,
+    pub module: ModuleOp,
+    /// The module exported, which the MIR verifier accepts
+    /// ([`read_module`]): its declarations and its functions' names are the
+    /// module's.
+    pub program: MirProgram,
+}
+
+impl fmt::Debug for ModuleArtifact {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ModuleArtifact")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
     }
 }
 
@@ -159,7 +180,7 @@ pub fn read_artifact(
 ) -> Result<ReadArtifact, ArtifactError> {
     if input.trim_ascii_start().starts_with(MAGIC.as_bytes()) {
         return load_artifact(input, source_name)
-            .map(ReadArtifact::MirText)
+            .map(|parsed| ReadArtifact::MirText(Box::new(parsed)))
             .map_err(ArtifactError::Load);
     }
     let text = std::str::from_utf8(input).map_err(|error| {
@@ -171,7 +192,12 @@ pub fn read_artifact(
     let mut ctx = context()?;
     let module = parse_module(&mut ctx, text)
         .map_err(|error| refused(&ctx, "the artifact does not parse", &error))?;
-    read_module(&ctx, module).map(ReadArtifact::Module)
+    let program = read_module(&ctx, module)?;
+    Ok(ReadArtifact::Module(Box::new(ModuleArtifact {
+        ctx,
+        module,
+        program,
+    })))
 }
 
 /// The version `module` carries, when it is an artifact.
@@ -186,7 +212,7 @@ pub fn artifact_version(ctx: &Context, module: ModuleOp) -> Option<(u64, u64)> {
 
 /// The program the artifact `module` stands for: its version checked, the
 /// module verified, and exported, linking no package. The export is
-/// verified as MIR, the form the elaborator reads.
+/// verified as MIR, whose verifier holds rules no op's verifier does.
 ///
 /// # Errors
 ///

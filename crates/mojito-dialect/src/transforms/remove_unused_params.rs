@@ -195,6 +195,25 @@ pub fn remove_unused_params(
     Ok(RemoveUnusedParamsRun { changed, clone })
 }
 
+/// Add to the back of `module` the clone of the generator `op` without the
+/// arguments its record says a run of the pass removed, declared by
+/// `declaration`, `op`'s without them.
+///
+/// # Errors
+///
+/// An op that is no `kgen.generator`, a body that reads an argument its
+/// run removed, and a declaration that does not import.
+pub(crate) fn clone_without_removed_arguments(
+    ctx: &mut Context,
+    module: ModuleOp,
+    op: Ptr<Operation>,
+    declaration: &FunctionDeclaration,
+) -> Result<Ptr<Operation>> {
+    let (slots, _) = body_removals(ctx, op);
+    let (signature, extra) = import_declaration(ctx, declaration)?;
+    make_clone(ctx, module, op, &slots, &signature, extra)
+}
+
 /// The walk over a module's function ops, callees first.
 struct Walk<'a> {
     module: ModuleOp,

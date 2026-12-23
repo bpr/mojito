@@ -139,7 +139,7 @@ impl Specializer<'_> {
                     && declaration.receiver_convention == Some(ArgConvention::Deinit)
             })
             && !matches!(ty.kind(), TyKind::Ref(_))
-            && !self.source.declarations.register_passable(ty)
+            && !self.source.register_passable(ty)
     }
 
     /// Which operand of a call through `target`'s value binds its owner as

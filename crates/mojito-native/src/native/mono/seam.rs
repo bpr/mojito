@@ -270,9 +270,14 @@ impl Specializer<'_> {
     }
 
     /// What the elaboration multiplied, counted over `program`, its
-    /// output.
-    pub(in crate::native) fn counts(&self, program: &MirProgram) -> ElaborationCounts {
-        super::specializer::elaboration_counts(&self.instances, &self.functions, program)
+    /// output, and `sizes`, the instructions and the blocks of each
+    /// template's body.
+    pub(in crate::native) fn counts(
+        &self,
+        sizes: &HashMap<String, (usize, usize)>,
+        program: &MirProgram,
+    ) -> ElaborationCounts {
+        super::specializer::elaboration_counts(&self.instances, sizes, program)
     }
 
     /// Begin the instance `key`: it is active, the calls bound in it bind
@@ -317,29 +322,6 @@ impl Specializer<'_> {
         dest: Option<&Ty>,
     ) -> bool {
         self.value_param_constant(receiver, field, dest).is_some()
-    }
-
-    /// The generator the instance of `template` that `bindings` carry is
-    /// of when it is the one without its unused arguments, upstream's
-    /// `_REMOVED_ARG` clone, which the program and its package do not hold:
-    /// its body and declaration without those arguments
-    /// ([`mojito_mir::mir::without_removed_arguments`]).
-    /// `None` for an instance of the full generator.
-    pub(in crate::native) fn reduced_generator(
-        &self,
-        template: &str,
-        bindings: &Bindings,
-    ) -> Option<(MirFunction, MirFunctionDeclaration)> {
-        if !self.reduces(template, bindings) {
-            return None;
-        }
-        let function = self.functions.get(template)?;
-        let declaration = self.declarations.get(template)?;
-        Some(mojito_mir::mir::without_removed_arguments(
-            function,
-            declaration,
-            &function.removed_args,
-        ))
     }
 
     /// The source declaration of `name`, the program's or its package's.
@@ -529,13 +511,13 @@ impl Specializer<'_> {
     /// Whether the death of a value of `ty` runs no code, by the source
     /// declarations.
     pub(in crate::native) fn drop_runs_no_code(&self, ty: &Ty) -> bool {
-        self.source.declarations.drop_runs_no_code(ty)
+        self.source.drop_runs_no_code(ty)
     }
 
     /// Whether a value of `ty` passes in a register, by the source
     /// declarations.
     pub(in crate::native) fn register_passable(&self, ty: &Ty) -> bool {
-        self.source.declarations.register_passable(ty)
+        self.source.register_passable(ty)
     }
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
@@ -554,7 +536,7 @@ impl Specializer<'_> {
     /// Whether a register of `ty` owns a value whose death a drop ends
     /// ([`mojito_mir::mir::owned_register`]), by the source declarations.
     pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
-        mojito_mir::mir::owned_register(ty, &self.source.declarations)
+        mojito_mir::mir::owned_register(ty, self.source)
     }
 
     /// The declaration of the template the instance `instance` is of.
@@ -1073,12 +1055,6 @@ impl Specializer<'_> {
             reg_types: HashMap::from([(dest.0, ty.clone())]),
             ..MirFunction::default()
         };
-        // A template with no slot is both forms, and the elaborator imports
-        // only lowered ops, so its construction is lowered too.
-        let lowered = self
-            .functions
-            .get(template)
-            .is_some_and(MirFunction::is_lowered);
         let instrs = array_display_construction(
             dest,
             &value,
@@ -1089,7 +1065,8 @@ impl Specializer<'_> {
                 n_vars: &mut fragment.n_vars,
                 var_names: &mut fragment.var_names,
                 var_tys: &mut fragment.var_tys,
-                lowered,
+                // A generator holds lowered ops alone.
+                lowered: true,
             },
             (self.construction_decls(), &bindings),
         )?;
@@ -1145,7 +1122,7 @@ impl Specializer<'_> {
                 site.witness,
                 &args,
                 &bindings,
-                &this.source.declarations,
+                this.source,
                 &mut mojito_mir::mir::RegisterTable {
                     n_regs: &mut fragment.n_regs,
                     reg_types: &mut fragment.reg_types,

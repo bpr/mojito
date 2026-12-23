@@ -2,21 +2,26 @@
 //!
 //! This module composes the artifact reader
 //! ([`crate::dialect::artifact::read_artifact`]: the dialects' module,
-//! parsed, verified, and exported, or MIR text, parsed and verified as
-//! MIR) with the elaborator and the backend's execution entry. It
+//! parsed and verified, or MIR text, parsed and verified as MIR) with the
+//! elaborator, which clones the generators of the module that was read, and
+//! the backend's execution entry. It
 //! deliberately bypasses [`crate::compiler::Compiler`]: artifacts carry no
 //! Mojo source, imports, or checked AST — the serialized, drop-elaborated
 //! program is the complete program, and it is elaborated after it is read.
 
 use crate::backend::BackendKind;
 use crate::compiler::{Execution, finish_elaborated};
-use crate::dialect::artifact::{ArtifactError, read_artifact};
+use crate::dialect::artifact::{ArtifactError, ModuleArtifact, ReadArtifact, read_artifact};
 use crate::dialect::lowering_detail::PlacementFor;
+use crate::dialect::pliron::context::Context;
 use crate::dialect::pliron::printable::Printable;
 use crate::dialect::transforms::finish::ConcretePipeline;
-use crate::mir::entry_roots;
+use crate::dialect::transforms::pre_elaboration::{lower_artifact_module, lower_lit_artifact};
 use crate::mir::text::ArtifactReport;
-use crate::native::elaborate::{Elaborated, ElaboratorOptions, elaborate};
+use crate::mir::{MirFunction, entry_roots};
+use crate::native::elaborate::{
+    Elaborated, ElaboratorOptions, Placing, elaborate, elaborate_module,
+};
 use crate::native::mono::{MonoError, MonoErrorKind};
 use crate::runtime::RuntimeError;
 use std::fmt;
@@ -27,7 +32,9 @@ use std::fmt;
 /// The reader's verifiers are the artifact's semantic gate: the program
 /// read is not drop-elaborated or ownership-analyzed again, and only a
 /// body not yet lowered runs the dialects' `lower-lit`
-/// ([`crate::dialect::transforms::pre_elaboration::lower_lit_artifact`]).
+/// ([`crate::dialect::transforms::pre_elaboration::lower_artifact_module`]).
+/// A module's generators are elaborated where they were read; a MIR text
+/// artifact is imported as one first.
 /// Its generators are elaborated from its entry roots as the elaborator's
 /// `kgen.func` ops, the rest of the optimizing pipeline runs over them,
 /// and the VM runs the module, as for a compiled source program.
@@ -36,41 +43,59 @@ pub fn run_artifact(
     source_name: impl Into<String>,
     backend: BackendKind,
 ) -> Result<Execution, ArtifactRunError> {
-    let mut program = read_artifact(input, source_name)
-        .map_err(|error| match error {
-            ArtifactError::Load(report) => ArtifactRunError::Load(report),
-            ArtifactError::Refused(message) => ArtifactRunError::Read(message),
-        })?
-        .program();
+    let read = read_artifact(input, source_name).map_err(|error| match error {
+        ArtifactError::Load(report) => ArtifactRunError::Load(report),
+        ArtifactError::Refused(message) => ArtifactRunError::Read(message),
+    })?;
     let unplaced = |_: &crate::token::SourceSpan| None;
-    crate::dialect::transforms::pre_elaboration::lower_lit_artifact(&mut program, &unplaced)
-        .map_err(ArtifactRunError::LowerLit)?;
     let target = crate::native::target::NativeTarget::host();
     let mut backend = backend
         .instantiate(target.clone())
         .map_err(ArtifactRunError::Backend)?;
-    let mut ctx = crate::dialect::pliron::context::Context::new();
-    crate::dialect::register(&mut ctx).map_err(|error| {
-        ArtifactRunError::Elaborate(MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: error.disp(&ctx).to_string(),
-        })
-    })?;
-    let elaborated = elaborate(
-        &mut ctx,
-        &unplaced,
-        Some((&unplaced, PlacementFor::Interpreter)),
-        &program,
-        None,
-        &entry_roots(&program),
-        ElaboratorOptions {
-            target: target.as_ref(),
-            optimize_interpreter: false,
-        },
-    )
-    .and_then(Elaborated::whole)
-    .map_err(ArtifactRunError::Elaborate)?;
+    let place: Option<(&Placing<'_>, _)> = Some((&unplaced, PlacementFor::Interpreter));
+    let options = ElaboratorOptions {
+        target: target.as_ref(),
+        optimize_interpreter: false,
+    };
+    let (mut ctx, elaborated) = match read {
+        ReadArtifact::Module(artifact) => {
+            let ModuleArtifact {
+                mut ctx,
+                module,
+                program,
+            } = *artifact;
+            let lowered = |(_, function): &(_, MirFunction)| function.is_lowered();
+            if !program.functions.iter().all(lowered) {
+                lower_artifact_module(&mut ctx, module, &program.declarations)
+                    .map_err(ArtifactRunError::LowerLit)?;
+            }
+            let entries = entry_roots(&program);
+            let generators = (module, &program.declarations);
+            let elaborated =
+                elaborate_module(&mut ctx, &unplaced, place, generators, &entries, options);
+            (ctx, elaborated)
+        }
+        ReadArtifact::MirText(parsed) => {
+            let mut program = parsed.program;
+            lower_lit_artifact(&mut program, &unplaced).map_err(ArtifactRunError::LowerLit)?;
+            let mut ctx = Context::new();
+            crate::dialect::register(&mut ctx).map_err(|error| {
+                ArtifactRunError::Elaborate(MonoError {
+                    kind: MonoErrorKind::Unsupported,
+                    function: None,
+                    construct: error.disp(&ctx).to_string(),
+                })
+            })?;
+            let entries = entry_roots(&program);
+            let elaborated = elaborate(
+                &mut ctx, &unplaced, place, &program, None, &entries, options,
+            );
+            (ctx, elaborated)
+        }
+    };
+    let elaborated = elaborated
+        .and_then(Elaborated::whole)
+        .map_err(ArtifactRunError::Elaborate)?;
     let roots: Vec<String> = elaborated.entries.values().cloned().collect();
     finish_elaborated(
         &mut ctx,

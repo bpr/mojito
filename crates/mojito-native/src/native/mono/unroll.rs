@@ -46,7 +46,7 @@ impl Specializer<'_> {
             && self
                 .functions
                 .get(target.as_str())
-                .is_some_and(|function| !function.removed_args.is_empty());
+                .is_some_and(|header| !header.removed_args.is_empty());
         let (bindings, arguments) = self.nested_bindings(target, iteration, reduced)?;
         *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
         Ok(Some(reduced))

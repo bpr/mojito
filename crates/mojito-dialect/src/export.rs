@@ -596,6 +596,38 @@ pub(crate) fn slot_values(
         .collect())
 }
 
+/// The regions of `op` in the order MIR lists its instruction's blocks
+/// (`instruction_regions_mut`): an `hlcf.if`'s `then`, its elifs'
+/// condition and `then` regions, then its `else`; an `hlcf.match`'s cases,
+/// then its `else`; a `lit.try`'s body, its handlers, then its `else`.
+/// Every other op's regions keep their order.
+pub(crate) fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Region>> {
+    let regions: Vec<_> = op.deref(ctx).regions().collect();
+    if regions.is_empty() {
+        return regions;
+    }
+    if Operation::is_op::<IfOp>(op, ctx) {
+        let mut ordered = vec![regions[0]];
+        ordered.extend(regions.iter().skip(2).copied());
+        ordered.push(regions[1]);
+        ordered
+    } else if Operation::is_op::<MatchOp>(op, ctx) {
+        let mut ordered = regions[1..].to_vec();
+        ordered.push(regions[0]);
+        ordered
+    } else if Operation::is_op::<TryOp>(op, ctx) && regions.len() > FIRST_HANDLER_REGION {
+        let mut ordered = vec![regions[TRY_REGION]];
+        ordered.extend(regions[FIRST_HANDLER_REGION..].iter().copied());
+        ordered.push(regions[ELSE_REGION]);
+        if Operation::get_op::<TryOp>(op, ctx).is_some_and(|op| op.has_finally(ctx)) {
+            ordered.push(regions[FINALLY_REGION]);
+        }
+        ordered
+    } else {
+        regions
+    }
+}
+
 /// The compile-time parameter a `mojito.body` names by `id`.
 pub(crate) fn param_id(id: &PayloadParamId) -> ParamId {
     ParamId {
@@ -2724,38 +2756,6 @@ fn push_mir_ordered_ops(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<Ptr<Ope
                 push_mir_ordered_ops(ctx, inner, out);
             }
         }
-    }
-}
-
-/// The regions of `op` in the order MIR lists its instruction's blocks
-/// (`instruction_regions_mut`): an `hlcf.if`'s `then`, its elifs'
-/// condition and `then` regions, then its `else`; an `hlcf.match`'s cases,
-/// then its `else`; a `lit.try`'s body, its handlers, then its `else`.
-/// Every other op's regions keep their order.
-fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Region>> {
-    let regions: Vec<_> = op.deref(ctx).regions().collect();
-    if regions.is_empty() {
-        return regions;
-    }
-    if Operation::is_op::<IfOp>(op, ctx) {
-        let mut ordered = vec![regions[0]];
-        ordered.extend(regions.iter().skip(2).copied());
-        ordered.push(regions[1]);
-        ordered
-    } else if Operation::is_op::<MatchOp>(op, ctx) {
-        let mut ordered = regions[1..].to_vec();
-        ordered.push(regions[0]);
-        ordered
-    } else if Operation::is_op::<TryOp>(op, ctx) && regions.len() > FIRST_HANDLER_REGION {
-        let mut ordered = vec![regions[TRY_REGION]];
-        ordered.extend(regions[FIRST_HANDLER_REGION..].iter().copied());
-        ordered.push(regions[ELSE_REGION]);
-        if Operation::get_op::<TryOp>(op, ctx).is_some_and(|op| op.has_finally(ctx)) {
-            ordered.push(regions[FINALLY_REGION]);
-        }
-        ordered
-    } else {
-        regions
     }
 }
 

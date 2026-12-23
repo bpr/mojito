@@ -29,11 +29,11 @@
 //! The elaborator keeps `kgen.is_run_in_comptime_interpreter`, which
 //! upstream folds to `false` once it has elaborated (`Elaborator.cpp:3040`).
 //!
-//! A callee's receiver type is read from its MIR template's entry slot
-//! when its call holds none (the shared `receiver_pattern`): each generator
-//! is imported from that template, so the fact is the generator's
-//! entry-block argument, read where it was made while the shared
-//! specializer reads MIR bodies (R3389).
+//! The shared specializer reads no body: a callee's removed parameters and
+//! arguments, and its receiver's type when its call holds none (the shared
+//! `receiver_pattern`), are its generator's header
+//! ([`mojito_dialect::header`]), read off the op, or off the package body
+//! the generator will be imported from.
 //!
 //! An instance binding parameters is cloned like any other, then each
 //! parameter use on the cloned ops is closed under its bindings by the
@@ -171,10 +171,10 @@
 //! call indirect where upstream never does (R3327).
 //!
 //! An instance of a generator without its unused arguments, upstream's
-//! `_REMOVED_ARG` clone, is built from that generator, imported beside the
-//! others when the program and its package hold none
-//! ([`Specializer::reduced_generator`]). Each call bound to one drops the
-//! operands its callee removed, by the shared positions
+//! `_REMOVED_ARG` clone, is built from that generator, made of the full one
+//! beside the others when the program and its package hold none
+//! (`GeneratorModule::without_removed_arguments`). Each call bound to one
+//! drops the operands its callee removed, by the shared positions
 //! (`drop_removed_call_arguments`, `drop_removed_arguments`), whether a
 //! direct, method, witness, indirect, or construction call. A copy of
 //! `Variant` storage naming no constructor is written as the copies of its
@@ -204,6 +204,7 @@ use mojito_dialect::export::{
     ExportedItem, export_body, export_items, mir_ordered_ops, value_register,
 };
 use mojito_dialect::fold::FoldAdaptor;
+use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
 };
@@ -508,9 +509,8 @@ impl fmt::Display for Construct {
     }
 }
 
-/// Elaborate the program `generators` holds from `entries`, over
-/// `program`, the MIR it was imported from, against `package`, as
-/// `options` ask.
+/// Elaborate `program`'s generators from `entries` against `package`, as
+/// `options` ask: [`elaborate_module`] of the module `program` imports as.
 ///
 /// `locate` places the spans and call sites of the generators it
 /// imports. With `place`, a reader's placement of a span, each generator
@@ -547,9 +547,41 @@ pub fn elaborate(
                 construct: format!("the program does not import: {}", error.disp(ctx)),
             })
             .and_then(|mut generators| {
-                elaborate_generators(ctx, &mut generators, program, package, entries, options)
+                elaborate_generators(ctx, &mut generators, package, entries, options)
             });
-        undecodable_declarations(program).map_or(elaborated, Err)
+        undecodable_declarations(&program.declarations).map_or(elaborated, Err)
+    })
+}
+
+/// Elaborate the generators the module `module` of `ctx` holds, declared
+/// by `declarations`, from `entries`, as `options` ask: an artifact's, as
+/// it was read, linking no package.
+///
+/// `locate` and `place` place them as [`elaborate`] places the ones it
+/// imports.
+///
+/// # Errors
+///
+/// As [`elaborate`].
+pub fn elaborate_module(
+    ctx: &mut Context,
+    locate: &Placing<'_>,
+    place: Option<(&Placing<'_>, PlacementFor)>,
+    (module, declarations): (ModuleOp, &MirDeclarations),
+    entries: &[String],
+    options: ElaboratorOptions<'_>,
+) -> Result<Elaborated, MonoError> {
+    on_elaborator_stack(|| {
+        let place = place.map(|(place, reader)| (place as _, reader));
+        GeneratorModule::of_module(ctx, module, declarations, locate, place)
+            .map_err(|error| MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct: format!("the module does not read: {}", error.disp(ctx)),
+            })
+            .and_then(|mut generators| {
+                elaborate_generators(ctx, &mut generators, None, entries, options)
+            })
     })
 }
 
@@ -655,12 +687,11 @@ pub fn concrete_program(
 fn elaborate_generators(
     ctx: &mut Context,
     generators: &mut GeneratorModule<'_>,
-    program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(program, options.target).importing(package);
+    let mut specializer = Specializer::new(ctx, generators, package, options.target)?;
     let mut entry_map = HashMap::new();
     for entry in entries {
         entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
@@ -691,10 +722,11 @@ fn elaborate_generators(
             construct: format!("a struct instance does not import: {}", error.disp(ctx)),
         })?;
     let module = generators.module();
+    let sizes = template_sizes(ctx, generators, &accepted);
     let instances = rebuild_module(ctx, module, accepted, &mut refusals);
     let counts = if refusals.is_empty() {
         let output = Specializer::verified_output(concrete_program(ctx, &params, module)?)?;
-        specializer.counts(&output)
+        specializer.counts(&sizes, &output)
     } else {
         ElaborationCounts::default()
     };
@@ -951,26 +983,26 @@ impl Instantiation<'_, '_, '_, '_> {
     /// detached `kgen.func`; `None` when it is refused, its refusals
     /// recorded.
     fn instantiate(&mut self, bindings: &Bindings) -> Result<Option<Ptr<Operation>>, MonoError> {
-        let reduced = self.specializer.reduced_generator(&self.template, bindings);
-        let generator = match (&reduced, self.shared.package) {
-            (Some((function, declaration)), _) => self
-                .shared
-                .generators
-                .import_generator(
-                    self.ctx,
-                    &mojito_symbol::symbol::removed_argument_symbol(&self.template),
-                    function,
-                    declaration,
-                )
-                .map(Some),
-            (None, Some(bodies)) => {
-                package_body_failure(bodies, &self.template).map_or(Ok(()), Err)?;
-                self.shared
-                    .generators
-                    .materialize(self.ctx, bodies, &self.template)
-            }
-            (None, None) => Ok(self.shared.generators.function(&self.template)),
+        if let Some(bodies) = self.shared.package {
+            package_body_failure(bodies, &self.template).map_or(Ok(()), Err)?;
+        }
+        let mut declaration = self.specializer.declaration(&self.template).cloned();
+        let generators = &mut *self.shared.generators;
+        let mut generator = match self.shared.package {
+            Some(bodies) => generators.materialize(self.ctx, bodies, &self.template),
+            None => Ok(generators.function(&self.template)),
         };
+        if let Some(full) = &declaration
+            && matches!(generator, Ok(Some(_)))
+            && self.specializer.reduces(&self.template, bindings)
+        {
+            generator = generators
+                .without_removed_arguments(self.ctx, &self.template, full)
+                .map(|(op, reduced)| {
+                    declaration = Some(reduced);
+                    Some(op)
+                });
+        }
         let generator = match generator {
             Ok(Some(op)) if Operation::get_op::<GeneratorOp>(op, self.ctx).is_some() => op,
             Ok(_) => {
@@ -991,9 +1023,6 @@ impl Instantiation<'_, '_, '_, '_> {
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
             .cloned();
-        let declaration = reduced
-            .map(|(_, declaration)| declaration)
-            .or_else(|| self.specializer.declaration(&self.template).cloned());
         let declaration = match declaration {
             Some(declaration) => {
                 let (template, name) = (self.template.clone(), self.name.clone());
@@ -3359,13 +3388,32 @@ fn operates_on_struct(ctx: &Context, params: &ExportContext, op: Ptr<Operation>)
         .any(|ty| export_type(ctx, params, ty).is_ok_and(|ty| calls_operator_method(&ty)))
 }
 
-/// The failure of a package declaration the elaboration of `program`
-/// reached that does not decode: a miss to every lookup that reached it, so
-/// it outranks whatever that miss made the elaboration conclude, an
-/// import's failure and an instance's refusal included.
-fn undecodable_declarations(program: &MirProgram) -> Option<MonoError> {
-    let failures = program
-        .declarations
+/// The instructions and the blocks of the body each instance of
+/// `accepted` was made of, by template, for each made under a name of its
+/// own ([`body_size`]).
+fn template_sizes(
+    ctx: &Context,
+    generators: &GeneratorModule<'_>,
+    accepted: &[Accepted],
+) -> HashMap<String, (usize, usize)> {
+    let mut sizes = HashMap::new();
+    for instance in accepted {
+        if instance.name != instance.template
+            && !sizes.contains_key(&instance.template)
+            && let Some(op) = generators.function(&instance.template)
+        {
+            sizes.insert(instance.template.clone(), body_size(ctx, op));
+        }
+    }
+    sizes
+}
+
+/// The failure of a package declaration the elaboration under
+/// `declarations` reached that does not decode: a miss to every lookup that
+/// reached it, so it outranks whatever that miss made the elaboration
+/// conclude, an import's failure and an instance's refusal included.
+fn undecodable_declarations(declarations: &MirDeclarations) -> Option<MonoError> {
+    let failures = declarations
         .imported
         .as_ref()
         .map_or_default(mojito_checked::declarations::ImportedDeclarations::failures);

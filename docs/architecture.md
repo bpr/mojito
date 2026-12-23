@@ -229,7 +229,7 @@ each named by its accessor and each computed once:
 |---|---|---|---|
 | Parametric MIR | `mir()` | The ownership-verified, pre-drop `MirProgram` the driver lowered; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | Ownership analysis |
 | Lit-lowered MIR | `lit_lowered_mir()` | Parametric MIR with drops inserted, imported keeping its slots (`import_parametric_program`), and the dialects' `lower-lit` run on every program body (`dialect::transforms::pre_elaboration::lower_lit_pipeline`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | The elaborator with the pipeline off; examples and the heavy round trip. With the pipeline on, the pipeline runs on the module `lower-lit` left, never crossing back to MIR |
-| Drop-elaborated MIR | `elaborated_mir()` | The program's generators after the dialects' `lower-lit` and pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, which imports it again, beside an imported package's bodies |
+| Drop-elaborated MIR | `elaborated_mir()` | The program's generators after the dialects' `lower-lit` and pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, whose generator module imports it again, beside an imported package's bodies |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`FinishedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (`artifact_mir()`, tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
@@ -576,7 +576,17 @@ import (every compilation that links the bundled library):
 
 `native::elaborate` is the one elaborator below the waist, with `native::mono`
 the specializer it shares (instance identity, parameter substitution, and
-selection, never a body). `Compiler` runs it from the program's entry roots
+selection, never a body). The specializer is built over the generator
+module and the program's declarations and holds no MIR body. What it asks
+of a callee before the elaborator clones it is the generator's header
+(`dialect::header::GeneratorHeader`): the parameters and arguments
+`remove-unused-params` removed, its run-time parameter count, and the
+receiver type its entry block gives. Upstream reads the same off a
+generator's op, whose region its bytecode reader loads only once the
+generator is materialized, so a lookup alone materializes no package body
+as a generator here either. A direct call of a generator that removed
+arguments names a clone without them, made on the ops
+(`GeneratorModule::without_removed_arguments`). `Compiler` runs it from the program's entry roots
 for each consumer, in that consumer's context: `run` elaborates each
 generator placed for the VM, a native compile places it for the lowering,
 and `concrete_mir()` caches one exported elaboration for inspection. A
@@ -9882,7 +9892,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   among them, names its constructor or destructor and is lowered to its
   call (the dialects' `name_spliced_lifecycles`). A callee
   `remove-unused-params` reduced is spliced as the generator without its
-  removed arguments (`reduced_generator`). A call stays a call when its
+  removed arguments. A call stays a call when its
   callee keeps its slots, when its compile-time binding keeps it (a value
   only the elaborator folds, a type still naming a bound pack,
   or a callable bound to a closure), when it
@@ -11750,9 +11760,11 @@ as the loading gate artifact execution sits behind; verification policy itself
 never moves out of `mir::verify`. `artifact::run_artifact` composes the
 artifact reader, whose format 1 gate that is,
 with the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`
-(the CLI `exec` subcommand's engine): the artifact is drop-elaborated MIR,
-which may be generic, and the loaded program is elaborated to the
-elaborator's `kgen.func` ops from its entry roots and finished with the
+(the CLI `exec` subcommand's engine): the artifact is a drop-elaborated
+program, which may be generic. A module's generators are elaborated where
+they were read (`native::elaborate::elaborate_module`), and MIR text is
+imported as a module first (`elaborate`). Either becomes the
+elaborator's `kgen.func` ops from its entry roots, finished with the
 optimizing pipeline, as a compiled source program is. It is not drop-elaborated or
 ownership-analyzed again. The composition lives in
 `src/artifact.rs`, beside rather than inside `Compiler`: the artifact path

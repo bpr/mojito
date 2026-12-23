@@ -15,31 +15,42 @@ use mojito_vm::runtime::RuntimeError;
 use std::collections::BTreeMap;
 
 impl<'a> Specializer<'a> {
-    /// The specializer of `source`: the worklist, instance keys and names,
-    /// and call binding the elaborator over `kgen.generator` ops
+    /// The specializer of `generators`, whose module `ctx` holds, a callee
+    /// it does not define being `package`'s: the worklist, instance keys and
+    /// names, and call binding the elaborator over `kgen.generator` ops
     /// (`native::elaborate`) runs on.
-    pub(in crate::native) fn new(source: &'a MirProgram, target: Option<&'a NativeTarget>) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// A generator whose header does not read.
+    pub(in crate::native) fn new(
+        ctx: &Context,
+        generators: &GeneratorModule<'a>,
+        package: Option<&'a PackageBodies>,
+        target: Option<&'a NativeTarget>,
+    ) -> Result<Self, MonoError> {
+        let source = generators.declarations();
+        let headers = generators.headers(ctx).map_err(|error| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("a generator does not read: {}", error.disp(ctx)),
+        })?;
+        Ok(Self {
             source,
             target,
-            functions: bodies::Bodies::new(source),
+            functions: headers::Headers::new(headers, package),
             declarations: Catalog::new(
                 source
-                    .declarations
                     .functions
                     .iter()
                     .map(|d| (d.lowered_name.as_str(), d)),
-                source.declarations.imported.as_ref(),
+                source.imported.as_ref(),
             ),
             structs: Catalog::new(
-                source
-                    .declarations
-                    .structs
-                    .iter()
-                    .map(|d| (d.name.as_str(), d)),
-                source.declarations.imported.as_ref(),
+                source.structs.iter().map(|d| (d.name.as_str(), d)),
+                source.imported.as_ref(),
             ),
-            struct_catalog: Rc::new(StructCatalog::new(&source.declarations)),
+            struct_catalog: Rc::new(StructCatalog::new(source)),
             queue: VecDeque::new(),
             instances: Vec::new(),
             instance_index: HashMap::new(),
@@ -55,12 +66,11 @@ impl<'a> Specializer<'a> {
             instance_types: HashMap::new(),
             applications: Rc::new(Applications {
                 declared: source
-                    .declarations
                     .functions
                     .iter()
                     .map(|declaration| declaration.lowered_name.clone())
                     .collect(),
-                imported: source.declarations.imported.clone(),
+                imported: source.imported.clone(),
                 ..Applications::default()
             }),
             fuel: mojito_vm::crossing::CTFE_FUEL,
@@ -83,16 +93,7 @@ impl<'a> Specializer<'a> {
             blocked: None,
             discoveries: HashMap::new(),
             unroll_spent: 0,
-        }
-    }
-
-    /// Elaborate against `package` too: a callee the program does not
-    /// define is the package's.
-    pub(in crate::native) fn importing(mut self, package: Option<&'a PackageBodies>) -> Self {
-        if let Some(package) = package {
-            self.functions = self.functions.importing(package);
-        }
-        self
+        })
     }
 
     /// The declarations a reflected field-name list's construction names.
@@ -107,12 +108,12 @@ impl<'a> Specializer<'a> {
     /// entry with no body, or with a parameter left unbound, is refused.
     pub(in crate::native) fn demand_entry(&mut self, entry: &str) -> Result<String, MonoError> {
         let decl = self.declarations.get(entry);
-        self.functions.get(entry).ok_or_else(|| {
-            self.error(
+        if !self.functions.contains_key(entry) {
+            return Err(self.error(
                 None,
                 format!("entry function `{entry}` (not found in the MIR program)"),
-            )
-        })?;
+            ));
+        }
         if decl.is_some_and(|decl| decl.argument_binders().next().is_some()) {
             return Err(self.error(
                 Some(entry),
@@ -171,25 +172,28 @@ impl<'a> Specializer<'a> {
         &self,
         template: &str,
         reduced: bool,
-    ) -> &'a [mojito_types::param_expr::ParamId] {
+    ) -> Rc<[mojito_types::param_expr::ParamId]> {
         self.functions
             .get(template)
-            .filter(|function| reduced || function.removed_args.is_empty())
-            .map_or(&[], |function| function.removed_params.as_slice())
+            .filter(|header| reduced || header.removed_args.is_empty())
+            .map_or_else(Rc::default, |header| header.removed_params)
     }
 
     /// Whether a demand of `template` that `bindings` carry takes the
-    /// generator with its unused arguments removed ([`InstanceKey::reduced`]).
-    pub(super) fn reduces(&self, template: &str, bindings: &Bindings) -> bool {
+    /// generator with its unused arguments removed ([`InstanceKey::reduced`]),
+    /// upstream's `_REMOVED_ARG` clone. The elaborator makes it where the
+    /// module and its package hold none
+    /// (`GeneratorModule::without_removed_arguments`).
+    pub(in crate::native) fn reduces(&self, template: &str, bindings: &Bindings) -> bool {
         bindings.reduced
             && self
                 .functions
                 .get(template)
-                .is_some_and(|function| !function.removed_args.is_empty())
+                .is_some_and(|header| !header.removed_args.is_empty())
     }
 
     /// Whether `target`'s reduced generator removed its method receiver
-    /// ([`MirFunction::removed_args`]), so a call of it passes none.
+    /// (`GeneratorHeader::removed_args`), so a call of it passes none.
     pub(in crate::native) fn removes_receiver(&self, target: &str) -> bool {
         self.declarations
             .get(target)
@@ -197,7 +201,7 @@ impl<'a> Specializer<'a> {
             && self
                 .functions
                 .get(target)
-                .is_some_and(|function| function.removed_args.contains(&0))
+                .is_some_and(|header| header.removed_args.contains(&0))
     }
 
     /// Drop from a direct call of `target`'s reduced generator the
@@ -215,14 +219,14 @@ impl<'a> Specializer<'a> {
         target: &str,
         mut operands: mojito_mir::mir::CallOperands<'_, T>,
     ) -> Vec<T> {
-        let (Some(declaration), Some(function)) =
+        let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
         let positional = mojito_mir::mir::removed_argument_operands(
             declaration,
-            &function.removed_args,
+            &header.removed_args,
             operands.args.len(),
         );
         operands.remove(&positional)
@@ -237,14 +241,14 @@ impl<'a> Specializer<'a> {
         target: &str,
         mut operands: mojito_mir::mir::CallOperands<'_, T>,
     ) -> Vec<T> {
-        let (Some(declaration), Some(function)) =
+        let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
         let positional = mojito_mir::mir::removed_call_operands(
             declaration,
-            &function.removed_args,
+            &header.removed_args,
             operands.args.len(),
         );
         operands.remove(&positional)
@@ -318,7 +322,7 @@ impl<'a> Specializer<'a> {
         let removed = self
             .functions
             .get(target)
-            .map_or(&[][..], |function| function.removed_params.as_slice());
+            .map_or_else(Rc::default, |header| header.removed_params);
         let decls = &declaration.param_decls;
         declaration
             .mutability_binders()
@@ -521,25 +525,8 @@ impl<'a> Specializer<'a> {
         if self.instances.iter().any(|(known, n)| {
             n == &name
                 && known.arguments == key.arguments
-                && ((known.owner.is_some()
-                    && known.owner == key.owner
-                    && self
-                        .functions
-                        .get(known.template.as_str())
-                        .zip(self.functions.get(template))
-                        .is_some_and(|(known_body, template_body)| {
-                            functions_equivalent(
-                                (
-                                    known_body,
-                                    Signature::of(self.declarations.get(known.template.as_str())),
-                                ),
-                                (
-                                    template_body,
-                                    Signature::of(self.declarations.get(template)),
-                                ),
-                            )
-                        }))
-                    || (known.template == key.template && known.reduced == key.reduced))
+                && known.template == key.template
+                && known.reduced == key.reduced
         }) {
             self.record_struct_member(member.as_ref(), &name);
             self.note_reference(&name);
@@ -661,7 +648,6 @@ impl<'a> Specializer<'a> {
                     return None;
                 }
                 self.source
-                    .declarations
                     .reached_from_type(owner, method)
                     .then(|| method.to_string())
             });
@@ -1571,7 +1557,7 @@ impl<'a> Specializer<'a> {
             function,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
-            |name| self.source.declarations.trait_declaration(name),
+            |name| self.source.trait_declaration(name),
         )
     }
 
@@ -1741,7 +1727,7 @@ impl<'a> Specializer<'a> {
                 .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
                 .cloned()
                 .collect(),
-            traits: self.source.declarations.traits.clone(),
+            traits: self.source.traits.clone(),
             imported: None,
             collectors: mojito_checked::declarations::CollectorParams::default(),
         }
@@ -2012,7 +1998,7 @@ impl<'a> Specializer<'a> {
             }
             _ => ty.clone(),
         };
-        self.source.declarations.translated_type(&template)
+        self.source.translated_type(&template)
     }
 
     pub(super) fn param_constant(
@@ -2175,12 +2161,7 @@ impl<'a> Specializer<'a> {
                     .declaration(nominal_template(struct_name))
                     .is_none_or(|declaration| declaration.argument_binders().next().is_none())
             {
-                let Some(body) = self.functions.get(target.as_str()) else {
-                    continue;
-                };
-                if function_types(body, Signature::of(self.declarations.get(target.as_str())))
-                    .any(|ty| is_symbolic(&ty))
-                {
+                if self.reads_parameters(target) {
                     continue;
                 }
                 *target = SymbolRef::new(self.enqueue(target, self.base_bindings(), Vec::new())?);
@@ -2224,6 +2205,17 @@ impl<'a> Specializer<'a> {
             .collect()
     }
 
+    /// Whether a compile-time parameter is in scope in `target`'s body, its
+    /// own, one it is nested under ([`Self::binder_scope`]), or its struct's,
+    /// so its values' types may name one and no unbound instance of it is
+    /// concrete.
+    fn reads_parameters(&self, target: &str) -> bool {
+        !self.binder_scope(target).is_empty()
+            || mojito_symbol::symbol::split_method_symbol(target)
+                .and_then(|(owner, _)| self.structs.get(owner))
+                .is_some_and(|owner| owner.argument_binders().next().is_some())
+    }
+
     /// The compile-time parameters of the trait whose member `template`
     /// is, or is nested in: upstream's `_Self`, which encloses the member
     /// as a struct's binders enclose its methods, so each of its instances
@@ -2233,7 +2225,7 @@ impl<'a> Specializer<'a> {
             template,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
-            |name| self.source.declarations.trait_declaration(name),
+            |name| self.source.trait_declaration(name),
         )
     }
 
@@ -2705,16 +2697,7 @@ impl<'a> Specializer<'a> {
     /// for a generic or still-symbolic body, left for the call sites that
     /// bind it.
     fn enqueue_function_value(&mut self, target: &str) -> Result<Option<String>, MonoError> {
-        let Some(body) = self.functions.get(target) else {
-            return Ok(None);
-        };
-        if function_types(body, Signature::of(self.declarations.get(target)))
-            .any(|ty| is_symbolic(&ty))
-            || self
-                .declarations
-                .get(target)
-                .is_some_and(|declaration| declaration.argument_binders().next().is_some())
-        {
+        if !self.functions.contains_key(target) || self.reads_parameters(target) {
             return Ok(None);
         }
         self.enqueue(target, self.base_bindings(), Vec::new())
@@ -3160,12 +3143,11 @@ impl<'a> Specializer<'a> {
         f: impl FnOnce(&mojito_mir::mir::ConsumeJudge<'_>) -> R,
     ) -> R {
         f(&mojito_mir::mir::ConsumeJudge {
-            register_passable: &|ty| self.source.declarations.register_passable(ty),
+            register_passable: &|ty| self.source.register_passable(ty),
             // A struct element names its `__deinit__` by now when it has
             // one.
             runs_no_code: &|ty| {
-                ty.kind().as_non_simd_struct().is_some()
-                    || self.source.declarations.drop_runs_no_code(ty)
+                ty.kind().as_non_simd_struct().is_some() || self.source.drop_runs_no_code(ty)
             },
             instance: true,
             lowered: self.lowered_body,
@@ -3178,7 +3160,7 @@ impl<'a> Specializer<'a> {
     /// struct instance, as its laid-out declaration's `IsTriviallyCopyable`
     /// row holds.
     pub(super) fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
-        self.source.declarations.copy_runs_no_code(ty)
+        self.source.copy_runs_no_code(ty)
             || ty
                 .kind()
                 .as_non_simd_struct()
@@ -3713,10 +3695,11 @@ fn constraint_expressions(constraint: &GenericConstraint) -> Vec<ParamExpr> {
 }
 
 /// The pass statistics of a finished elaboration: every instance minted under
-/// a name other than its template's is a generator instance.
+/// a name other than its template's is a generator instance. `sizes` holds
+/// the instructions and the blocks of each instance's template body.
 pub(super) fn elaboration_counts(
     instances: &[(InstanceKey, String)],
-    templates: &bodies::Bodies<'_>,
+    sizes: &HashMap<String, (usize, usize)>,
     program: &MirProgram,
 ) -> ElaborationCounts {
     let output: HashSet<&str> = program
@@ -3730,11 +3713,12 @@ pub(super) fn elaboration_counts(
             continue;
         }
         let row = generators.entry(key.template.as_str()).or_insert_with(|| {
-            let template = templates.get(&key.template);
+            let (template_instructions, template_blocks) =
+                sizes.get(&key.template).copied().unwrap_or_default();
             GeneratorCount {
                 template: key.template.clone(),
-                template_instructions: template.map_or(0, MirFunction::instruction_count),
-                template_blocks: template.map_or(0, MirFunction::block_count),
+                template_instructions,
+                template_blocks,
                 ..GeneratorCount::default()
             }
         });
@@ -3862,7 +3846,7 @@ struct InstanceCopyParts<'s, 'a> {
 
 impl mojito_mir::mir::CopyParts for InstanceCopyParts<'_, '_> {
     fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
-        self.specializer.source.declarations.copy_runs_no_code(ty)
+        self.specializer.source.copy_runs_no_code(ty)
     }
 
     fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {

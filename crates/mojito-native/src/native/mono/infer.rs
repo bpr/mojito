@@ -165,14 +165,14 @@ impl Specializer<'_> {
         let removed = self.removed_params(target, bindings.reduced);
         bind_explicit_value_arguments(
             &declaration.param_decls,
-            removed,
+            &removed,
             param_args,
             &self.constant_values,
             &mut bindings,
             target,
             &self.enclosing,
         )?;
-        apply_defaults(&declaration.argument_view(), removed, &mut bindings)?;
+        apply_defaults(&declaration.argument_view(), &removed, &mut bindings)?;
         if bindings.self_instance.is_none()
             && let Some(receiver_pattern) = receiver_pattern_for_instance.as_ref()
             && !carries_instance_in_slots(peel_refs(receiver_pattern))
@@ -330,7 +330,7 @@ impl Specializer<'_> {
         let mut owner_covered = self.bind_call_receiver(owner, target, receiver, &mut bindings)?;
         apply_defaults(
             &declaration.argument_view(),
-            self.removed_params(target, bindings.reduced),
+            &self.removed_params(target, bindings.reduced),
             &mut bindings,
         )?;
         let receiver_pattern = self.receiver_pattern(owner, target)?;
@@ -612,19 +612,16 @@ impl Specializer<'_> {
             })
     }
 
-    /// The declared type of `target`'s receiver parameter, which its body's
-    /// entry types; an initializer's `out self`, its result's.
+    /// The declared type of `target`'s receiver parameter, which its
+    /// generator's entry block types; an initializer's `out self`, its result's.
     fn receiver_pattern(&self, owner: &str, target: &str) -> Result<Ty, MonoError> {
-        let out_self = self
-            .declarations
-            .get(target)
+        let declaration = self.declarations.get(target);
+        declaration
             .filter(|declaration| mojito_mir::mir::returns_out_self(target, declaration))
-            .map(|declaration| declaration.ret_ty.clone());
-        out_self
+            .map(|declaration| declaration.ret_ty.clone())
             .or_else(|| {
-                self.functions
-                    .get(target)
-                    .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
+                let header = self.functions.get(target)?;
+                Signature::of(declaration).param_ty_with(0, |_| header.receiver)
             })
             .ok_or_else(|| {
                 self.error(

@@ -267,7 +267,7 @@ impl Specializer<'_> {
         trait_name: &str,
         visiting: &mut HashSet<(String, String)>,
     ) -> Option<bool> {
-        let declarations = &self.source.declarations;
+        let declarations = self.source;
         // A `SIMD`, a `Bool`, or a `Pointer` answers a trait its declaration
         // lists, or one such a trait refines, as the struct it is.
         let bridged = if ty.is_simd() {

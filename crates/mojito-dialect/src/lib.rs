@@ -52,6 +52,7 @@ pub mod dialect_legality;
 pub mod effects;
 pub mod export;
 pub mod fold;
+pub mod header;
 pub mod hlcf;
 pub mod import;
 pub mod index;

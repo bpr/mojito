@@ -8,6 +8,23 @@ fn host_target() -> Option<NativeTarget> {
     NativeTarget::host()
 }
 
+/// A fresh context with every dialect registered.
+fn dialect_context() -> Context {
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).expect("register the dialects");
+    ctx
+}
+
+/// The module of `program`'s generators, unplaced.
+fn generators<'a>(ctx: &mut Context, program: &'a MirProgram) -> GeneratorModule<'a> {
+    GeneratorModule::new(ctx, program, &|_| None).expect("the program imports")
+}
+
+/// The specializer of `generators`, for no target and no package.
+fn specializer<'a>(ctx: &Context, generators: &GeneratorModule<'a>) -> Specializer<'a> {
+    Specializer::new(ctx, generators, None, None).expect("each header reads")
+}
+
 /// The elaborator's concrete program from `roots`, exported back to MIR so
 /// a test reads its instances.
 #[derive(Debug)]
@@ -16,21 +33,30 @@ struct SpecializedProgram {
     compile_time_output: String,
 }
 
-/// Elaborate `program` from `roots` over the dialects, unplaced, and export
-/// its `kgen.func` ops.
+/// Elaborate the whole program `program` from `roots` over the dialects,
+/// unplaced, and export its `kgen.func` ops.
 fn specialize(
     program: &MirProgram,
     roots: &[String],
     target: Option<&NativeTarget>,
 ) -> Result<SpecializedProgram, MonoError> {
-    let mut ctx = mojito_dialect::pliron::context::Context::new();
-    mojito_dialect::register(&mut ctx).expect("register the dialects");
+    specialize_against(program, None, roots, target)
+}
+
+/// [`specialize`] of a program importing `package`'s bodies.
+fn specialize_against(
+    program: &MirProgram,
+    package: Option<&PackageBodies>,
+    roots: &[String],
+    target: Option<&NativeTarget>,
+) -> Result<SpecializedProgram, MonoError> {
+    let mut ctx = dialect_context();
     let elaborated = crate::native::elaborate::elaborate(
         &mut ctx,
         &|_| None,
         None,
         program,
-        None,
+        package,
         roots,
         crate::native::elaborate::ElaboratorOptions {
             target,
@@ -1156,7 +1182,9 @@ fn demanded_member_its_instance_disproves_is_an_error() {
         .compile_source(CONDITIONAL_MEMBERS, std::path::Path::new("mono_test.mojo"))
         .expect("compile conditional members");
     let program = compiled.drop_elaborated_mir();
-    let mut specializer = Specializer::new(program, None);
+    let mut ctx = dialect_context();
+    let generators = generators(&mut ctx, program);
+    let mut specializer = specializer(&ctx, &generators);
     let available = slot_bindings(&specializer, Ty::int());
     specializer
         .enqueue(&nullary_slot_init(), available, Vec::new())
@@ -1217,7 +1245,9 @@ fn trivial_value_and_pack_clauses_are_decided() {
         )
         .expect("compile trivial and value members");
     let program = compiled.drop_elaborated_mir();
-    let specializer = Specializer::new(program, None);
+    let mut ctx = dialect_context();
+    let generators = generators(&mut ctx, program);
+    let specializer = specializer(&ctx, &generators);
     let cell = |argument: &str, n: i64| {
         let template = &specializer.structs["Cell"];
         let mut bindings = specializer.base_bindings();
@@ -1353,7 +1383,9 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
         .expect("compile conformance program");
     assert!(compiled.imported_package().is_some());
     let program = compiled.drop_elaborated_mir();
-    let specializer = Specializer::new(program, None);
+    let mut ctx = dialect_context();
+    let generators = generators(&mut ctx, program);
+    let specializer = specializer(&ctx, &generators);
     let list = Ty::new(TyKind::Struct(
         SymbolRef::new("List"),
         vec![TyArg::Ty(Ty::int())],
@@ -2362,6 +2394,55 @@ fn specialized_with_removed(
             .push(id);
     }
     specialize(&program, &["main".to_string()], host_target().as_ref())
+}
+
+/// A template whose run removed an argument, with no `_REMOVED_ARG` clone in
+/// the module, is instantiated as the clone the elaborator makes of its
+/// generator, and the direct call passes nothing for the argument.
+#[test]
+fn a_direct_call_takes_the_clone_made_of_a_generator_that_removed_an_argument() {
+    let source = "@no_inline\n\
+         def first(a: Int, unused: Int) -> Int:\n\
+         \x20   return a + 1\n\
+         def main():\n\
+         \x20   print(first(4, 5))\n";
+    let compiled = mojito::Compiler::default()
+        .with_snippet_module_scope()
+        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .expect("compile an unused argument");
+    // The lowering the pipeline has not yet removed the argument from.
+    let mut program = compiled.lit_lowered_mir().clone();
+    program
+        .functions
+        .iter_mut()
+        .find(|(name, _)| name == "first")
+        .expect("`first` has a body")
+        .1
+        .removed_args
+        .push(1);
+
+    let mut ctx = dialect_context();
+    let module = generators(&mut ctx, &program);
+    let header = module.headers(&ctx).expect("each header reads")["first"].clone();
+    assert_eq!((header.n_params, &*header.removed_args), (2, &[1][..]));
+
+    let specialized = specialize_against(
+        &program,
+        compiled.imported_package().map(|package| &package.bodies),
+        &["main".to_string()],
+        host_target().as_ref(),
+    )
+    .expect("elaborate the clone");
+    let clone = mojito_symbol::symbol::removed_argument_symbol("first");
+    assert_eq!(function(&specialized, &clone).n_params, 1);
+    let passed: Vec<usize> = instructions(&function(&specialized, "main").body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::Call { func, args, .. } if func.0.as_str() == clone => Some(args.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passed, [1]);
 }
 
 /// The instances of `template` the concrete `main` calls, in call order.

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The elaborator no longer reads MIR bodies to decide an instance. It is
+  built over the module of generators it clones and the program's
+  declarations, reads what it needs of a callee off the callee's
+  generator, and makes the clone of a generator without its unused
+  arguments on the ops. `mojito exec` elaborates the module it parsed,
+  where it exported the module to MIR and imported it again. Programs
+  compile to the same code (R3389).
+
 - The passes before elaboration no longer rebuild an op as a MIR
   instruction to answer a question about it. `remove-unused-params`,
   `inline-parametric`, `eliminate-dead-symbols`, the inliners' price, and

@@ -82,13 +82,14 @@ from.
 - Text that begins with `mojito-mir ` is format 1, loaded and verified as
   MIR (`mir::text::load_artifact`), its diagnostics at spans of the text.
 - Anything else is parsed as a module into a fresh context
-  (`print::parse_module`), its version checked, verified as above, exported
-  to the program it stands for (`export_program`, no package), and that
-  program verified as MIR, the form the elaborator reads until it reads a
-  module (R3389).
+  (`print::parse_module`), its version checked, verified as above, and
+  exported to the program it stands for (`export_program`, no package),
+  which is verified as MIR, whose verifier holds rules no op's verifier
+  does yet (R3286).
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,
-elaborates from the entry roots, finishes the concrete program with the
+elaborates from the entry roots, cloning the generators of the module it
+read (a format 1 artifact is imported as one first), finishes the concrete program with the
 optimizing pipeline, and runs it on the VM. `mojito opt FILE` with no pass
 writes any artifact it reads in this format, so it upgrades a format 1
 artifact.

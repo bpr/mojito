@@ -1794,31 +1794,6 @@ refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3389 The elaborator's specializer reads MIR bodies, where
-  upstream's elaborator reads the generators it clones**
-
-  `native::mono::Specializer` holds the `MirProgram` the generators were
-  imported from (`mono::bodies::Bodies`), so the elaborator needs MIR
-  though it clones `kgen.generator` ops.
-  - Probe: `Specializer::receiver_pattern` (`mono/infer.rs`) reads a
-    callee's receiver type from its MIR template's entry slot
-    (`body_slot_ty`), though the generator imported from that template
-    holds it as its entry-block argument. Read it through
-    `Signature::param_ty_with` over the generator's entry block, now that
-    `Signature` sits below both crates (R3276).
-  - Probe: the other body reads of `mono/specializer.rs`
-    (`demand_entry`, a callee's existence, a nested generator, a
-    `_REMOVED_ARG` clone, `family`), `mono/instances.rs`,
-    `mono/indirect.rs`, `mono/substitute.rs`, and `mono/seam.rs`.
-  - Probe: `exec` of an artifact module exports it to MIR
-    (`dialect::artifact::read_module`) only for the elaborator to import it
-    again. Once the specializer takes the module, `run_artifact` hands it
-    the module it read.
-  - Done when `Specializer::new` takes the generator module and the
-    program's `Declarations`, and no MIR body.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3454 The `elaborate-drops` and `lower-lit` pass goldens are MIR
   text, which nothing prints since artifacts became modules**
 
@@ -1863,9 +1838,18 @@ intro holds the stage's rules.
     `addressed_read`, `read_source`, `view_conversion`), and the read
     and unread handle before a stored handle's `ref.make`
     (`Emitter::stored_handle_operand`).
-  - The artifact reader exports a module to MIR for the elaborator
-    (`dialect::artifact::read_module`). Once R3389 lands it hands the
-    module over, and the export goes.
+  - The artifact reader exports the module it read only for the MIR
+    verifier, its declarations, and its entry names
+    (`dialect::artifact::read_module`), since the elaborator takes the
+    module itself. The export goes with the verifier.
+  - Probe: what MIR the elaborator still builds or reads (was R3389). Each
+    instance and the finished program are exported for the MIR verifier
+    (`Specializer::{check_instance, verified_output}`,
+    `elaborate::concrete_program`). `Specializer::{construct_constant,
+    construct_initializer}` write a constant's construction as MIR
+    instructions, which `GeneratorModule::import_ops` imports. A package
+    body, and its header (`GeneratorHeader::of_package_body`), come from
+    the MIR `PackageBodies` holds.
   - A format 1 artifact (MIR text) reaches ops only through `load_artifact`
     and the import. Keep that pair as its reader, or retire format 1 in
     `docs/non-goals.md` with `mojito opt` as the upgrade.
