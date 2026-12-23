@@ -575,10 +575,10 @@ impl<'a> Flatten<'a> {
     /// temporary, a function constant or closure among them. A value read
     /// through a reference stays a value.
     fn materialize_operand(&mut self, expression: Node<'a>, value: Reg) -> (Reg, Option<MirPlace>) {
+        if let Some(place) = self.loaded_place(value) {
+            return (value, Some(place));
+        }
         match self.last_instr() {
-            Some(MirInstr::LoadPlace { dest, place }) if *dest == value => {
-                return (value, Some(place.clone()));
-            }
             Some(MirInstr::UseVar {
                 dest,
                 var,
@@ -612,6 +612,14 @@ impl<'a> Flatten<'a> {
             self.establish_storage_loans(expression, place.root, loans);
         }
         materialized
+    }
+
+    /// The place whose load, the last op lowered, `value` is.
+    pub(super) fn loaded_place(&self, value: Reg) -> Option<MirPlace> {
+        match self.last_instr() {
+            Some(MirInstr::LoadPlace { dest, place }) if *dest == value => Some(place.clone()),
+            _ => None,
+        }
     }
 
     /// Whether the body defines `value` as a fresh value of its own: a call
@@ -3195,7 +3203,9 @@ impl<'a> Flatten<'a> {
     /// that storage, its call-result, argument-anchor, or lambda storage
     /// slot, as upstream's `lit.call` takes a `!lit.ref` of the rvalue it
     /// materialized: the slot is returned as the operand's place, which
-    /// [`Self::lower_call_operand`] addresses.
+    /// [`Self::lower_call_operand`] addresses. A view conversion's result
+    /// is used in the slot that already holds it
+    /// ([`Self::held_conversion_operand`]).
     fn temporary_operand(
         &mut self,
         expression: Node<'a>,
@@ -3213,6 +3223,12 @@ impl<'a> Flatten<'a> {
                 {
                     return (read, place.filter(|_| by_address));
                 }
+                if converted && expression.indirect_result() {
+                    let reads = self.operand_reads(expression, reads);
+                    if let Some(held) = self.held_conversion_operand(value, reads, by_address) {
+                        return held;
+                    }
+                }
                 match self.loaned_call_result(expression, value) {
                     Some(slot) => CValue::Slot(slot),
                     None => return (value, None),
@@ -3222,6 +3238,39 @@ impl<'a> Flatten<'a> {
         };
         let (read, place) = self.operand_c(expression, value, reads);
         (read, place.filter(|_| by_address))
+    }
+
+    /// The operand `value`, a view conversion's result just read as a copy
+    /// out of the call-result slot holding it and its loans
+    /// ([`Self::apply_conversion`]), used in that slot, as upstream's
+    /// conversion emits into the storage the call takes: a by-address `read`
+    /// takes the slot as the operand's place, and an owning parameter the
+    /// value forwarded out of it, so neither the type's copy nor its move
+    /// initializer runs. `None` for any other value or reader.
+    fn held_conversion_operand(
+        &mut self,
+        value: Reg,
+        reads: bool,
+        by_address: bool,
+    ) -> Option<(Reg, Option<MirPlace>)> {
+        let Some(MirInstr::UseVar {
+            dest,
+            var,
+            mode: mode @ UseMode::Copy,
+            ..
+        }) = self.f.body.instrs.last_mut().map(|op| &mut op.instr)
+        else {
+            return None;
+        };
+        if *dest != value || !self.aggregate_loans.contains_key(var) {
+            return None;
+        }
+        if !reads {
+            *mode = UseMode::Forward;
+            return Some((value, None));
+        }
+        let ty = self.var_types.get(var).cloned();
+        by_address.then(|| (value, Some(MirPlace::root(*var, ty))))
     }
 
     /// Whether call operand `expression` binds a `read` parameter the check

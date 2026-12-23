@@ -2227,6 +2227,7 @@ impl Emitter<'_> {
         } else {
             let uses = Uses {
                 owned: binding == Some(OperandBinding::Owned),
+                addressed: by_address,
                 ..Uses::default()
             };
             let built = self.operand(ctx, value, uses)?;
@@ -2408,9 +2409,10 @@ impl Emitter<'_> {
     /// in, holding the operand's loans, passed as its reference
     /// ([`Self::materialize_in_slot`]), as upstream passes the `!lit.ref`
     /// of an anonymous temporary; a reference, a function's overload set,
-    /// and a value read out of storage it does not own stay values. A
-    /// place's read, whose load the lowering turns into the place's
-    /// reference, is refused.
+    /// and a value read out of storage it does not own stay values. A read
+    /// that lends its place has built that place's reference already
+    /// ([`Self::place_use`]); one that loaded it is refused
+    /// (`arg.materialized_load`).
     fn materialize_operand(
         &mut self,
         ctx: &mut Context,
@@ -2608,7 +2610,13 @@ impl Emitter<'_> {
                     },
                     None => return false,
                 },
-                CheckedOp::Named { .. } => return self.yields_destination(root, node),
+                CheckedOp::Named { .. } => {
+                    return self.yields_destination(root, node)
+                        && self
+                            .walrus_destinations
+                            .get(&node.id)
+                            .is_none_or(|place| !self.reference_reaches(place));
+                }
                 CheckedOp::Identifier(name, _) => {
                     if self.function_name(node, name).is_some()
                         || self.named_closure(node).is_some()

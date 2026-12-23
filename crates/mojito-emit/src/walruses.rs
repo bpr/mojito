@@ -81,12 +81,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
-        let read = self.load_place(ctx, &place, &ty, (&location, place.root))?;
-        self.value_tys.insert(read, ty.clone());
-        if !uses.copy {
-            return Ok(read);
-        }
-        self.copy_read(ctx, read, &ty, (&location, Some(place.root)))
+        self.place_use(ctx, (&place, &ty), &location, uses)
     }
 
     /// Whether the walrus `node`, which `expression` evaluates, yields its

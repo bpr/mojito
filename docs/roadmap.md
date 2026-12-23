@@ -1299,31 +1299,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3427 A place's read passed by address is not emitted**
-
-  The emitter refuses a by-address `read` operand whose value is a
-  place's load, which the lowering turns into the place's reference.
-  - Counterpart: the lowering's `materialize_operand`
-    (`crates/mojito-mir/src/mir/calls.rs`), passing the loaded place's
-    reference rather than a hidden slot's.
-  - Label: `arg.materialized_load`, `Emitter::materialize_operand`
-    (`crates/mojito-emit/src/calls.rs`), 74 bodies at R3426's census.
-  - Probe: `rebind_place_projection`'s `show`,
-    `generic_struct_template_reach`'s `Outer.fresh`, and
-    `template_method_defaulted_argument`'s `Tag.joined`.
-  - Probe: `os_dir_operations`' `_random_digits`, and the `main` of
-    `augmented_lambda_value`, `walrus_reference_destination`, and
-    `string_iadd_view_operand`, which stop here since R3403.
-  - Probe: `list_element_view_method_result`'s `Bag.joined` and
-    `temporary_field_receiver_borrows_temporary`'s `main`, which stop here
-    since R3426.
-  - Probe: `closure_storage_method_binders`' `string_state`, which stops
-    here since R3448, and its `string_state$both$__storage.both`, since
-    R3449.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3429 A reflected operator's result has no loans the emitter
   finds**
 
@@ -1333,7 +1308,7 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Counterpart: the lowering's `aggregate_borrows`
     (`crates/mojito-mir/src/mir/facts.rs`), whose fallback gives such a
     result no loans.
-  - Label: `bind.aggregate_borrow` (the match's fallback), 5 bodies.
+  - Label: `bind.aggregate_borrow` (the match's fallback).
   - Probe: `simd_arithmetic_dunders`' `scaled`,
     `bound_operator_requirement_call`'s `arith`, and
     `template_method_reflected_operator`'s `Gauge.doubled`.
@@ -1343,6 +1318,8 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `"…" + s` (`String.__radd__`) to `Error`'s initializer.
   - Probe: `always_inline_nodebug_struct_calls`' `main`, passing
     `"n" + String(i)` to a struct's initializer.
+  - Probe: `string_span_methods`' `main` (`"[" + view.ascii_rjust(7) +
+    "]"`), which stops here since R3427.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1473,9 +1450,10 @@ intro holds the stage's rules.
     receiver chain is rooted at a temporary, a read the lowering's
     `setup_reference` awaits to the consumer's setup
     (`arg.temporary_receiver_reference`, `Emitter::call_operand` in
-    `calls.rs`, 4 bodies): the `main` of `reflection_source_location`,
-    `collection_handler_closure_traits`, `dtype_upstream_only_names`, and
-    `type_receiver_instance_call`.
+    `calls.rs`, 5 bodies): the `main` of `reflection_source_location`,
+    `collection_handler_closure_traits`, `dtype_upstream_only_names`,
+    `type_receiver_instance_call`, and, since R3427,
+    `bool_declared_writable` (`print(Optional(True).value())`).
   - Probe: a keyword subscript whose index reads a method's reference
     (`p[i=x.get()]`), read by the lowering at the subscript's setup
     (`access.keyword_reference_index`, `Emitter::reads_method_reference`

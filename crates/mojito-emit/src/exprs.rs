@@ -78,12 +78,15 @@ use crate::emitter::{EmitError, Emitter};
 use crate::operators::contracted;
 
 /// How a consumer takes an operand's value: whether the check copies it
-/// (an implicit copy over it), and whether the consumer owns it, as a
-/// discard does, so a transfer forwards the slot's storage.
+/// (an implicit copy over it), whether the consumer owns it, as a
+/// discard does, so a transfer forwards the slot's storage, and whether it
+/// takes its address, as a by-address `read` parameter does, so a place is
+/// lent and not loaded.
 #[derive(Clone, Copy, Default)]
 pub struct Uses {
     pub copy: bool,
     pub owned: bool,
+    pub addressed: bool,
 }
 
 /// The label of an expression op the emitter refuses: its variant's name,
@@ -660,6 +663,41 @@ impl<'a> Emitter<'a> {
         self.load_place_as(ctx, place, ty, loaded)
     }
 
+    /// The `ty` at `place`, read at `location` as `uses` takes it: its
+    /// load, then the copy of that when `uses` copies it; or, for a
+    /// consumer that takes its address, the place's immutable reference and
+    /// no load, as upstream lends an lvalue where a `!lit.ref` is wanted
+    /// and the lowering turns the load into the place's reference.
+    pub fn place_use(
+        &mut self,
+        ctx: &mut Context,
+        (place, ty): (&MirPlace, &Ty),
+        location: &SourceSpan,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        if uses.addressed && !uses.copy {
+            return self.lent_place(ctx, place, location);
+        }
+        let value = self.load_place(ctx, place, ty, (location, place.root))?;
+        self.value_tys.insert(value, ty.clone());
+        if !uses.copy {
+            return Ok(value);
+        }
+        self.copy_read(ctx, value, ty, (location, Some(place.root)))
+    }
+
+    /// The immutable reference to `place`, lent at `location` where a load
+    /// of it would lie.
+    pub fn lent_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
+        self.place_reference(ctx, place, &handle_ty, (location, place.root))
+    }
+
     /// The member a copy or a move of a `ty` runs, with its signature,
     /// when its type names one.
     pub fn constructor(
@@ -867,7 +905,7 @@ impl<'a> Emitter<'a> {
             }
             ImplicitOp::Truthy(None) => self.truth(ctx, operand),
             ImplicitOp::Construct(conversion) => {
-                self.conversion(ctx, (node.id, conversion), operand)
+                self.conversion(ctx, (node.id, conversion), operand, uses)
             }
             ImplicitOp::Truthy(Some(truthiness)) => self.bool_call(ctx, node, truthiness, operand),
             ImplicitOp::Rebind { operand: ty, dest } => {
@@ -920,12 +958,8 @@ impl<'a> Emitter<'a> {
         };
         let place = self.place(operand)?.rebound(dest);
         let location = read.location();
-        let value = self.load_place(ctx, &place, dest, (&location, place.root))?;
-        self.value_tys.insert(value, dest.clone());
-        if uses.copy || self.held(operand).node != operand.node {
-            return self.copy_read(ctx, value, dest, (&location, Some(place.root)));
-        }
-        Ok(value)
+        let copy = uses.copy || self.held(operand).node != operand.node;
+        self.place_use(ctx, (&place, dest), &location, Uses { copy, ..uses })
     }
 
     /// The value of `expression`, an assertion over an operand, as the
@@ -1315,12 +1349,7 @@ impl<'a> Emitter<'a> {
             self.value_tys.insert(value, ty.clone());
             return self.copy_read(ctx, value, &ty, (&location, None));
         }
-        let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
-        self.value_tys.insert(value, ty.clone());
-        if !uses.copy {
-            return Ok(value);
-        }
-        self.copy_read(ctx, value, &ty, (&location, Some(place.root)))
+        self.place_use(ctx, (&place, &ty), &location, uses)
     }
 
     /// The function `function` a member or a bracket, node `node`, reads

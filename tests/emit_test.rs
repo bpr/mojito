@@ -72,7 +72,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2195;
+const LIBRARY_EMITTED: usize = 2215;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -7525,6 +7525,45 @@ fn emits_places_of_materialized_temporaries() {
         include_str!("../assets/ok/method_result_pointer_field_write.mojo"),
         include_str!("../assets/ok/pointer_field_deref_field_store_shapes.mojo"),
         include_str!("../assets/ok/self_call_construction.mojo"),
+    ] {
+        emits_as_lowered(source, &["main"]);
+    }
+}
+
+/// A by-address `read` of a value a place already holds lends that place: a
+/// borrowing conversion's slot, a field of a temporary, or a walrus's
+/// destination.
+#[test]
+fn emits_places_lent_by_address() {
+    emits_as_lowered(
+        include_str!("../assets/ok/conversion_result_used_in_its_slot.mojo"),
+        &["named_source", "temporary_source", "fields", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/rebind_place_projection.mojo"),
+        &["show", "S.describe"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/generic_struct_template_reach.mojo"),
+        &["Outer.fresh"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_defaulted_argument.mojo"),
+        &["Tag.joined"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/list_element_view_method_result.mojo"),
+        &["Bag.joined"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/os_dir_operations.mojo"),
+        &["_random_digits"],
+    );
+    for source in [
+        include_str!("../assets/ok/augmented_lambda_value.mojo"),
+        include_str!("../assets/ok/walrus_reference_destination.mojo"),
+        include_str!("../assets/ok/string_iadd_view_operand.mojo"),
+        include_str!("../assets/ok/temporary_field_receiver_borrows_temporary.mojo"),
     ] {
         emits_as_lowered(source, &["main"]);
     }

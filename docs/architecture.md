@@ -3405,8 +3405,12 @@ checker did not prove register-passable, `RegisterPassableRead`, judged at its c
 when an implicit conversion made it) retains its storage as its place:
 its call-result slot, argument-anchor slot, or a capturing lambda's
 storage slot (`Flatten::temporary_operand`), so lowering passes that
-slot's address, and copy elision's read lend renames the retained place
-to the dying source with the load. A reference result at such a parameter
+slot's address. A conversion that borrows its source has already put its
+result in such a slot with its loans, so the call uses it there
+(`Flatten::held_conversion_operand`): a `read` parameter takes the slot's
+address and an owning one the value forwarded out of it, and neither the
+type's copy nor its move initializer runs. Copy elision's read lend
+renames the retained place to the dying source with the load. A reference result at such a parameter
 retains its hidden handle slot's place, `through` that handle
 (`Flatten::lower_borrowed_read_operand`), so lowering passes the
 reference the call returned, as upstream passes the `!lit.ref` itself. A

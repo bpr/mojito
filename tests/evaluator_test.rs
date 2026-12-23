@@ -1830,6 +1830,34 @@ fn walrus_operand_is_stored_where_it_is_written() {
     );
 }
 
+/// A borrowing conversion's result is used in the slot it was built in, so
+/// neither its copy nor its move initializer runs, and a temporary's field
+/// is lent to the call or the conversion that reads it.
+#[test]
+fn conversion_result_is_used_in_its_slot() {
+    assert_eq!(
+        output(include_str!(
+            "../assets/ok/conversion_result_used_in_its_slot.mojo"
+        )),
+        concat!(
+            "view n v\n",
+            "drop view n\n",
+            "owned n v\n",
+            "drop view n\n",
+            "view x! v\n",
+            "drop view x!\n",
+            "owned y! v\n",
+            "drop view y!\n",
+            "loud a\n",
+            "drop loud a\n",
+            "drop loud b\n",
+            "drop loud a\n",
+            "drop loud b\n",
+            "named b\n",
+        )
+    );
+}
+
 #[test]
 fn unsafe_pointer_provenance_arithmetic_and_deallocation() {
     assert_eq!(

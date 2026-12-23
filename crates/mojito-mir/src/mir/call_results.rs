@@ -63,8 +63,9 @@ impl<'a> Flatten<'a> {
     /// The source of an implicit conversion whose constructor reads it
     /// ([`mojito_checked::checked::ConversionSource::Read`]), as upstream passes a memory-only `read`
     /// argument by address, with the place the read binds: a named place
-    /// read where it lies, so no copy of it runs, and a temporary its
-    /// producer returned through memory read in its call-result slot.
+    /// read where it lies, so no copy of it runs, a temporary its producer
+    /// returned through memory read in its call-result slot, and a field of
+    /// a temporary the place its load just read.
     pub(super) fn read_conversion_source(&mut self, e: Node<'a>) -> (Reg, Option<MirPlace>) {
         if let Some((value, place)) = self.read_in_place(e) {
             return (value, Some(place));
@@ -74,7 +75,8 @@ impl<'a> Flatten<'a> {
             self.f.reg_types.entry(value.0).or_insert(ty);
         }
         let value = self.result_storage(e, value, e.unconverted_indirect_result());
-        self.read_c(e, value)
+        let (read, place) = self.read_c(e, value);
+        (read, place.or_else(|| self.loaded_place(read)))
     }
 
     /// Named place `e` read where it lies, with its place, as a `read`

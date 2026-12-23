@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An implicit conversion that borrows its source (`view(s)` where `View`
+  has an `@implicit` initializer over `ref src: String`) no longer runs the
+  converted type's move initializer when its result is passed to a
+  function. As at the pin, the call uses the result where the conversion
+  built it.
+
+- Passing a field of a temporary to a parameter it converts to
+  (`named(box().b)`) now compiles. Before, it failed with "invalid checked
+  program".
+
+- The emitter (`mojito-emit`) now builds a by-address argument whose value a
+  place already holds as that place's reference: a borrowing conversion's
+  slot, a field of a temporary, or a walrus's destination. Over the corpus
+  72 more functions emit identically, and 20 more of the library's (R3427).
+
 - Borrowing a field of a list's element (`Pointer(to=rows[f()].a)`,
   `Span(rows[f()].cells)`, `rows[f()].name.strip()`) now evaluates the
   subscript once. Before, `f()` ran a second time.
