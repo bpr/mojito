@@ -706,7 +706,9 @@ impl<'a> Flatten<'a> {
                     return;
                 };
                 if let Some(origin) = &protocol.borrowed_origin {
-                    let place = self.place(iter);
+                    let place = self
+                        .lower_projected_reference_place(iter)
+                        .unwrap_or_else(|| self.place(iter));
                     let value_ty = iterator_ty
                         .or_else(|| place.ty.clone())
                         .expect("checked borrowed comprehension iterable has a type");

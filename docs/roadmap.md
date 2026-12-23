@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3486**.
+Next free ID: **R3487**.
 
 ## Ordered Work
 
@@ -1307,13 +1307,16 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     (`crates/mojito-mir/src/mir/calls.rs`), passing the loaded place's
     reference rather than a hidden slot's.
   - Label: `arg.materialized_load`, `Emitter::materialize_operand`
-    (`crates/mojito-emit/src/calls.rs`), 5 bodies.
+    (`crates/mojito-emit/src/calls.rs`), 74 bodies at R3426's census.
   - Probe: `rebind_place_projection`'s `show`,
     `generic_struct_template_reach`'s `Outer.fresh`, and
     `template_method_defaulted_argument`'s `Tag.joined`.
   - Probe: `os_dir_operations`' `_random_digits`, and the `main` of
     `augmented_lambda_value`, `walrus_reference_destination`, and
     `string_iadd_view_operand`, which stop here since R3403.
+  - Probe: `list_element_view_method_result`'s `Bag.joined` and
+    `temporary_field_receiver_borrows_temporary`'s `main`, which stop here
+    since R3426.
   - Probe: `closure_storage_method_binders`' `string_state`, which stops
     here since R3448, and its `string_state$both$__storage.both`, since
     R3449.
@@ -1340,54 +1343,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `"…" + s` (`String.__radd__`) to `Error`'s initializer.
   - Probe: `always_inline_nodebug_struct_calls`' `main`, passing
     `"n" + String(i)` to a struct's initializer.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3426 Four uses of a reference result in a place or a binding
-  are not emitted**
-
-  The emitter's place and binding rules lack four uses of a reference
-  an accessor or a call returns that the lowering builds, one body each.
-  - Probe: `pointer_field_adapter_from_reborrow`'s `Holder.head` passes
-    `self.src[]` to a constructor's `ref` parameter, probed as a place
-    with no ops (`place.reference_result`, `places.rs`). Counterpart:
-    `lower_projected_reference_place`. `pointer_unsafe_bitcast_layout`'s
-    `mutable_views` is refused at the same label, and so is
-    `address_of_reference_result`'s `pairs`, whose binding takes the
-    loans of `__get_mvalue_as_litref(xs[0].a)`.
-  - Probe: `reference_read_owner_dies_at_call_setup`'s `main`,
-    `show(mk(1)[0])`, reads an accessor over a temporary the check
-    materialized before its slot is built (`place.materialized`,
-    `places.rs`). Counterpart: `materialized_temporary_base_place`.
-  - Probe: `destructure_through_references`' `through_temporary`,
-    `var a, b = Holder().p`, unpacks a field of such a temporary, the same
-    `place.materialized`.
-  - Probe: `ref_field_of_interior_reference`'s `show`, `ref a =
-    t.start` with `t` a `ref` binding of `xs[0]`, a binding whose call
-    returns interior references (`ref.interior_loans`, `stmts.rs`).
-    Counterpart: the lowering's `ref` declaration.
-  - Probe: `template_method_reference_local`'s `Shelf.peek` returns a
-    `ref` binding of `self.items[i]`, whose slot `reference_binding`
-    records no alias (`return.forwarded_handle`, `exprs.rs`).
-    Counterpart: `lower_return_value`'s forwarded-handle branch.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3428 A view a subscripted container's element lends is not
-  emitted**
-
-  `self.items[0].rstrip()` lends the view the element's interior below
-  the container, which the emitter's `lent_to_view`
-  (`crates/mojito-emit/src/loans.rs`) refuses as crossing a subscript.
-  - Counterpart: the `element_receiver` branch of the lowering's
-    `lent_to_view` (`crates/mojito-mir/src/mir/facts.rs`), an interior
-    loan below the element's generation for each origin the callee
-    names.
-  - Label: `bind.aggregate_borrow` (`crosses_subscript`), 2 bodies.
-  - Probe: `list_element_view_method_result`'s `Bag.joined` and
-    `Bag.mark`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1998,6 +1953,29 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2922 (2026-12-07).
   - Depends on R2959.
   - Model: Opus, Planned.
+
+- [ ] **R3486 A field of an element reached through a pointer is not
+  rooted at the pointer's pointee**
+
+  `Pointer(to=p[][0].a)` over `var p = Pointer(to=rows)` is typed at an
+  origin below `p`, not at `rows["element"].a`, so mutating `rows` leaves
+  it live. The pin rejects the later use with "use of invalidated interior
+  reference 'rows["element"]'".
+  - Cause: `Checker::origin_place` (`origins/actuals.rs`) reads the
+    dereference `p[]` as a dynamic index of `p`, where upstream's place is
+    the origin the pointer's type names. The element alone (`p[][0]`)
+    takes its accessor's result origin and is right.
+  - `temporary_field_chain` and `materialized_reference_actual` test
+    `origin_place` for an error, so a pointer no origin names keeps its
+    present answer.
+  - Probe:
+    `conformance/probes/element_field_through_pointer_stale_after_append.mojo`,
+    a pointer and a slice taken this way. The slice reads freed storage.
+  - Probe: `Pointer(to=Pointer(to=rows)[][0].a)`, and `p[].append(...)` as
+    the mutation, whose diagnostic should name `rows`, not `p[…]`.
+  - Found while landing R3426 (2026-12-23), whose loans these origins feed.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2938 A struct type over an origin binder prints its implicit
   `_mlir_origin` binder's origin as a second argument**

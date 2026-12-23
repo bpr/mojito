@@ -227,7 +227,17 @@ impl<'a> Emitter<'a> {
         }
         let slot = self.local_slot(node)?;
         let Some(loan) = self.aliases.get(&slot).cloned() else {
-            return self.refuse("return.forwarded_handle");
+            // A binding of a call's reference result, or a `for ref`
+            // target, holds the handle itself.
+            let mut place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
+            place.through = Some(slot);
+            let Some(handle_ty) =
+                mir_place_handle_ty(&place, self.ref_bindings.contains(&slot), None)
+                    .filter(|_| self.runtime_aliases.contains(&slot))
+            else {
+                return self.refuse("return.forwarded_handle");
+            };
+            return self.place_reference(ctx, &place, &handle_ty, (&node.location(), slot));
         };
         let mutability = if loan.mutable {
             Mutability::Mutable

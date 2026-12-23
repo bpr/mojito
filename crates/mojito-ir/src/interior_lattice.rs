@@ -148,7 +148,7 @@ impl InteriorState {
                 }) else {
                     continue;
                 };
-                invalidated.push((*marker, origin.clone()));
+                invalidated.push((*marker, stale_interior(origin, base)));
             }
         }
         for (marker, origin) in invalidated {
@@ -281,6 +281,25 @@ pub fn interior_origin_invalidated_by(
         || origin.path[base.path.len()..]
             .iter()
             .any(|segment| matches!(segment, OriginSeg::Interior(_)))
+}
+
+/// The interior of `origin` a mutation of `base` made stale, as the pin
+/// names it: `origin` up to the first owned interior below `base`, which a
+/// reference further in (`xs["element"].name`) went stale with. A subtree
+/// is named whole.
+fn stale_interior(origin: &MirInteriorOrigin, base: &MirInteriorOrigin) -> MirInteriorOrigin {
+    let subtree = matches!(origin.path.last(), Some(OriginSeg::Subtree));
+    let interior = origin
+        .path
+        .iter()
+        .skip(base.path.len())
+        .position(|segment| matches!(segment, OriginSeg::Interior(_)))
+        .filter(|_| !subtree)
+        .map_or(origin.path.len(), |below| base.path.len() + below + 1);
+    MirInteriorOrigin {
+        root: origin.root,
+        path: origin.path[..interior].to_vec(),
+    }
 }
 
 /// An interior origin as a diagnostic names it, its root slot named

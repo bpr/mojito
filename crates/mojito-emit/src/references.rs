@@ -137,18 +137,8 @@ impl<'a> Emitter<'a> {
         let Some(argument) = call.children.first() else {
             return self.refuse("reference.address");
         };
-        let held = self
-            .tables
-            .materialized_temporary(argument.node)
-            .filter(|temporary| !self.owner_slots.contains_key(&temporary.owner));
-        let mut place = match held {
-            Some(temporary) => {
-                self.materialized_operand(ctx, argument, temporary, None)?;
-                let Some(slot) = self.owner_slots.get(&temporary.owner).copied() else {
-                    return self.refuse("place.materialized");
-                };
-                self.hidden_place(slot)?
-            }
+        let mut place = match self.unstored_temporary(argument) {
+            Some(temporary) => self.unstored_place(ctx, argument, temporary)?,
             None => self.lvalue(ctx, argument)?,
         };
         let step = match step {
@@ -281,10 +271,11 @@ impl<'a> Emitter<'a> {
                 setup,
             });
         }
-        let receiver = self
-            .place_chain(call)
-            .into_iter()
-            .find_map(|object| self.place(object).ok());
+        let receiver = self.place_chain(call).into_iter().find_map(|object| {
+            (!self.rooted_at_held(object))
+                .then(|| self.place(object).ok())
+                .flatten()
+        });
         if let Some(receiver) = &receiver
             && let Some(view_loans) = self.aggregate_loans.get(&receiver.root)
         {

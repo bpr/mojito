@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1534
+# swept-count	1536
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -208,6 +208,8 @@ assets/ownership_error/display_element_read_after_invalidation.mojo	compile-reje
 assets/ownership_error/double_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/double_move_in_try.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agree	error: use of uninitialized value 'objs'
+assets/ownership_error/element_field_pointer_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]'
+assets/ownership_error/element_field_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"].name["bytes"]'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/file_read_closed_handle.mojo	compile-reject	agree	error: use of uninitialized value 'f'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'

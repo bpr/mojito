@@ -72,7 +72,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 2187;
+const LIBRARY_EMITTED: usize = 2195;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -7475,13 +7475,76 @@ fn emits_address_builtins() {
     );
     emits_as_lowered(
         include_str!("../assets/ok/address_of_reference_result.mojo"),
-        &["through", "fields", "main"],
+        &["through", "fields", "pairs", "main"],
     );
-    // An element of a list an accessor returns has no loan here yet.
-    refuses(
-        include_str!("../assets/ok/address_of_reference_result.mojo"),
-        "pairs",
-        "place.reference_result",
+}
+
+/// The loans of a borrow whose place a subscript or a call's reference
+/// reaches, which are the storage its origins name: a pointer's, a view
+/// conversion's, a slice's, a loop's, and what an element lends a method's
+/// view.
+#[test]
+fn emits_borrows_of_an_elements_fields() {
+    emits_as_lowered(
+        include_str!("../assets/ok/element_field_borrow_evaluates_index_once.mojo"),
+        &["pointers", "views", "loops", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_field_adapter_from_reborrow.mojo"),
+        &["Holder.head"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_unsafe_bitcast_layout.mojo"),
+        &["mutable_views"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/list_element_view_method_result.mojo"),
+        &["Bag.mark", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/dict_value_view_second_lookup.mojo"),
+        &["main"],
+    );
+}
+
+/// A place below a temporary the check materialized stores it first, read,
+/// written, or unpacked.
+#[test]
+fn emits_places_of_materialized_temporaries() {
+    emits_as_lowered(
+        include_str!("../assets/ok/reference_read_owner_dies_at_call_setup.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/destructure_through_references.mojo"),
+        &["through_temporary"],
+    );
+    for source in [
+        include_str!("../assets/ok/call_result_pointer_field_read.mojo"),
+        include_str!("../assets/ok/call_result_pointer_field_chain_write.mojo"),
+        include_str!("../assets/ok/method_result_pointer_field_write.mojo"),
+        include_str!("../assets/ok/pointer_field_deref_field_store_shapes.mojo"),
+        include_str!("../assets/ok/self_call_construction.mojo"),
+    ] {
+        emits_as_lowered(source, &["main"]);
+    }
+}
+
+/// A `ref` binding of a field below an interior reference, and one a
+/// `return` forwards through its own handle.
+#[test]
+fn emits_bindings_of_interior_references() {
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_field_of_interior_reference.mojo"),
+        &["show", "main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_sequence_element_struct_pattern.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_reference_local.mojo"),
+        &["Shelf.peek"],
     );
 }
 

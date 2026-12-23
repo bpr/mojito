@@ -173,7 +173,9 @@ impl<'a> Flatten<'a> {
                 origin,
                 mutable,
             } => {
-                let place = self.place_hir(expr);
+                let place = self
+                    .projected_reference_place_hir(expr)
+                    .unwrap_or_else(|| self.place_hir(expr));
                 let node = self.hir_node(expr);
                 let location = node.location();
                 let value_ty = node

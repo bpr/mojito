@@ -387,29 +387,27 @@ impl<'a> Node<'a> {
             .collect()
     }
 
-    /// The container a subscripted view receiver (`ys[0]`, `ps[0].name`,
-    /// `self.rows[i][j]`) reads its element out of, with the interior origins
-    /// the checker recorded for that element. `None` for a receiver that
-    /// crosses no subscript, whose container is not a plain place, or whose
+    /// The interior origins of a view receiver read out of a container's
+    /// element (`ys[0]`, `ps[0].name`, `self.rows[i][j]`): those the
+    /// checker recorded for the subscript, below which its fields lie.
+    /// Empty for a receiver no name's subscript reaches, or whose
     /// subscript recorded no interior reference.
-    pub(super) fn element_receiver(self) -> Option<(Self, Vec<mojito_types::origin::OriginPlace>)> {
-        let mut element = None;
-        let mut current = self;
-        loop {
-            if let Some((object, _)) = current.index_operands() {
-                element = Some((object, current));
-                current = object;
-            } else if let Some(object) = current.member_object() {
-                current = object;
-            } else if current.is_name() {
-                break;
-            } else {
-                return None;
-            }
+    pub(super) fn element_interiors(self) -> Vec<mojito_types::origin::OriginPlace> {
+        if subscript_root(self).is_none() {
+            return Vec::new();
         }
-        let (container, subscript) = element?;
-        let interiors = subscript.interior_references();
-        (!interiors.is_empty()).then_some((container, interiors))
+        projected_origins(self)
+            .into_iter()
+            .filter(|origin| {
+                origin.path.iter().any(|segment| {
+                    matches!(
+                        segment,
+                        mojito_types::origin::OriginSeg::Interior(_)
+                            | mojito_types::origin::OriginSeg::Subtree
+                    )
+                })
+            })
+            .collect()
     }
 
     /// The interior generations this node's own op makes stale
@@ -883,14 +881,7 @@ impl<'a> Flatten<'a> {
             && let ConversionSource::Borrow { mutable } = conversion.source
             && source.names_place()
         {
-            let place = self.place(source);
-            return vec![MirLoan {
-                place,
-                mutable,
-                interior: None,
-                shared: false,
-                setup: false,
-            }];
+            return self.storage_loans(source, mutable, false);
         }
         if let Some(loans) = self.conversion_view_loans.get(&node.address()) {
             return loans.clone();
@@ -1017,18 +1008,18 @@ impl<'a> Flatten<'a> {
                 .or(cast)
                 .or_else(|| chosen.and_then(|index| candidates[index].1))
                 .unwrap_or(false);
-            let source = chosen.map(|index| {
-                if let Some(place) = &lowered[index] {
-                    return place.clone();
+            let source = chosen.and_then(|index| {
+                if lowered[index].is_none() {
+                    lowered[index] = self.container_place(candidates[index].0);
                 }
-                let place = self.place(candidates[index].0);
-                lowered[index] = Some(place.clone());
-                place
+                lowered[index].clone()
             });
             match source {
                 Some(source)
                     if source.root == root
-                        && !matches!(place.path.last(), Some(OriginSeg::Subtree)) =>
+                        && !place.path.iter().any(|segment| {
+                            matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree)
+                        }) =>
                 {
                     loans.push(MirLoan {
                         place: source,
@@ -1091,16 +1082,15 @@ impl<'a> Flatten<'a> {
                 if index.is_some_and(|index| chosen_sources.contains(&index)) {
                     continue;
                 }
-                let place = match index.and_then(|index| lowered[index].clone()) {
-                    Some(place) => place,
-                    None => self.place(argument),
-                };
-                loans.push(MirLoan {
-                    place,
-                    mutable,
-                    interior: None,
-                    shared: true,
-                    setup: false,
+                loans.extend(match index.and_then(|index| lowered[index].clone()) {
+                    Some(place) => vec![MirLoan {
+                        place,
+                        mutable,
+                        interior: None,
+                        shared: true,
+                        setup: false,
+                    }],
+                    None => self.storage_loans(argument, mutable, true),
                 });
             }
         }
@@ -1353,17 +1343,11 @@ impl<'a> Flatten<'a> {
                     }
             )
         {
-            let place = self.place(node);
             let interiors = node.interior_references();
-            if interiors.is_empty() {
-                return vec![MirLoan {
-                    place,
-                    mutable,
-                    interior: None,
-                    shared: false,
-                    setup: false,
-                }];
+            if interiors.is_empty() || !stands_in_place(node) {
+                return self.storage_loans(node, mutable, false);
             }
+            let place = self.place(node);
             return interiors
                 .into_iter()
                 .map(|origin| {
@@ -1436,27 +1420,23 @@ impl<'a> Flatten<'a> {
                     .as_ref()
                     .and_then(|ty| ty.kind().pointer_or_lit_ref())
                     && let mojito_types::origin::Origin::Place(place) = reference.origin.uncast()
-                    && matches!(
-                        place.path.last(),
-                        Some(mojito_types::origin::OriginSeg::Subtree)
-                    )
+                    && place.path.iter().any(|segment| {
+                        matches!(
+                            segment,
+                            mojito_types::origin::OriginSeg::Interior(_)
+                                | mojito_types::origin::OriginSeg::Subtree
+                        )
+                    })
                 {
                     // The pointer reborrows through the `ref` binding it
                     // was taken from, so its loan keeps that binding's
                     // place and link instead of competing with the
                     // binding's own loan.
-                    let source = self.place(source);
-                    return self.pointer_place_loan(place, *mutable, Some(source), true);
+                    let source = self.container_place(source);
+                    return self.pointer_place_loan(place, *mutable, source, true);
                 }
-                let place = self.place(source);
-                let root = place.root;
-                let mut loans = vec![MirLoan {
-                    place,
-                    mutable: *mutable,
-                    interior: None,
-                    shared: true,
-                    setup: false,
-                }];
+                let mut loans = self.storage_loans(source, *mutable, true);
+                let roots: Vec<VarId> = loans.iter().map(|loan| loan.place.root).collect();
                 // A union origin (`Pointer[T, origin_of(x, y)](to=x)`)
                 // also keeps its other members alive.
                 if let Some(reference) = node.checked.ty.as_ref().and_then(Ty::pointer_lit_ref)
@@ -1469,7 +1449,7 @@ impl<'a> Flatten<'a> {
                         self.pointer_origin_loans(&reference.origin, *mutable)
                             .into_iter()
                             .flatten()
-                            .filter(|loan| loan.place.root != root),
+                            .filter(|loan| !roots.contains(&loan.place.root)),
                     );
                 }
                 loans
@@ -1501,24 +1481,18 @@ impl<'a> Flatten<'a> {
                     // that interior, as the slice rule below does: element
                     // stores coexist with the view, and a structural
                     // mutation of the argument stales it.
-                    let places: Vec<MirPlace> = arguments()
+                    let lent: Vec<MirLoan> = arguments()
                         .map(Node::unconverted)
                         .filter(|argument| argument.lends_to_view())
-                        .map(|argument| self.place(argument))
+                        .flat_map(|argument| self.storage_loans(argument, false, false))
                         .collect();
-                    let mut loans = match places.as_slice() {
-                        [sole] => self.node_interior_loans(node, Some(sole.root)),
+                    let mut loans = match lent.as_slice() {
+                        [sole] => self.node_interior_loans(node, Some(sole.place.root)),
                         _ => self.node_interior_loans(node, None),
                     };
-                    for place in places {
-                        if loans.iter().all(|loan| loan.place.root != place.root) {
-                            loans.push(MirLoan {
-                                place,
-                                mutable: false,
-                                interior: None,
-                                shared: false,
-                                setup: false,
-                            });
+                    for loan in lent {
+                        if loans.iter().all(|held| held.place.root != loan.place.root) {
+                            loans.push(loan);
                         }
                     }
                     if !loans.is_empty() {
@@ -1584,18 +1558,14 @@ impl<'a> Flatten<'a> {
                     // element store coexists with it, and a structural
                     // mutation of the receiver stales it, as at the pin.
                     if object.names_place() {
-                        let place = self.place(object);
-                        let interiors = self.node_interior_loans(node, Some(place.root));
-                        if !interiors.is_empty() {
-                            return interiors;
-                        }
-                        return vec![MirLoan {
-                            place,
-                            mutable: false,
-                            interior: None,
-                            shared: false,
-                            setup: false,
-                        }];
+                        let lent = self.storage_loans(object, false, false);
+                        let root = lent.first().map(|loan| loan.place.root);
+                        let interiors = self.node_interior_loans(node, root);
+                        return if interiors.is_empty() {
+                            lent
+                        } else {
+                            interiors
+                        };
                     }
                 }
                 Vec::new()
@@ -1736,8 +1706,9 @@ impl<'a> Flatten<'a> {
         // subtree when it names the receiver itself: sibling element reads
         // coexist with the view, and a container mutation or a store over
         // the element stales it.
-        if let Some((container, interiors)) = source.element_receiver() {
-            let fallback = self.place(container).root;
+        let interiors = source.element_interiors();
+        if !interiors.is_empty() {
+            let container = self.container_place(source).map(|place| place.root);
             for mut origin in interiors {
                 if named.is_empty() {
                     origin.path.push(mojito_types::origin::OriginSeg::Subtree);
@@ -1749,7 +1720,7 @@ impl<'a> Flatten<'a> {
                             .map(|tag| mojito_types::origin::OriginSeg::Interior(tag.into())),
                     );
                 }
-                let Some(interior) = self.mir_interior_origin(&origin, Some(fallback)) else {
+                let Some(interior) = self.mir_interior_origin(&origin, container) else {
                     continue;
                 };
                 loans.push(MirLoan {
@@ -1768,6 +1739,11 @@ impl<'a> Flatten<'a> {
         if !source.names_place() {
             return loans;
         }
+        let mutable = source.borrow_mutability() == Some(true);
+        if !stands_in_place(source) {
+            loans.extend(self.storage_loans(source, mutable, false));
+            return loans;
+        }
         let place = self.place(source);
         // A local `ref` binding's slot is not an owner; its carried loan
         // already covers the referent. A reference parameter carries no loan
@@ -1779,7 +1755,6 @@ impl<'a> Flatten<'a> {
         {
             return loans;
         }
-        let mutable = source.borrow_mutability() == Some(true);
         let interior = origin_loans::field_interior(&place, named);
         loans.push(MirLoan {
             place,
@@ -1789,6 +1764,74 @@ impl<'a> Flatten<'a> {
             setup: false,
         });
         loans
+    }
+
+    /// The loans a borrow of place `source` takes, `shared` when a pointer's:
+    /// of its place where it stands, or, of one read out of a container's
+    /// element or a call's reference result, of the storage that element's
+    /// or that reference's checked origins name, reached through
+    /// [`Self::container_place`] when that is where it lies. Upstream's loan
+    /// is the origin the borrow's type names, so finding it evaluates no
+    /// index and no call a second time, and an element's interior origin is
+    /// the generation a mutation of its container makes stale.
+    fn storage_loans(&mut self, source: Node<'a>, mutable: bool, shared: bool) -> Vec<MirLoan> {
+        let loan = |place, interior| MirLoan {
+            place,
+            mutable,
+            interior,
+            shared,
+            setup: false,
+        };
+        let container = self.container_place(source);
+        let root = container.as_ref().map(|place| place.root);
+        if stands_in_place(source) {
+            return container
+                .map(|place| loan(place, None))
+                .into_iter()
+                .collect();
+        }
+        let mut loans = Vec::new();
+        for origin in projected_origins(source) {
+            let Some(canonical) = self.mir_interior_origin(&origin, root) else {
+                continue;
+            };
+            let place = container
+                .clone()
+                .filter(|place| place.root == canonical.root)
+                .unwrap_or_else(|| {
+                    MirPlace::root(canonical.root, self.var_types.get(&canonical.root).cloned())
+                });
+            loans.push(loan(place, origin_loans::interior_path(&canonical)));
+        }
+        if loans.is_empty() {
+            loans.extend(container.map(|place| loan(place, None)));
+        }
+        loans
+    }
+
+    /// The place borrowed place `source` lies in that no op reaches: its
+    /// own where it stands, else that of the outermost container it is read
+    /// out of. `None` when that is no place.
+    fn container_place(&mut self, source: Node<'a>) -> Option<MirPlace> {
+        if stands_in_place(source) {
+            return Some(self.place(source));
+        }
+        let mut container = None;
+        let mut current = source;
+        while let Some(object) = current.object() {
+            if projects_reference(current) {
+                container = Some(object);
+            }
+            current = object;
+        }
+        let container = container.filter(|_| !projects_reference(current))?;
+        match container.materialized_owner() {
+            Some(owner) => self
+                .owner_vars
+                .contains_key(&owner)
+                .then(|| self.place(container)),
+            None => self.simple_place(container),
+        }
     }
 
     /// The interior loans a value of type `ty` takes on the owned interiors
@@ -1824,6 +1867,58 @@ fn field_path(node: Node<'_>) -> bool {
         CheckedOp::Member { .. } => node.object().is_some_and(field_path),
         _ => false,
     }
+}
+
+/// Whether borrowed place `node` is reached by fields and payloads alone,
+/// from a name or a temporary's storage, so no op computes it.
+fn stands_in_place(node: Node<'_>) -> bool {
+    projected_reference(node).is_none()
+}
+
+/// The places borrowed place `node` lies in when a subscript or a call's
+/// reference result reaches it: each place that reference may point into,
+/// then the fields `node` projects below it.
+fn projected_origins(node: Node<'_>) -> Vec<mojito_types::origin::OriginPlace> {
+    let mut fields = Vec::new();
+    let mut current = node;
+    while !projects_reference(current) {
+        match current.op() {
+            CheckedOp::Member { field, .. } => {
+                fields.push(mojito_types::origin::OriginSeg::Field(field.clone()));
+            }
+            // A payload's origin is the storage's own.
+            CheckedOp::Variant { .. } => fields.clear(),
+            _ => return Vec::new(),
+        }
+        let Some(object) = current.object() else {
+            return Vec::new();
+        };
+        current = object;
+    }
+    let mut places = current.reference_places();
+    for place in &mut places {
+        place.path.extend(fields.iter().rev().cloned());
+    }
+    places
+}
+
+/// The subscript or reference-returning call borrowed place `node` is read
+/// out of, the innermost its fields and payloads project.
+fn projected_reference(node: Node<'_>) -> Option<Node<'_>> {
+    std::iter::successors(Some(node), |node| match node.op() {
+        CheckedOp::Member { .. } | CheckedOp::Variant { .. } => node.object(),
+        _ => None,
+    })
+    .find(|node| projects_reference(*node))
+}
+
+/// Whether `node` reads its place through a subscript or a call's
+/// reference result.
+fn projects_reference(node: Node<'_>) -> bool {
+    matches!(
+        node.op(),
+        CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+    ) || node.is_call() && node.reference_result().is_some()
 }
 
 /// The owner a subscripted place expression is rooted at.

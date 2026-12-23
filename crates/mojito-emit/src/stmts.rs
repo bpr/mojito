@@ -59,6 +59,7 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
+use mojito_ir::origin_loans::{interior_origin, interior_path, reference_binding_loans};
 use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
@@ -1051,7 +1052,7 @@ impl Emitter<'_> {
                     self.establish_loans_into(
                         ctx,
                         reference,
-                        &mojito_ir::origin_loans::reference_binding_loans(&loans),
+                        &reference_binding_loans(&loans),
                         (&location, origin),
                         None,
                     )?;
@@ -1060,10 +1061,7 @@ impl Emitter<'_> {
                 return Ok(());
             }
         }
-        if callee.is_some_and(|callee| callee.interior_reference.is_some()) {
-            return self.refuse("ref.interior_loans");
-        }
-        let place = if self.reaches_reference_result(value) {
+        let place = if self.reaches_reference_result(value) || self.rooted_at_temporary(value) {
             self.lvalue(ctx, value)?
         } else {
             let place = self.place(value)?;
@@ -1071,7 +1069,7 @@ impl Emitter<'_> {
             self.invalidate(ctx, &invalidations, &core.location(), None)?;
             place
         };
-        self.bind_place(ctx, node, reference, (place, mutable))
+        self.bind_place(ctx, (node, value), reference, (place, mutable))
     }
 
     /// The `ref` declaration of checked statement `node`, binding slot
@@ -1085,8 +1083,7 @@ impl Emitter<'_> {
     /// anonymous `lit.var.decl`; the interior invalidations of the
     /// value's evaluation; then the slot's whole place bound as
     /// [`Self::bind_place`] binds it, lending the capability the value is
-    /// borrowed with. A temporary whose call returns interior references
-    /// is refused.
+    /// borrowed with.
     fn materialized_binding(
         &mut self,
         ctx: &mut Context,
@@ -1097,13 +1094,6 @@ impl Emitter<'_> {
         let Some(core) = self.tables.expression(self.core(value).node) else {
             return self.refuse("expr.unchecked");
         };
-        if core
-            .op
-            .callee()
-            .is_some_and(|callee| callee.interior_reference.is_some())
-        {
-            return self.refuse("ref.interior_loans");
-        }
         if matches!(
             core.op,
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
@@ -1115,19 +1105,27 @@ impl Emitter<'_> {
         let place = self.place(value)?;
         let invalidations = core.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &core.location(), None)?;
-        self.bind_place(ctx, node, reference, (place, borrow.unwrap_or(true)))
+        self.bind_place(
+            ctx,
+            (node, value),
+            reference,
+            (place, borrow.unwrap_or(true)),
+        )
     }
 
-    /// Bind slot `reference`, `ref` declaration `node`'s, to `place`, as
-    /// the lowering's place branch binds it: the `mojito.ref_make` of the
-    /// place, typed as the declaration's reference, else as a reference to
-    /// the place lending `mutable`'s capability; its store into the slot;
-    /// and the setup loan on the whole place the binding holds, which a
-    /// copy of it carries.
+    /// Bind slot `reference`, `ref` declaration `node`'s, to `place`, which
+    /// its `value` designates, as the lowering's place branch binds it: the
+    /// `mojito.ref_make` of the place, typed as the declaration's
+    /// reference, else as a reference to the place lending `mutable`'s
+    /// capability; its store into the slot; and the setup loans the binding
+    /// holds, which a copy of it carries: one on each interior origin the
+    /// check recorded the value reaching (a field of a `ref` binding of
+    /// `xs[0]`), read through the reference at the place's root when
+    /// another slot owns the interior, else one on the whole place.
     fn bind_place(
         &mut self,
         ctx: &mut Context,
-        node: &CheckedStmt,
+        (node, value): (&CheckedStmt, &HirExpr),
         reference: VarId,
         (place, mutable): (MirPlace, bool),
     ) -> Result<(), EmitError> {
@@ -1171,20 +1169,39 @@ impl Emitter<'_> {
         let slot = self.slot(reference)?;
         let op = RefStoreOp::new(ctx, handle, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        let loan = MirLoan {
+        let root = place.root;
+        let loan = |place, interior| MirLoan {
             place,
             mutable,
-            interior: None,
+            interior,
             shared: false,
             setup: false,
         };
-        self.aliases.insert(reference, loan.clone());
-        let setup = MirLoan {
-            setup: true,
-            ..loan.clone()
-        };
-        self.establish_loans(ctx, reference, &[setup], &location)?;
-        self.aggregate_loans.insert(reference, vec![loan]);
+        let mut loans = Vec::new();
+        for origin in self.reference_places(value) {
+            let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, Some(root))
+            else {
+                continue;
+            };
+            let interior = interior_path(&canonical);
+            let mut lent = place.clone();
+            if interior.as_ref().is_some_and(|it| it.root != root) && lent.through.is_none() {
+                lent.through = Some(root);
+            }
+            loans.push(loan(lent, interior));
+        }
+        if loans.is_empty() {
+            loans.push(loan(place, None));
+        }
+        self.aliases.insert(reference, loans[0].clone());
+        self.establish_loans_into(
+            ctx,
+            reference,
+            &reference_binding_loans(&loans),
+            (&location, root),
+            None,
+        )?;
+        self.aggregate_loans.insert(reference, loans);
         Ok(())
     }
 

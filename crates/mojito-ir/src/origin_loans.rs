@@ -266,9 +266,10 @@ pub fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorO
 
 /// The loan an origin-bearing pointer's concrete place `place` induces.
 ///
-/// It is rooted at the owner's slot, typed by `types`, with an
-/// interior-generation tail becoming the loan's interior domain (container
-/// mutation stales it without ordinary reads conflicting). A `source`
+/// It is rooted at the owner's slot, typed by `types`, with a path into an
+/// owned interior or a subtree becoming the loan's interior domain
+/// ([`interior_path`]: container mutation stales it without ordinary reads
+/// conflicting). A `source`
 /// place rooted at that owner (the `ref` binding the pointer was taken
 /// through) is the executable loan place, `through` link included. An
 /// owner no slot holds loans nothing.
@@ -285,12 +286,9 @@ pub fn pointer_place_loan<S: BuildHasher, T: BuildHasher>(
     let loan_place = source
         .filter(|source| source.root == root)
         .unwrap_or_else(|| MirPlace::root(root, types.get(&root).cloned()));
-    let interior = matches!(
-        place.path.last(),
-        Some(OriginSeg::Interior(_) | OriginSeg::Subtree)
-    )
-    .then(|| interior_origin(owners, place, Some(root)))
-    .flatten();
+    let interior = interior_origin(owners, place, Some(root))
+        .as_ref()
+        .and_then(interior_path);
     vec![MirLoan {
         place: loan_place,
         mutable,

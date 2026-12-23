@@ -681,6 +681,10 @@ impl<'a> Emitter<'a> {
                     let place = self.lvalue(ctx, core)?;
                     return self.place_receiver(ctx, &place, (&location, core_node), wanted);
                 }
+                if self.rooted_at_unstored(core) {
+                    let place = self.lvalue(ctx, core)?;
+                    return self.place_receiver(ctx, &place, (&location, core_node), wanted);
+                }
                 if self.rooted_at_temporary(core) {
                     if wanted.is_some() {
                         let at = Some(location.clone());

@@ -63,7 +63,7 @@ impl Emitter<'_> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
             self.materialized_operand(ctx, expression, temporary, None)?;
         }
-        let place = self.place(expression)?;
+        let place = self.lvalue(ctx, expression)?;
         let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
             return self.refuse("expr.unchecked");
         };

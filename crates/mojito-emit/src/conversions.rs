@@ -310,14 +310,7 @@ impl Emitter<'_> {
         if !self.names_place(source) {
             return self.refuse("bind.conversion_borrow");
         }
-        let place = self.place(source)?;
-        Ok(vec![MirLoan {
-            place,
-            mutable,
-            interior: None,
-            shared: false,
-            setup: false,
-        }])
+        self.storage_loans(source, mutable, false)
     }
 
     /// The temporary `value`, operand `expression`, bound to a hidden
@@ -732,7 +725,8 @@ impl Emitter<'_> {
         if !self.names_place(source) {
             return self.refuse("conversion.borrow_source");
         }
-        let place = self.place(source)?;
+        let placed = !self.reaches_reference_result(source) && !self.rooted_at_unstored(source);
+        let place = self.lvalue(ctx, source)?;
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
         let at_read = if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
             Some(self.stored_handle_operand(ctx, &place, location)?)
@@ -741,7 +735,12 @@ impl Emitter<'_> {
             self.value(ctx, read)?;
             None
         } else {
-            Some(self.place_reference(ctx, &place, &handle_ty, (location, read_origin(&place)))?)
+            let origin = if placed {
+                read_origin(&place)
+            } else {
+                place.root
+            };
+            Some(self.place_reference(ctx, &place, &handle_ty, (location, origin))?)
         };
         let callee = self.callee_symbol(
             ctx,
@@ -770,13 +769,7 @@ impl Emitter<'_> {
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;
-        let loans = vec![MirLoan {
-            place,
-            mutable,
-            interior: None,
-            shared: false,
-            setup: false,
-        }];
+        let loans = self.view_loans(source, mutable)?;
         self.held_result(ctx, conversion, (built, reg), (loans, location))
     }
 

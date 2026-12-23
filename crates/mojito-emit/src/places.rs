@@ -15,15 +15,19 @@
 //! serves (`self.storage[i]`), whose index is built and named by its
 //! register, and a walrus, whose store is ([`Emitter::walrus_place`]). A
 //! variant's payload is a step below its storage. A temporary the check
-//! materialized is its owner's slot once that slot is stored. A subscript
-//! through an accessor and a `rebind` are refused by label.
+//! materialized is its owner's slot once that slot is stored, and a field
+//! below one no slot holds yet stores it first, as an lvalue
+//! ([`Emitter::unstored_place`]). A subscript through an accessor and a
+//! `rebind` are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, VariantOp};
+use mojito_checked::checked::{
+    CheckedExpr, CheckedOp, ImplicitOp, MaterializedTemporary, VariantOp,
+};
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::lit::origin::PayloadSeg;
@@ -152,18 +156,65 @@ impl Emitter<'_> {
     }
 
     /// Whether the place `expression` designates is a field chain over an
-    /// owned expression temporary ([`Self::temporary_root_place`]), which
-    /// only [`Self::lvalue`] builds.
+    /// owned expression temporary ([`Self::temporary_root_place`]) or over
+    /// one the check materialized that no slot holds yet
+    /// ([`Self::unstored_temporary`]), which only [`Self::lvalue`] builds.
     pub fn rooted_at_temporary(&self, expression: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
         match self.tables.expression(used.node).map(|node| &node.op) {
             Some(CheckedOp::Member { .. }) => used.children.first().is_some_and(|object| {
-                self.temporary_root(object) || self.rooted_at_temporary(object)
+                self.temporary_root(object)
+                    || self.unstored_temporary(object).is_some()
+                    || self.rooted_at_temporary(object)
             }),
             _ => false,
         }
+    }
+
+    /// The temporary the check materialized `expression` as, when its
+    /// owner's slot does not hold it yet.
+    pub fn unstored_temporary(&self, expression: &HirExpr) -> Option<MaterializedTemporary> {
+        self.tables
+            .materialized_temporary(expression.node)
+            .filter(|temporary| !self.owner_slots.contains_key(&temporary.owner))
+    }
+
+    /// Whether the place `expression` designates is a field chain over a
+    /// temporary the check materialized that no slot holds yet.
+    pub fn rooted_at_unstored(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "place") else {
+            return false;
+        };
+        matches!(
+            self.tables.expression(used.node).map(|node| &node.op),
+            Some(CheckedOp::Member { .. })
+        ) && used.children.first().is_some_and(|object| {
+            self.unstored_temporary(object).is_some() || self.rooted_at_unstored(object)
+        })
+    }
+
+    /// Whether the place `expression` designates is a field chain over a
+    /// temporary the check materialized, whether its slot holds it yet or
+    /// not: a place no name reaches, as the lowering's `simple_place`
+    /// judges it.
+    pub fn rooted_at_held(&self, expression: &HirExpr) -> bool {
+        let object = self.handled(expression);
+        matches!(
+            self.tables.expression(object.node).map(|node| &node.op),
+            Some(CheckedOp::Member { .. })
+        ) && object.children.first().is_some_and(|object| {
+            self.tables
+                .materialized_temporary(object.node)
+                .is_some_and(|_| {
+                    !self
+                        .tables
+                        .expression(self.handled(object).node)
+                        .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }))
+                })
+                || self.rooted_at_held(object)
+        })
     }
 
     /// The node `expression` computes under the uses over it, the
@@ -456,6 +507,9 @@ impl Emitter<'_> {
                     Some(ctx) if self.temporary_root(object) => {
                         self.temporary_root_place(ctx, object)?
                     }
+                    Some(ctx) if let Some(temporary) = self.unstored_temporary(object) => {
+                        self.unstored_place(ctx, object, temporary)?
+                    }
                     ctx => self.place_in(ctx, object)?,
                 };
                 let Some(ty) = used
@@ -600,6 +654,25 @@ impl Emitter<'_> {
             }
         };
         Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))
+    }
+
+    /// The place of `object`, a member's object the check materialized as
+    /// `temporary`, stored in its owner's slot and read whole there, as the
+    /// lowering's `materialized_temporary_base_place` builds it: the view a
+    /// call returns whose pointer field a chain dereferences
+    /// (`make(xs).src[]`), or a temporary whose field a borrow outlives its
+    /// expression with, held in upstream's anonymous `lit.var.decl`.
+    pub fn unstored_place(
+        &mut self,
+        ctx: &mut Context,
+        object: &HirExpr,
+        temporary: MaterializedTemporary,
+    ) -> Result<MirPlace, EmitError> {
+        self.materialized_operand(ctx, object, temporary, None)?;
+        match self.owner_slots.get(&temporary.owner).copied() {
+            Some(slot) => self.hidden_place(slot),
+            None => self.refuse("place.materialized"),
+        }
     }
 
     /// The hidden `$mat_r<N>` slot `value`, temporary `expression`'s

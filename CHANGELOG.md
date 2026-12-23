@@ -8,6 +8,26 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Borrowing a field of a list's element (`Pointer(to=rows[f()].a)`,
+  `Span(rows[f()].cells)`, `rows[f()].name.strip()`) now evaluates the
+  subscript once. Before, `f()` ran a second time.
+
+- Mutating a container while a pointer to, or a view of, a field of its
+  element is live is now an error, as at the pin: `rows.append(...)`
+  between `var p = Pointer(to=rows[0].a)` and `print(p[])` reports "use of
+  invalidated interior reference 'rows["element"]'". Before, the program
+  compiled and read freed storage. The diagnostic names the interior the
+  mutation made stale, as the pin's does.
+
+- A `for` loop or a comprehension over a field of an element (`for c in
+  rows[0].cells`) now compiles.
+
+- The emitter (`mojito-emit`) now builds borrows of a place a subscript or
+  a call's reference reaches, places below a temporary the check
+  materialized (`make().p.x = 1`), and `ref` bindings of a field below an
+  interior reference. Over the corpus 20 more functions emit identically,
+  and 8 more of the library's (R3426, R3428).
+
 - The emitter (`mojito-emit`) now builds a read of a name a `match` aliases
   to another slot: a case's binding whose value an earlier case's read of
   the same path, or its cluster's discriminant, already holds (`case
