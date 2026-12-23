@@ -28,7 +28,8 @@
 //! `for` loops, their iteration protocol's `__iter__` and `__next__` calls
 //! and the binding of each element; and augmented assignments, their
 //! in-place dunder called on the place, and subscript stores, plain and
-//! augmented, through a getter's reference or a value getter and a setter.
+//! augmented, through a getter's reference or a value getter and a setter;
+//! and destructuring assignments, their elements borrowed or taken.
 
 use std::path::Path;
 
@@ -3990,6 +3991,14 @@ fn emits_subscript_stores() {
          def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
         &["st"],
     );
+    emits_as_lowered(
+        "struct Conv(Movable):\n    var s: Int\n\n    def __init__(out self):\n        self.s = 0\n\n\
+         \x20   def __getitem__(self, i: Int) -> Int:\n        return self.s\n\n\
+         \x20   def __setitem__(mut self, i: Int, v: Int) raises:\n        self.s = v\n\n\
+         def raising(mut c: Conv, i: Int, v: Int) raises:\n    c[i] = v\n\n\
+         def main() raises:\n    var c = Conv()\n    raising(c, 1, 2)\n",
+        &["raising"],
+    );
     emits_as_lowered(include_str!("../assets/ok/dunder_setitem.mojo"), &["main"]);
     emits_as_lowered(
         include_str!("../assets/ok/subscript_store_setter_by_element_type.mojo"),
@@ -3998,6 +4007,192 @@ fn emits_subscript_stores() {
     emits_as_lowered(
         include_str!("../assets/ok/pointer_augmented_literal_offset.mojo"),
         &["main"],
+    );
+}
+
+/// Destructuring assignments over a tuple parameter or a call's result,
+/// none over a display, whose `VariadicPack` is not emitted: declared,
+/// assigned, and `ref` leaves, nested ones borrowed and taken, a field, a
+/// getter's reference, and a setter as leaves, with one index or two,
+/// raising or not, and a `for` target's.
+const DESTRUCTURING: &str = "\
+struct Pair(Copyable):
+    var x: Int
+    var s: String
+
+    def __init__(out self):
+        self.x = 0
+        self.s = \"\"
+
+
+struct Row(Movable):
+    var n: Int
+
+    def __init__(out self):
+        self.n = 0
+
+    def __getitem__(self, i: Int) -> Int:
+        return self.n
+
+    def __setitem__(mut self, i: Int, v: Int):
+        self.n = v
+
+
+struct Grid(Movable):
+    var s: String
+
+    def __init__(out self):
+        self.s = \"\"
+
+    def __getitem__(self, i: Int, j: Int) -> String:
+        return self.s
+
+    def __setitem__(mut self, i: Int, j: Int, v: String) raises:
+        self.s = v
+
+
+def mixed() -> Tuple[Int, String]:
+    return (1, \"x\")
+
+
+def deep() -> Tuple[Int, Tuple[String, Tuple[Int, Int]]]:
+    return (1, (String(\"n\"), (3, 4)))
+
+
+def assigned(t: Tuple[Bool, Bool]):
+    var a: Bool
+    var b: Bool
+    a, b = t
+
+
+def declared(t: Tuple[Int, String]) -> Int:
+    var a, b = t
+    _ = b
+    return a
+
+
+def taken() -> Int:
+    var a, b = mixed()
+    _ = b
+    return a
+
+
+def discarded() -> Int:
+    var a, _ = mixed()
+    return a
+
+
+def nested(t: Tuple[Int, Tuple[Int, Int]]) -> Int:
+    var a, (b, c) = t
+    return a + b + c
+
+
+def nested_taken() -> Int:
+    var a, (b, (c, _)) = deep()
+    _ = b
+    return a + c
+
+
+def nested_ref() -> Int:
+    (var a, (ref b, var c)) = deep()
+    print(b)
+    return a + c[0]
+
+
+def refs(t: Tuple[Int, Tuple[String, Int]]) -> Int:
+    (ref a, (ref b, _)) = t
+    print(b)
+    return a
+
+
+def fields(mut p: Pair, t: Tuple[Int, String]):
+    p.x, p.s = t
+
+
+def elements(mut l: List[String], t: Tuple[String, String]):
+    l[1], l[0] = t
+
+
+def tuple_elements(mut t: Tuple[Int, Int], u: Tuple[Int, Int]):
+    t[1], t[0] = u
+
+
+def rows(mut r: Row, t: Tuple[Int, Int]) -> Int:
+    var n = 0
+    r[0], n = t
+    return n
+
+
+def grids(mut g: Grid, t: Tuple[String, String]) raises:
+    g[0, 1], g[1, 0] = t
+
+
+def loops(l: List[Tuple[Int, String]]):
+    for a, b in l:
+        print(a, b)
+    for var a, b in l:
+        print(a, b)
+
+
+def main() raises:
+    assigned((True, False))
+    _ = declared((1, \"a\"))
+    _ = taken()
+    _ = discarded()
+    _ = nested((1, (2, 3)))
+    _ = nested_taken()
+    _ = nested_ref()
+    _ = refs((1, (\"r\", 2)))
+    var p = Pair()
+    fields(p, (1, \"f\"))
+    var l: List[String] = [\"a\", \"b\"]
+    elements(l, (\"c\", \"d\"))
+    var t = (1, 2)
+    tuple_elements(t, (3, 4))
+    var r = Row()
+    _ = rows(r, (5, 6))
+    var g = Grid()
+    grids(g, (\"g\", \"h\"))
+    loops([(1, \"i\")])
+    print(p.x, l[0], t[0], r[0], g[0, 0])
+";
+
+#[test]
+fn emits_destructuring() {
+    emits_as_lowered(
+        DESTRUCTURING,
+        &[
+            "assigned",
+            "declared",
+            "taken",
+            "discarded",
+            "nested",
+            "nested_taken",
+            "nested_ref",
+            "refs",
+            "fields",
+            "elements",
+            "tuple_elements",
+            "rows",
+            "grids",
+            "loops",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/destructure_through_references.mojo"),
+        &[
+            "through_getter",
+            "through_field",
+            "through_pointer",
+            "bind_elements",
+            "into_parameters",
+            "into_reference",
+            "into_setter",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/destructure_shadows_parameter.mojo"),
+        &["in_branch", "in_loop", "nested"],
     );
 }
 
@@ -4055,10 +4250,10 @@ fn refuses_what_it_does_not_build() {
 #[test]
 fn refuses_places_and_call_bound_statements() {
     refuses(
-        "def d(t: Tuple[Bool, Bool]):\n    var a: Bool\n    var b: Bool\n    a, b = t\n\n\
-         def main():\n    d((True, False))\n",
+        "def d():\n    var a, b = (True, False)\n    _ = a\n    _ = b\n\n\
+         def main():\n    d()\n",
         "d",
-        "stmt.Destructure",
+        "call.variadic.owned_pack",
     );
     refuses(
         "def c[n: Int]():\n    comptime k = n\n\ndef main():\n    c[3]()\n",

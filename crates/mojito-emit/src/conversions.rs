@@ -315,9 +315,6 @@ impl Emitter<'_> {
         value: Value,
         ty: &Ty,
     ) -> Result<Value, EmitError> {
-        let Some(reg) = self.value_regs.get(&value).copied() else {
-            return self.refuse("expr.unnumbered");
-        };
         let Some(location) = self
             .tables
             .expression(expression.node)
@@ -325,8 +322,8 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.unchecked");
         };
-        let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = self.materialized_place(ctx, value, ty)?;
+        let slot = place.root;
         let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
         let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
         let loans = self.aggregate_borrows(expression)?;
@@ -417,6 +414,22 @@ impl Emitter<'_> {
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
         Ok(slot)
+    }
+
+    /// The place of `value`, typed `ty`, a temporary no storage holds, bound
+    /// to a hidden `$mat_r<N>` slot, as the lowering's `materialize_in_slot`
+    /// binds one where a reference to it is wanted.
+    pub fn materialized_place(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        ty: &Ty,
+    ) -> Result<MirPlace, EmitError> {
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
+        Ok(MirPlace::root(slot, Some(ty.clone())))
     }
 
     /// Whether `expression`, under the uses over it, names a place a view

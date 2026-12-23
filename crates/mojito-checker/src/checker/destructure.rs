@@ -88,7 +88,10 @@ impl Checker {
         // yields; the Tuple's index accessor demands it.
         let place = is_place_expr(value);
         let served = self.tuple_index_accessor(&vt).is_some();
-        let source = match place.then(|| self.reference_actual(value)).transpose() {
+        let source = match place
+            .then(|| self.materialized_reference_actual(value))
+            .transpose()
+        {
             Ok(source) => source,
             Err(error) if served => return Err(error),
             Err(_) => None,
@@ -752,14 +755,17 @@ impl Checker {
         if !self.is_binding_mutable(name) {
             return Err(TypeError::ImmutableBinding(name.to_string()));
         }
-        if !self.coerces_by_origins(elem, &existing) {
+        let reference = self.lookup_ref_binding(name).cloned();
+        let target = reference
+            .as_ref()
+            .map_or(&existing, |reference| &reference.referent);
+        if !self.coerces_by_origins(elem, target) {
             return Err(TypeError::TypeMismatch {
-                expected: existing.to_string(),
+                expected: target.to_string(),
                 found: elem.to_string(),
                 context: format!("unpacking into '{name}'"),
             });
         }
-        let reference = self.lookup_ref_binding(name).cloned();
         if reference.is_some() {
             self.record_place_write_invalidation(place.source_span(), place);
         } else if let Some(owner) = self.lookup_owner(name) {

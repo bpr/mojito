@@ -17,14 +17,13 @@ use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
-use mojito_ir::slots::MATERIALIZED_SLOT;
 use mojito_ir::{Const, MirPlace};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 
 use crate::calls::{CallSetup, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
-use crate::subscripts::{AccessorCall, ResultRegister};
+use crate::subscripts::{AccessorCall, AccessorEdge, ResultRegister};
 
 /// The store plan of subscript `node` when it designates an element by a
 /// compile-time index (`t[0]` of a `Tuple`) through its getter's
@@ -43,6 +42,19 @@ pub fn element_store(node: &CheckedExpr) -> Option<&CheckedSubscriptStore> {
         Some(CheckedSubscriptLValue::Store(plan)) if plan.setter.is_none() => Some(plan),
         _ => None,
     }
+}
+
+/// A subscript store's setter, opened ([`Emitter::open_setter`]) and not
+/// yet called: the subscript `target`, whose core is `node`, its receiver
+/// and index nodes, the source the setter takes its value as, and the call
+/// over the receiver and the indexes.
+pub struct OpenSetter<'e, 'n> {
+    target: &'e HirExpr,
+    node: &'n CheckedExpr,
+    object: &'e HirExpr,
+    indexes: Vec<CheckedNodeId>,
+    value_source: CheckedCallArgumentSource,
+    call: AccessorCall<'n>,
 }
 
 impl Emitter<'_> {
@@ -113,6 +125,99 @@ impl Emitter<'_> {
             }
             _ => self.refuse("store.setter"),
         }
+    }
+
+    /// Open the setter subscript `target`, whose core is `node`, stores
+    /// through, as the lowering's `lower_subscript_setter` does: the
+    /// receiver and the indexes at the setter's setup, then what `between`
+    /// evaluates over the setter's contract and the source its value is
+    /// passed as (a plain store's value; nothing for a destructured leaf,
+    /// whose value comes after every destination), then the setter's raise
+    /// flag.
+    pub fn open_setter<'e, 'n, R>(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&'e HirExpr, &'n CheckedExpr),
+        between: impl FnOnce(
+            &mut Self,
+            &mut Context,
+            &'n CheckedCallContract,
+            CheckedCallArgumentSource,
+        ) -> Result<R, EmitError>,
+    ) -> Result<(OpenSetter<'e, 'n>, R), EmitError> {
+        let Some(contract) = node.op.selected_call() else {
+            return self.refuse("store.setter_unselected");
+        };
+        let (object, indexes, mut sources) = self.subscript_operands(node)?;
+        let Some(object) = child(target, object) else {
+            return self.refuse("call.operand");
+        };
+        self.refuse_call_shapes(node, node.op.callee(), None)?;
+        let keywords = sources
+            .iter()
+            .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
+            .count();
+        let value_source = CheckedCallArgumentSource::Keyword(keywords);
+        sources.push(value_source);
+        let (callee, filled) = self.accessor_shape(target, (node, contract), &sources)?;
+        let lends = self.method_lends(&callee, contract, (filled.placed.len(), false))?;
+        let by_value = reads_receiver_by_value(Some(contract));
+        let mut setup = CallSetup::default();
+        let receiver = self.setup_receiver(ctx, contract, object, (&mut setup, by_value, lends))?;
+        let mut written = Vec::new();
+        for (index, source) in indexes.iter().zip(&sources) {
+            let Some(operand) = child(target, *index) else {
+                return self.refuse("call.operand");
+            };
+            written.push(self.call_operand(ctx, &mut setup, operand, binding(node, *source))?);
+        }
+        let evaluated = between(self, ctx, contract, value_source)?;
+        self.close_setup(ctx, node, setup);
+        let edge = self.raise_edge(
+            ctx,
+            (contract.raises.as_ref(), raise_conversion(node)),
+            &node.location(),
+        )?;
+        let setter = OpenSetter {
+            target,
+            node,
+            object,
+            indexes,
+            value_source,
+            call: AccessorCall {
+                contract,
+                callee,
+                filled,
+                receiver,
+                written,
+                edge: AccessorEdge::Opened(edge.map(Box::new)),
+            },
+        };
+        Ok((setter, evaluated))
+    }
+
+    /// Store the destructured `value` through the open `setter`: its
+    /// receiver read again or addressed afresh, since an earlier leaf's
+    /// setter may have rebound it, the value as the setter takes it
+    /// ([`Self::augmented_setter_value`]), and the setter's call.
+    pub fn set_element(
+        &mut self,
+        ctx: &mut Context,
+        mut setter: OpenSetter<'_, '_>,
+        value: Value,
+    ) -> Result<(), EmitError> {
+        let contract = setter.call.contract;
+        let opened = setter.call.receiver;
+        let place = self.value_places.get(&opened).cloned();
+        setter.call.receiver =
+            self.setter_receiver(ctx, contract, setter.object, (opened, place.as_ref()), true)?;
+        let stored = self.augmented_setter_value(
+            ctx,
+            setter.node,
+            (contract, setter.value_source),
+            StoredElement::Value(value),
+        )?;
+        self.close_setter(ctx, setter, (stored, None))
     }
 
     /// Destroy the `element` the reference `handle` addresses before a
@@ -340,6 +445,7 @@ impl Emitter<'_> {
             filled,
             receiver,
             written,
+            edge: AccessorEdge::AtCall,
         };
         let current = self.accessor(
             ctx,
@@ -383,7 +489,7 @@ impl Emitter<'_> {
             ctx,
             node,
             (setter, value_source),
-            &slot_place,
+            StoredElement::Slot(&slot_place),
         )?);
         let (callee, filled) = self.accessor_shape(target, (node, setter), &sources)?;
         let span = self
@@ -396,6 +502,7 @@ impl Emitter<'_> {
             filled,
             receiver,
             written,
+            edge: AccessorEdge::AtCall,
         };
         self.accessor(
             ctx,
@@ -407,11 +514,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The updated element in `slot`, a call-result slot, as `setter` takes
-    /// it as its argument `source`, as the lowering's
-    /// `augmented_setter_value` passes it: a value the setter neither owns
-    /// nor adapts read, by the slot's immutable reference where the setter
-    /// reads it by address; else the slot's value taken, or its reference
+    /// The stored `element` as `setter` takes it as its argument `source`,
+    /// as the lowering's `augmented_setter_value` passes it: one the setter
+    /// neither owns nor adapts read, by its slot's immutable reference where
+    /// the setter reads it by address, a destructured value first held in a
+    /// `$mat_r<N>` slot; else the value taken, or its slot's reference
     /// where the conversion reads its source by address, through the
     /// setter's adjustments, the result held in a call-result slot of its
     /// own and passed as that slot's reference where a `read` setter reads
@@ -421,7 +528,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
         (setter, source): (&CheckedCallContract, CheckedCallArgumentSource),
-        slot: &MirPlace,
+        element: StoredElement<'_>,
     ) -> Result<Value, EmitError> {
         let adjustments = setter
             .boundary
@@ -443,16 +550,24 @@ impl Emitter<'_> {
             == Some(OperandBinding::Read { by_address: true });
         let location = node.location();
         if adjustments.is_empty() && !owned {
+            let held;
+            let place = match element {
+                StoredElement::Slot(slot) => slot,
+                StoredElement::Value(value) => match self.value_tys.get(&value).cloned() {
+                    Some(ty) if by_address && !matches!(ty.kind(), TyKind::Ref(_)) => {
+                        held = self.materialized_place(ctx, value, &ty)?;
+                        &held
+                    }
+                    _ => return Ok(value),
+                },
+            };
             return self.receiver_of_place(
                 ctx,
-                slot,
+                place,
                 (&location, node),
                 by_address.then_some(Mutability::Immutable),
             );
         }
-        let Some(ty) = slot.ty.clone() else {
-            return self.refuse("expr.untyped");
-        };
         let converts_by_address = matches!(
             adjustments.first(),
             Some(CheckedCallValueAdjustment::ImplicitConversion {
@@ -460,10 +575,17 @@ impl Emitter<'_> {
                 ..
             })
         );
-        let value = if converts_by_address {
-            self.receiver_of_place(ctx, slot, (&location, node), Some(Mutability::Immutable))?
-        } else {
-            self.forward_slot(ctx, slot.root, ty, (&location, Some(slot.root)))?
+        let value = match element {
+            StoredElement::Value(value) => value,
+            StoredElement::Slot(slot) if converts_by_address => {
+                self.receiver_of_place(ctx, slot, (&location, node), Some(Mutability::Immutable))?
+            }
+            StoredElement::Slot(slot) => {
+                let Some(ty) = slot.ty.clone() else {
+                    return self.refuse("expr.untyped");
+                };
+                self.forward_slot(ctx, slot.root, ty, (&location, Some(slot.root)))?
+            }
         };
         let parameter_ty = argument.map(|argument| &argument.parameter_ty);
         let value = self.value_adjustments(ctx, adjustments, parameter_ty, (value, &location))?;
@@ -550,58 +672,45 @@ impl Emitter<'_> {
 
     /// The store of `value` into subscript `target`, whose core is
     /// `node`, through the `__setitem__` the check selected, as the
-    /// lowering's `lower_subscript_set` and `emit_subscript_set` build it
-    /// and `call_subscript_accessors` makes it a call: the receiver and
-    /// the indexes at the setter's setup, the value outside it
-    /// ([`Self::setter_value`]); the indexes', the value's, and the
-    /// target's interior invalidations; then the setter's call over the
-    /// value as its last keyword argument, its result numbered after the
-    /// body's values.
+    /// lowering's `lower_subscript_set` builds it: the setter opened with
+    /// the value ([`Self::setter_value`]) evaluated after its indexes, then
+    /// called ([`Self::close_setter`]).
     fn setter_store(
         &mut self,
         ctx: &mut Context,
         (target, node): (&HirExpr, &CheckedExpr),
         value: &HirExpr,
     ) -> Result<(), EmitError> {
-        let Some(contract) = node.op.selected_call() else {
-            return self.refuse("store.setter_unselected");
-        };
-        let (object, indexes, mut sources) = self.subscript_operands(node)?;
-        let Some(receiver) = child(target, object) else {
-            return self.refuse("call.operand");
-        };
-        self.refuse_call_shapes(node, node.op.callee(), None)?;
-        let keywords = sources
-            .iter()
-            .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
-            .count();
-        let value_source = CheckedCallArgumentSource::Keyword(keywords);
-        sources.push(value_source);
-        let (callee, filled) = self.accessor_shape(target, (node, contract), &sources)?;
-        let lends = self.method_lends(&callee, contract, (filled.placed.len(), false))?;
-        let by_value = reads_receiver_by_value(Some(contract));
-        let mut setup = CallSetup::default();
-        let receiver =
-            self.setup_receiver(ctx, contract, receiver, (&mut setup, by_value, lends))?;
-        let mut written = Vec::new();
-        for (index, source) in indexes.iter().zip(&sources) {
-            let Some(operand) = child(target, *index) else {
-                return self.refuse("call.operand");
-            };
-            written.push(self.call_operand(ctx, &mut setup, operand, binding(node, *source))?);
-        }
-        written.push(self.setter_value(ctx, (node, contract), value_source, value)?);
-        self.close_setup(ctx, node, setup);
-        let call = AccessorCall {
-            contract,
-            callee,
-            filled,
-            receiver,
-            written,
-        };
+        let (setter, stored) =
+            self.open_setter(ctx, (target, node), |this, ctx, contract, source| {
+                this.setter_value(ctx, (node, contract), source, value)
+            })?;
+        self.close_setter(ctx, setter, (stored, Some(value)))
+    }
+
+    /// Call the open `setter` over `stored`, the last keyword argument it
+    /// takes, as the lowering's `emit_subscript_set` builds the store and
+    /// `call_subscript_accessors` makes it a call: the indexes', the
+    /// `value`'s when the store evaluated one, and the target's interior
+    /// invalidations; then the call, its result numbered after the body's
+    /// values.
+    fn close_setter(
+        &mut self,
+        ctx: &mut Context,
+        setter: OpenSetter<'_, '_>,
+        (stored, value): (Value, Option<&HirExpr>),
+    ) -> Result<(), EmitError> {
+        let OpenSetter {
+            target,
+            node,
+            indexes,
+            mut call,
+            ..
+        } = setter;
+        call.written.push(stored);
         let span = self
             .value_spans
-            .get(&receiver)
+            .get(&call.receiver)
             .map_or_else(|| node.location(), |(span, _)| span.clone());
         self.accessor(
             ctx,
@@ -609,12 +718,10 @@ impl Emitter<'_> {
             call,
             (ResultRegister::Late(span), Ty::none()),
             |this, ctx| {
-                for index in &indexes {
-                    if let Some(operand) = child(target, *index) {
-                        this.interior_invalidations(ctx, operand)?;
-                    }
+                let indexes = indexes.iter().filter_map(|index| child(target, *index));
+                for operand in indexes.chain(value) {
+                    this.interior_invalidations(ctx, operand)?;
                 }
-                this.interior_invalidations(ctx, value)?;
                 this.interior_invalidations(ctx, target)
             },
         )?;
@@ -716,6 +823,7 @@ impl Emitter<'_> {
             filled,
             receiver,
             written,
+            edge: AccessorEdge::AtCall,
         };
         let location = node.location();
         self.accessor(
@@ -875,9 +983,6 @@ impl Emitter<'_> {
         (value, ty): (Value, &Ty),
         (first, source): (Option<&CheckedCallContract>, CheckedCallArgumentSource),
     ) -> Result<(Value, Held), EmitError> {
-        let Some(reg) = self.value_regs.get(&value).copied() else {
-            return self.refuse("expr.unnumbered");
-        };
         let Some(location) = self
             .tables
             .expression(operand.node)
@@ -885,8 +990,8 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.unchecked");
         };
-        let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = self.materialized_place(ctx, value, ty)?;
+        let slot = place.root;
         if first.is_some_and(|contract| passes_as_is(contract, source, ty)) {
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
@@ -919,6 +1024,14 @@ impl Emitter<'_> {
                     .is_some_and(|argument| addressed_operand(ty, &argument.parameter_ty).is_none())
         })
     }
+}
+
+/// An element a setter stores: an augmented store's updated one, in its
+/// call-result slot, or a destructured one, which no slot holds.
+#[derive(Clone, Copy)]
+enum StoredElement<'p> {
+    Slot(&'p MirPlace),
+    Value(Value),
 }
 
 /// How a raw subscript index is held for an augmented store's accessors

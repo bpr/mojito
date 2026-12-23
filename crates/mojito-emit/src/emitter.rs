@@ -551,9 +551,12 @@ impl Emitter<'_> {
     /// Number `value`, the result of an op built at [`Self::late`]'s
     /// register, after every other value of the body
     /// ([`Self::pending_stores`]), the op located at the construct, as
-    /// the store it stands for is.
+    /// the store it stands for is, unless its raise flag, numbered where
+    /// the call raises, comes first and locates it.
     pub fn define_late(&mut self, ctx: &Context, value: Value) {
-        if let DefiningEntity::Op(op) = value.defining_entity() {
+        if let DefiningEntity::Op(op) = value.defining_entity()
+            && op.deref(ctx).results().next() == Some(value)
+        {
             self.locate_at_construct(ctx, op);
         }
         self.pending_stores.push(value);
@@ -1561,7 +1564,7 @@ fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
                     .statement(statement.node)
                     .is_some_and(|node| matches!(node.op, CheckedStmtOp::RefDecl { .. })) =>
             {
-                statement.declared
+                statement.declared.first().copied()
             }
             _ => None,
         })

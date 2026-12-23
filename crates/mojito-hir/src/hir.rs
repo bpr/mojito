@@ -72,8 +72,10 @@ pub struct HirStmt {
     /// Checked roots directly owned by this opaque statement, in source
     /// order. Nested control-flow regions build their own CFGs.
     pub expressions: Vec<HirExpr>,
-    /// The slot a `ref` declaration binds, under HIR's runtime name for it.
-    pub declared: Option<VarId>,
+    /// The slots the statement declares, under HIR's runtime names for them:
+    /// a `ref` declaration's one, or those of the leaves a destructuring's
+    /// target declares, in source order.
+    pub declared: Vec<VarId>,
 }
 
 pub type BlockId = NodeIndex;
@@ -893,7 +895,7 @@ impl Lower {
         HirStmt {
             node: id,
             expressions,
-            declared: None,
+            declared: Vec::new(),
         }
     }
 
@@ -1027,7 +1029,23 @@ impl Lower {
                 self.push(HirInstr::Stmt(HirStmt {
                     node: id,
                     expressions: vec![value],
-                    declared: Some(runtime),
+                    declared: vec![runtime],
+                }));
+            }
+            CheckedStmtOp::Destructure { target, .. } => {
+                let expressions = checked_statement_roots(&s.op)
+                    .into_iter()
+                    .map(|root| self.expr(root))
+                    .collect();
+                let declared = target
+                    .declared_bindings()
+                    .into_iter()
+                    .map(|(name, binding)| self.declare_binding(name, binding))
+                    .collect();
+                self.push(HirInstr::Stmt(HirStmt {
+                    node: id,
+                    expressions,
+                    declared,
                 }));
             }
             // A type or trait read as a value has no run-time form: its

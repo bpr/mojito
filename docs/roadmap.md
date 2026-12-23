@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3461**.
+Next free ID: **R3463**.
 
 ## Ordered Work
 
@@ -1442,6 +1442,9 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `show(mk(1)[0])`, reads an accessor over a temporary the check
     materialized before its slot is built (`place.materialized`,
     `places.rs`). Counterpart: `materialized_temporary_base_place`.
+  - Probe: `destructure_through_references`' `through_temporary`,
+    `var a, b = Holder().p`, unpacks a field of such a temporary, the same
+    `place.materialized`.
   - Probe: `ref_field_of_interior_reference`'s `show`, `ref a =
     t.start` with `t` a `ref` binding of `xs[0]`, a binding whose call
     returns interior references (`ref.interior_loans`, `stmts.rs`).
@@ -1479,9 +1482,28 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
 omitted arguments, converting raises, and nested functions are emitted
 (closure storages are the `waist-w4b-closures` track's),
 `.mir` artifacts end, and then the statements and expressions built on
-those calls (comprehensions, write-backs, destructuring, synthesized members). No entry here depends
-on `waist-w4c`, so a run of this track stays in it. The `waist` track's
+those calls (comprehensions, write-backs, synthesized members). No entry here
+depends on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
+
+- [ ] **R3461 A comprehension target that shadows a parameter panics**
+
+  HIR declares no binding a comprehension clause makes, so a clause's name
+  takes the slot of a parameter spelled alike, and the lowering panics
+  ("HIR's slot for a name is its binding's").
+  - Probe: `def f(r: Int, l: List[Int]) -> Int:` with
+    `var x = [r + 1 for r in l]` and `return x[0] + r`; the pin prints
+    `12` for `f(10, [1, 2])`.
+  - Probe: a destructured clause, `[a + b for a, b in l]` beside a
+    parameter `a`; the pin prints `7 1` for `print(r[0], a)` over
+    `f(1, [(5, 2)])`.
+  - Upstream's `emitComprehensionsAnd` declares each clause's target in a
+    scope of its own, as `emitForStmt` does. HIR should declare the
+    clause's bindings in a scope its later clauses and element see, as
+    `HirStmt::declared` holds a destructuring statement's leaves.
+  - Done when both probes run as at the pin, on both backends.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3457 A comprehension is not emitted**
 
@@ -1498,13 +1520,15 @@ intro holds the stage's rules.
   - Probe: `[x for x in l]` over a `List[Int]` parameter.
   - Probe: a filtered `[x for x in l if x > 1]`.
   - Probe: a dictionary comprehension.
-  - A destructuring clause builds R3459's destructure.
+  - A destructuring clause is built by `Emitter::destructure`
+    (`crates/mojito-emit/src/destructuring.rs`), as `lower_destructure`
+    lowers it.
   - R1227 (a comprehension lowered as nested `for` statements through
     HIR) would move it onto the statement path; it is related, not a
     prerequisite.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3459 (a destructuring clause).
+  - Depends on R3461 (HIR's slots for a clause's bindings).
   - Model: Opus, Not Planned.
 
 - [ ] **R3458 A written-back subscript is not emitted**
@@ -1530,34 +1554,6 @@ intro holds the stage's rules.
     (`/home/bpr/claude/probes/r3397/p2.mojo`'s `wb`).
   - Probe: `subscript_write_back_lifecycle`'s, `sliced_subscript_write_back`'s,
     and `inplace_subscript_value`'s `main`s.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R3459 A destructuring assignment is not emitted**
-
-  The emitter refuses `stmt.Destructure` (32 corpus bodies), each
-  element of which the lowering reads through `Tuple.__getitem_param__`.
-  - Counterpart of `lower_destructure`, `lower_destructure_elements`,
-    `destructured_base`, `take_destructured_element`,
-    `destructured_reference_place`, `bind_destructured_reference`, and
-    `establish_destructured_loans` in
-    `crates/mojito-mir/src/mir/lower_stmt.rs`, upstream's tuple
-    unpacking with `TupleNode::getConsumedElements`.
-  - Each element's index is a constant the accessor call does not pass,
-    retired as `retire_dropped_indexes` retires it
-    (`subscripts.rs`' `retire_unpassed`).
-  - A subscript leaf stores through `Emitter::subscript_store`
-    (`stores.rs`).
-  - Probe: `a, b = t` over `Tuple[Bool, Bool]`, `var a, b = t` over
-    `Tuple[Int, String]`, a consumed temporary `var a, b = (1,
-    String("x"))`, and a nested `var a, (b, c) = t`
-    (`/home/bpr/claude/probes/r3397/probes.mojo` and `p2.mojo`).
-  - Probe: `destructure_nested_targets`, `destructure_swap_and_places`,
-    `destructure_subscript_targets`, and `destructure_rvalue_tuple_moves`.
-  - A target without an accessor or a `Sequence` target is refused by
-    label: no corpus program spells either.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on nothing.
@@ -2191,7 +2187,7 @@ intro holds the stage's rules.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3398, R3401,
     R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
-    R3457, R3458, R3459.
+    R3457, R3458.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -3107,20 +3103,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     agree.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R406 A subscript of a call result handed to `print` stops at run
-  time**
-
-  Problem: `print(mk()[0])` over `def mk() -> Tuple[Int, Int]` (or `->
-  List[Int]`) prints `1` at the pin and stops in Mojito with "reference
-  binding to a non-place expression".
-  - `var x = mk()[0]` and `print(mk()[0] + 1)` run, so only a subscript
-    result forwarded by reference to `print` reaches the failure.
-  - A tuple display subscripted as a temporary (`(1, 2)[0]`) runs: the
-    display's `ConstructCollection` carries its materialized owner.
-  - Found while landing R367 (2026-10-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R87 A loan carried only by a container's element type does not keep
   its source alive**
@@ -10447,6 +10429,27 @@ Track: `divergences`.
   - R2043 waits on this: an `Array` display's subscript in a signature
     becomes an application once the getter exists.
   - Found while landing R274 (2026-10-08).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3462 A store through a getter's reference copies the new value
+  before it destroys the old one**
+
+  `l[0] = x` over a `List` of an `ImplicitlyCopyable` struct runs the copy
+  initializer and then the old element's destructor, where the pin destroys
+  the old element first and copies into its storage.
+  - A store to a field, a local, or a `mut` parameter already runs in the
+    pin's order; only the write through a reference a getter returns
+    differs: the old element dies at the write, after the value's copy.
+  - Probe: `l[0] = x` with a struct that prints in its copy initializer
+    and destructor: the pin prints `del` then `copy`.
+  - Probe: `l[0], n = t` over `t: Tuple[Loud, Int]`, and over a field of a
+    temporary (`l[0], s = make(4).i.p`).
+  - Sites: `write_subscript_reference` and the destructured place leaf in
+    `crates/mojito-mir/src/mir/lower_stmt.rs`, and their counterparts in
+    `crates/mojito-emit` (`write_through` in `stores.rs`,
+    `store_into_destination` in `destructuring.rs`).
+  - Found while landing R3459 (2026-12-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

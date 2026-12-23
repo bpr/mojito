@@ -1562,10 +1562,16 @@ impl<'a> Flatten<'a> {
                 )
         });
         if !adapted && !owned {
-            let read = self.read_c(target, result);
+            let mut read = self.read_c(target, result);
             if OperandBinding::of_argument(setter, value_argument)
                 == Some(OperandBinding::Read { by_address: true })
             {
+                if read.1.is_none()
+                    && let Some(ty) = self.f.reg_types.get(&read.0.0).cloned()
+                    && !matches!(ty.kind(), TyKind::Ref(_))
+                {
+                    read = self.materialize_in_slot(target.location(), read.0, ty);
+                }
                 return self.address_operand(
                     target,
                     read,
@@ -2545,7 +2551,7 @@ impl<'a> Flatten<'a> {
             .collect();
         match (&node.op, operands.as_slice()) {
             (CheckedStmtOp::RefDecl { .. }, &[value]) => {
-                let Some(reference) = hir.declared else {
+                let Some(&reference) = hir.declared.first() else {
                     self.emit(MirInstr::Unsupported(
                         "a ref declaration without its HIR slot reached MIR".into(),
                     ));
@@ -3008,6 +3014,13 @@ impl<'a> Flatten<'a> {
                 },
                 &[ref places @ .., value],
             ) => {
+                for ((_, binding), slot) in
+                    target.declared_bindings().into_iter().zip(&hir.declared)
+                {
+                    if let Some(binding) = binding {
+                        self.owner_vars.insert(binding, *slot);
+                    }
+                }
                 self.lower_destructure(target, elements, places, value);
             }
 
@@ -3107,9 +3120,18 @@ impl<'a> Flatten<'a> {
             })
             .collect();
         // A tuple place is read where it stands, as upstream's unpacking
-        // projects each element from the tuple's address; only a temporary
-        // is evaluated.
-        let mut tuple = match self.simple_place(value) {
+        // projects each element from the tuple's address, one a reference
+        // reaches included; only a temporary is evaluated.
+        let borrowed = plan
+            .first()
+            .is_none_or(|element| element.temporary.is_none());
+        let place = self.simple_place(value).or_else(|| {
+            borrowed.then(|| {
+                self.materialize_reference_result_place(value)
+                    .or_else(|| self.lower_projected_reference_place(value))
+            })?
+        });
+        let mut tuple = match place {
             Some(place) => TupleSource::Place(place),
             None => TupleSource::Value(self.expr(value)),
         };
@@ -3397,6 +3419,9 @@ impl<'a> Flatten<'a> {
                         (Some(name), _) => {
                             let var = self.expression_var(&name, place_node);
                             self.emit_interior_invalidations(place_node, Some(var));
+                            if self.write_through_binding(var, elem, place_node) {
+                                continue;
+                            }
                             let binding_ty = place_node.place_ty().or_else(|| place_node.ty());
                             if let Some(ty) = binding_ty.clone() {
                                 self.var_types.insert(var, ty);
@@ -3448,11 +3473,6 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// The place a nested tuple element's reference `handle` designates: a
-    /// hidden reference slot, as a reference-returning call's receiver
-    /// place is materialized. The slot lives within the statement, whose
-    /// reads it serves and whose `ref` leaves borrow the source themselves,
-    /// so it holds no loan of its own.
     /// Take the element `raw` refers to out of its tuple's storage, as
     /// upstream's `getConsumedElements` round-trips the element's reference
     /// through a pointer into an owning one: the owned value, which its
@@ -3494,6 +3514,9 @@ impl<'a> Flatten<'a> {
         taken
     }
 
+    /// The place a nested tuple element's reference `handle` designates: a
+    /// hidden reference slot, as a reference-returning call's receiver
+    /// place is materialized, holding a loan of the destructured source.
     fn destructured_reference_place(
         &mut self,
         handle: Reg,
@@ -3901,21 +3924,7 @@ impl<'a> Flatten<'a> {
         // immediately before the write to the destination slot.
         self.emit_interior_invalidations(value, Some(dest));
         self.emit_interior_invalidation_facts(invalidations, &value.location(), Some(dest));
-        if let Some(loan) = self.aliases.get(&dest).cloned() {
-            let mut place = loan.place;
-            place.through = Some(dest);
-            self.emit(MirInstr::Store { place, src });
-        } else if self.runtime_aliases.contains(&dest) {
-            let handle = self.binding_reference(dest, value.location());
-            if let Some(TyKind::Ref(reference)) = self.var_types.get(&dest).map(Ty::kind) {
-                let referent = reference.referent.clone();
-                self.destroy_pointee(value, handle, &referent);
-            }
-            self.emit(MirInstr::WriteRef {
-                reference: handle,
-                value: src,
-            });
-        } else {
+        if !self.write_through_binding(dest, src, value) {
             // A declaration's slot is a non-raising call's result storage;
             // a write to an existing binding is a separate store.
             let in_place =
@@ -3942,6 +3951,32 @@ impl<'a> Flatten<'a> {
                 self.aggregate_loans.insert(dest, aggregate_loans);
             }
         }
+    }
+
+    /// Write `src` at `site` through slot `dest` when it is a binding of
+    /// another place, and whether it is one: a `ref` binding's store goes
+    /// to the place it aliases, and one through a reference the slot holds
+    /// destroys the old referent first.
+    fn write_through_binding(&mut self, dest: VarId, src: Reg, site: Node<'a>) -> bool {
+        if let Some(loan) = self.aliases.get(&dest).cloned() {
+            let mut place = loan.place;
+            place.through = Some(dest);
+            self.emit(MirInstr::Store { place, src });
+            return true;
+        }
+        if !self.runtime_aliases.contains(&dest) {
+            return false;
+        }
+        let handle = self.binding_reference(dest, site.location());
+        if let Some(TyKind::Ref(reference)) = self.var_types.get(&dest).map(Ty::kind) {
+            let referent = reference.referent.clone();
+            self.destroy_pointee(site, handle, &referent);
+        }
+        self.emit(MirInstr::WriteRef {
+            reference: handle,
+            value: src,
+        });
+        true
     }
 
     /// The `_mojito_keep_alive(name)` call the checker's `with` desugar

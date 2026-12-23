@@ -4631,6 +4631,31 @@ fn accepts_positional_only_and_keyword_only_markers() {
     ));
 }
 
+/// A leaf naming a `ref` binding is written through, so its element is
+/// judged against the referent's type; and a field of a temporary is a
+/// tuple a leaf's element is read from.
+#[test]
+fn a_destructured_leaf_writes_through_a_ref_binding() {
+    ok_std(
+        "def pair() -> Tuple[Int, Int]:\n    return (7, 8)\n\n\
+         def main():\n    var x = 1\n    ref r = x\n    var y = 2\n    r, y = pair()\n",
+    );
+    let error = check_with_std(
+        "def pair() -> Tuple[String, Int]:\n    return (\"a\", 8)\n\n\
+         def main():\n    var x = 1\n    ref r = x\n    var y = 2\n    r, y = pair()\n",
+    )
+    .expect_err("a `String` does not fit an `Int` referent");
+    assert!(
+        matches!(&error, TypeError::TypeMismatch { expected, .. } if expected == "Int"),
+        "{error}"
+    );
+    ok_std(
+        "struct H(Movable):\n    var p: Tuple[Int, String]\n\n\
+         \x20   def __init__(out self):\n        self.p = (1, \"a\")\n\n\
+         def main():\n    var a, b = H().p\n    print(a, b)\n",
+    );
+}
+
 #[test]
 fn a_destructured_ref_leaf_is_an_immutable_reference() {
     // A `ref` leaf of a tuple target reads its piece through an immutable

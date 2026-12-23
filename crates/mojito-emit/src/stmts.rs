@@ -343,8 +343,11 @@ impl Emitter<'_> {
                     | CheckedStmtOp::Import { .. }
                     | CheckedStmtOp::FromImport { .. } => Ok(()),
                     CheckedStmtOp::RefDecl { .. } => {
-                        match (statement.expressions.as_slice(), statement.declared) {
-                            ([value], Some(reference)) => {
+                        match (
+                            statement.expressions.as_slice(),
+                            statement.declared.as_slice(),
+                        ) {
+                            ([value], &[reference]) => {
                                 self.ref_declaration(ctx, node, value, reference)
                             }
                             _ => self.refuse("stmt.RefDecl"),
@@ -377,6 +380,23 @@ impl Emitter<'_> {
                                 self.augmented_assignment(ctx, place, inplace.as_deref(), value)
                             }
                             _ => self.refuse("stmt.AugAssign"),
+                        }
+                    }
+                    CheckedStmtOp::Destructure {
+                        target, elements, ..
+                    } => {
+                        let declared = &statement.declared;
+                        for ((_, binding), slot) in target.declared_bindings().iter().zip(declared)
+                        {
+                            if let Some(binding) = binding {
+                                self.owner_slots.insert(*binding, *slot);
+                            }
+                        }
+                        match statement.expressions.split_last() {
+                            Some((value, places)) => {
+                                self.destructure(ctx, (target, elements), (places, value), declared)
+                            }
+                            None => self.refuse("stmt.Destructure"),
                         }
                     }
                     other => self.refuse(&format!("stmt.{}", other.kind_name())),
@@ -1046,10 +1066,21 @@ impl Emitter<'_> {
             }
             None => self.lvalue(ctx, target)?,
         };
+        self.store_into(ctx, &place, src)
+    }
+
+    /// Store `src` into `place`, after the steps to it; one below a pointer
+    /// local's pointee is refused.
+    pub fn store_into(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        src: Value,
+    ) -> Result<(), EmitError> {
         if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
             return self.refuse("store.pointee");
         }
-        let (reference, attr, steps) = self.place_operand(ctx, &place)?;
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
         let op = RefStoreOp::new(ctx, src, reference, Some(Access::Place(attr))).get_operation();
         self.define_after_steps(ctx, steps, op, &[]);
         Ok(())
@@ -1154,36 +1185,7 @@ impl Emitter<'_> {
             .map_or_else(Vec::new, |core| core.effects.invalidations.clone());
         self.invalidate(ctx, &core, &location, None)?;
         self.invalidate(ctx, invalidations, &location, Some(dest))?;
-        if let Some(loan) = self.aliases.get(&dest).cloned() {
-            let mut place = loan.place;
-            place.through = Some(dest);
-            let (reference, attr, steps) = self.place_operand(ctx, &place)?;
-            let op =
-                RefStoreOp::new(ctx, value, reference, Some(Access::Place(attr))).get_operation();
-            self.define_after_steps(ctx, steps, op, &[]);
-            return Ok(());
-        }
-        if through_reference {
-            let slot_ty = self.slot_tys.get(&dest).cloned();
-            let referent = match slot_ty.as_ref().map(Ty::kind) {
-                Some(TyKind::Ref(reference)) => Some(reference.referent.clone()),
-                _ => None,
-            };
-            let mut place = MirPlace::root(dest, slot_ty);
-            let Some(handle_ty) = mir_place_handle_ty(
-                &place,
-                self.ref_bindings.contains(&dest),
-                Some(Mutability::Mutable),
-            ) else {
-                return self.refuse("bind.reference");
-            };
-            place.through = Some(dest);
-            let handle = self.place_reference(ctx, &place, &handle_ty, (&location, dest))?;
-            if let Some(referent) = &referent {
-                self.destroy_pointee(ctx, handle, referent, &location)?;
-            }
-            let op = RefStoreOp::new(ctx, value, handle, None).get_operation();
-            self.define(ctx, op, &[]);
+        if self.write_through_binding(ctx, dest, value, &location)? {
             return Ok(());
         }
         let loans = self.aggregate_borrows(expression)?;
@@ -1210,6 +1212,53 @@ impl Emitter<'_> {
             self.aggregate_loans.insert(dest, loans);
         }
         Ok(())
+    }
+
+    /// Write `value` at `location` through slot `dest` when it is a binding
+    /// of another place, as the lowering's `write_through_binding` does,
+    /// and whether it is one: a `ref` binding's store goes to the place it
+    /// aliases, and one through a reference the slot holds destroys the old
+    /// referent first.
+    pub fn write_through_binding(
+        &mut self,
+        ctx: &mut Context,
+        dest: VarId,
+        value: Value,
+        location: &SourceSpan,
+    ) -> Result<bool, EmitError> {
+        if let Some(loan) = self.aliases.get(&dest).cloned() {
+            let mut place = loan.place;
+            place.through = Some(dest);
+            let (reference, attr, steps) = self.place_operand(ctx, &place)?;
+            let op =
+                RefStoreOp::new(ctx, value, reference, Some(Access::Place(attr))).get_operation();
+            self.define_after_steps(ctx, steps, op, &[]);
+            return Ok(true);
+        }
+        if self.runtime_aliases.contains(&dest) {
+            let slot_ty = self.slot_tys.get(&dest).cloned();
+            let referent = match slot_ty.as_ref().map(Ty::kind) {
+                Some(TyKind::Ref(reference)) => Some(reference.referent.clone()),
+                _ => None,
+            };
+            let mut place = MirPlace::root(dest, slot_ty);
+            let Some(handle_ty) = mir_place_handle_ty(
+                &place,
+                self.ref_bindings.contains(&dest),
+                Some(Mutability::Mutable),
+            ) else {
+                return self.refuse("bind.reference");
+            };
+            place.through = Some(dest);
+            let handle = self.place_reference(ctx, &place, &handle_ty, (location, dest))?;
+            if let Some(referent) = &referent {
+                self.destroy_pointee(ctx, handle, referent, location)?;
+            }
+            let op = RefStoreOp::new(ctx, value, handle, None).get_operation();
+            self.define(ctx, op, &[]);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// A `try`, as the lowering's `emit_try` builds it: each handler's

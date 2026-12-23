@@ -6,7 +6,7 @@ use mojito_ast::ast::{
 };
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
-use mojito_types::origin::OriginParamId;
+use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{SimdDtype, Ty};
 use std::collections::HashMap;
@@ -4822,14 +4822,22 @@ impl CheckedTarget {
 
     /// The names the target declares, in source order.
     pub fn declared_names(&self) -> Vec<&str> {
+        self.declared_bindings()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The names the target declares, each with its binding, in source order.
+    pub fn declared_bindings(&self) -> Vec<(&str, Option<OwnerId>)> {
         let mut out = Vec::new();
         self.collect_declared(&mut out);
         out
     }
 
-    fn collect_declared<'a>(&'a self, out: &mut Vec<&'a str>) {
+    fn collect_declared<'a>(&'a self, out: &mut Vec<(&'a str, Option<OwnerId>)>) {
         match &self.kind {
-            CheckedTargetKind::Declare { name, .. } => out.push(name),
+            CheckedTargetKind::Declare { name, binding, .. } => out.push((name, *binding)),
             CheckedTargetKind::Tuple(items) => {
                 for item in items {
                     item.collect_declared(out);

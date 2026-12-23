@@ -442,9 +442,11 @@ assets/ok/destructure_list_wrong_length_raises.mojo	-	ineligible	no-scalar-entry
 assets/ok/destructure_nested_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_rvalue_tuple_moves.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_sequence_targets.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/destructure_shadows_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_starred_slice.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_subscript_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_swap_and_places.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/destructure_through_references.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_two_getter_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_display_contextual_literal_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_display_literal_constructor.mojo	-	ineligible	no-scalar-entry-shape

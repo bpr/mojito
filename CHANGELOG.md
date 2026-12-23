@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits a destructuring assignment as
+  upstream's tuple unpacking builds it: every destination formed first,
+  then the tuple, then each element read through its accessor and copied,
+  taken out of a temporary, or bound by reference. Over the corpus 13,030
+  bodies emit identically (13,013 before). Six shapes the pin runs now run
+  in Mojito too: a tuple read through a reference (`var a, b = h.l[0]`,
+  `p[]`), a tuple field of a temporary (`H().p`), a setter that reads its
+  value by address, a `ref` binding as a leaf, a `mut` parameter as a leaf,
+  whose old value is now destroyed, and a declared leaf that shadows a
+  parameter (R3459).
+
 - The emitter (`mojito-emit`) now emits augmented assignments and
   subscript stores as upstream's `emitAugAssign` and `SubscriptDLValue`
   build them: the in-place dunder called on the place, on a getter's

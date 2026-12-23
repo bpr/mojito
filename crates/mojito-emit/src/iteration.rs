@@ -296,8 +296,9 @@ impl Emitter<'_> {
     }
 
     /// The `lit.ref.store` of `value` into slot `dest`, binding it typed
-    /// `ty`, as the lowering's `DefVar` of a loop's slot.
-    fn store_binding(
+    /// `ty` and not in place, as the lowering's `DefVar` of a loop's slot
+    /// or a destructured leaf's.
+    pub fn store_binding(
         &mut self,
         ctx: &mut Context,
         dest: VarId,

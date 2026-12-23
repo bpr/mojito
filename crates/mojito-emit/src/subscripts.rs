@@ -46,7 +46,7 @@ use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
 use mojito_ir::call_shape::{resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
-use crate::calls::{CallSetup, CallTarget, binding, child, raise_conversion};
+use crate::calls::{CallSetup, CallTarget, RaiseEdge, binding, child, raise_conversion};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -69,13 +69,24 @@ pub enum ResultRegister {
 /// A subscript's accessor call built from its operands
 /// ([`Emitter::accessor`]): the contract the check selected, the callee
 /// it calls, where it passes the written operands, the receiver, and the
-/// written operands, its indexes in source order, then a setter's value.
+/// written operands, its indexes in source order, then a setter's value,
+/// and where its raise edge is made.
 pub struct AccessorCall<'c> {
     pub contract: &'c CheckedCallContract,
     pub callee: MethodCallee,
     pub filled: FilledCall,
     pub receiver: Value,
     pub written: Vec<Value>,
+    pub edge: AccessorEdge,
+}
+
+/// Where an accessor call's raise edge is made, which numbers its flag.
+pub enum AccessorEdge {
+    /// At the call, before its result.
+    AtCall,
+    /// When a setter opened ([`Emitter::open_setter`]), before a
+    /// destructured value: the edge, when the setter raises.
+    Opened(Option<Box<RaiseEdge>>),
 }
 
 /// The compile-time arguments the check solved for accessor `contract`
@@ -190,6 +201,7 @@ impl Emitter<'_> {
             filled,
             receiver,
             written,
+            edge,
         } = call;
         let (_, indexes, _) = self.subscript_operands(node)?;
         let arguments = accessor_arguments(node, contract);
@@ -212,11 +224,14 @@ impl Emitter<'_> {
         };
         let count = if compile_time { 0 } else { filled.placed.len() };
         let location = node.location();
-        let edge = self.raise_edge(
-            ctx,
-            (contract.raises.as_ref(), raise_conversion(node)),
-            &location,
-        )?;
+        let edge = match edge {
+            AccessorEdge::Opened(edge) => edge.map(|edge| *edge),
+            AccessorEdge::AtCall => self.raise_edge(
+                ctx,
+                (contract.raises.as_ref(), raise_conversion(node)),
+                &location,
+            )?,
+        };
         let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
@@ -437,6 +452,7 @@ impl Emitter<'_> {
             filled,
             receiver: receiver_value,
             written,
+            edge: AccessorEdge::AtCall,
         };
         let location = node.location();
         let own = node.effects.invalidations.clone();

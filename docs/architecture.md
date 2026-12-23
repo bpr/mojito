@@ -3095,7 +3095,9 @@ held in one slot when either takes a temporary by address
 that slot's address (`Flatten::address_index_operand`), as upstream passes
 the one temporary's `!lit.ref` to both. A destructured tuple place is
 addressed per element extraction (`Flatten::destructured_base`,
-`mir/lower_stmt.rs`). So every by-address operand is a reference when
+`mir/lower_stmt.rs`), one a reference reaches (`h.l[0]`, `p[]`) or a field
+of a temporary (`H().p`) through the place that reference or temporary
+designates. So every by-address operand is a reference when
 lowering finishes, as upstream's `lit.call` takes a `!lit.ref` operand
 and loads nothing, and no pass after lowering rereads a call to address
 one (`mir/call_addresses.rs` keeps that rewrite,
@@ -11517,8 +11519,10 @@ expression, so the splice keeps its tuple target's `Destructure` as the
 clause's `unpack` (`CheckedComprehensionUnpack`) and MIR's
 `comprehension_clauses` lowers it right after the binder, through
 `lower_destructure`. The splice is a `MutVisitor` that reaches every block
-before the walk descends into it, lambda bodies included. HIR declares no
-leaf an opaque statement or a comprehension binds, so a read of a binding it
+before the walk descends into it, lambda bodies included. HIR declares the
+leaves of a destructuring statement, in source order and after its value
+(`HirStmt::declared`), so a leaf that shadows a parameter has a slot of its
+own. It declares no leaf a comprehension binds, so a read of a binding it
 did not declare, whose spelling resolves to another binding's slot in
 scope, records no `Cfg::slots` entry and MIR resolves it by its binding.
 

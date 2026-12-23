@@ -443,9 +443,11 @@ assets/ok/destructure_list_wrong_length_raises.mojo	main	exe-differential	saniti
 assets/ok/destructure_nested_targets.mojo	main	exe-differential	sanitized
 assets/ok/destructure_rvalue_tuple_moves.mojo	main	exe-differential	sanitized
 assets/ok/destructure_sequence_targets.mojo	main	exe-differential	sanitized
+assets/ok/destructure_shadows_parameter.mojo	main	exe-differential	sanitized
 assets/ok/destructure_starred_slice.mojo	main	exe-differential	sanitized
 assets/ok/destructure_subscript_targets.mojo	main	exe-differential	sanitized
 assets/ok/destructure_swap_and_places.mojo	main	exe-differential	sanitized
+assets/ok/destructure_through_references.mojo	main	exe-differential	sanitized
 assets/ok/destructure_two_getter_targets.mojo	main	exe-differential	sanitized
 assets/ok/dict_display_contextual_literal_call.mojo	main	exe-differential	sanitized
 assets/ok/dict_display_literal_constructor.mojo	main	exe-differential	sanitized
