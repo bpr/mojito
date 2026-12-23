@@ -44,17 +44,29 @@ use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
+use mojito_ir::MirWitness;
+use mojito_ir::call_bindings::passes_receiver;
+use mojito_ir::call_contract::{calls_bound_callee, method_witness};
+use mojito_symbol::symbol::is_trait_dispatch_symbol;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::hlcf::ops::IfOp;
-use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::call::{
+    CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr, RaiseEdgeInterface,
+};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::mojito::call::{CallAttr, CallMethodOp, PayloadResultAdapter, name_of};
+use crate::mojito::OptionalName;
+use crate::mojito::call::{
+    CallAttr, CallMethodOp, CallParamAttr, OptionalBound, PayloadResultAdapter, captures, name_of,
+    set_captures,
+};
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
-use crate::rewriter::{PatternRewriter, ops_after, replace_results, results};
+use crate::rewriter::{PatternRewriter, operands, ops_after, replace_results, results};
+use crate::transforms::callees::witness_signature;
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
 use crate::types::{ExportContext, export_type, import_type};
 
@@ -177,6 +189,147 @@ pub fn call_resolved_method(
     };
     let (made, _) = read_reference_result(ctx, rewriter, made, &referent, after)?;
     Ok(Some(made))
+}
+
+/// The witness the `mojito.call_method` `call` through a trait bound
+/// calls ([`method_witness`]); `None` for any other call, a `def(...)`
+/// bound's `__call__` among them.
+///
+/// # Errors
+///
+/// A receiver whose type does not export.
+pub fn method_call_witness(
+    ctx: &Context,
+    params: &ExportContext,
+    call: CallMethodOp,
+    declarations: &Declarations,
+) -> Result<Option<MirWitness>> {
+    let Some(gap) = call.gap(ctx) else {
+        return Ok(None);
+    };
+    let OptionalName::Some(dispatch) = &gap.resolved else {
+        return Ok(None);
+    };
+    let receiver = call.get_operation().deref(ctx).get_operand(0);
+    let bound = match &gap.refined_bound {
+        OptionalBound::Some(bound) => Some(bound.traits.as_slice()),
+        OptionalBound::Absent => None,
+    };
+    Ok(method_witness(
+        &export_type(ctx, params, receiver.get_type(ctx))?,
+        (&gap.method, dispatch),
+        bound,
+        declarations,
+    ))
+}
+
+/// Make the `mojito.call_method` `call` the `kgen.call_param` of
+/// `witness`, the witness it calls ([`method_call_witness`]), over the same
+/// operands.
+///
+/// # Errors
+///
+/// A witness whose type does not import, or whose trait declares no such
+/// requirement.
+pub fn call_witness(
+    ctx: &mut Context,
+    call: CallMethodOp,
+    witness: &MirWitness,
+    declarations: &Declarations,
+) -> Result<()> {
+    let op = call.get_operation();
+    let (Some(gap), Some(signature)) = (
+        call.gap(ctx),
+        witness_signature(ctx, declarations, witness)?,
+    ) else {
+        return input_err_noloc!(
+            "`{}` declares no `{}` for a call through it",
+            witness.trait_name,
+            witness.requirement
+        );
+    };
+    let callee = GetWitnessAttr {
+        type_value: import_type(ctx, &witness.ty)?,
+        trait_symbol: witness.trait_name.clone(),
+        witness_name: witness.requirement.to_string(),
+        signature,
+    };
+    let gap = CallParamAttr {
+        receiver: true,
+        refresult: gap.refresult,
+        result_adapter: gap.result_adapter,
+        recv_writes: gap.recv_writes,
+        receiver_convention: gap.receiver_convention,
+        param_decls: gap.param_decls,
+        instantiated_args: gap.instantiated_args,
+        spread: gap.spread,
+        param_args: gap.param_args,
+    };
+    let (operands, types) = (operands(ctx, op), result_types(ctx, op));
+    let made = CallParamOp::new(ctx, callee, gap, operands, types);
+    replace_call(ctx, op, made.get_operation());
+    Ok(())
+}
+
+/// The declaration of the method the `mojito.call_method` `call` names,
+/// when it names a declared method taking its receiver and is not a
+/// `def(...)` bound's `__call__`: a call [`call_resolved_method`] makes
+/// direct.
+///
+/// # Errors
+///
+/// A receiver whose type does not export.
+pub fn directly_called_method<'d>(
+    ctx: &Context,
+    params: &ExportContext,
+    call: CallMethodOp,
+    declarations: &'d Declarations,
+) -> Result<Option<&'d FunctionDeclaration>> {
+    let Some(gap) = call.gap(ctx) else {
+        return Ok(None);
+    };
+    let OptionalName::Some(callee) = &gap.resolved else {
+        return Ok(None);
+    };
+    let receiver = call.get_operation().deref(ctx).get_operand(0);
+    if is_trait_dispatch_symbol(callee)
+        || calls_bound_callee(
+            &export_type(ctx, params, receiver.get_type(ctx))?,
+            &gap.method,
+            callee,
+        )
+    {
+        return Ok(None);
+    }
+    Ok(declarations
+        .function(callee)
+        .filter(|declaration| passes_receiver(declaration)))
+}
+
+/// Put `made`, a call standing for the call `op`, in its place: its results
+/// take `op`'s names and readers, at `op`'s location and call site, with the
+/// accesses `op` records, and `op` is erased.
+pub fn replace_call(ctx: &mut Context, op: Ptr<Operation>, made: Ptr<Operation>) {
+    let location = op.deref(ctx).loc().clone();
+    made.deref_mut(ctx).set_loc(location);
+    SourceSitesAttr::pass_call_site(ctx, op, made);
+    if let Some(captures) = captures(ctx, op) {
+        set_captures(ctx, made, captures);
+    }
+    for (old, new) in results(ctx, op).into_iter().zip(results(ctx, made)) {
+        new.set_name(ctx, old.given_name(ctx));
+        old.replace_all_uses_with(ctx, &new);
+    }
+    made.insert_before(ctx, op);
+    Operation::erase(op, ctx);
+}
+
+/// The types of `op`'s results.
+pub fn result_types(ctx: &Context, op: Ptr<Operation>) -> Vec<TypeHandle> {
+    op.deref(ctx)
+        .results()
+        .map(|result| result.get_type(ctx))
+        .collect()
 }
 
 /// Type the mutable reference `receiver` as an immutable one.

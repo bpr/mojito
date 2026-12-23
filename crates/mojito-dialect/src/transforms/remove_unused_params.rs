@@ -3,7 +3,7 @@
 //! pre-elaboration pipeline, over a module's `kgen.generator` ops.
 //!
 //! - **The walk** is the call graph's strongly connected components
-//!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of a
+//!   bottom-up ([`super::callee_reads::followed_callees`]), along the calls of a
 //!   generator that has a parameter a call may pass on
 //!   ([`has_parameters`]). A callee on a cycle has no removals a caller
 //!   reads, as upstream's walk reads none.
@@ -11,7 +11,7 @@
 //!   never uses (upstream's `identifyUnusedArguments`,
 //!   [`identify_unused_arguments`]), and the compile-time parameters its
 //!   body and signature never read once those are gone
-//!   ([`identify_unused_parameters`]), each with the removals of the
+//!   ([`ReducedBody::unread_parameters`]), each with the removals of the
 //!   callees it reads through at hand, and the callees whose removals it
 //!   relied on.
 //! - **Each generator that removed an argument** gains its clone without
@@ -24,9 +24,8 @@
 //! The driver's census closures read a callee's parameter removals only for the
 //! callees the body calls or whose lifecycle member it runs, and a nested or
 //! lifted body's for those it names, a nested body a closure or function value
-//! names reading every binder when it removed an argument. Which callees those
-//! are is read off the body each generator stands for ([`export_body`]), as the
-//! census reads each op as the MIR instruction it stands for.
+//! names reading every binder when it removed an argument
+//! ([`ReducedBody::named_bodies`]).
 //!
 //! The module's own generators alone are walked, but before each one's run, the
 //! module initializer's included, each direct call of a package callee whose
@@ -36,7 +35,7 @@
 //! as its own finish staged them. A module holding the one package body a
 //! finish runs the pipeline over ([`SeamCaller::PackageBody`]) reads its
 //! package callees' removals in its census too, and its clone is handed over
-//! rather than kept ([`RemoveUnusedParamsRun::seed`]): the package registers
+//! rather than kept ([`RemoveUnusedParamsRun::clone`]): the package registers
 //! its declaration, and the clone is finished from the next pass on first use.
 
 use mojito_ast::ast::InfixOp;
@@ -70,15 +69,10 @@ use mojito_ir::parameter_rules::{
     ForwardedParameters, declaration_without_arguments, has_parameters, removed_argument_operands,
     removed_call_operands,
 };
-use mojito_mir::mir::call_graph::{call_targets, direct_callers, nested_bodies};
-use mojito_mir::mir::{
-    MirFunction, lifecycle_callees, named_lifted_bodies, without_removed_argument_forwards,
-    without_removed_arguments,
-};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
-use crate::export::{binary_operator, body_removals, export_body};
+use crate::export::{binary_operator, body_removals, export_function_declaration};
 use crate::import::param_id as record_param;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
@@ -91,7 +85,8 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
     PayloadErrorSlot,
 };
-use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
+use crate::rewriter::{arguments, nested_ops, region_blocks, remove_arguments, remove_operands};
+use crate::transforms::callee_reads::{call_target, direct_callers};
 use crate::transforms::callees::{
     Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
     unique_identifier,
@@ -99,7 +94,7 @@ use crate::transforms::callees::{
 use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, erase_dead};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
-use crate::transforms::unused_parameters::{CalleeRemovals, identify_unused_parameters};
+use crate::transforms::unused_parameters::ReducedBody;
 use crate::types::{ExportContext, import_type};
 
 /// The pass's name, upstream's flag spelling.
@@ -156,10 +151,11 @@ pub struct RemoveUnusedParamsRun {
     pub changed: bool,
     /// The clone without its unused arguments of the package body the module
     /// holds, as the run that first removed one of its arguments made it
-    /// ([`SeamCaller::PackageBody`]): its declaration registered with the
-    /// package, and its body, which the rest of the pipeline finishes from the
-    /// next index, not kept in the module.
-    pub seed: Option<MirFunction>,
+    /// ([`SeamCaller::PackageBody`]), its declaration registered with the
+    /// package. It is the module's last op, which the caller takes out: the
+    /// rest of the pipeline finishes it from the next index in a module of
+    /// its own.
+    pub clone: Option<Ptr<Operation>>,
 }
 
 /// Run the pass over the generators of `module`, callees first.
@@ -182,21 +178,21 @@ pub fn remove_unused_params(
     package: Option<PackageSeam<'_>>,
 ) -> Result<RemoveUnusedParamsRun> {
     let mut walk = Walk::new(ctx, module, declarations, package)?;
-    let (mut changed, mut seed) = (false, None);
+    let (mut changed, mut clone) = (false, None);
     for row in walk.order.clone() {
         changed |= walk.rewrite_package_calls(ctx, row)?;
         changed |= walk.run(ctx, row)?;
         match walk.package.caller() {
             SeamCaller::Program => changed |= walk.clone_generator(ctx, row)?,
             SeamCaller::PackageBody { cloned } => {
-                if !cloned && seed.is_none() {
-                    seed = walk.package_clone(ctx, row)?;
-                    changed |= seed.is_some();
+                if !cloned && clone.is_none() {
+                    clone = walk.package_clone(ctx, row)?;
+                    changed |= clone.is_some();
                 }
             }
         }
     }
-    Ok(RemoveUnusedParamsRun { changed, seed })
+    Ok(RemoveUnusedParamsRun { changed, clone })
 }
 
 /// The walk over a module's function ops, callees first.
@@ -216,7 +212,6 @@ struct Walk<'a> {
     /// The program's function, struct, and trait declarations, each
     /// clone's included as it is added.
     declarations: Declarations,
-    params: ExportContext,
     types: TrivialTypes,
     callees: Callees,
     /// The package callees whose removals a direct call's rewrite reads.
@@ -232,14 +227,13 @@ impl<'a> Walk<'a> {
     ) -> Result<Self> {
         let params = ExportContext::default();
         let ProgramGraph {
-            program,
             functions,
             rows,
             followed,
             walk,
             declarations,
-        } = ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, has_parameters)?;
-        let callers = direct_callers(program.functions.iter().map(|(_, function)| function));
+        } = ProgramGraph::build(ctx, module, &params, read, has_parameters)?;
+        let callers = direct_callers(ctx, functions.iter().map(|(_, function)| *function));
         let types = TrivialTypes::new(declarations.clone());
         let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
@@ -251,7 +245,6 @@ impl<'a> Walk<'a> {
             order: walk.order,
             callers,
             declarations,
-            params,
             types,
             callees,
             package: PackageCallees::new(
@@ -275,11 +268,9 @@ impl<'a> Walk<'a> {
             return Ok(false);
         }
         let (caller, function) = self.functions[row].clone();
-        let (_, body, _) = export_body(ctx, &self.params, function)?;
-        let mut targets = BTreeSet::new();
-        call_targets(&body.body, &mut targets);
+        let targets = call_targets(ctx, function);
         let mut changed = false;
-        for name in targets {
+        for name in &targets {
             if self.rows.contains_key(name) {
                 continue;
             }
@@ -335,19 +326,16 @@ impl<'a> Walk<'a> {
         if name == MODULE_INITIALIZER {
             return Ok(false);
         }
-        let (_, function, _) = export_body(ctx, &self.params, op)?;
-        let declarations = &self.declarations;
-        let mut forwarded = BTreeSet::new();
-        call_targets(&function.body, &mut forwarded);
+        let forwarded = call_targets(ctx, op);
         // A call of a callee the module holds the clone of names it, so it
         // passes every argument the callee declares.
         let argument_removals: BTreeMap<&str, Vec<u32>> = forwarded
             .iter()
             .filter(|target| !self.cloned(target))
-            .filter_map(|&target| {
+            .filter_map(|target| {
                 self.unit_removals(ctx, target)
                     .filter(|(args, _)| !args.is_empty())
-                    .map(|(args, _)| (target, args))
+                    .map(|(args, _)| (target.as_str(), args))
             })
             .collect();
         let arguments = |callee: &str| argument_removals.get(callee).map(Vec::as_slice);
@@ -359,21 +347,77 @@ impl<'a> Walk<'a> {
         if self.cloned(&name) && !recorded_args.is_empty() {
             removed_args = recorded_args;
         }
-        let own = |callee: &str| {
-            if callee == name {
-                Some(removed_args.as_slice())
-            } else {
-                arguments(callee)
-            }
+        let census = self.census(ctx, (&name, op), &removed_args, &arguments)?;
+        let mut record = op
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .cloned()
+            .unwrap_or_else(|| BodyAttr {
+                error_slot: PayloadErrorSlot::Absent,
+                removed_params: Vec::new(),
+                callee_removed_params: Vec::new(),
+                removed_args: Vec::new(),
+                callee_removed_args: Vec::new(),
+            });
+        let made = BodyAttr {
+            error_slot: record.error_slot,
+            removed_params: census.unread.iter().map(record_param).collect(),
+            callee_removed_params: census
+                .parameter_callees
+                .iter()
+                .map(|(callee, params)| CalleeParams {
+                    callee: callee.clone(),
+                    params: params.iter().map(record_param).collect(),
+                })
+                .collect(),
+            removed_args,
+            callee_removed_args: census
+                .argument_callees
+                .into_iter()
+                .map(|(callee, args)| CalleeArgs { callee, args })
+                .collect(),
         };
-        let arguments_view = without_removed_argument_forwards(&function, declarations, &own);
-        let source = arguments_view.as_ref().map_or(&function, |(view, _)| view);
-        let reduced = declarations
-            .function(&name)
-            .filter(|_| !removed_args.is_empty())
-            .map(|declaration| without_removed_arguments(source, declaration, &removed_args));
-        let body = reduced.as_ref().map_or(source, |(view, _)| view);
-        let reads = BodyReads::of(&name, body, declarations);
+        if made == record {
+            return Ok(false);
+        }
+        record = made;
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_BODY.clone(), record);
+        Ok(true)
+    }
+
+    /// The compile-time parameters the function op `op`, which `name` names,
+    /// never reads once the arguments `removed_args` are gone, beside the
+    /// callees whose removals that relied on; nothing for a function MIR
+    /// does not declare.
+    fn census<'r>(
+        &self,
+        ctx: &Context,
+        (name, op): (&str, Ptr<Operation>),
+        removed_args: &[u32],
+        arguments: &dyn Fn(&str) -> Option<&'r [u32]>,
+    ) -> Result<Census> {
+        let signature = Signature::of(ctx, op)?;
+        let declaration = export_function_declaration(ctx, self.types.params(), op, &signature)?;
+        let (Some(declaration), Some(entry)) =
+            (&declaration, region_blocks(ctx, op).first().copied())
+        else {
+            return Ok(Census::default());
+        };
+        let body = Body {
+            ctx,
+            function: op,
+            ops: nested_ops(ctx, op),
+            symbol: name,
+            declaration,
+            callees: &self.callees,
+            types: &self.types,
+            destroy_indexes: &HashSet::new(),
+        };
+        let reduced = ReducedBody::of(&body, entry, removed_args, arguments)?;
+        let reads = reduced.named_bodies(self.declarations.function(name))?;
         let unit: HashMap<&str, (Vec<u32>, Vec<ParamId>)> = reads
             .targets
             .iter()
@@ -414,22 +458,11 @@ impl<'a> Walk<'a> {
         };
         let nested_removals = |body: &str| nested.get(body).copied();
         let ForwardedParameters {
-            unread: removed,
+            unread,
             mut discounted,
-        } = identify_unused_parameters(
-            ctx,
-            op,
-            &self.callees,
-            &self.types,
-            &removed_args,
-            &CalleeRemovals {
-                arguments: &arguments,
-                parameters: &parameters,
-                nested: &nested_removals,
-            },
-        )?;
-        let discounted = if removed.is_empty() {
-            Vec::new()
+        } = reduced.unread_parameters(&parameters, &nested_removals)?;
+        if unread.is_empty() {
+            discounted.clear();
         } else {
             for (body, ids) in &nested {
                 if (!ids.is_empty() || reads.lifted.contains(*body) || full.contains(body))
@@ -439,54 +472,28 @@ impl<'a> Walk<'a> {
                 }
             }
             discounted.sort();
-            discounted
-        };
-        let argument_discounted: Vec<(String, Vec<u32>)> = match &arguments_view {
-            Some((_, callees)) if !removed_args.is_empty() || !removed.is_empty() => callees
+        }
+        let argument_callees = if removed_args.is_empty() && unread.is_empty() {
+            Vec::new()
+        } else {
+            reduced
+                .argument_callees()
                 .iter()
                 .map(|callee| {
-                    let slots = own(callee).unwrap_or_default();
+                    let slots = if callee == name {
+                        removed_args
+                    } else {
+                        arguments(callee).unwrap_or_default()
+                    };
                     (callee.clone(), slots.to_vec())
                 })
-                .collect(),
-            _ => Vec::new(),
+                .collect()
         };
-        let mut record = op
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .cloned()
-            .unwrap_or_else(|| BodyAttr {
-                error_slot: PayloadErrorSlot::Absent,
-                removed_params: Vec::new(),
-                callee_removed_params: Vec::new(),
-                removed_args: Vec::new(),
-                callee_removed_args: Vec::new(),
-            });
-        let made = BodyAttr {
-            error_slot: record.error_slot,
-            removed_params: removed.iter().map(record_param).collect(),
-            callee_removed_params: discounted
-                .iter()
-                .map(|(callee, params)| CalleeParams {
-                    callee: callee.clone(),
-                    params: params.iter().map(record_param).collect(),
-                })
-                .collect(),
-            removed_args,
-            callee_removed_args: argument_discounted
-                .into_iter()
-                .map(|(callee, args)| CalleeArgs { callee, args })
-                .collect(),
-        };
-        if made == record {
-            return Ok(false);
-        }
-        record = made;
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_BODY.clone(), record);
-        Ok(true)
+        Ok(Census {
+            unread,
+            parameter_callees: discounted,
+            argument_callees,
+        })
     }
 
     /// Add the clone of the function at `row` without the arguments its
@@ -566,12 +573,12 @@ impl<'a> Walk<'a> {
     /// Add the clone of the package body at `row` without the arguments its run
     /// removed: register its declaration with the package, rewrite the body's
     /// own direct calls of itself to call the clone ([`retarget_calls`]), and
-    /// give the clone's body, which the module does not keep; `None` when the
-    /// run removed no argument.
-    fn package_clone(&self, ctx: &mut Context, row: usize) -> Result<Option<MirFunction>> {
+    /// give the clone, the module's last op; `None` when the run removed no
+    /// argument.
+    fn package_clone(&self, ctx: &mut Context, row: usize) -> Result<Option<Ptr<Operation>>> {
         let (name, op) = self.functions[row].clone();
         let (slots, _) = body_removals(ctx, op);
-        let Some(bodies) = self.package.bodies() else {
+        let Some(package) = self.package.generators() else {
             return Ok(None);
         };
         if slots.is_empty() || name == MODULE_INITIALIZER {
@@ -584,7 +591,7 @@ impl<'a> Walk<'a> {
         let mut cloned = declaration_without_arguments(&declaration, &slots);
         cloned.lowered_name.clone_from(&clone);
         let (signature, extra) = import_declaration(ctx, &cloned)?;
-        bodies.register_clone(cloned.clone());
+        package.declare_clone(cloned.clone());
         let target = Retarget {
             name: &name,
             clone: &clone,
@@ -598,10 +605,7 @@ impl<'a> Walk<'a> {
         }
         let made = make_clone(ctx, self.module, op, &slots, &signature, extra)?;
         retarget_removals(ctx, made, &name, &clone);
-        let exported = export_body(ctx, &self.params, made);
-        Operation::erase(made, ctx);
-        let (_, seed, _) = exported?;
-        Ok(Some(seed))
+        Ok(Some(made))
     }
 
     /// Whether every direct call of `name` names its clone without its unused
@@ -646,36 +650,15 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// What a body names that the census reads through, read off the body
-/// without its removed arguments.
-struct BodyReads {
-    /// The callee of each call and witness call, and each declared
-    /// lifecycle member a drop, copy, or move runs.
-    targets: BTreeSet<String>,
-    /// The nested bodies a direct call names.
-    called: BTreeSet<String>,
-    /// The nested bodies a closure or function value names.
-    valued: BTreeSet<String>,
-    /// The lifted bodies the body or its signature names.
-    lifted: BTreeSet<String>,
-}
-
-impl BodyReads {
-    fn of(name: &str, body: &MirFunction, declarations: &Declarations) -> Self {
-        let mut targets: BTreeSet<String> = lifecycle_callees(body, declarations);
-        let mut called_targets = BTreeSet::new();
-        call_targets(&body.body, &mut called_targets);
-        targets.extend(called_targets.into_iter().map(str::to_string));
-        let (mut called, mut valued) = (BTreeSet::new(), BTreeSet::new());
-        nested_bodies(&body.body, declarations, &mut called, &mut valued);
-        let owned = |names: BTreeSet<&str>| names.into_iter().map(str::to_string).collect();
-        Self {
-            targets,
-            called: owned(called),
-            valued: owned(valued),
-            lifted: named_lifted_bodies(name, body, declarations),
-        }
-    }
+/// What a function's census found once its removed arguments are gone.
+#[derive(Default)]
+struct Census {
+    /// The compile-time parameters nothing reads.
+    unread: Vec<ParamId>,
+    /// The callees whose parameter removals the census read through.
+    parameter_callees: Vec<(String, Vec<ParamId>)>,
+    /// The callees whose calls passed an argument they removed.
+    argument_callees: Vec<(String, Vec<u32>)>,
 }
 
 /// A function the run removed arguments from, and its clone without them.
@@ -1199,4 +1182,13 @@ fn erase_dead_spill(ctx: &mut Context, argument: Value) {
         }
         Operation::erase(allocation, ctx);
     }
+}
+
+/// The callee of each call and resolved operator the function op
+/// `function` holds, and the requirement each witness call names.
+fn call_targets(ctx: &Context, function: Ptr<Operation>) -> BTreeSet<String> {
+    nested_ops(ctx, function)
+        .into_iter()
+        .filter_map(|op| call_target(ctx, op))
+        .collect()
 }

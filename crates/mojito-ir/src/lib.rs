@@ -15,7 +15,9 @@
 //! loans an origin a type names keeps live ([`origin_loans`]),
 //! destructor insertion's rules ([`destructor_rules`], [`pack_deaths`]),
 //! copy and move insertion's ([`lifecycle_rules`]), and a consuming
-//! load's lowering ([`consumes`]).
+//! load's lowering ([`consumes`]). The passes on both read here too what
+//! an initializer witness call constructs ([`construction`]) and which
+//! compile-time parameters a value or a type reads ([`parameter_reads`]).
 //!
 //! A body's nested declarations, their captures, and the registry a body
 //! resolves a closure through ([`closures`]) are analyzed here, since
@@ -42,6 +44,7 @@ pub mod callable_contract;
 pub mod closures;
 pub mod collectors;
 pub mod comptime_thunks;
+pub mod construction;
 pub mod consumes;
 pub mod declare;
 pub mod destructor_rules;
@@ -58,6 +61,7 @@ pub mod move_lattice;
 pub mod origin_loans;
 pub mod pack_deaths;
 pub mod pack_spreads;
+pub mod parameter_reads;
 pub mod parameter_rules;
 pub mod place;
 pub mod read_only_memory;

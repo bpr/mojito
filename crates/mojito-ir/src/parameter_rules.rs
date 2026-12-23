@@ -12,7 +12,7 @@
 //! ([`declaration_without_arguments`]), and the operands a call of it
 //! drops ([`removed_call_operands`]).
 
-use crate::value::{MirParamArg, Reg};
+use crate::value::MirParamArg;
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::SlotParameter;
@@ -50,32 +50,26 @@ pub struct ForwardedParameters {
 }
 
 /// A call of a function by itself: a direct call, a resolved method call,
-/// a resolved operator, or a subscript read of its accessor
-/// (MIR's `recursive_call`).
+/// a resolved operator, or a subscript read of its accessor.
 pub struct RecursiveCall<'i> {
     decls: &'i [ParamDecl],
     arguments: &'i [MirParamArg],
     instantiated: &'i [TyArg],
-    /// Where the call's receiver comes from, whose type spells the
-    /// struct parameters it passes.
-    pub receiver: RecursiveReceiver<'i>,
 }
 
 impl<'i> RecursiveCall<'i> {
     /// The call supplying `arguments` for the binders `decls`, its
-    /// application `instantiated`, its receiver from `receiver`.
+    /// application `instantiated`.
     #[must_use]
     pub const fn new(
         decls: &'i [ParamDecl],
         arguments: &'i [MirParamArg],
         instantiated: &'i [TyArg],
-        receiver: RecursiveReceiver<'i>,
     ) -> Self {
         Self {
             decls,
             arguments,
             instantiated,
-            receiver,
         }
     }
 
@@ -119,21 +113,6 @@ impl<'i> RecursiveCall<'i> {
         itself.retain(|id| seen.insert(id.clone()));
         itself
     }
-}
-
-/// Where a [`RecursiveCall`]'s receiver comes from.
-#[derive(Clone, Copy)]
-pub enum RecursiveReceiver<'i> {
-    /// A static call's spelled receiver.
-    Spelled(&'i Ty),
-    /// A call's operand 0, which a method's call passes its receiver as
-    /// ([`crate::call_bindings::passes_receiver`]).
-    Leading(Reg),
-    /// A method call's or a subscript read's receiver operand.
-    Receiver(Reg),
-    /// A resolved operator's left operand.
-    Operand(Reg),
-    None,
 }
 
 /// Whether `remove-unused-params` follows a call into the function so

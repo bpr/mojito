@@ -7,18 +7,21 @@
 //! substitution closes its type, wherever substitution happens. Mojito
 //! substitutes in two places, the elaborator's instance and
 //! `inline-parametric`'s binding of an inlined call, and both fold the call
-//! here: a scalar's zero, a struct's call of the member its conformance
-//! records for the requirement, a built-in's value copy, or a struct's call
-//! of its copy initializer.
+//! by [`mojito_ir::construction`]'s rule: a scalar's zero, a struct's call
+//! of the member its conformance records for the requirement, a built-in's
+//! value copy, or a struct's call of its copy initializer. The elaborator's
+//! fold writes that construction as the instructions here.
 
 use crate::mir::{
-    Const, FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg,
-    addressed_operand, instruction_regions_mut,
+    FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg, addressed_operand,
+    instruction_regions_mut,
 };
-use mojito_ir::lifecycle_rules::initializer_arguments;
-use mojito_types::types::{Ty, TyArg, TyKind};
+pub use mojito_ir::construction::TypeConstructionError;
+use mojito_ir::construction::{
+    InitializerConstruction, copy_construction, initializer_construction,
+};
+use mojito_types::types::{Ty, TyKind};
 use std::collections::HashMap;
-use std::fmt;
 
 /// The bindings an initializer witness's type closes under.
 pub trait ConstructionTypes {
@@ -98,89 +101,13 @@ impl RegisterTable<'_> {
     }
 }
 
-/// A construction its bound type cannot build.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TypeConstructionError {
-    /// A default construction of a type that has no default.
-    NotAStruct(Ty),
-}
-
-impl fmt::Display for TypeConstructionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAStruct(ty) => write!(f, "default-constructing `{ty}`, which is no struct"),
-        }
-    }
-}
-
-impl std::error::Error for TypeConstructionError {}
-
-/// Fold each initializer witness call `types` closes into that type's own
-/// construction.
-///
-/// The calls are the receiverless `call.param`s of `blocks` and their
-/// regions (`T()`, `Ts[i]()`, `FT()`, `T(copy=x)`); every other
-/// instruction is left.
-///
-/// A nullary initializer's call at a closed type is its default
-/// construction: a scalar's zero value, or a struct's (a `SIMD` vector's
-/// among them) call of the member its conformance records for the
-/// requirement ([`MirDeclarations::witness`]), a user trait's `__init__`
-/// as `Defaultable`'s; a struct recording none, as one an untaken `comptime
-/// if` arm constructs, keeps the call, which branch selection erases with
-/// its arm and the concrete verifier rejects where it is reached.
-/// `Copyable`'s initializer (`T(copy=x)`) copies its source through the
-/// bound type's copy initializer: a built-in value by the value read, a
-/// struct as [`struct_copy`] does. Each call passes the struct's arguments
-/// as its `instantiated_args`, as a direct `S()` or `S(copy=x)` does, and
-/// is instantiated by the elaborator's call rewriting. A call left open —
-/// a witness over a symbolic type, a pack element whose `comptime for`
-/// index is not yet unrolled, a copy at a type with no copy initializer
-/// here — stays.
-///
-/// # Errors
-///
-/// When the closed type cannot be default-constructed.
-pub fn construct_type_parameters<C: ConstructionTypes>(
-    block: &mut MirBlock,
-    types: &C,
-    declarations: &MirDeclarations,
-    registers: &mut RegisterTable<'_>,
-) -> Result<(), C::Error> {
-    let mut index = 0;
-    while index < block.instrs.len() {
-        let built = match &mut *block.instrs[index] {
-            MirInstr::CallParam {
-                dest,
-                callee,
-                recv: None,
-                args,
-                ..
-            } => construct_initializer(*dest, callee, args, types, declarations, registers)?,
-            instruction => {
-                for region in instruction_regions_mut(instruction) {
-                    construct_type_parameters(region, types, declarations, registers)?;
-                }
-                None
-            }
-        };
-        let Some(built) = built else {
-            index += 1;
-            continue;
-        };
-        let count = built.len();
-        block.splice_for(index..=index, index, built);
-        index += count;
-    }
-    Ok(())
-}
-
 /// The construction an initializer witness call builds once `types`
 /// closes its type, `None` while the call stays.
 ///
-/// The call is of `witness` into `dest`, passing `args`, as
-/// [`construct_type_parameters`] folds it. The read of an addressed
-/// `copy=` source takes the next register `registers` counts.
+/// The call is of `witness` into `dest`, passing `args`, folded by the rule
+/// the dialects share ([`mojito_ir::construction::initializer_construction`]).
+/// The read of an addressed `copy=` source takes the next register
+/// `registers` counts.
 ///
 /// # Errors
 ///
@@ -196,7 +123,10 @@ pub fn construct_initializer<C: ConstructionTypes>(
     let Ok(ty) = types.close(&witness.ty) else {
         return Ok(None);
     };
-    initializer_construction(dest, &ty, witness, args, declarations, registers).map_err(Into::into)
+    let construction =
+        initializer_construction(&ty, &witness.requirement, args.len(), declarations)?;
+    Ok(construction
+        .map(|construction| registers.read_through(constructed(dest, construction, args))))
 }
 
 /// The construction through the initializer `witness` into `dest`.
@@ -276,24 +206,12 @@ pub fn upgrade_initializer_witnesses(function: &mut MirFunction, declarations: &
 /// The copy construction (`S(copy=source)`) of the struct `ty` into `dest`.
 ///
 /// It is a call of the copy initializer the struct's member table records
-/// ([`MirDeclarations::copy_initializer`]) passing the source at its one
+/// ([`mojito_ir::construction::copy_construction`]) passing the source at its one
 /// `copy` slot, which passes the struct's arguments as its `instantiated_args`; a struct whose
 /// copy is its trivial fieldwise copy records none, and copies by
 /// [`MirInstr::CopyValue`].
 pub fn struct_copy(dest: Reg, ty: &Ty, source: Reg, declarations: &MirDeclarations) -> MirInstr {
-    let Some(initializer) = declarations.copy_initializer(ty) else {
-        return MirInstr::CopyValue {
-            dest,
-            value: source,
-            constructor: None,
-        };
-    };
-    initializer_call(
-        dest,
-        initializer,
-        initializer_arguments(ty, initializer, declarations),
-        vec![source],
-    )
+    constructed(dest, copy_construction(ty, declarations), &[source])
 }
 
 /// A `SIMD` built as its initializers build it: `op`, a `pop` op writing
@@ -309,89 +227,36 @@ pub fn storage_construction(dest: Reg, storage: Reg, op: MirInstr) -> [MirInstr;
     ]
 }
 
-/// The construction an initializer witness call `witness` into `dest`
-/// builds at the closed type `ty`, its operands `args`: `None` while the
-/// call stays.
-fn initializer_construction(
-    dest: Reg,
-    ty: &Ty,
-    witness: &MirWitness,
-    args: &[Reg],
-    declarations: &MirDeclarations,
-    registers: &mut RegisterTable<'_>,
-) -> Result<Option<Vec<MirInstr>>, TypeConstructionError> {
-    if witness.requirement.as_str() != crate::mir::TraitDeclaration::copy_initializer().dispatch {
-        return if mojito_types::types::is_symbolic(ty) {
-            Ok(None)
-        } else {
-            default_construction(dest, ty, witness.requirement.as_str(), declarations)
-        };
-    }
-    let [source] = args else {
-        return Ok(None);
-    };
-    let copy = match ty.kind() {
-        kind if mojito_types::types::builtin_copy_is_value_read(kind) => MirInstr::CopyValue {
+/// The instruction building `construction` into `dest` from the operands
+/// `args`.
+fn constructed(dest: Reg, construction: InitializerConstruction<'_>, args: &[Reg]) -> MirInstr {
+    match (construction, args) {
+        (InitializerConstruction::Zero(k), _) => MirInstr::Const { dest, k },
+        (InitializerConstruction::Copy, &[value, ..]) => MirInstr::CopyValue {
             dest,
-            value: *source,
+            value,
             constructor: None,
         },
-        TyKind::Struct(..) => struct_copy(dest, ty, *source, declarations),
-        _ => return Ok(None),
-    };
-    Ok(Some(registers.read_through(copy)))
-}
-
-/// The default construction of the concrete `ty` into `dest` through the
-/// nullary initializer `requirement`: `None` for a struct recording no
-/// witness of it.
-fn default_construction(
-    dest: Reg,
-    ty: &Ty,
-    requirement: &str,
-    declarations: &MirDeclarations,
-) -> Result<Option<Vec<MirInstr>>, TypeConstructionError> {
-    let zero = match ty.kind() {
-        kind if kind.is_int() || kind.is_uint() => Some(Const::Int(0)),
-        kind if kind.is_bool() => Some(Const::Bool(false)),
-        kind if kind.is_float64() => Some(Const::Float(0.0)),
-        TyKind::None => Some(Const::None),
-        _ => None,
-    };
-    if let Some(k) = zero {
-        return Ok(Some(vec![MirInstr::Const { dest, k }]));
-    }
-    match ty.kind() {
-        TyKind::Struct(..) => Ok(declarations.witness(ty, requirement).map(|initializer| {
-            vec![initializer_call(
-                dest,
+        (InitializerConstruction::Copy, []) => {
+            MirInstr::Unsupported("a copy construction of no source".to_string())
+        }
+        (
+            InitializerConstruction::Call {
                 initializer,
-                initializer_arguments(ty, initializer, declarations),
-                Vec::new(),
-            )]
-        })),
-        _ => Err(TypeConstructionError::NotAStruct(ty.clone())),
-    }
-}
-
-/// A call of the struct initializer `initializer` passing `args` in its
-/// layout, binding the struct's parameters by `instantiated_args`.
-fn initializer_call(
-    dest: Reg,
-    initializer: &str,
-    instantiated_args: Vec<TyArg>,
-    args: Vec<Reg>,
-) -> MirInstr {
-    MirInstr::Call {
-        dest,
-        func: FuncRef::named(initializer),
-        raises: None,
-        args,
-        capture_accesses: Vec::new(),
-        param_arg_regs: Vec::new(),
-        receiver: None,
-        instantiated_args,
-        spread: None,
-        result: None,
+                arguments,
+            },
+            args,
+        ) => MirInstr::Call {
+            dest,
+            func: FuncRef::named(initializer),
+            raises: None,
+            args: args.to_vec(),
+            capture_accesses: Vec::new(),
+            param_arg_regs: Vec::new(),
+            receiver: None,
+            instantiated_args: arguments,
+            spread: None,
+            result: None,
+        },
     }
 }

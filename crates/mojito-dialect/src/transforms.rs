@@ -16,6 +16,7 @@
 
 pub mod artifact_passes;
 pub mod automatic_inline;
+pub mod callee_reads;
 pub mod callees;
 pub mod canonicalize;
 pub mod check_lifetimes;
@@ -27,6 +28,7 @@ pub mod eliminate_duplicate_functions;
 pub mod finish;
 pub mod fold_utils;
 pub(crate) mod forward_view;
+mod generator_liveness;
 pub mod hoist_trivial_invariants;
 pub mod initializers;
 pub mod inline_cost;
@@ -55,6 +57,7 @@ pub mod translation_check;
 pub mod trivial_types;
 pub mod unused_arguments;
 pub mod unused_parameters;
+pub mod witness_folds;
 
 mod symbol_uses;
 

@@ -27,6 +27,7 @@ mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
 pliron = "0.20.0"
 # The legality check's error, as Pliron's own (`dialect_legality`).
+serde.workspace = true
 thiserror = "2.0.21"
 
 [dev-dependencies]

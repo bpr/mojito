@@ -75,6 +75,7 @@ pub use rewriter::{
     PatternRewriter, named_register_bound, ops_after, rename_error_slots, replace_with_region,
 };
 
+mod attr_type_walker;
 mod rewriter;
 mod spelled;
 

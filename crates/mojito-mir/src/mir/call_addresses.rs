@@ -31,19 +31,18 @@
 //! ([`upgrade_call_operands`]).
 
 use crate::mir::BodySignature;
-use crate::mir::callable_bound_requirement;
+use crate::mir::addressed_receiver;
 use crate::mir::legacy_places::{LegacyCallPlaces, LegacyCursor, LegacyOperandTables};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,
     MirSubscriptArg, Proj, Reg, Signature, count_register_reads, instruction_regions,
     instruction_regions_mut, mir_place_handle_ty, place_holds_reference, place_value_ty,
 };
-use crate::mir::{addressed_receiver, receiver_value_ty};
 use mojito_hir::hir::VarId;
 use mojito_ir::call_bindings::{
     BoundCall, BoundOperand, CallShape, Callees, Contract, ParameterBinding, addressed_operand,
-    declared_call, function_signature, operand_list, operand_parameters, parameter_bindings_of,
-    signature_call,
+    declared_call, function_signature, method_call, operand_parameters, parameter_bindings_of,
+    signature_call, witness_call,
 };
 use mojito_ir::{StoredHandle, stored_handle};
 use mojito_types::origin::Mutability;
@@ -222,26 +221,11 @@ pub fn owned_operands(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Vec<Reg> {
-    typed_owned_operands(instruction, &function.reg_types, declarations)
-}
-
-/// [`owned_operands`] of `instruction`, its registers typed by
-/// `reg_types`.
-///
-/// It serves a reader holding the instruction alone: the dialects' price
-/// reads a call op as the MIR instruction it stands for, with its
-/// operands' types.
-#[must_use]
-pub fn typed_owned_operands<S: BuildHasher>(
-    instruction: &MirInstr,
-    reg_types: &HashMap<u32, Ty, S>,
-    declarations: &MirDeclarations,
-) -> Vec<Reg> {
     if crate::mir::call_operands(instruction).is_empty() {
         return Vec::new();
     }
     let callees = Callees::unindexed(declarations);
-    bound_call(instruction, &callees, reg_types)
+    bound_call(instruction, &callees, &function.reg_types)
         .map_or_else(Vec::new, |bound| bound.owned_registers())
 }
 
@@ -293,52 +277,25 @@ fn bound_call<'i, S: BuildHasher>(
             spread: None,
             refined_bound,
             ..
-        } => {
-            let receiver_ty = reg_types.get(&recv.0).map(receiver_value_ty);
-            let callable_bound = receiver_ty
-                .and_then(|receiver| callable_bound_requirement(receiver, callee))
-                .map(Contract::Signature);
-            let contract = callees
-                .get(callee)
-                .map(Contract::Declared)
-                .or(callable_bound)
-                .or_else(|| {
-                    callees
-                        .requirement(
-                            callee,
-                            receiver_ty,
-                            refined_bound.as_ref().map(|bound| bound.traits.as_slice()),
-                        )
-                        .map(Contract::Required)
-                })?;
-            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-            // A `def(...)` bound's callee is the address lowering formed.
-            let formed = matches!(contract, Contract::Signature(_));
-            Some(BoundCall {
-                contract,
-                receiver: (!formed).then_some(*recv),
-                operands: operand_list(args, &parameters),
-            })
-        }
+        } => method_call(
+            callees,
+            callee,
+            (*recv, reg_types.get(&recv.0)),
+            refined_bound.as_ref().map(|bound| bound.traits.as_slice()),
+            args,
+        ),
         MirInstr::CallParam {
             callee,
             recv,
             args,
             spread: None,
             ..
-        } => {
-            let contract = Contract::Required(
-                callees
-                    .declarations
-                    .witness_requirement(&callee.trait_name, &callee.requirement)?,
-            );
-            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-            Some(BoundCall {
-                contract,
-                receiver: *recv,
-                operands: operand_list(args, &parameters),
-            })
-        }
+        } => witness_call(
+            callees.declarations,
+            (&callee.trait_name, &callee.requirement),
+            *recv,
+            args,
+        ),
         _ => {
             let subscript = SubscriptOperands::of(instruction)?;
             let declaration = callees.get(subscript.callee)?;

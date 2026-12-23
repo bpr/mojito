@@ -20,6 +20,7 @@
 //! takes the binding both of its links agree on
 //! ([`chain_operand_binding`]).
 
+use crate::call_contract::callable_bound_requirement;
 use crate::slots::returns_out_self;
 use crate::type_facts::reference_record;
 use crate::value::Reg;
@@ -27,7 +28,9 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
-use mojito_checked::declarations::{Declarations, Signature, addressed_receiver};
+use mojito_checked::declarations::{
+    Declarations, Signature, addressed_receiver, receiver_value_ty,
+};
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{HashMap, HashSet};
@@ -783,6 +786,58 @@ pub fn owned_signature_operand_positions(callee: &Ty, operands: usize) -> Vec<us
         })
 }
 
+/// The owned operands of a method call without a spread, by position
+/// ([`method_call`]).
+///
+/// The call is of `method` on a receiver of type `receiver`, which comes
+/// first, over `arguments` arguments.
+#[must_use]
+pub fn owned_method_operand_positions(
+    method: &str,
+    receiver: &Ty,
+    refined_bound: Option<&[String]>,
+    arguments: usize,
+    declarations: &Declarations,
+) -> Vec<usize> {
+    let positions = operand_positions(arguments + 1);
+    let callees = Callees::unindexed(declarations);
+    method_call(
+        &callees,
+        method,
+        (positions[0], Some(receiver)),
+        refined_bound,
+        &positions[1..],
+    )
+    .map_or_else(Vec::new, |bound| {
+        registers_to_positions(&bound.owned_registers())
+    })
+}
+
+/// The owned operands of a witness call without a spread, by position
+/// ([`witness_call`]).
+///
+/// The call is through a witness of the trait `trait_name`'s `requirement`
+/// over `arguments` arguments, a receiver first when `receiver`.
+#[must_use]
+pub fn owned_witness_operand_positions(
+    (trait_name, requirement): (&str, &str),
+    receiver: bool,
+    arguments: usize,
+    declarations: &Declarations,
+) -> Vec<usize> {
+    let positions = operand_positions(arguments + usize::from(receiver));
+    let (leading, arguments) = positions.split_at(usize::from(receiver));
+    witness_call(
+        declarations,
+        (trait_name, requirement),
+        leading.first().copied(),
+        arguments,
+    )
+    .map_or_else(Vec::new, |bound| {
+        registers_to_positions(&bound.owned_registers())
+    })
+}
+
 /// The declarations of the functions a program calls, by lowered name:
 /// its own, then an imported package's.
 pub struct Callees<'a> {
@@ -1084,6 +1139,60 @@ pub fn declared_call<'i>(
         contract: Contract::Declared(declaration),
         receiver,
         operands: operand_list(operands, &parameters),
+    })
+}
+
+/// A resolved call of the method `callee` on the receiver `receiver`, so
+/// typed, passing `args`, bound as MIR's `bound_call` binds a
+/// `call.method` without a spread.
+///
+/// A method of a trait bound (`__trait_dispatch.f$…`) binds the
+/// requirement the bound declares over the receiver's type parameter, or
+/// `refined_bound`, the bound the call records it was selected through,
+/// and a `def(...)` bound's `__call__` the bound's function type
+/// ([`callable_bound_requirement`]), whose callee is already the address
+/// lowering formed and is no receiver.
+pub fn method_call<'i>(
+    callees: &Callees<'i>,
+    callee: &str,
+    (receiver, receiver_ty): (Reg, Option<&'i Ty>),
+    refined_bound: Option<&[String]>,
+    args: &[Reg],
+) -> Option<BoundCall<'i>> {
+    let receiver_ty = receiver_ty.map(receiver_value_ty);
+    let contract = callees
+        .get(callee)
+        .map(Contract::Declared)
+        .or_else(|| callable_bound_requirement(receiver_ty?, callee).map(Contract::Signature))
+        .or_else(|| {
+            callees
+                .requirement(callee, receiver_ty, refined_bound)
+                .map(Contract::Required)
+        })?;
+    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
+    let formed = matches!(contract, Contract::Signature(_));
+    Some(BoundCall {
+        contract,
+        receiver: (!formed).then_some(receiver),
+        operands: operand_list(args, &parameters),
+    })
+}
+
+/// A call through a witness of the trait `trait_name`'s `requirement`,
+/// passing `args`, bound as MIR's `bound_call` binds a `call.param`
+/// without a spread.
+pub fn witness_call<'i>(
+    declarations: &'i Declarations,
+    (trait_name, requirement): (&str, &str),
+    receiver: Option<Reg>,
+    args: &[Reg],
+) -> Option<BoundCall<'i>> {
+    let contract = Contract::Required(declarations.witness_requirement(trait_name, requirement)?);
+    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
+    Some(BoundCall {
+        contract,
+        receiver,
+        operands: operand_list(args, &parameters),
     })
 }
 

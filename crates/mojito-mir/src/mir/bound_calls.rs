@@ -8,10 +8,10 @@
 //! struct's to the member its `def(...)` conformance records, and a
 //! function's inflated type to its callee's direct call.
 
-use super::instantiation::peel_refs;
 use super::legacy_places::{LegacyCursor, LegacyOperandTables};
 use super::{MirFunction, MirInstr, callable_bound_requirement};
 use mojito_ir::call_contract::called_bound_requirement;
+use mojito_ir::instantiation::peel_refs;
 use mojito_symbol::symbol::is_callable_contract_dispatch;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
@@ -85,63 +85,6 @@ pub fn inflated_bound_call_contract(
     let arguments = callee.arguments.get(..scope.len())?;
     mojito_types::types::struct_instance_types(&scope, arguments, std::slice::from_ref(signature))?
         .pop()
-}
-
-/// Rewrite a `__call__` requirement call on an inflated function type
-/// into the direct call of its callee.
-///
-/// Upstream's `#__CALL__#` is the inflated type's `__call__` witness: the
-/// receiver, which has no field, is dropped, and the callee's own
-/// compile-time arguments lead the call's.
-///
-/// Returns the bound's compile-time parameter declarations, which the
-/// rewritten call's `param_arg_regs` still name, for the caller to rename
-/// to the callee's ([`super::witness_arguments`]); `None`, leaving
-/// `instruction` as it was, for any other call.
-pub fn direct_from_inflated_bound_call(
-    instruction: &mut MirInstr,
-    function: &MirFunction,
-) -> Option<Vec<mojito_types::types::ParamDecl>> {
-    let MirInstr::MethodCall {
-        dest,
-        recv,
-        method,
-        resolved: Some(target),
-        raises,
-        args,
-        capture_accesses,
-        param_arg_regs,
-        param_decls,
-        instantiated_args,
-        spread,
-        ..
-    } = instruction
-    else {
-        return None;
-    };
-    if method != "__call__" || !is_callable_contract_dispatch(target) {
-        return None;
-    }
-    let callee = mojito_symbol::symbol::inflated_callee(function.reg_types.get(&recv.0)?)?;
-    let bound = std::mem::take(param_decls);
-    *instruction = MirInstr::Call {
-        dest: *dest,
-        func: super::FuncRef(callee.symbol.clone()),
-        raises: raises.take(),
-        args: std::mem::take(args),
-        capture_accesses: std::mem::take(capture_accesses),
-        param_arg_regs: std::mem::take(param_arg_regs),
-        receiver: None,
-        instantiated_args: callee
-            .arguments
-            .iter()
-            .cloned()
-            .chain(std::mem::take(instantiated_args))
-            .collect(),
-        spread: spread.take(),
-        result: None,
-    };
-    Some(bound)
 }
 
 /// Upgrade the `def(...)` bound calls of `functions`, read from an

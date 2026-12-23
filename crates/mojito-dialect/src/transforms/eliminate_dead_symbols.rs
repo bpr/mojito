@@ -7,10 +7,9 @@
 //! `AutomaticInline` ends its walk with ([`erase_dead_functions`]) follows
 //! the same uses.
 //!
-//! Over a module of `kgen.generator`s, before elaboration, the walk reads
-//! the module as the MIR program it stands for, through the walk of
-//! `mojito_mir::mir::symbol_liveness`: a generic body's calls resolve by
-//! overload family and by type, so a live function keeps its family, its
+//! Over a module of `kgen.generator`s, before elaboration, the walk is
+//! [`live_symbols`]: a generic body's calls resolve by overload family and
+//! by type, so a live function keeps its family, its
 //! nested bodies, and the one it is nested in, and a live struct its
 //! methods.
 
@@ -34,11 +33,11 @@ use mojito_checked::declaration::StructDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
 use mojito_ir::lifecycle_rules::relocated_types;
-use mojito_mir::mir::symbol_liveness::live_symbols;
 
+use super::callees::function_ops;
+use super::generator_liveness::live_symbols;
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
-use crate::export::export_program;
-use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::export_trait;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};
@@ -57,8 +56,7 @@ pub const PASS_NAME: &str = "eliminate-dead-symbols";
 /// values' types, and its declaration name, and the copy constructor of
 /// every struct it may copy with no call naming it, and a live struct makes
 /// live every symbol its declaration names but its own members. Over
-/// `kgen.generator`s, liveness is that of `symbol_liveness`'s walk
-/// ([`live_symbols`]).
+/// `kgen.generator`s, liveness is that of [`live_symbols`].
 #[derive(Debug, Default, Clone)]
 pub struct EliminateDeadSymbolsPass {
     exports: Vec<String>,
@@ -190,7 +188,7 @@ fn has_generators(ctx: &Context, module: ModuleOp) -> bool {
 }
 
 /// Erase each function op and struct of the module of generators `module`
-/// that `symbol_liveness`'s generic walk finds dead, and each live struct's
+/// that [`live_symbols`] finds dead, and each live struct's
 /// member table entry for a dead function; returns whether it erased one.
 fn eliminate_dead_generators(
     ctx: &mut Context,
@@ -198,37 +196,32 @@ fn eliminate_dead_generators(
     exports: &[String],
     imported: Option<&ImportedDeclarations>,
 ) -> Result<bool> {
-    let program = export_program(ctx, &ExportContext::default(), module, &|_| {
-        imported.cloned()
-    })?;
-    let (live, live_structs) = live_symbols(&program, exports);
-    let dead: HashSet<&str> = program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| !live.contains(*name))
-        .collect();
+    let live = live_symbols(ctx, module, exports, imported)?;
+    let mut dead = HashSet::new();
     let mut erased = Vec::new();
-    let mut functions = 0;
+    for (name, op) in function_ops(ctx, module)? {
+        if !live.functions.contains(&name) {
+            erased.push(op);
+            dead.insert(name);
+        }
+    }
+    let functions = erased.len() as u64;
+    let dead: HashSet<&str> = dead.iter().map(String::as_str).collect();
     let ops: Vec<Ptr<Operation>> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
-    for op in ops {
-        if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
-            if dead.contains(Signature::of(ctx, op)?.symbol.as_str()) {
-                erased.push(op);
-                functions += 1;
-            }
-        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-            let Some(name) = structure.symbol(ctx) else {
-                return input_err!(
-                    structure.loc(ctx),
-                    "a `lit.struct_decl` carries its MIR symbol"
-                );
-            };
-            if live_structs.contains(&name) {
-                drop_members(ctx, structure, &dead);
-            } else {
-                erased.push(op);
-            }
+    for structure in ops
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
+    {
+        let Some(name) = structure.symbol(ctx) else {
+            return input_err!(
+                structure.loc(ctx),
+                "a `lit.struct_decl` carries its MIR symbol"
+            );
+        };
+        if live.structs.contains(&name) {
+            drop_members(ctx, structure, &dead);
+        } else {
+            erased.push(structure.get_operation());
         }
     }
     timing::count("dead_functions", functions);

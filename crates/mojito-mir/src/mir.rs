@@ -61,9 +61,7 @@ use mojito_types::types::TyKind;
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub mod call_graph;
 pub mod core;
-pub mod instantiation;
 mod ir;
 pub use ir::*;
 pub use mojito_ir::call_contract::{
@@ -76,7 +74,7 @@ pub use mojito_ir::consumes::{
 };
 pub use mojito_ir::inline_cost::FreshSplice;
 pub use mojito_ir::lifecycle_rules::{
-    FunctionDeclarations, LifecycleSite, StructDeclarations, constructor_call_arguments,
+    FunctionDeclarations, LifecycleSite, Relocated, StructDeclarations, constructor_call_arguments,
     constructs_from_one_value, forwards_trivially, relocated_types, use_constructor_member,
 };
 pub use mojito_ir::pack_deaths::{PackDeath, pack_deaths};
@@ -96,19 +94,14 @@ pub use mojito_ir::{
     aggregate_parts, destructor_rules, fold, inline_cost, interior_lattice, loan_lattice,
     move_lattice, read_only_memory, register_loan_lattice, splice, value_set,
 };
-pub mod symbol_liveness;
 pub mod text;
 pub mod verify;
 pub mod visit;
 
 mod bound_calls;
-pub use bound_calls::{
-    bound_call_contract, direct_from_inflated_bound_call, inflated_bound_call_contract,
-};
+pub use bound_calls::{bound_call_contract, inflated_bound_call_contract};
 mod call_addresses;
-pub use call_addresses::{
-    owned_operands, parameter_bindings, subscript_operand_parameters, typed_owned_operands,
-};
+pub use call_addresses::{owned_operands, parameter_bindings, subscript_operand_parameters};
 pub use mojito_ir::call_bindings::{
     BoundOperand, MEM_TO_REG_SIZE_LIMIT, ParameterBinding, address_parameters_of,
     addressed_operand, by_address_parameter, by_address_receiver, call_operand_parameters,
@@ -133,8 +126,6 @@ mod calls;
 mod constructor_calls;
 pub use constructor_calls::name_constructors;
 pub use mojito_ir::lifecycle_rules::variant_payload_ty;
-mod copies;
-pub use copies::{Relocated, relocated_structs};
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
@@ -161,23 +152,16 @@ pub use mojito_ir::memory_rules::{
 };
 mod lower_stmt;
 mod method_calls;
-pub use method_calls::{
-    as_witness_call, call_resolved_methods, call_witnesses, directly_called_method,
-    method_call_witness, witness_calls_as_method_calls, witness_method_call,
-};
+pub use method_calls::{call_resolved_methods, call_witnesses, witness_calls_as_method_calls};
 mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
 mod param_uses;
 pub use mojito_ir::parameter_rules::{
-    ForwardedParameters, RecursiveCall, RecursiveReceiver, Removals, UnreadParameters,
-    has_parameters, is_lifecycle_constructor_call, is_view_cast, method_owner_params,
-    supplied_parameter_arguments,
+    Removals, UnreadParameters, has_parameters, is_lifecycle_constructor_call, is_view_cast,
+    method_owner_params, supplied_parameter_arguments,
 };
-pub use param_uses::{
-    ParameterReads, drop_removed_parameter_arguments, lifecycle_callees, member_receiver_ty,
-    named_lifted_bodies, recursive_call, unread_parameters_of, without_removed_forwards,
-};
+pub use param_uses::{member_receiver_ty, unread_parameters_of, without_removed_forwards};
 mod out_results;
 pub use mojito_ir::pack_spreads::{
     SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
@@ -194,13 +178,12 @@ pub use signature::{BodySignature, body_slot_ty, signature_findings};
 mod source_locations;
 pub use source_locations::resolve_source_locations;
 mod symbols;
-pub use symbols::{SymbolTable, function_uses, replace_symbol_uses};
+pub use symbols::replace_symbol_uses;
 mod try_handlers;
 mod type_construction;
 pub use type_construction::{
     ConstructionTypes, RegisterTable, TypeConstructionError, construct_initializer,
-    construct_type_parameters, initializer_witness_call, storage_construction, struct_copy,
-    upgrade_initializer_witnesses,
+    initializer_witness_call, storage_construction, struct_copy, upgrade_initializer_witnesses,
 };
 mod unused_args;
 mod write_back;
@@ -209,8 +192,8 @@ pub use mojito_ir::parameter_rules::{
     removed_call_operands,
 };
 pub use unused_args::{
-    CallOperands, direct_call_target, drop_removed_argument_operands, erase_retired_spills,
-    read_entry_registers, shed_subscript_contract, shed_subscript_operands, used_parameters,
+    CallOperands, direct_call_target, erase_retired_spills, read_entry_registers,
+    shed_subscript_contract, shed_subscript_operands, used_parameters,
     without_removed_argument_forwards, without_removed_arguments,
 };
 pub mod variadics;

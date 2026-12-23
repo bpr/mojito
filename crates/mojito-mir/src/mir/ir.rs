@@ -1635,7 +1635,7 @@ pub enum MirInstr {
     ///
     /// An initializer's witness (`T()`, `T(copy=x)`) takes no receiver, as
     /// upstream's op has no receiver slot: its `out self` is `dest`, and
-    /// [`crate::mir::construct_type_parameters`] folds it.
+    /// [`crate::mir::construct_initializer`] folds it.
     CallParam {
         dest: Reg,
         callee: Box<MirWitness>,

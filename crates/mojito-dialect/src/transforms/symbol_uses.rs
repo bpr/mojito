@@ -2,16 +2,17 @@
 //! `SymbolTable::getSymbolUses` and upstream's `AttrTypeWalker` find them
 //! by visiting every attribute and type an op holds.
 //!
-//! Pliron has no such walker, so each type, constant, and declaration is
-//! read as the MIR value it stands for and searched by MIR's
+//! Pliron has no walker over a type's parts, so each type, constant, and
+//! declaration is read as the value it stands for and searched by
 //! [`SymbolTable`], each once: a pass here asks which symbols something
 //! uses, not how often (`docs/notes/dialect-lowering.md`, "Passes before
 //! the lowering").
 //!
-//! Only a program the elaborator left is read, where every call names its
-//! callee: a body holds no drop, move, method call, or witness call
+//! A program the elaborator left ([`SymbolUses::function`]) names each
+//! call's callee: a body holds no drop, move, method call, or witness call
 //! (`mojito_mir`'s `verify_concrete`), and a declaration is nested in
-//! none.
+//! none. A generator ([`SymbolUses::generator`]) is read by every part of
+//! its ops' attributes instead ([`crate::attr_type_walker`]).
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -25,11 +26,12 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 
-use mojito_checked::declaration::{StructDeclaration, TraitDeclaration};
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 use mojito_ir::Const;
 use mojito_ir::symbol_table::SymbolTable;
 use mojito_types::types::Ty;
 
+use crate::attr_type_walker::{AttrPart, attribute_parts};
 use crate::export::export_function_declaration;
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
@@ -51,6 +53,8 @@ use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallOp};
 use crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR;
 use crate::pop::memory::GlobalConstantOp;
+use crate::rewriter::{arguments, nested_ops, region_blocks};
+use crate::transforms::callee_reads::op_values;
 use crate::types::{ExportContext, PayloadTyArg, export_ty_args, export_type, read};
 
 /// The symbols a module defines, by name, in its order, and the traits it
@@ -177,6 +181,38 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             self.named.extend(self.table.uses(&declaration));
         }
         self.regions(op)
+    }
+
+    /// Read the generator or function op `op` of a module before
+    /// elaboration, so declared: every symbol its declaration, its ops'
+    /// attributes, and its values' types name, each in
+    /// [`Self::named`], since a generic body's calls are resolved later.
+    pub fn generator(
+        &mut self,
+        op: Ptr<Operation>,
+        declaration: Option<&FunctionDeclaration>,
+    ) -> Result<()> {
+        let ctx = self.ctx;
+        if let Some(declaration) = declaration {
+            self.named.extend(self.table.uses(declaration));
+        }
+        for block in region_blocks(ctx, op) {
+            for argument in arguments(ctx, block) {
+                self.value_type(argument.get_type(ctx))?;
+            }
+        }
+        for inner in nested_ops(ctx, op) {
+            for part in attribute_parts(ctx, &self.params, inner)? {
+                self.named.extend(match &part {
+                    AttrPart::Constant(constant) => self.table.constant_uses(constant),
+                    part => self.table.uses(part),
+                });
+            }
+            for value in op_values(ctx, inner) {
+                self.value_type(value.get_type(ctx))?;
+            }
+        }
+        Ok(())
     }
 
     /// Read the struct `declaration`, its member table included.
@@ -431,3 +467,6 @@ fn replace_constant(
         .set(ATTR_KEY_VALUE.clone(), value);
     true
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,9 +5,9 @@
 //! application replaced through every value type and attribute of the
 //! clone, as MLIR's `AttrTypeReplacer` replaces them.
 //!
-//! The policy at each site is MIR's `Instantiation`
-//! (`mojito_mir::mir::instantiation`), which binds the call's arguments,
-//! one over the caller's binders kept symbolic:
+//! The policy at each site is [`Instantiation`]'s
+//! ([`mojito_ir::instantiation`]), which binds the call's arguments, one
+//! over the caller's binders kept symbolic:
 //!
 //! - **a value type**, each op result and block argument, is settled
 //!   (`settle_symbolic_cast_pointers`) and instantiated, as MIR's register
@@ -29,7 +29,8 @@
 //! The binding's reads then run over the instance's ops in this order,
 //! each the shared rule, as upstream's substitution folds what it closes:
 //!
-//! 1. a selecting bound recorded, before the replacement;
+//! 1. a selecting bound recorded, before the replacement
+//!    ([`record_selecting_bounds`]);
 //! 2. each initializer witness call the binding closes made its type's
 //!    construction ([`construct_initializers`]);
 //! 3. each destroy through `Deinitable`'s witness at a closed type given
@@ -38,12 +39,12 @@
 //!    lowers;
 //! 4. the closed parameter constants folded and a decided `comptime if`'s
 //!    dead arm purged;
-//! 5. each witness lookup the binding closes folded, its op made again
-//!    from MIR's rule ([`fold_witness_at`]): a witness call through a
-//!    bound becomes the member's method call, an operator its dunder
-//!    call, a call on an inflated function type its callee's call;
+//! 5. each witness lookup the binding closes folded ([`fold_witnesses`]):
+//!    a witness call through a bound becomes the member's method call, an
+//!    operator its dunder call, a call on an inflated function type its
+//!    callee's call;
 //! 6. the bounds the substituted receivers spell forgotten and a generic
-//!    callee's binders adopted.
+//!    callee's binders adopted ([`settle_contracts`]).
 //!
 //! Steps 2 and 3 name what they make after the registers MIR counts past
 //! the generator's, constructions first, and the instance's count grows
@@ -53,9 +54,7 @@ use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
-use pliron::builtin::attributes::{
-    BoolAttr, GivenNamesAttr, IdentifierAttr, IntegerAttr, StringAttr, TypeAttr, UnitAttr, VecAttr,
-};
+use pliron::builtin::attributes::{TypeAttr, VecAttr};
 use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
 use pliron::input_err_noloc;
@@ -75,61 +74,37 @@ use mojito_ir::instantiation::{
     Instantiation, closed_comptime_condition, fold_closed_value, parameter_constant,
 };
 use mojito_ir::{Const, MirParamArg};
-use mojito_mir::mir::instantiation::{
-    adopt_callee_binders_of, fold_witness_at, forget_spelled_bound, record_selecting_bound,
-};
-use mojito_mir::mir::visit::{MutTypeVisitor, ParamArgSite, TySite};
-use mojito_mir::mir::{MirFunction, MirInstr, MirOp};
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{IndexAttr, Ty, TyArg, is_symbolic, settle_symbolic_cast_pointers};
 
-use crate::export::{export_body, export_instruction, mir_ordered_ops, value_register};
+use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
+use crate::export::mir_ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
-use crate::import::{import_instructions, repick_pointer_conversion};
-use crate::index::CmpPredicateAttr;
-use crate::kgen::call::{CallParamOp, FuncSymbolAttr, GetWitnessAttr};
-use crate::kgen::comptime::{ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
+use crate::import::repick_pointer_conversion;
+use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use crate::kgen::comptime::ATTR_KEY_MESSAGE;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
     ATTR_KEY_INLINE_COUNT, Constant, ParamConstantOp, constant_of, export_const, export_constant,
     import_const, import_constant, replace_constant,
 };
-use crate::kgen::func::import_generator;
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::param::{
     ParamAttr, ParamDeclAttr, PayloadBinder, export_key, export_param, import_key, import_param,
 };
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::NoneType;
-use crate::lit::structs::TypeConventionAttr;
-use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
-    OptionalParam, PayloadParamArg, import_param_args,
-};
-use crate::mojito::constant::{
-    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ConstFormAttr, SourceSitesAttr,
-};
-use crate::mojito::foreign::{
-    ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-    ATTR_KEY_MOJITO_INTRIN_FORM, ATTR_KEY_MOJITO_ORDERING_FORM, ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
+    CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr, OptionalParam, PayloadParamArg,
 };
 use crate::mojito::memory::PointerConvertOp;
-use crate::mojito::scalar::{ATTR_KEY_MOJITO_FASTMATH_FORM, OperatorCallAttr, OperatorCallOp};
-use crate::mojito::{BodyAttr, SpanAttr, TryErrorSlotsAttr, UniquedLocAttr};
-use crate::pop::atomic::{
-    ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
-    AtomicBinOpAttr, AtomicOrderingAttr,
-};
-use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN};
 use crate::pop::memory::index_attr;
-use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
 use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
 use crate::transforms::callees::Callees;
 use crate::transforms::initializers::construct_initializers;
 use crate::transforms::lifecycle_calls::{destroy_witness, fold_destroy_witness};
 use crate::transforms::trivial_types::TrivialTypes;
+use crate::transforms::witness_folds::{fold_witnesses, record_selecting_bounds, settle_contracts};
 use crate::types::{
     ExportContext, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
 };
@@ -155,7 +130,7 @@ pub enum Instanced {
 /// ([the module docs](self)).
 ///
 /// MIR counts `registers` registers of `callee`, which is declared
-/// `declaration`, and the binding is of a call made in `caller`.
+/// `declaration`.
 ///
 /// # Errors
 ///
@@ -164,8 +139,8 @@ pub enum Instanced {
 pub fn instance(
     ctx: &mut Context,
     (callee, registers): (Ptr<Operation>, u32),
-    (instantiation, declaration): (&mut Instantiation<'_>, &FunctionDeclaration),
-    (declarations, caller): (&Declarations, &str),
+    (instantiation, declaration): (&Instantiation<'_>, &FunctionDeclaration),
+    declarations: &Declarations,
 ) -> Result<Instanced> {
     let Some(instance_declaration) = instantiation.declaration(declaration) else {
         return Ok(Instanced::Kept);
@@ -177,7 +152,7 @@ pub fn instance(
         &mut IRRewriter::<DummyListener>::default(),
         &mut mapping,
     );
-    match bind(ctx, (op, registers), instantiation, (declarations, caller)) {
+    match bind(ctx, (op, registers), instantiation, declarations) {
         Ok(Some(registers)) => Ok(Instanced::Bound {
             op,
             declaration: Box::new(instance_declaration),
@@ -195,65 +170,17 @@ pub fn instance(
     }
 }
 
-/// Make `op`, an op of `caller`, again as `instruction`, the instruction
-/// MIR's rule rewrote it to, reading its operands, the registers typed as
-/// `folded` types them: the op made stands at `op`'s location and call
-/// site, its results replace `op`'s, and `op` is erased.
-///
-/// # Errors
-///
-/// An instruction that does not import as one op defining `op`'s results.
-pub(crate) fn remake(
-    ctx: &mut Context,
-    (op, caller): (Ptr<Operation>, &str),
-    instruction: MirInstr,
-    (folded, declarations): (&MirFunction, &Declarations),
-) -> Result<()> {
-    let operands = op
-        .deref(ctx)
-        .operands()
-        .map(|value| Ok((value_register(ctx, value)?, value)))
-        .collect::<Result<HashMap<u32, Value>>>()?;
-    let mut fragment = MirFunction {
-        reg_types: folded.reg_types.clone(),
-        ..MirFunction::default()
-    };
-    fragment.body.instrs = vec![MirOp::new(instruction, None)];
-    let imported = import_instructions(ctx, declarations, (caller, &fragment), op, &operands)?;
-    let [made] = imported.ops[..] else {
-        return input_err_noloc!("a remade op is made of several ops");
-    };
-    let location = op.deref(ctx).loc().clone();
-    made.deref_mut(ctx).set_loc(location);
-    SourceSitesAttr::pass_call_site(ctx, op, made);
-    let (old, new): (Vec<Value>, Vec<Value>) = {
-        let (old, new) = (op.deref(ctx), made.deref(ctx));
-        (old.results().collect(), new.results().collect())
-    };
-    if old.len() != new.len() {
-        return input_err_noloc!("a remade op defines other results than the op it remakes");
-    }
-    for (old, new) in old.into_iter().zip(new) {
-        old.replace_all_uses_with(ctx, &new);
-    }
-    Operation::erase(op, ctx);
-    Ok(())
-}
-
 /// Bind the clone `op`, whose registers MIR counts `registers`, in the
 /// order [the module docs](self) list; the count past the registers its
 /// folds name, or `None` when the binding keeps the call.
 fn bind(
     ctx: &mut Context,
     (op, registers): (Ptr<Operation>, u32),
-    instantiation: &mut Instantiation<'_>,
-    (declarations, caller): (&Declarations, &str),
+    instantiation: &Instantiation<'_>,
+    declarations: &Declarations,
 ) -> Result<Option<u32>> {
     let params = ExportContext::default();
-    let (_, template, _) = export_body(ctx, &params, op)?;
-    rewrite_instructions(ctx, (op, caller), &params, |instruction| {
-        record_selecting_bound(instruction, &template.reg_types, declarations)
-    })?;
+    record_selecting_bounds(ctx, op, &params, declarations)?;
     let mut replacer = Replacer {
         instantiation,
         params: &params,
@@ -274,34 +201,23 @@ fn bind(
     for conversion in conversions {
         repick_pointer_conversion(ctx, conversion);
     }
-    let instantiation = replacer.instantiation;
     let mut next = registers;
-    if !construct_initializers(
-        ctx,
-        (caller, op),
-        &params,
-        (&*instantiation, declarations),
-        &mut next,
-    )? {
+    if !construct_initializers(ctx, op, &params, declarations, &mut next)? {
         return Ok(None);
     }
     fold_destroy_witnesses(ctx, op, &params, &mut next)?;
-    let (_, replaced, _) = export_body(ctx, &params, op)?;
-    fold_parameter_constants(ctx, (op, caller), &params, &replaced)?;
-    let (_, folded, _) = export_body(ctx, &params, op)?;
-    fold_witnesses(ctx, (op, caller), &params, (&folded, declarations))?;
-    let reg_types = folded.reg_types;
-    rewrite_instructions(ctx, (op, caller), &params, |instruction| {
-        let forgotten = forget_spelled_bound(instruction, &reg_types, declarations);
-        adopt_callee_binders_of(instruction, &reg_types) || forgotten
-    })?;
+    for block in region_blocks(ctx, op) {
+        fold_parameter_constants(ctx, block, &params)?;
+    }
+    fold_witnesses(ctx, op, &params, declarations)?;
+    settle_contracts(ctx, op, &params, declarations)?;
     Ok(Some(next))
 }
 
 /// The replacer of a binding through a clone's types and attributes,
 /// upstream's `AttrTypeReplacer` at MIR's per-site policy.
 struct Replacer<'r, 'd> {
-    instantiation: &'r mut Instantiation<'d>,
+    instantiation: &'r Instantiation<'d>,
     params: &'r ExportContext,
     /// Each value type replaced: settled, then instantiated.
     values: HashMap<TypeHandle, TypeHandle>,
@@ -344,7 +260,7 @@ impl Replacer<'_, '_> {
         let replaced = if let Some(&replaced) = self.values.get(&handle) {
             replaced
         } else {
-            let replaced = self.settled(ctx, value, handle)?;
+            let replaced = self.settled(ctx, handle)?;
             self.values.insert(handle, replaced);
             replaced
         };
@@ -354,12 +270,11 @@ impl Replacer<'_, '_> {
         Ok(())
     }
 
-    /// `handle`, the type of `value`, settled and instantiated.
-    fn settled(&mut self, ctx: &Context, value: Value, handle: TypeHandle) -> Result<TypeHandle> {
+    /// `handle`, a value's type, settled and instantiated.
+    fn settled(&mut self, ctx: &Context, handle: TypeHandle) -> Result<TypeHandle> {
         let ty = export_type(ctx, self.params, handle)?;
         let settled = settle_symbolic_cast_pointers(&ty);
-        let site = TySite::Register(value_register(ctx, value).unwrap_or_default());
-        Ok(match self.instantiate(&settled, site) {
+        Ok(match self.instantiate(&settled) {
             Some(replaced) if replaced == ty => handle,
             Some(replaced) => import_type(ctx, &replaced)?,
             None => handle,
@@ -367,12 +282,12 @@ impl Replacer<'_, '_> {
     }
 
     /// `handle`, an attribute's type, instantiated.
-    fn ty(&mut self, ctx: &Context, handle: TypeHandle, site: TySite) -> Result<TypeHandle> {
+    fn ty(&mut self, ctx: &Context, handle: TypeHandle) -> Result<TypeHandle> {
         if let Some(&replaced) = self.types.get(&handle) {
             return Ok(replaced);
         }
         let ty = export_type(ctx, self.params, handle)?;
-        let replaced = match self.instantiate(&ty, site) {
+        let replaced = match self.instantiate(&ty) {
             Some(replaced) if replaced == ty => handle,
             Some(replaced) => import_type(ctx, &replaced)?,
             None => handle,
@@ -381,26 +296,19 @@ impl Replacer<'_, '_> {
         Ok(replaced)
     }
 
-    /// `ty` instantiated at `site`; `None`, the refusal recorded, when the
+    /// `ty` instantiated; `None`, the refusal recorded, when the
     /// substitution cannot close it.
-    fn instantiate(&mut self, ty: &Ty, site: TySite) -> Option<Ty> {
-        let mut ty = ty.clone();
-        {
-            let visited_result = self.instantiation.visit_ty(&mut ty, site);
-            self.kept(visited_result)
-        }
-        .map(|()| ty)
+    fn instantiate(&mut self, ty: &Ty) -> Option<Ty> {
+        self.kept(self.instantiation.instantiate(ty))
     }
 
     /// Record `result`'s refusal, if any.
-    fn kept(&mut self, result: std::result::Result<(), ParamError>) -> Option<()> {
-        match result {
-            Ok(()) => Some(()),
-            Err(error) => {
+    fn kept<T>(&mut self, result: std::result::Result<T, ParamError>) -> Option<T> {
+        result
+            .map_err(|error| {
                 self.refused.get_or_insert(error);
-                None
-            }
-        }
+            })
+            .ok()
     }
 
     /// Replace each attribute of `op`, by its kind.
@@ -464,11 +372,9 @@ impl Replacer<'_, '_> {
             keys.push(form_key.clone());
             let k = export_constant(ctx, self.params, &constant)?;
             let mut replaced = k.clone();
-            if {
-                let visited_result = self.instantiation.visit_constant(&mut replaced);
-                self.kept(visited_result)
-            }
-            .is_none()
+            if self
+                .kept(self.instantiation.instantiate_constant(&mut replaced))
+                .is_none()
             {
                 continue;
             }
@@ -479,7 +385,7 @@ impl Replacer<'_, '_> {
             } else if replaced == k {
                 continue;
             } else {
-                self.ty(ctx, held, TySite::Instruction)?
+                self.ty(ctx, held)?
             };
             if replaced == k && ty == held {
                 continue;
@@ -509,11 +415,9 @@ impl Replacer<'_, '_> {
             };
             let k = export_const(ctx, self.params, cond)?;
             let mut visited = k.clone();
-            if {
-                let visited_result = self.instantiation.visit_constant(&mut visited);
-                self.kept(visited_result)
-            }
-            .is_none()
+            if self
+                .kept(self.instantiation.instantiate_constant(&mut visited))
+                .is_none()
                 || visited == k
             {
                 replaced.push(cond.clone().into());
@@ -536,11 +440,9 @@ impl Replacer<'_, '_> {
         };
         let expr = export_param(ctx, self.params, index)?;
         let mut visited = IndexAttr::Expr(expr.clone());
-        if {
-            let visited_result = self.instantiation.visit_variant_index(&mut visited);
-            self.kept(visited_result)
-        }
-        .is_none()
+        if self
+            .kept(self.instantiation.instantiate_variant_index(&mut visited))
+            .is_none()
         {
             return Ok(None);
         }
@@ -566,11 +468,9 @@ impl Replacer<'_, '_> {
         };
         let expr = export_param(ctx, self.params, index)?;
         let mut visited = IndexAttr::Expr(expr.clone());
-        if {
-            let visited_result = self.instantiation.visit_field_index(&mut visited);
-            self.kept(visited_result)
-        }
-        .is_none()
+        if self
+            .kept(self.instantiation.instantiate_field_index(&mut visited))
+            .is_none()
         {
             return Ok(None);
         }
@@ -599,7 +499,7 @@ impl Replacer<'_, '_> {
         }
         if let Some(ty) = attribute.downcast_ref::<TypeAttr>() {
             let handle = TypedAttrInterface::get_type(ty, ctx);
-            let replaced = self.ty(ctx, handle, TySite::Instruction)?;
+            let replaced = self.ty(ctx, handle)?;
             return Ok((replaced != handle).then(|| Box::new(TypeAttr::new(replaced)) as _));
         }
         if let Some(list) = attribute.downcast_ref::<VecAttr>() {
@@ -619,11 +519,9 @@ impl Replacer<'_, '_> {
         if let Some(decl) = attribute.downcast_ref::<ParamDeclAttr>() {
             let mut binder = decl.reference()?;
             let held = binder.clone();
-            if {
-                let visited_result = self.instantiation.visit_param_ref(&mut binder);
-                self.kept(visited_result)
-            }
-            .is_none()
+            if self
+                .kept(self.instantiation.rename_param_ref(&mut binder))
+                .is_none()
                 || binder == held
             {
                 return Ok(None);
@@ -644,7 +542,7 @@ impl Replacer<'_, '_> {
         }
         if let Some(call) = attribute.downcast_ref::<CallAttr>() {
             let replaced = CallAttr {
-                receiver: self.optional_ty(ctx, &call.receiver, TySite::Receiver)?,
+                receiver: self.optional_ty(ctx, &call.receiver)?,
                 spread: call.spread.clone(),
                 param_args: self.param_args(ctx, &call.param_args)?,
             };
@@ -653,11 +551,7 @@ impl Replacer<'_, '_> {
         if let Some(call) = attribute.downcast_ref::<CallIndirectAttr>() {
             let replaced = CallIndirectAttr {
                 instantiated_args: self.ty_args(ctx, &call.instantiated_args)?,
-                instantiated_contract: self.optional_ty(
-                    ctx,
-                    &call.instantiated_contract,
-                    TySite::Contract,
-                )?,
+                instantiated_contract: self.optional_ty(ctx, &call.instantiated_contract)?,
                 param_args: self.param_args(ctx, &call.param_args)?,
                 ..call.clone()
             };
@@ -680,7 +574,7 @@ impl Replacer<'_, '_> {
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
         }
         if let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>() {
-            let type_value = self.ty(ctx, witness.type_value, TySite::Witness)?;
+            let type_value = self.ty(ctx, witness.type_value)?;
             return Ok((type_value != witness.type_value).then(|| {
                 Box::new(GetWitnessAttr {
                     type_value,
@@ -688,7 +582,7 @@ impl Replacer<'_, '_> {
                 }) as _
             }));
         }
-        if left(attribute) {
+        if holds_no_part(attribute) {
             return Ok(None);
         }
         input_err_noloc!(
@@ -701,11 +595,9 @@ impl Replacer<'_, '_> {
     fn expression(&mut self, ctx: &Context, param: &ParamAttr) -> Result<Option<ParamAttr>> {
         let expr = export_param(ctx, self.params, param)?;
         let mut visited = Const::Param(expr.clone());
-        if {
-            let visited_result = self.instantiation.visit_constant(&mut visited);
-            self.kept(visited_result)
-        }
-        .is_none()
+        if self
+            .kept(self.instantiation.instantiate_constant(&mut visited))
+            .is_none()
         {
             return Ok(None);
         }
@@ -719,20 +611,15 @@ impl Replacer<'_, '_> {
         // An expression typed apart from its meta-type keeps its type,
         // instantiated.
         if import_param(ctx, &expr)?.get_type(ctx) != param.get_type(ctx) {
-            let ty = self.ty(ctx, param.get_type(ctx), TySite::Instruction)?;
+            let ty = self.ty(ctx, param.get_type(ctx))?;
             return Ok(Some(attr.retyped(ctx, ty)));
         }
         Ok(Some(attr))
     }
 
-    fn optional_ty(
-        &mut self,
-        ctx: &Context,
-        ty: &OptionalType,
-        site: TySite,
-    ) -> Result<OptionalType> {
+    fn optional_ty(&mut self, ctx: &Context, ty: &OptionalType) -> Result<OptionalType> {
         Ok(match ty {
-            OptionalType::Some(handle) => OptionalType::Some(self.ty(ctx, *handle, site)?),
+            OptionalType::Some(handle) => OptionalType::Some(self.ty(ctx, *handle)?),
             OptionalType::Absent => OptionalType::Absent,
         })
     }
@@ -743,11 +630,9 @@ impl Replacer<'_, '_> {
         let mut replaced: Vec<TyArg> = Vec::with_capacity(exported.len());
         for argument in &exported {
             let mut visited = argument.clone();
-            if {
-                let visited_result = self.instantiation.visit_ty_arg(&mut visited);
-                self.kept(visited_result)
-            }
-            .is_none()
+            if self
+                .kept(self.instantiation.instantiate_ty_arg(&mut visited))
+                .is_none()
             {
                 return Ok(args.to_vec());
             }
@@ -777,11 +662,8 @@ impl Replacer<'_, '_> {
                     value: None,
                     expr: Some(expr.clone()),
                 };
-                let visited_result = self
-                    .instantiation
-                    .visit_param_arg(&mut visited, ParamArgSite::Call);
                 let replaced = self
-                    .kept(visited_result)
+                    .kept(self.instantiation.instantiate_param_arg(&mut visited))
                     .and_then(|()| visited.expr.filter(|replaced| *replaced != expr));
                 Ok(match replaced {
                     Some(replaced) => PayloadParamArg {
@@ -795,84 +677,12 @@ impl Replacer<'_, '_> {
     }
 }
 
-/// The ops whose `index` is a variant's, upstream's `pop.variant` family.
-const VARIANT_INDEXED: [&str; 6] = [
-    "kgen.variant_create",
-    "kgen.variant_is",
-    "kgen.variant_get",
-    "mojito.variant_take",
-    "mojito.variant_copy",
-    "pop.variant_bitcast",
-];
-
-/// Each attribute key holding a constant, beside its form gap's.
-fn constant_keys() -> [(&'static Identifier, &'static Identifier); 11] {
-    [
-        (&ATTR_KEY_VALUE, &ATTR_KEY_MOJITO_CONST_FORM),
-        (&ATTR_KEY_INDEX, &ATTR_KEY_MOJITO_INDEX_FORM),
-        (&ATTR_KEY_INLINE_COUNT, &ATTR_KEY_MOJITO_INLINE_COUNT_FORM),
-        (&ATTR_KEY_MESSAGE, &ATTR_KEY_MOJITO_MESSAGE_FORM),
-        (&ATTR_KEY_INTRIN, &ATTR_KEY_MOJITO_INTRIN_FORM),
-        (
-            &ATTR_KEY_HAS_SIDE_EFFECTS,
-            &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-        ),
-        (&ATTR_KEY_FASTMATH, &ATTR_KEY_MOJITO_FASTMATH_FORM),
-        (&ATTR_KEY_ORDERING, &ATTR_KEY_MOJITO_ORDERING_FORM),
-        (&ATTR_KEY_SUCCESS_ORDERING, &ATTR_KEY_MOJITO_ORDERING_FORM),
-        (
-            &ATTR_KEY_FAILURE_ORDERING,
-            &ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM,
-        ),
-        (&ATTR_KEY_SYNCSCOPE, &ATTR_KEY_MOJITO_SYNCSCOPE_FORM),
-    ]
-}
-
-/// Whether `attribute` holds no type or parameter a binding replaces, or
-/// one MIR's walk leaves: a contract's or callee's own declarations, a
-/// selecting bound, a constant's form gap (replaced with its constant).
-fn left(attribute: &dyn pliron::attribute::Attribute) -> bool {
-    attribute.is::<OperatorCallAttr>()
-        || attribute.is::<ConstFormAttr>()
-        || attribute.is::<SourceSitesAttr>()
-        || attribute.is::<SpanAttr>()
-        || attribute.is::<UniquedLocAttr>()
-        || attribute.is::<TryErrorSlotsAttr>()
-        || attribute.is::<CmpPredicateAttr>()
-        || attribute.is::<CmpPredAttr>()
-        || attribute.is::<TypeConventionAttr>()
-        || attribute.is::<AtomicOrderingAttr>()
-        || attribute.is::<AtomicBinOpAttr>()
-        || attribute.is::<BodyAttr>()
-        || attribute.is::<StringAttr>()
-        || attribute.is::<IdentifierAttr>()
-        || attribute.is::<IntegerAttr>()
-        || attribute.is::<BoolAttr>()
-        || attribute.is::<UnitAttr>()
-        || attribute.is::<GivenNamesAttr>()
-}
-
-/// Fold the parameter constants the substitution closed in the instance
-/// `op`, of `caller`'s call, each `comptime if` whose one condition closed
-/// purged first; `exported` is the instance as it stands, whose register
-/// types the folds read.
+/// Fold the parameter constants the substitution closed in `block` and its
+/// ops' regions, each `comptime if` whose one condition closed purged first.
 fn fold_parameter_constants(
     ctx: &mut Context,
-    (op, caller): (Ptr<Operation>, &str),
+    block: Ptr<BasicBlock>,
     params: &ExportContext,
-    exported: &MirFunction,
-) -> Result<()> {
-    for block in region_blocks(ctx, op) {
-        fold_block(ctx, (block, caller), params, exported)?;
-    }
-    Ok(())
-}
-
-fn fold_block(
-    ctx: &mut Context,
-    (block, caller): (Ptr<BasicBlock>, &str),
-    params: &ExportContext,
-    exported: &MirFunction,
 ) -> Result<()> {
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     for op in ops {
@@ -880,12 +690,11 @@ fn fold_block(
             purge_closed_arm(ctx, comptime_if, params)?;
         }
         for region in region_blocks(ctx, op) {
-            fold_block(ctx, (region, caller), params, exported)?;
+            fold_parameter_constants(ctx, region, params)?;
         }
-        if op.deref(ctx).num_regions() != 0 {
-            continue;
+        if op.deref(ctx).num_regions() == 0 {
+            fold_constants(ctx, op, params)?;
         }
-        fold_constants(ctx, op, params, exported)?;
     }
     Ok(())
 }
@@ -893,12 +702,7 @@ fn fold_block(
 /// Fold each closed constant of `op`: a `kgen.param_constant`'s value into
 /// the constant its result reads it as, and a closed intrinsic name,
 /// side-effect flag, ordering, scope, or fast-math flag into its value.
-fn fold_constants(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    params: &ExportContext,
-    exported: &MirFunction,
-) -> Result<()> {
+fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> Result<()> {
     let is_constant = Operation::is_op::<ParamConstantOp>(op, ctx);
     for (value_key, form_key) in constant_keys() {
         // An index, an inline count, and a message stay as the
@@ -917,8 +721,8 @@ fn fold_constants(
             if let Const::Param(expr) = &folded
                 && expr.as_constant().is_some()
             {
-                let reg = value_register(ctx, result)?;
-                folded = parameter_constant(expr, exported.reg_types.get(&reg));
+                let ty = export_type(ctx, params, result.get_type(ctx))?;
+                folded = parameter_constant(expr, Some(&ty));
             }
             result.get_type(ctx)
         } else {
@@ -1012,131 +816,5 @@ fn fold_destroy_witnesses(
         fold_destroy_witness(ctx, &mut rewriter, call)?;
     }
     *next = rewriter.next_register().unwrap_or(*next);
-    Ok(())
-}
-
-/// Fold each witness lookup the binding closed in the instance `op`, of
-/// `caller`'s call, in MIR's order, each op by the rule of
-/// [`fold_witness_at`]; `folded` is the instance as it stands, whose
-/// register types the rule reads. An op the rule rewrites is made again
-/// from the instruction it writes, at the op's location.
-fn fold_witnesses(
-    ctx: &mut Context,
-    (op, caller): (Ptr<Operation>, &str),
-    params: &ExportContext,
-    (folded, declarations): (&MirFunction, &Declarations),
-) -> Result<()> {
-    for inner in mir_ordered_ops(ctx, op) {
-        let candidate = inner.deref(ctx).num_regions() == 0
-            && (Operation::is_op::<CallParamOp>(inner, ctx)
-                || Operation::is_op::<CallMethodOp>(inner, ctx)
-                || Operation::is_op::<OperatorCallOp>(inner, ctx));
-        if !candidate {
-            continue;
-        }
-        let mut rewritten = export_instruction(ctx, params, caller, inner)?;
-        if fold_witness_at(&mut rewritten, folded, declarations) {
-            remake(ctx, (inner, caller), rewritten, (folded, declarations))?;
-        }
-    }
-    Ok(())
-}
-
-/// Rewrite each lone instruction of the instance `op`, of `caller`'s
-/// call, by `rule`, writing back what a binding read changes, where the
-/// rule says it rewrote the instruction: a selecting bound, and a call's
-/// parameter declarations and argument names.
-fn rewrite_instructions(
-    ctx: &Context,
-    (op, caller): (Ptr<Operation>, &str),
-    params: &ExportContext,
-    mut rule: impl FnMut(&mut MirInstr) -> bool,
-) -> Result<()> {
-    for inner in nested_ops(ctx, op) {
-        let read = {
-            let operation = inner.deref(ctx);
-            operation.num_regions() == 0
-                && operation.attributes.0.values().any(|attribute| {
-                    attribute.is::<MethodCallAttr>()
-                        || attribute.is::<OperatorCallAttr>()
-                        || attribute.is::<CallIndirectAttr>()
-                        || attribute.is::<CallParamAttr>()
-                })
-        };
-        if !read {
-            continue;
-        }
-        let mut rewritten = export_instruction(ctx, params, caller, inner)?;
-        if rule(&mut rewritten) {
-            write_back(ctx, inner, &rewritten)?;
-        }
-    }
-    Ok(())
-}
-
-/// Write `instruction`'s selecting bound, parameter declarations, and
-/// argument names back onto `op`, the call it was exported from.
-fn write_back(ctx: &Context, op: Ptr<Operation>, instruction: &MirInstr) -> Result<()> {
-    let (refined_bound, contract) = match instruction {
-        MirInstr::MethodCall {
-            refined_bound,
-            param_decls,
-            param_arg_regs,
-            ..
-        } => (
-            Some(refined_bound.as_deref()),
-            Some((param_decls, param_arg_regs)),
-        ),
-        MirInstr::BinOp { refined_bound, .. } => (Some(refined_bound.as_deref()), None),
-        MirInstr::CallIndirect {
-            param_decls,
-            param_arg_regs,
-            ..
-        }
-        | MirInstr::CallParam {
-            param_decls,
-            param_arg_regs,
-            ..
-        } => (None, Some((param_decls, param_arg_regs))),
-        _ => (None, None),
-    };
-    let contract = contract
-        .map(|(decls, args)| {
-            Ok::<_, pliron::result::Error>((
-                import_generator(ctx, decls, NoneType::get(ctx).into())?,
-                import_param_args(ctx, args)?.0,
-            ))
-        })
-        .transpose()?;
-    let keys: Vec<Identifier> = op.deref(ctx).attributes.0.keys().cloned().collect();
-    let mut operation = op.deref_mut(ctx);
-    for key in keys {
-        let Some(attribute) = operation.attributes.0.get_mut(&key) else {
-            continue;
-        };
-        if let Some(call) = attribute.downcast_mut::<MethodCallAttr>() {
-            if let Some(bound) = refined_bound {
-                call.refined_bound = OptionalBound::import(bound);
-            }
-            if let Some((decls, args)) = &contract {
-                call.param_decls = *decls;
-                call.param_args.clone_from(args);
-            }
-        } else if let Some(call) = attribute.downcast_mut::<OperatorCallAttr>() {
-            if let Some(bound) = refined_bound {
-                call.refined_bound = OptionalBound::import(bound);
-            }
-        } else if let Some(call) = attribute.downcast_mut::<CallIndirectAttr>() {
-            if let Some((decls, args)) = &contract {
-                call.param_decls = *decls;
-                call.param_args.clone_from(args);
-            }
-        } else if let Some(call) = attribute.downcast_mut::<CallParamAttr>()
-            && let Some((decls, args)) = &contract
-        {
-            call.param_decls = *decls;
-            call.param_args.clone_from(args);
-        }
-    }
     Ok(())
 }

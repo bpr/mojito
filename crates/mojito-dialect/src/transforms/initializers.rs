@@ -6,12 +6,10 @@
 //! elaboration that is `inlineGeneratorCall`'s instance, which
 //! `inline-parametric` builds ([`construct_initializers`]); the elaborator
 //! folds an instance's through its specializer, reading each call as
-//! [`fold_site`] does. The construction is that of
-//! `mojito_mir::mir::construct_initializer`: a scalar's zero, the
-//! `kgen.call` of the member the conformance records, or a value copy,
-//! reading an addressed source first, imported in the call's place.
-
-use std::collections::HashMap;
+//! [`fold_site`] does. The construction is
+//! [`mojito_ir::construction::initializer_construction`]'s: a scalar's
+//! zero, the `kgen.call` of the member the conformance records, or a value
+//! copy, reading an addressed source first, built in the call's place.
 
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
@@ -21,20 +19,25 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_ir::call_bindings::addressed_operand;
+use mojito_ir::construction::{InitializerConstruction, initializer_construction};
 use mojito_ir::consumes::is_destroy_requirement;
 use mojito_ir::{MirWitness, Reg};
-use mojito_mir::mir::{
-    ConstructionTypes, MirFunction, MirOp, RegisterTable, construct_initializer,
-};
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::export::{mir_ordered_ops, value_register};
-use crate::import::import_instructions;
-use crate::kgen::call::{CallParamOp, RaiseEdgeInterface};
-use crate::location::locate_imported;
-use crate::types::{ExportContext, export_type};
+use crate::fold::FoldAdaptor;
+use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::mojito::lifecycle::ValueCopyOp;
+use crate::pop::memory::LoadOp;
+use crate::rewriter::PatternRewriter;
+use crate::transforms::callees::{Callees, declared_signature};
+use crate::transforms::lifecycle_calls::plain_gap;
+use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::{ExportContext, export_type, import_ty_args, import_type};
 
 /// An initializer witness call as a fold reads it, its registers and types
 /// as the body holds them ([`fold_site`]).
@@ -110,82 +113,116 @@ pub fn call_arguments(ctx: &Context, call: CallParamOp) -> Vec<Value> {
         .map_or_else(Vec::new, |operands| operands.arguments)
 }
 
-/// Fold each initializer witness call `types` closes into its type's
-/// construction.
+/// Fold each initializer witness call whose type is closed into that type's
+/// construction ([`initializer_construction`]).
 ///
-/// The calls are those of the instance `instance`, of the generator `name`,
-/// in MIR's order. Each construction is imported before its call at the
-/// call's location, the value standing for the call's result keeping its
-/// span, and the call is erased. The read of an addressed `copy=` source is
-/// named after the register `next` counts, which it advances. Returns
-/// `false`, leaving the instance part-folded, when a closed type cannot be
-/// constructed, which keeps the call.
+/// The calls are those of the instance `instance`, in MIR's order, each
+/// witness's type closed by the instance's own replacement. Each
+/// construction stands before its call at the call's location, the value
+/// standing for the call's result keeping its name and span, and the call
+/// is erased. The read of an addressed `copy=` source is named after the
+/// register `next` counts, which it advances. Returns `false`, leaving the
+/// instance part-folded, when a closed type cannot be constructed, which
+/// keeps the call.
 ///
 /// # Errors
 ///
 /// A call that does not export ([`fold_site`]), or a construction that
 /// does not import.
-pub fn construct_initializers<C: ConstructionTypes>(
+pub fn construct_initializers(
     ctx: &mut Context,
-    (name, instance): (&str, Ptr<Operation>),
+    instance: Ptr<Operation>,
     params: &ExportContext,
-    (types, declarations): (&C, &Declarations),
+    declarations: &Declarations,
     next: &mut u32,
 ) -> Result<bool> {
     let calls: Vec<CallParamOp> = mir_ordered_ops(ctx, instance)
         .into_iter()
         .filter_map(|op| initializer_witness(ctx, op))
         .collect();
+    let (types, callees) = (
+        TrivialTypes::new(Declarations::default()),
+        Callees::default(),
+    );
+    let constants = |_: &Context, _: Value| None;
+    let mut rewriter =
+        PatternRewriter::numbered_from(FoldAdaptor::new(&types, &callees, &constants), Some(*next));
     for call in calls {
-        let FoldSite {
-            witness,
-            dest,
-            args,
-            result,
-        } = fold_site(ctx, params, call)?;
-        let mut fragment = MirFunction {
-            reg_types: args
-                .iter()
-                .map(|(reg, ty)| (reg.0, ty.clone()))
-                .chain([(dest.0.0, dest.1.clone())])
-                .collect(),
-            ..MirFunction::default()
-        };
-        let regs: Vec<Reg> = args.iter().map(|(reg, _)| *reg).collect();
-        let built = construct_initializer(
-            dest.0,
-            &witness,
-            &regs,
-            types,
+        let site = fold_site(ctx, params, call)?;
+        let Ok(construction) = initializer_construction(
+            &site.witness.ty,
+            &site.witness.requirement,
+            site.args.len(),
             declarations,
-            &mut RegisterTable {
-                n_regs: next,
-                reg_types: &mut fragment.reg_types,
-                lowered: true,
-            },
-        );
-        let instructions = match built {
-            Ok(Some(instructions)) => instructions,
-            Ok(None) => continue,
-            Err(_) => return Ok(false),
+        ) else {
+            return Ok(false);
         };
-        fragment.body.instrs = instructions
-            .into_iter()
-            .map(|instruction| MirOp::new(instruction, None))
-            .collect();
-        let op = call.get_operation();
-        let operands: HashMap<u32, Value> = regs
-            .iter()
-            .zip(call_arguments(ctx, call))
-            .map(|(reg, value)| (reg.0, value))
-            .collect();
-        let imported = import_instructions(ctx, declarations, (name, &fragment), op, &operands)?;
-        let Some(&value) = imported.values.get(&dest.0.0) else {
-            return input_err_noloc!("a construction defines no `%r{}`", dest.0.0);
-        };
-        locate_imported(ctx, &imported.ops, op, Some((result, value)));
-        result.replace_all_uses_with(ctx, &value);
-        Operation::erase(op, ctx);
+        if let Some(construction) = construction {
+            construct(
+                ctx,
+                &mut rewriter,
+                (call, &site),
+                construction,
+                declarations,
+            )?;
+        }
     }
+    *next = rewriter.next_register().unwrap_or(*next);
     Ok(true)
+}
+
+/// Build `construction` in place of the initializer witness `call`, which
+/// `site` reads.
+fn construct(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    (call, site): (CallParamOp, &FoldSite),
+    construction: InitializerConstruction<'_>,
+    declarations: &Declarations,
+) -> Result<()> {
+    let op = call.get_operation();
+    let ty = site.result.get_type(ctx);
+    let mut operands = call_arguments(ctx, call);
+    let made = match construction {
+        InitializerConstruction::Zero(k) => {
+            let constant = import_constant(ctx, &k, ty)?;
+            ParamConstantOp::new(ctx, constant, ty).get_operation()
+        }
+        InitializerConstruction::Call {
+            initializer,
+            arguments,
+        } => {
+            let Some(signature) = declared_signature(ctx, declarations, initializer)? else {
+                return input_err_noloc!(
+                    "an initializer witness's member `{initializer}` is declared by nothing"
+                );
+            };
+            let callee = FuncSymbolAttr {
+                symbol: initializer.to_string(),
+                arguments: import_ty_args(ctx, &arguments)?,
+                signature,
+            };
+            CallOp::new(ctx, callee, plain_gap(), operands, vec![ty]).get_operation()
+        }
+        InitializerConstruction::Copy => {
+            let (Some(source), Some((_, source_ty))) = (operands.pop(), site.args.first()) else {
+                return input_err_noloc!("a copy construction without its source");
+            };
+            let source = match addressed_operand(source_ty, &site.dest.1) {
+                Some(reference) => {
+                    let referent = import_type(ctx, &reference.referent)?;
+                    let load = LoadOp::new(ctx, source, referent).get_operation();
+                    let read = rewriter.define_unspanned(ctx, op, load);
+                    load.insert_before(ctx, op);
+                    read
+                }
+                None => source,
+            };
+            ValueCopyOp::new(ctx, source, ty).get_operation()
+        }
+    };
+    rewriter.replace_result(ctx, op, site.result, made);
+    made.insert_before(ctx, op);
+    Operation::erase(op, ctx);
+    Ok(())
 }

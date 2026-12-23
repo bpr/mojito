@@ -4,9 +4,9 @@
 //! A callee resolves as MLIR's `SymbolTable` resolves one for the pass
 //! asking ([`Callees`]); the graph is [`ProgramGraph`]. A callee the module
 //! does not define is read across the package seam ([`PackageSeam`]) as
-//! its own finish staged it, imported into the module when a pass first
-//! reaches it, as upstream materializes a package's generator on its first
-//! use.
+//! its own finish staged it ([`PackageGenerators`]), its generator added to
+//! the module when a pass first reaches it, as upstream materializes a
+//! package's generator on its first use.
 
 use mojito_symbol::symbol::removed_argument_generator;
 use std::cell::OnceCell;
@@ -32,21 +32,17 @@ use mojito_ir::MirWitness;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_order::{BottomUp, bottom_up};
 use mojito_ir::inline_cost::FreshSplice;
-use mojito_mir::mir::call_graph::followed_callees;
-use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{MirFunction, MirProgram};
 use mojito_types::param_expr::ParamId;
 
-use crate::export::{export_function_declaration, export_program};
+use crate::export::{export_declarations, export_function_declaration};
 use crate::fold::FoldAdaptor;
-use crate::import::import_package_callee;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::lit::traits::requirement_declaration;
-use crate::location::Locate;
 use crate::mojito::call::{CallMethodOp, OptionalConvention};
 use crate::mojito::memory::passes_address_at;
+use crate::transforms::callee_reads::followed_callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
 
@@ -129,8 +125,6 @@ impl Callees {
 /// exports them, the rows the pass follows, and its walk callees first
 /// along their calls (`followed_callees`).
 pub struct ProgramGraph {
-    /// The module as MIR's program, its bodies exported.
-    pub program: MirProgram,
     /// Each function op with a body, by row.
     pub functions: Vec<(String, Ptr<Operation>)>,
     pub rows: HashMap<String, usize>,
@@ -142,64 +136,46 @@ pub struct ProgramGraph {
 }
 
 impl ProgramGraph {
-    /// The graph of `module` for the pass `pass`, following each function
-    /// `follows` accepts, read by `read` when given, and by the module's
+    /// The graph of `module`, following each function `follows` accepts, read by `read` when given, and by the module's
     /// own declarations otherwise, beside the package it links as the
     /// context has loaded it ([`linked_package`](crate::kgen::module::linked_package)).
     ///
     /// # Errors
     ///
-    /// A body or declaration that does not export, and a function the
-    /// program exports that no op of the module defines.
+    /// A declaration, type, or attribute that does not export.
     pub fn build(
         ctx: &Context,
-        (module, pass): (ModuleOp, &str),
+        module: ModuleOp,
         params: &ExportContext,
         read: Option<Declarations>,
         follows: impl Fn(&FunctionDeclaration, &Declarations) -> bool,
     ) -> Result<Self> {
-        let imported = read
-            .as_ref()
-            .and_then(|declarations| declarations.imported.clone());
-        let program = export_program(ctx, params, module, &|_| imported.clone())?;
-        let ops: HashMap<String, Ptr<Operation>> = function_ops(ctx, module)?.into_iter().collect();
-        let mut functions = Vec::with_capacity(program.functions.len());
-        for (name, _) in &program.functions {
-            let Some(&op) = ops.get(name) else {
-                return input_err!(
-                    module.loc(ctx),
-                    "`{pass}` finds no function op for `{name}`"
-                );
-            };
-            functions.push((name.clone(), op));
-        }
+        let functions = function_ops(ctx, module)?;
         let rows: HashMap<String, usize> = functions
             .iter()
             .enumerate()
             .map(|(row, (name, _))| (name.clone(), row))
             .collect();
-        let declarations = read.unwrap_or_else(|| program.declarations.clone());
+        let declarations = match read {
+            Some(declarations) => declarations,
+            None => export_declarations(ctx, params, module, &|_| None)?,
+        };
         let followed: HashSet<usize> = declarations
             .functions
             .iter()
             .filter(|declaration| follows(declaration, &declarations))
             .filter_map(|declaration| rows.get(&declaration.lowered_name).copied())
             .collect();
-        let edges: Vec<Vec<usize>> = program
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                followed_callees(name, function, &declarations, |callee| {
+        let mut edges = Vec::with_capacity(functions.len());
+        for (name, function) in &functions {
+            let callees =
+                followed_callees(ctx, params, (name, *function), &declarations, |callee| {
                     rows.get(callee).is_some_and(|row| followed.contains(row))
-                })
-                .iter()
-                .map(|callee| rows[callee])
-                .collect()
-            })
-            .collect();
+                })?;
+            edges.push(callees.iter().map(|callee| rows[callee]).collect());
+        }
         let walk = bottom_up(&edges, &followed);
         Ok(Self {
-            program,
             functions,
             rows,
             followed,
@@ -209,26 +185,56 @@ impl ProgramGraph {
     }
 }
 
+/// The generators of a linked package, each as its own finish staged it at
+/// the running pass's place in the pipeline.
+pub trait PackageGenerators {
+    /// Whether the package holds the function `name` and this thread is
+    /// not finishing it.
+    fn holds(&self, name: &str) -> bool;
+
+    /// Whether `name` lies on a cycle of the package's calls.
+    fn on_cycle(&self, name: &str) -> bool;
+
+    /// Whether `name` lies on a cycle of the package's calls through
+    /// another body.
+    fn on_cycle_through_another(&self, name: &str) -> bool;
+
+    /// Whether `name` lies on a cycle or reaches one through the callees
+    /// `follows` accepts, those of the pass `pass`.
+    fn reaches_cycle(&self, name: &str, pass: &'static str, follows: &dyn Fn(&str) -> bool)
+    -> bool;
+
+    /// The arguments and compile-time parameters `name` removed; `None`
+    /// when its unit does not lower.
+    fn removals(&self, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)>;
+
+    /// Add the generator of `name`, so `declarations` declare it, at the
+    /// end of `module`; `None` when the package holds no lowered body for
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// A staged body that does not import.
+    fn materialize(
+        &self,
+        ctx: &mut Context,
+        module: ModuleOp,
+        declarations: &Declarations,
+        name: &str,
+    ) -> Result<Option<PackageCallee>>;
+
+    /// Declare the `_REMOVED_ARG` clone a body's finish made.
+    fn declare_clone(&self, declaration: FunctionDeclaration);
+}
+
 /// The package seam a pre-elaboration call-graph pass reads a callee the
-/// module does not define across: the package's bodies, each staged by its
-/// own finish.
+/// module does not define across.
 #[derive(Clone, Copy)]
 pub struct PackageSeam<'a> {
-    pub bodies: &'a PackageBodies,
+    pub generators: &'a dyn PackageGenerators,
     /// Whose bodies the module holds: a program's, or the one package body
     /// a finish runs the pipeline over.
     pub caller: SeamCaller,
-    /// The running pass's `PIPELINE` index, whose own run over a package
-    /// callee left the body read (`PackageBodies::staged`).
-    pub stage: usize,
-    /// The callees of a package body's drop-elaborated body, read after
-    /// `lower-lit`, a package cycle walk follows: those some pipeline
-    /// call-graph pass follows (`package_successors`), which keys the package's cycle memo alike
-    /// whoever asks.
-    pub successors: &'a dyn Fn(&str, &MirFunction, &Declarations) -> Vec<String>,
-    /// Where a package body's sites are placed, as the package's
-    /// `kgen.source_loc` ops report them wherever they are imported.
-    pub locate: Locate<'a>,
 }
 
 /// Whose bodies a module read across a [`PackageSeam`] holds.
@@ -256,7 +262,7 @@ pub enum PackageCycles {
     Reached,
 }
 
-/// A package callee imported into a module ([`import_package_callee`]).
+/// A package callee added to a module ([`PackageGenerators::materialize`]).
 pub struct PackageCallee {
     /// Its `kgen.generator`, at the module's end.
     pub op: Ptr<Operation>,
@@ -461,20 +467,14 @@ impl<'a> PackageCallees<'a> {
         if let Some(&read) = self.read.get(name) {
             return Ok(read);
         }
-        let read = match self.staged(declarations, name) {
-            Some(staged) => {
-                let callee = import_package_callee(
-                    ctx,
-                    module,
-                    declarations,
-                    (name, staged),
-                    seam_locate(self.seam),
-                )?;
-                self.imported.push(callee);
-                Some(self.imported.len() - 1)
-            }
+        let callee = match self.readable(declarations, name) {
+            Some(generators) => generators.materialize(ctx, module, declarations, name)?,
             None => None,
         };
+        let read = callee.map(|callee| {
+            self.imported.push(callee);
+            self.imported.len() - 1
+        });
         self.read.insert(name.to_string(), read);
         Ok(read)
     }
@@ -490,8 +490,8 @@ impl<'a> PackageCallees<'a> {
     }
 
     /// The package the seam reads, if any.
-    pub(crate) fn bodies(&self) -> Option<&'a PackageBodies> {
-        self.seam.map(|seam| seam.bodies)
+    pub(crate) fn generators(&self) -> Option<&'a dyn PackageGenerators> {
+        self.seam.map(|seam| seam.generators)
     }
 
     /// The removed arguments and parameters of the package callee `name`,
@@ -503,10 +503,7 @@ impl<'a> PackageCallees<'a> {
         declarations: &Declarations,
         name: &str,
     ) -> Option<(Vec<u32>, Vec<ParamId>)> {
-        let seam = self.readable(declarations, name)?;
-        seam.bodies
-            .staged_removals(name, seam.stage)
-            .map(|(args, params)| (args.to_vec(), params.to_vec()))
+        self.readable(declarations, name)?.removals(name)
     }
 
     /// The import at `at` ([`Self::body`]).
@@ -528,21 +525,19 @@ impl<'a> PackageCallees<'a> {
         caller: &str,
         name: &str,
     ) -> Option<Vec<u32>> {
-        let seam = self.seam?;
-        let package = seam.bodies;
+        let package = self.generators()?;
         if removed_argument_generator(name) == removed_argument_generator(caller)
-            || package.finishing_body(name)
-            || !package.contains(name)
+            || !package.holds(name)
             || !declarations
                 .function(name)
                 .is_some_and(|declaration| (self.follows)(declaration, declarations))
-            || package.on_cycle_through_another(name, seam.successors)
+            || package.on_cycle_through_another(name)
         {
             return None;
         }
         package
-            .staged_removals(name, seam.stage)
-            .map(|(args, _)| args.to_vec())
+            .removals(name)
+            .map(|(args, _)| args)
             .filter(|args| !args.is_empty())
     }
 
@@ -553,36 +548,28 @@ impl<'a> PackageCallees<'a> {
         }
     }
 
-    /// The body of the package callee `name` the pass reads, as
-    /// `PackageBodies::staged` holds it, lowered.
-    fn staged(&self, declarations: &Declarations, name: &str) -> Option<&'a MirFunction> {
-        let seam = self.readable(declarations, name)?;
-        seam.bodies
-            .staged(name, seam.stage)
-            .filter(|staged| staged.is_lowered())
-    }
-
-    /// The seam, when the pass reads the package callee `name`: one this
+    /// The package, when the pass reads its callee `name`: one this
     /// thread is not finishing, the package holds, the pass follows, and
     /// its cycle rule admits.
-    fn readable(&self, declarations: &Declarations, name: &str) -> Option<PackageSeam<'a>> {
-        let seam = self.seam?;
-        let package = seam.bodies;
+    fn readable(
+        &self,
+        declarations: &Declarations,
+        name: &str,
+    ) -> Option<&'a dyn PackageGenerators> {
+        let package = self.generators()?;
         let follows = |callee: &str| {
             declarations
                 .function(callee)
                 .is_some_and(|declaration| (self.follows)(declaration, declarations))
         };
-        if package.finishing_body(name) || !package.contains(name) || !follows(name) {
+        if !package.holds(name) || !follows(name) {
             return None;
         }
         let refused = match self.cycles {
-            PackageCycles::Reached => {
-                package.reaches_cycle(name, self.pass, seam.successors, &follows)
-            }
-            PackageCycles::Refused => package.on_cycle(name, seam.successors),
+            PackageCycles::Reached => package.reaches_cycle(name, self.pass, &follows),
+            PackageCycles::Refused => package.on_cycle(name),
         };
-        (!refused).then_some(seam)
+        (!refused).then_some(package)
     }
 }
 
@@ -619,7 +606,10 @@ pub(crate) fn unique_identifier(ctx: &Context, module: ModuleOp, symbol: &str) -
 }
 
 /// The function ops of `module` with a body, by symbol.
-fn function_ops(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Operation>)>> {
+pub(crate) fn function_ops(
+    ctx: &Context,
+    module: ModuleOp,
+) -> Result<Vec<(String, Ptr<Operation>)>> {
     let mut ops = Vec::new();
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
@@ -627,14 +617,4 @@ fn function_ops(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Oper
         }
     }
     Ok(ops)
-}
-
-/// Where `seam` places a package body's sites; nowhere without one.
-fn seam_locate(seam: Option<PackageSeam<'_>>) -> Locate<'_> {
-    seam.map_or(&unplaced, |seam| seam.locate)
-}
-
-/// No site is placed.
-const fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
-    None
 }

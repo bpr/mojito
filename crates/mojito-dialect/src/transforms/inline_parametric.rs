@@ -5,7 +5,7 @@
 //! compile-time parameters or its owner's.
 //!
 //! - **The walk** is the call graph's strongly connected components
-//!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of
+//!   bottom-up ([`super::callee_reads::followed_callees`]), along the calls of
 //!   always-inline callees ([`ProgramGraph`]). A callee reaching a cycle
 //!   of such calls has no body a caller reads.
 //! - **Each caller**, the module initializer aside, is walked block by
@@ -103,15 +103,15 @@ use mojito_ir::instantiation::{
     Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
 use mojito_ir::splice::scoped_declaration;
-use mojito_mir::mir::{MirInstr, as_witness_call, directly_called_method, method_call_witness};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::TyArg;
 
-use crate::export::{body_removals, export_body, export_instruction, mir_ordered_ops};
+use crate::export::{body_removals, mir_ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::import::param_id as record_param;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::pog::OptionalType;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, named_values, nested_ops, region_block,
@@ -127,13 +127,15 @@ use crate::transforms::inlining_utils::{
     FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
     recorded_removed_params,
 };
-use crate::transforms::instantiation::{Instanced, instance, remake};
+use crate::transforms::instantiation::{Instanced, instance};
 use crate::transforms::lifecycle_calls::is_destroy_index;
-use crate::transforms::method_calls::{call_resolved_method, method_as_call};
+use crate::transforms::method_calls::{
+    call_resolved_method, call_witness, directly_called_method, method_as_call, method_call_witness,
+};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::ExportContext;
+use crate::types::{ExportContext, export_ty_args, export_type};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "inline-parametric";
@@ -301,7 +303,7 @@ impl<'a> Walk<'a> {
         package: Option<PackageSeam<'a>>,
     ) -> Result<Self> {
         let params = ExportContext::default();
-        let graph = ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, follows)?;
+        let graph = ProgramGraph::build(ctx, module, &params, read, follows)?;
         let types = TrivialTypes::new(graph.declarations.clone());
         let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
@@ -411,7 +413,7 @@ impl<'a> Walk<'a> {
                 Some(params.iter().map(record_param).collect())
             }
         });
-        self.call_resolved_methods(ctx, (&name, function), &mut next)?;
+        self.call_resolved_methods(ctx, function, &mut next)?;
         name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;
         fold_inlined_scopes(ctx, function);
         if let Some(next) = next {
@@ -637,7 +639,7 @@ impl<'a> Walk<'a> {
     ) -> Result<Option<Ptr<Operation>>> {
         let callee = self.callee_op(read);
         let declarations = &self.graph.declarations;
-        let Some(mut instantiation) = Instantiation::new(
+        let Some(instantiation) = Instantiation::new(
             declaration,
             owner,
             &Arguments {
@@ -650,8 +652,8 @@ impl<'a> Walk<'a> {
         let (op, bound, mapping, callee_registers) = match instance(
             ctx,
             (callee, template_registers),
-            (&mut instantiation, declaration),
-            (declarations, caller.name),
+            (&instantiation, declaration),
+            declarations,
         )? {
             Instanced::Bound {
                 op,
@@ -732,21 +734,23 @@ impl<'a> Walk<'a> {
         let Some(declaration) = declarations.function(symbol) else {
             return Ok(CallBinding::Kept);
         };
-        let MirInstr::Call {
-            receiver,
-            instantiated_args,
-            ..
-        } = export_instruction(ctx, &self.params, caller, op)?
+        let Some((applied, gap, operands, value)) =
+            Operation::get_op::<CallOp>(op, ctx).and_then(|call| {
+                Some((
+                    call.callee(ctx)?,
+                    call.gap(ctx)?,
+                    call.call_operands(ctx)?,
+                    call.value_result(ctx),
+                ))
+            })
         else {
             return Ok(CallBinding::Kept);
         };
-        let Some(operands) = Operation::get_op::<CallOp>(op, ctx).and_then(|call| {
-            let operands = call.call_operands(ctx)?;
-            Some((operands, call.value_result(ctx)))
-        }) else {
-            return Ok(CallBinding::Kept);
+        let instantiated_args = export_ty_args(ctx, &self.params, &applied.arguments)?;
+        let receiver = match gap.receiver {
+            OptionalType::Some(ty) => Some(export_type(ctx, &self.params, ty)?),
+            OptionalType::Absent => None,
         };
-        let (operands, value) = operands;
         let export = |value: pliron::value::Value| self.types.export(ctx, value.get_type(ctx));
         let receiver_operand = match operands.arguments.first() {
             Some(&first) if passes_receiver(declaration) => Some(export(first)?),
@@ -834,21 +838,20 @@ impl<'a> Walk<'a> {
             .or_insert_with(|| named_register_bound(ctx, function).unwrap_or(0))
     }
 
-    /// Make each resolved `mojito.call_method` of `function`, the function
-    /// op `name`, a direct call, in MIR's order ([`mir_ordered_ops`]),
+    /// Make each resolved `mojito.call_method` of the function op `function`
+    /// a direct call, in MIR's order ([`mir_ordered_ops`]),
     /// after a splice: one naming a declared method taking its receiver
-    /// (`directly_called_method`) the `kgen.call` of its method, typed by
+    /// ([`directly_called_method`]) the `kgen.call` of its method, typed by
     /// its declaration ([`call_resolved_method`]), and one through a trait
-    /// bound the `kgen.call_param` of its witness (`as_witness_call`). The
+    /// bound the `kgen.call_param` of its witness ([`call_witness`]). The
     /// values it makes are named from `next` on, which it leaves past the
     /// last.
     fn call_resolved_methods(
         &self,
         ctx: &mut Context,
-        (name, function): (&str, Ptr<Operation>),
+        function: Ptr<Operation>,
         next: &mut Option<u32>,
     ) -> Result<()> {
-        let (_, exported, _) = export_body(ctx, &self.params, function)?;
         let declarations = &self.graph.declarations;
         let constants = |_: &Context, _: Value| None;
         let mut rewriter = PatternRewriter::numbered_from(
@@ -860,27 +863,19 @@ impl<'a> Walk<'a> {
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();
         for call in calls {
-            let op = call.get_operation();
-            let mut instruction = export_instruction(ctx, &self.params, name, op)?;
-            if method_call_witness(&exported, &instruction, declarations).is_some() {
-                as_witness_call(&exported, &mut instruction, declarations);
-                remake(ctx, (op, name), instruction, (&exported, declarations))?;
+            if let Some(witness) = method_call_witness(ctx, &self.params, call, declarations)? {
+                call_witness(ctx, call, &witness, declarations)?;
                 continue;
             }
-            let Some(declaration) = directly_called_method(&exported, &instruction, declarations)
+            let Some((declaration, callee)) =
+                directly_called_method(ctx, &self.params, call, declarations)?
+                    .zip(call.gap(ctx).and_then(|gap| name_of(&gap.resolved)))
             else {
                 continue;
             };
-            let MirInstr::MethodCall {
-                resolved: Some(callee),
-                ..
-            } = &instruction
-            else {
-                continue;
-            };
-            let Some(signature) = declared_signature(ctx, declarations, callee)? else {
+            let Some(signature) = declared_signature(ctx, declarations, &callee)? else {
                 return input_err!(
-                    op.deref(ctx).loc(),
+                    call.get_operation().deref(ctx).loc(),
                     "`{PASS_NAME}` calls `{callee}`, which no declaration types"
                 );
             };

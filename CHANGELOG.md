@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The passes before elaboration no longer rebuild an op as a MIR
+  instruction to answer a question about it. `remove-unused-params`,
+  `inline-parametric`, `eliminate-dead-symbols`, the inliners' price, and
+  the folds of an instance read the ops and their attributes directly, as
+  upstream's passes do, and MIR's copies of those rules are deleted. The
+  rules are the same, and programs compile to the same code (R3388).
+
 - The emitter (`mojito-emit`) now emits the address builtins
   (`__get_mvalue_as_litref` and its siblings), the variant storage ops,
   `field_ref`, walruses, storage subscripts, and the loans of a view a

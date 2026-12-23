@@ -1794,53 +1794,6 @@ refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR
-  instructions**
-
-  A pass that reads its own IR, as upstream's do, needs no MIR. Some ports
-  to the dialects instead rebuild an op as a MIR instruction or a body
-  fragment, run MIR's function over it, and import the answer.
-  - Probe: `transforms/instantiation.rs` (`remake` and
-    `fold_parameter_constants` build a `MirFunction` fragment for
-    `mojito_mir::mir::instantiation`'s folds).
-  - Probe: `transforms/initializers.rs` (`construct_initializer` over a
-    `MirFunction` fragment).
-  - Probe: `transforms/unused_parameters.rs` and
-    `transforms/remove_unused_params.rs` (`Rewritten`'s `MirInstr`,
-    `ParameterReads`, `without_removed_arguments`, and a package clone
-    seeded from a `MirFunction`).
-  - Probe: `transforms/inline_parametric.rs` (`MirInstr::Call` and
-    `MethodCall` read back, and `method_calls`'
-    `method_call_witness`, `directly_called_method`, and
-    `as_witness_call`), `transforms/inline_cost.rs`
-    (`MirInstr::ComptimeAssert`, `typed_owned_operands`, and
-    `visit::{CarriedBinders, walk_instruction}`), and
-    `transforms/callees.rs` (staged MIR bodies, and `call_graph`'s
-    `followed_callees`).
-  - Probe: `transforms/instantiation.rs` also reads
-    `mojito_mir::mir::instantiation`'s `record_selecting_bound`,
-    `forget_spelled_bound`, `adopt_callee_binders_of`, and
-    `fold_witness_at`, and walks a fragment as MIR's
-    `visit::MutTypeVisitor`; `Instantiation`'s per-site rules
-    (`instantiate_constant` and the rest) sit in `mojito-ir` for the
-    walk over the ops.
-  - Probe: `transforms/remove_unused_params.rs` also reads
-    `call_graph::{call_targets, direct_callers, nested_bodies}`,
-    `lifecycle_callees`, `named_lifted_bodies`, and
-    `without_removed_argument_forwards`; `transforms/unused_parameters.rs`
-    reads `ParameterReads`, `recursive_call`, `direct_call_target`, and
-    `drop_removed_{argument_operands,parameter_arguments}`.
-  - Probe: `transforms/eliminate_dead_symbols.rs` exports its module to
-    a `MirProgram` for `symbol_liveness::live_symbols`.
-  - Rewrite each rule over the ops.
-  - The program seams that import and export (`pre_elaboration`,
-    `artifact_passes`, `check_lifetimes::check_program`, `print`,
-    `measure`, `inventory`) are not this entry's: R3286 deletes them.
-  - Done when no pass under `crates/mojito-dialect/src/transforms` builds
-    or reads a MIR instruction.
-  - Depends on R3390.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3389 The elaborator's specializer reads MIR bodies, where
   upstream's elaborator reads the generators it clones**
 

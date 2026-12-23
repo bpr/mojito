@@ -178,6 +178,79 @@ pub fn relocated_types(
     (reached, symbolic)
 }
 
+/// A struct's declared field types, by the struct's name.
+pub type StructFields<'d> = dyn Fn(&str) -> Option<&'d [(String, Ty)]> + 'd;
+
+/// What a body tears down without naming a destructor.
+pub struct Destroyed {
+    /// The struct types whose `__deinit__` it may run.
+    pub structs: Vec<Ty>,
+    /// Whether it tears down a value of a type only an instantiation
+    /// resolves, whose destructor no walk of a generic body can name.
+    pub symbolic: bool,
+    /// Each type a drop tears down whole beside the destructor it names.
+    pub named: Vec<(Ty, String)>,
+}
+
+/// What a body copies and moves without naming a constructor.
+pub struct Relocated {
+    /// The struct types whose `__copyinit__` it may run.
+    pub copied: Vec<Ty>,
+    /// The struct types whose `__moveinit__` it may run.
+    pub moved: Vec<Ty>,
+    /// Whether it copies or moves a value of a type only an instantiation
+    /// resolves, whose members no walk of a generic body can name.
+    pub symbolic: bool,
+}
+
+/// The struct types the values `pending` reach, each beside whether the
+/// whole value is reached or only its fields.
+///
+/// A reached struct's fields are reached whole through `fields`, as is each
+/// element of a tuple, pack, or variant. A symbolic type marks the result
+/// symbolic.
+pub fn close_over_fields(mut pending: Vec<(Ty, bool)>, fields: &StructFields<'_>) -> Destroyed {
+    let mut seen = HashSet::new();
+    let mut destroyed = Destroyed {
+        structs: Vec::new(),
+        symbolic: false,
+        named: Vec::new(),
+    };
+    while let Some((ty, whole)) = pending.pop() {
+        if !seen.insert((ty.clone(), whole)) {
+            continue;
+        }
+        match ty.kind() {
+            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
+                if whole {
+                    destroyed.structs.push(ty.clone());
+                }
+                pending.extend(
+                    fields(name)
+                        .into_iter()
+                        .flatten()
+                        .map(|(_, field)| (field.clone(), true)),
+                );
+            }
+            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
+                pending.extend(items.iter().map(|item| (item.clone(), true)));
+            }
+            TyKind::ComptimeList(item)
+            | TyKind::VariadicPack(item)
+            | TyKind::PopArray { element: item, .. } => {
+                pending.push((item.clone(), true));
+            }
+            TyKind::Infer
+            | TyKind::Param { .. }
+            | TyKind::Assoc { .. }
+            | TyKind::Dependent(_)
+            | TyKind::SelfType => destroyed.symbolic = true,
+            _ => {}
+        }
+    }
+    destroyed
+}
+
 /// The arguments of the value type `ty` for the struct parameters `decls`
 /// a constructor restates, a value for every one, origins and their
 /// `mut=` values in place, as the instance holds them. A pack struct

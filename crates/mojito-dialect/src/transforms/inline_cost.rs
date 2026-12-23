@@ -26,9 +26,8 @@
 //! upstream's `AutomaticInline` meeting only the one and
 //! `InlineParametric` only the other. Before elaboration a body returning a
 //! value costs one less, a `kgen.param_assert` on a condition still naming
-//! a parameter one, and a register-passable owned operand its temporary.
-//! A generator's call through a witness or a method is read as the MIR
-//! instruction it stands for.
+//! a parameter one, and a register-passable owned operand its temporary,
+//! a call through a witness or a method included.
 //!
 //! A generator `inline-parametric` spliced into in the same run is priced
 //! with the records of those splices ([`FreshSplice`], [`fresh_splice`]):
@@ -54,7 +53,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declarations::Signature as DeclaredSignature;
-use mojito_ir::call_bindings::{owned_operand_positions, owned_signature_operand_positions};
+use mojito_ir::Const;
+use mojito_ir::call_bindings::{
+    owned_method_operand_positions, owned_operand_positions, owned_signature_operand_positions,
+    owned_witness_operand_positions,
+};
 use mojito_ir::inline_cost::FreshSplice;
 use mojito_ir::inline_cost::{
     COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
@@ -62,14 +65,13 @@ use mojito_ir::inline_cost::{
     empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
     owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
-use mojito_mir::mir::visit::{CarriedBinders, TypeVisitor, walk_instruction};
-use mojito_mir::mir::{MirInstr, typed_owned_operands};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
-use crate::export::{export_instruction, value_register};
+use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::export::value_register;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
@@ -77,7 +79,7 @@ use crate::hlcf::ops::{
     MatchOp, ReturnOp, YieldOp,
 };
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
-use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_const, export_constant};
 use crate::kgen::memory::StructGepOp;
@@ -86,7 +88,7 @@ use crate::kgen::pog::OptionalType;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::aggregate::FieldGetOp;
-use crate::mojito::call::spread_position;
+use crate::mojito::call::{CallMethodOp, name_of, spread_position};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::NotOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
@@ -130,7 +132,7 @@ pub fn inline_cost(
     };
     let signature = DeclaredSignature::of(Some(&callee.declaration));
     let body = region_block(ctx, function, 0);
-    let pricing = Pricing::new(ctx, (types, callees), &symbol, elaborated);
+    let pricing = Pricing::new(ctx, (types, callees), elaborated);
     let fresh = if elaborated { &[][..] } else { fresh };
     let facts = pricing.body_facts(function, body, (!fresh.is_empty()).then_some((fresh, None)))?;
     let error_returns = error_returns(ctx, body);
@@ -245,8 +247,7 @@ pub fn fresh_splice(
                 .copied()
         });
     let result_storage = out.filter(|_| register_result.is_some());
-    let symbol = Signature::of(ctx, instance)?.symbol;
-    let pricing = Pricing::new(ctx, (types, callees), &symbol, false);
+    let pricing = Pricing::new(ctx, (types, callees), false);
     let mut constants = Vec::new();
     for op in nested(ctx, body) {
         if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
@@ -285,8 +286,6 @@ struct Pricing<'a> {
     ctx: &'a Context,
     types: &'a TrivialTypes,
     callees: &'a Callees,
-    /// The priced function's symbol.
-    symbol: &'a str,
     /// Whether the body is a `kgen.func`'s, priced once elaborated.
     elaborated: bool,
     /// Each type exported so far.
@@ -297,14 +296,12 @@ impl<'a> Pricing<'a> {
     fn new(
         ctx: &'a Context,
         (types, callees): (&'a TrivialTypes, &'a Callees),
-        symbol: &'a str,
         elaborated: bool,
     ) -> Self {
         Self {
             ctx,
             types,
             callees,
-            symbol,
             elaborated,
             exported: RefCell::default(),
         }
@@ -417,23 +414,19 @@ impl<'a> Pricing<'a> {
     }
 
     /// Add to `binders` the binders the compile-time values `op` carries
-    /// name ([`CarriedBinders`]): a `hlcf.comptime_if`'s conditions, or
-    /// those of the instruction an op holding no region stands for.
+    /// name: a constant's, a compile-time condition's, and a fast-math
+    /// flag's.
+    ///
+    /// A call's bracket arguments are types, no attribute the spliced body
+    /// reads, and stay out ([`SymbolicReads::binders`]).
     fn carried_binders(&self, op: Ptr<Operation>, binders: &mut BTreeSet<ParamId>) -> Result<()> {
-        let ctx = self.ctx;
-        let mut carried = CarriedBinders(binders);
-        if let Some(comptime_if) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
-            for cond in comptime_if.conds(ctx).unwrap_or_default() {
-                let Ok(()) =
-                    carried.visit_constant(&export_const(ctx, self.types.params(), &cond)?);
+        for part in attribute_parts(self.ctx, self.types.params(), op)? {
+            if let AttrPart::Constant(Const::Param(value)) = part
+                && !value.is_closed()
+            {
+                binders.extend(value.free_parameters().into_iter().map(|param| param.id));
             }
-            return Ok(());
         }
-        if op.deref(ctx).num_regions() != 0 {
-            return Ok(());
-        }
-        let instruction = export_instruction(ctx, self.types.params(), self.symbol, op)?;
-        let Ok(()) = walk_instruction(&mut carried, &instruction);
         Ok(())
     }
 
@@ -625,10 +618,17 @@ impl<'a> Pricing<'a> {
     /// canonicalizer erases; and it stands for no `pop` operation's verifier
     /// ([`verifier_assert`]).
     fn counted_assert(&self, op: Ptr<Operation>, fresh: bool) -> Result<bool> {
-        let instruction = export_instruction(self.ctx, self.types.params(), self.symbol, op)?;
-        let MirInstr::ComptimeAssert { value, message, .. } = instruction else {
-            return input_err_noloc!("a `kgen.param_assert` stands for a `comptime assert`");
+        let (ctx, params) = (self.ctx, self.types.params());
+        let Some((assert, cond)) = Operation::get_op::<ParamAssertOp>(op, ctx)
+            .and_then(|assert| assert.cond(ctx).map(|cond| (assert, cond)))
+        else {
+            return input_err_noloc!("a `kgen.param_assert` carries its condition");
         };
+        let value = export_const(ctx, params, &cond)?;
+        let message = assert
+            .message(ctx)
+            .map(|message| export_constant(ctx, params, &message))
+            .transpose()?;
         Ok(
             (fresh && closed_condition(&value) || open_condition(&value))
                 && !verifier_assert(message.as_ref()),
@@ -653,9 +653,7 @@ impl<'a> Pricing<'a> {
 
     /// Each operand the call `op` passes to an owned (`var`) parameter,
     /// receiver, or keyword collector, as `mir::owned_operands` reads its
-    /// MIR call; none for any other op. A call through a witness or a
-    /// method, which only a generator holds, is read as the MIR instruction
-    /// it stands for ([`Self::exported_owned_operands`]).
+    /// MIR call; none for any other op.
     fn owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
         let ctx = self.ctx;
         let dynamic = Operation::get_op_dyn(op, ctx);
@@ -665,7 +663,7 @@ impl<'a> Pricing<'a> {
         let Some(split) = edge.call_operands(ctx) else {
             return Ok(Vec::new());
         };
-        let arguments = split.arguments;
+        let mut arguments = split.arguments;
         let positions = if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let Some(callee) = call.callee(ctx) else {
                 return Ok(Vec::new());
@@ -693,34 +691,47 @@ impl<'a> Pricing<'a> {
                 },
             };
             owned_signature_operand_positions(&self.export(contract)?, arguments.len())
+        } else if let Some(gap) =
+            Operation::get_op::<CallMethodOp>(op, ctx).and_then(|call| call.gap(ctx))
+        {
+            let (Some(method), Some(receiver), None) = (
+                name_of(&gap.resolved),
+                split.leading,
+                spread_position(&gap.spread),
+            ) else {
+                return Ok(Vec::new());
+            };
+            let bound = gap.refined_bound.export();
+            let count = arguments.len();
+            arguments.insert(0, receiver);
+            owned_method_operand_positions(
+                &method,
+                &self.export(receiver.get_type(ctx))?,
+                bound.as_ref().map(|bound| bound.traits.as_slice()),
+                count,
+                self.types.declarations(),
+            )
+        } else if let Some((witness, gap)) = Operation::get_op::<CallParamOp>(op, ctx)
+            .and_then(|call| call.callee(ctx).zip(call.gap(ctx)))
+        {
+            if spread_position(&gap.spread).is_some() {
+                return Ok(Vec::new());
+            }
+            let count = arguments.len();
+            arguments.splice(0..0, split.leading);
+            owned_witness_operand_positions(
+                (&witness.trait_symbol, &witness.witness_name),
+                split.leading.is_some(),
+                count,
+                self.types.declarations(),
+            )
         } else {
-            return self.exported_owned_operands(op);
+            return Ok(Vec::new());
         };
         Ok(positions
             .into_iter()
             .filter_map(|position| arguments.get(position).copied())
             .collect())
-    }
-
-    /// [`Self::owned_operands`] of the call `op` read as the MIR
-    /// instruction it stands for, its operands typed by their exported
-    /// types ([`typed_owned_operands`]).
-    fn exported_owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
-        let ctx = self.ctx;
-        let instruction = export_instruction(ctx, self.types.params(), self.symbol, op)?;
-        let mut values = HashMap::new();
-        let mut reg_types = HashMap::new();
-        for operand in operands(ctx, op) {
-            let reg = value_register(ctx, operand)?;
-            reg_types.insert(reg, self.export(operand.get_type(ctx))?);
-            values.insert(reg, operand);
-        }
-        Ok(
-            typed_owned_operands(&instruction, &reg_types, self.types.declarations())
-                .into_iter()
-                .filter_map(|reg| values.get(&reg.0).copied())
-                .collect(),
-        )
     }
 
     /// What the price reads of `function`'s body `body` beside its ops,

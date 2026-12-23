@@ -37,23 +37,25 @@ use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 use pliron::result::Result;
 
-use super::callees::{PackageSeam, SeamCaller};
+use super::callee_reads::followed_callees;
+use super::callees::{PackageCallee, PackageGenerators, PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::inline_parametric::{self, inline_parametric};
 use super::pass_named;
 use super::remove_unused_params::{self, remove_unused_params};
-use crate::export::{body_removals, export_program};
+use crate::export::{body_removals, export_body, export_program};
 use crate::import;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::location::Locate;
 use crate::types::ExportContext;
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_ir::parameter_rules::has_parameters;
-use mojito_mir::mir::call_graph::followed_callees;
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{MirFunction, MirProgram, trim_registers};
+use mojito_types::param_expr::ParamId;
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,8 +124,7 @@ pub struct PipelineInputs<'a> {
     /// The symbols the program exports beside its entry roots.
     pub exports: &'a [String],
     /// The bodies of the package the module links, as the package seam
-    /// finishes them, and the callees a package cycle walk follows
-    /// ([`PackageSeam::successors`]).
+    /// finishes them, and the callees a package cycle walk follows.
     pub package: Option<PackageInputs<'a>>,
 }
 
@@ -131,8 +132,13 @@ pub struct PipelineInputs<'a> {
 #[derive(Clone, Copy)]
 pub struct PackageInputs<'a> {
     pub bodies: &'a PackageBodies,
+    /// The callees of a package body's drop-elaborated body, read after
+    /// `lower-lit`, a package cycle walk follows: those some pipeline
+    /// call-graph pass follows ([`package_successors`]), which keys the
+    /// package's cycle memo alike whoever asks.
     pub successors: &'a dyn Fn(&str, &MirFunction, &Declarations) -> Vec<String>,
-    /// Where a package body's sites are placed ([`PackageSeam::locate`]).
+    /// Where a package body's sites are placed, as the package's
+    /// `kgen.source_loc` ops report them wherever they are imported.
     pub locate: Locate<'a>,
 }
 
@@ -147,8 +153,8 @@ pub struct PackageInputs<'a> {
 ///
 /// They are those a call-graph pass of [`PIPELINE`] follows, a callee with
 /// parameters for `remove-unused-params` and an always-inline one for
-/// `inline-parametric`. A body the pipeline refuses answers with the
-/// callees `function` names; its finish reports the refusal.
+/// `inline-parametric`. A body the pipeline refuses answers with none,
+/// and its finish reports the refusal.
 ///
 /// The package's cycle memo is keyed by it, so every seam asks alike.
 pub fn package_successors(
@@ -161,14 +167,19 @@ pub fn package_successors(
         .and_then(|()| lit_lowered_body(ctx, (caller, function), declarations, &|_| None))
         .ok()
         .and_then(std::result::Result::ok)
-        .and_then(|module| exported(ctx, module, (caller, declarations)).ok());
-    let function = lowered.as_ref().unwrap_or(function);
-    followed_callees(caller, function, declarations, |callee| {
+        .and_then(|module| generator(ctx, module, caller).ok());
+    let followed = |callee: &str| {
         declarations.function(callee).is_some_and(|declaration| {
             has_parameters(declaration, declarations)
                 || inline_parametric::follows(declaration, declarations)
         })
-    })
+    };
+    lowered
+        .and_then(|op| {
+            let params = ExportContext::default();
+            followed_callees(ctx, &params, (caller, op), declarations, followed).ok()
+        })
+        .unwrap_or_default()
 }
 
 /// Run [`PIPELINE`] over the package body `name`, `function`, from the
@@ -456,6 +467,74 @@ fn lit_lowered_body(
     })
 }
 
+/// A linked package's bodies as their own runs of the [`PIPELINE`] pass at
+/// `stage` left them.
+struct StagedGenerators<'a> {
+    package: PackageInputs<'a>,
+    stage: usize,
+}
+
+impl PackageGenerators for StagedGenerators<'_> {
+    fn holds(&self, name: &str) -> bool {
+        !self.package.bodies.finishing_body(name) && self.package.bodies.contains(name)
+    }
+
+    fn on_cycle(&self, name: &str) -> bool {
+        self.package.bodies.on_cycle(name, self.package.successors)
+    }
+
+    fn on_cycle_through_another(&self, name: &str) -> bool {
+        self.package
+            .bodies
+            .on_cycle_through_another(name, self.package.successors)
+    }
+
+    fn reaches_cycle(
+        &self,
+        name: &str,
+        pass: &'static str,
+        follows: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        self.package
+            .bodies
+            .reaches_cycle(name, pass, self.package.successors, follows)
+    }
+
+    fn removals(&self, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)> {
+        self.package
+            .bodies
+            .staged_removals(name, self.stage)
+            .map(|(args, params)| (args.to_vec(), params.to_vec()))
+    }
+
+    fn materialize(
+        &self,
+        ctx: &mut Context,
+        module: ModuleOp,
+        declarations: &Declarations,
+        name: &str,
+    ) -> Result<Option<PackageCallee>> {
+        self.package
+            .bodies
+            .staged(name, self.stage)
+            .filter(|staged| staged.is_lowered())
+            .map(|staged| {
+                import::import_package_callee(
+                    ctx,
+                    module,
+                    declarations,
+                    (name, staged),
+                    self.package.locate,
+                )
+            })
+            .transpose()
+    }
+
+    fn declare_clone(&self, declaration: FunctionDeclaration) {
+        self.package.bodies.register_clone(declaration);
+    }
+}
+
 /// How [`finish`] ended short of a refusal.
 enum Finish {
     Done(Box<FinishedPipeline>),
@@ -506,14 +585,12 @@ fn finish(
     // `mem-2-reg` drops, changing the body a caller reads.
     let (mut changed, mut recorded) = (true, false);
     for (stage, pass) in PIPELINE.iter().enumerate().skip(from) {
+        let generators = StagedGenerators { package, stage };
         let seam = PackageSeam {
-            bodies: package.bodies,
+            generators: &generators,
             caller: SeamCaller::PackageBody {
                 cloned: clone.is_some(),
             },
-            stage,
-            successors: package.successors,
-            locate: package.locate,
         };
         match pass {
             PreElaborationPass::EliminateDeadSymbols => continue,
@@ -534,7 +611,10 @@ fn finish(
             PreElaborationPass::RemoveUnusedParams => {
                 let run = remove_unused_params(ctx, module, None, Some(seam))?;
                 changed |= run.changed;
-                if let Some(seed) = run.seed {
+                if let Some(made) = run.clone {
+                    let seed = export_body(ctx, &ExportContext::default(), made);
+                    Operation::erase(made, ctx);
+                    let (_, seed, _) = seed?;
                     clone = Some((stage, seed));
                 }
                 let (args, params) = body_removals(ctx, generator(ctx, module, name)?);
@@ -640,12 +720,12 @@ fn run_pass(
     stage: usize,
     pass: PreElaborationPass,
 ) -> Result<()> {
-    let seam = inputs.package.map(|package| PackageSeam {
-        bodies: package.bodies,
+    let generators = inputs
+        .package
+        .map(|package| StagedGenerators { package, stage });
+    let seam = generators.as_ref().map(|generators| PackageSeam {
+        generators,
         caller: SeamCaller::Program,
-        stage,
-        successors: package.successors,
-        locate: package.locate,
     });
     match pass {
         PreElaborationPass::RemoveUnusedParams => {
@@ -697,8 +777,6 @@ mod tests {
         };
         let deinit = "S.__deinit__".to_string();
         // `touch`'s lowered body names no destructor: its drop of `s` does.
-        let named = followed_callees("touch", &lowered("touch"), declarations, |_| true);
-        assert!(!named.contains(&deinit));
         assert!(package_successors("touch", &lowered("touch"), declarations).contains(&deinit));
         assert!(
             package_successors(&deinit, &lowered(&deinit), declarations)

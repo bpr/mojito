@@ -145,45 +145,6 @@ pub fn without_removed_argument_forwards<'a>(
     argument_forwards_view(function, declarations, removed, false)
 }
 
-/// Drop from the one `instruction` the operands it passes for its direct
-/// callee's removed arguments, `removed(callee)`, its regions aside.
-///
-/// It is the rewrite [`without_removed_argument_forwards`] makes of each
-/// call of a body, which a reader of another form of the body hands each
-/// instruction it stands for over to. `operand_types` gives the type of
-/// each register the instruction reads, and a receiver the rewritten call
-/// passes none of is replaced by a register numbered from `n_regs`, which
-/// no instruction defines, of the receiver's type. Returns the callee, when
-/// it dropped an operand, beside each such register and its type.
-pub fn drop_removed_argument_operands<'a>(
-    instruction: &mut MirInstr,
-    operand_types: impl IntoIterator<Item = (u32, Ty)>,
-    n_regs: &mut u32,
-    declarations: &MirDeclarations,
-    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-) -> Option<(String, Vec<(u32, Ty)>)> {
-    let mut reg_types: HashMap<u32, Ty> = operand_types.into_iter().collect();
-    let operands: HashSet<u32> = reg_types.keys().copied().collect();
-    let mut discounted = BTreeSet::new();
-    drop_instruction_operands(
-        instruction,
-        &mut Receivers {
-            n_regs,
-            reg_types: &mut reg_types,
-        },
-        declarations,
-        removed,
-        &mut discounted,
-        &mut BTreeSet::new(),
-    );
-    let callee = discounted.pop_first()?;
-    let fresh = reg_types
-        .into_iter()
-        .filter(|(register, _)| !operands.contains(register))
-        .collect();
-    Some((callee, fresh))
-}
-
 /// The runtime operands of one call, with the position of
 /// the positional collector it passes: MIR's registers, or any other
 /// form's values of them.

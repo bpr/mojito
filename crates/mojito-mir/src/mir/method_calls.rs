@@ -65,6 +65,20 @@ pub fn call_witnesses(function: &mut MirFunction, declarations: &MirDeclarations
     function.body = body;
 }
 
+/// Rewrite every `call.param` of `block`, regions included, into the
+/// `call.method` of its requirement ([`witness_method_call`]), for a pass
+/// that folds each witness at an instance its receiver's type names.
+pub fn witness_calls_as_method_calls(block: &mut MirBlock) {
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            witness_calls_as_method_calls(region);
+        }
+        if let Some(method_call) = witness_method_call(instruction) {
+            **instruction = method_call;
+        }
+    }
+}
+
 /// The witness a `call.method` through a trait bound calls, by the rule
 /// the emitter shares ([`mojito_ir::call_contract::method_witness`]).
 ///
@@ -74,7 +88,7 @@ pub fn call_witnesses(function: &mut MirFunction, declarations: &MirDeclarations
 /// parameter's own bounds, and that symbol. `None` for any other
 /// instruction, a `def(...)` bound's `__call__` among them.
 #[must_use]
-pub fn method_call_witness(
+fn method_call_witness(
     function: &MirFunction,
     instruction: &MirInstr,
     declarations: &MirDeclarations,
@@ -102,7 +116,7 @@ pub fn method_call_witness(
 /// Rewrite `instruction`, a `call.method` through a trait bound, into the
 /// `call.param` of its witness ([`method_call_witness`]); any other
 /// instruction stays.
-pub fn as_witness_call(
+fn as_witness_call(
     function: &MirFunction,
     instruction: &mut MirInstr,
     declarations: &MirDeclarations,
@@ -151,7 +165,7 @@ pub fn as_witness_call(
 /// directly: its resolved symbol, when that names a declared method taking
 /// its receiver and the call is not a `def(...)` bound's `__call__`.
 #[must_use]
-pub fn directly_called_method<'d>(
+fn directly_called_method<'d>(
     function: &MirFunction,
     instruction: &MirInstr,
     declarations: &'d MirDeclarations,
@@ -187,7 +201,7 @@ pub fn directly_called_method<'d>(
 /// instruction, and for a destroy through `Deinitable`'s witness, which
 /// [`crate::mir::fold_destroy_witnesses`] folds.
 #[must_use]
-pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
+fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
     let MirInstr::CallParam {
         dest,
         callee,
@@ -230,20 +244,6 @@ pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
             callee.trait_name.clone(),
         ])),
     })
-}
-
-/// Rewrite every `call.param` of `block`, regions included, into the
-/// `call.method` of its requirement ([`witness_method_call`]), for a pass
-/// that folds each witness at an instance its receiver's type names.
-pub fn witness_calls_as_method_calls(block: &mut MirBlock) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            witness_calls_as_method_calls(region);
-        }
-        if let Some(method_call) = witness_method_call(instruction) {
-            **instruction = method_call;
-        }
-    }
 }
 
 /// Rewrite the method calls of `block` and its regions. A call's postlude

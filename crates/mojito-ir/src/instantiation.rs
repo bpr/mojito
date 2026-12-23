@@ -256,6 +256,50 @@ pub fn owner_instance<'d>(
     }
 }
 
+/// The compile-time arguments a call through a requirement gives its
+/// witness.
+///
+/// The requirement declares `contract` and takes `arguments`, and the
+/// witness declares `decls`: each binder the call binds by position takes
+/// the argument at its position among the requirement's, and the implicit pair of a
+/// `ref` argument (`$self_is_mut`, `$self_is_origin`) takes the
+/// requirement's binder of the same name, as each is solved from the same
+/// operand. A witness that does not take the argument by `ref` declares no
+/// pair, and its arguments leave the requirement's out. `None` when the
+/// witness declares a pair the requirement does not, which the elaborator
+/// solves where it resolves the dispatch. A list that does not cover
+/// `contract` is kept as it is.
+#[must_use]
+pub fn witness_instantiation(
+    contract: &[ParamDecl],
+    decls: &[ParamDecl],
+    arguments: &[TyArg],
+) -> Option<Vec<TyArg>> {
+    if arguments.len() != contract.len() {
+        return Some(arguments.to_vec());
+    }
+    let implicit = |decl: &ParamDecl| mojito_ast::ast::ref_binder_owner(decl.name()).is_some();
+    let mut positional = contract
+        .iter()
+        .zip(arguments)
+        .filter(|(decl, _)| !implicit(decl))
+        .map(|(_, argument)| argument);
+    decls
+        .iter()
+        .map(|decl| {
+            if implicit(decl) {
+                contract
+                    .iter()
+                    .position(|candidate| candidate.name() == decl.name())
+                    .and_then(|index| arguments.get(index))
+                    .cloned()
+            } else {
+                positional.next().cloned()
+            }
+        })
+        .collect()
+}
+
 /// The referent behind any number of reference layers.
 pub fn peel_refs(ty: &Ty) -> &Ty {
     let mut ty = ty;

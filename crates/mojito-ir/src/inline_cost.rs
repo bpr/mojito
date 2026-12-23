@@ -380,7 +380,7 @@ pub struct SymbolicReads<K> {
     pub entries: HashMap<K, K>,
     /// The binders named by the type of a value the body reads, the
     /// initializer result's addresses aside, or by a compile-time value
-    /// one of its operations carries (MIR's `visit::CarriedBinders`).
+    /// one of its operations carries.
     pub binders: BTreeSet<ParamId>,
     /// The entry values of [`Self::entries`] an operation reads, beside
     /// its terminator and building the initializer result.

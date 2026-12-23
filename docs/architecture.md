@@ -63,9 +63,14 @@ declarations, types, and constants alone (`call_bindings`, `type_facts`,
 `mojito-ir`, directly below `mojito-mir`, which re-exports each at its
 `mir::` path, so the dialects read them without MIR; `mojito-ir` depends
 on `mojito-native-core` for the layout that decides whether an owned
-argument stays in memory. What the dialects still take from `mojito-mir`
-beyond the import and export, rules written over MIR instructions and
-bodies, is filed on the roadmap's `waist-w4a` track (R3388). The root,
+argument stays in memory. A pass under `mojito-dialect`'s `transforms`
+reads its ops alone and builds no MIR instruction (R3388): what an op's
+attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
+`AttrTypeWalker`, and the callees and lifecycle members a body runs from
+`transforms::callee_reads`. The dialects take from `mojito-mir` only what
+the program seams import and export (`pre_elaboration`,
+`artifact_passes`, `check_lifetimes::check_program`, `print`, `measure`,
+`inventory`), which R3286 deletes. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -1941,7 +1946,7 @@ binder binds each bound function's symbol, typed at the element by
 (`Checker::infer_pack_element_call`). The static list (the
 `pop.global_constant` of the list's `#pop.variadic_to_array` that
 `ParameterList.get_span` reads, `MirInstr::GlobalConstant`) lays the
-functions out as function values on both backends, and `SymbolTable::function_uses` counts each as a use of
+functions out as function values on both backends, and `SymbolTable::closed_function_uses` counts each as a use of
 its function, as upstream's `#kgen.symbol.constant` elements are.
 
 **One check.** `prepare` normalizes declarations
@@ -4568,13 +4573,14 @@ declared method taking its receiver as the `call` of that method's symbol
 `inline-parametric` splice, before the splice's lifecycle sites are named
 so a reference result's copy is one of them, and after
 `RemoveUnusedParams`' removed-argument rewrite;
-`mir::directly_called_method` answers which do), reading the
+`directly_called_method` answers which do, as
+`transforms::method_calls`' does over the ops), reading the
 receiver's facts from the declaration and the receiver operand's
 mutability, a reference result's copy adapter becoming a read and copy
 after the call's error region. The same rewrite makes a call through a
 trait bound (its `__trait_dispatch.*` symbol) whose bound declares the
 requirement the `call.param` of its witness (`MirInstr::CallParam`,
-`mir::method_call_witness`): the requirement the bound's trait declares,
+`call_contract::method_witness`): the requirement the bound's trait declares,
 named over the receiver's value type, as upstream's `kgen.call_param`
 over `#kgen.get_witness<T, @Trait, "name">`. Only a `def(...)` bound's
 `__call__`, a dispatch symbol no bound declares, and an unresolved call
@@ -6683,7 +6689,7 @@ lookup does, by one rule in `inline-parametric` and in the specializer: on a
 struct, closure storage included, to the member its `def(...)` conformance
 records (`MirDeclarations::callable_witness` when the bound spells its
 signature over the callee's binders), on a function's inflated type to its
-callee's direct call (`mir::direct_from_inflated_bound_call`, the bound's
+callee's direct call (`transforms::witness_folds::fold_witnesses`, the bound's
 compile-time arguments renamed to the callee's by `mir::witness_arguments`).
 A function value conforms to no bound, so no such call reaches one: a
 run-time function value or a struct declaring no `def(...)` conformance
@@ -8370,7 +8376,7 @@ so its copy and move are the reference value's `place.load` or
 `place.move` and `place.store`, as upstream copies a `!lit.ref`
 trivially. Captures, variant
 payloads (moved in, MIR text 1.101), reference-read results, and
-`T(copy=x)` still find their constructor from the type (`mir::relocated_structs`, which closes over the
+`T(copy=x)` still find their constructor from the type (`lifecycle_rules::relocated_types`, which closes over the
 fields only of a struct recording no such member).
 
 An `@fieldwise_init` struct declaring no `__init__` gets a synthesized
@@ -9388,9 +9394,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Every such field holds it as a typed `SymbolRef`, so none can encode a
   bare string, and `mir::replace_symbol_uses` rewrites the references an
   instruction holds in place, as MLIR's `replaceAllSymbolUses` does.
-  The walk is `mir::symbol_liveness`, which the dialects' pass shares over
-  a module of `kgen.generator`s, reading the module as the program it
-  stands for (R3259).
+  The walk over a module of `kgen.generator`s is the dialects' pass's
+  (`transforms::generator_liveness`, R3259, R3388), over its ops.
   The walk visits a value's serialized form and looks up only those
   references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The pass's `--timings` counters are `dead_functions`,
@@ -9760,7 +9765,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `transforms::inline_cost::fresh_splice`), and its price reads it as
   MIR's does; the record's assembly, weights, and binder rule are shared
   (`mojito_ir::inline_cost::{fresh_splice, fresh_surcharge,
-  SymbolicReads, CarriedBinders}`). A record carries what the splice costs uncleaned beyond its
+  SymbolicReads}`). A record carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped, and the caller's allocations of
   a register-passable initializer result it built, whether the spliced
@@ -10064,7 +10069,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   hand (`StructReads::with_members` over the callees' removals, R999) and
   every argument otherwise, and one that does not reads what its fields'
   members read, as upstream synthesizes it. Each declared member a drop,
-  copy, or move runs (`mir::lifecycle_callees`) is a call-graph edge, so
+  copy, or move runs (`callee_reads::LifecycleRuns`) is a call-graph edge, so
   it is finished before the body running it, and joins the
   `callee_removed_params` snapshot, empty removals included
   (`StructReads::consulted`). A call of a struct's member (a resolved
@@ -10234,7 +10239,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`Specializer::{demand_application, default_function_bindings}`), still
   binding a removed one, as a call's instance does. The pass follows
   nested and lifted bodies, a closure or function value and a lifted body
-  a body or its signature names (`mir::named_lifted_bodies`) count as
+  a body or its signature names (`parameter_reads::LiftedBodies`) count as
   call-graph edges, so either runs before the function naming it, and its
   removals join that function's `callee_removed_params`, a lifted body's
   even when empty; one whose run is not at hand reads every parameter. A
@@ -10498,7 +10503,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   store, and an owned capture run the same way, and demands by type only
   what no instruction names (`destroyed_structs`), and names each copy's and move's constructor
   instance the same way, by type only what no copy or move names
-  (`relocated_structs`); and, as for every struct, a constructor the
+  (`relocated_types`); and, as for every struct, a constructor the
   calls' (R993), a `__call__` the calls' (R1009), and a copy or move
   constructor the copies' and moves'
   (`Specializer::{enqueue_lifecycle_demands, demand_lifecycle_members}`, R994); a copy or move of an
@@ -10742,7 +10747,7 @@ ops. The inliner's price has a copy over a `kgen.func`
 `mir::inline_cost` what a type, a constant, or a count costs, so a callee
 costs the same on either. `automatic-inline` itself has a copy over
 `kgen.func` ops (`mojito_dialect::transforms::automatic_inline`, R3303):
-both copies walk one bottom-up order (`mir::call_graph::bottom_up`), and
+both copies walk one bottom-up order (`mojito_ir::call_order::bottom_up`), and
 the dialects' splice (`transforms::inlining_utils`, upstream's
 `inlineRegion`) clones the callee's whole body, nested regions included,
 binding its entry by the rules MIR's splice reads (`mir::splice`). Each

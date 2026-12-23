@@ -495,7 +495,6 @@ impl Specializer<'_> {
             copied,
             moved,
             symbolic: copied_symbolic || moved_symbolic,
-            named: Vec::new(),
         };
         self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
     }

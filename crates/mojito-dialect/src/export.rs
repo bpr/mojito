@@ -236,6 +236,36 @@ pub fn export_type_declarations(
     Ok(declarations)
 }
 
+/// The declarations of the program `module` stands for, as
+/// [`export_program`] reads them, no body exported.
+///
+/// # Errors
+///
+/// A declaration that does not export, or an op no program's module holds.
+pub fn export_declarations(
+    ctx: &Context,
+    params: &ExportContext,
+    module: ModuleOp,
+    packages: Packages<'_>,
+) -> Result<Declarations> {
+    let mut declarations = Declarations {
+        imported: linked_package(ctx, module, packages)?,
+        ..Declarations::default()
+    };
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
+            let signature = Signature::of(ctx, op)?;
+            declarations
+                .functions
+                .extend(export_function_declaration(ctx, params, op, &signature)?);
+        } else {
+            declare_item(&mut declarations, export_item(ctx, params, op)?);
+        }
+    }
+    declarations.collectors = collector_params(&declarations);
+    Ok(declarations)
+}
+
 /// The source declaration the function op `op`, carrying `signature`,
 /// stands for, when MIR declares it, its expressions into `params`.
 pub fn export_function_declaration(
@@ -283,40 +313,6 @@ pub fn export_body(
         return input_err_noloc!("a lone body is a `kgen.func` or a `kgen.generator`");
     };
     export_function(ctx, params, op, block)
-}
-
-/// The instruction the op `op` of the body of `name` stands for, its
-/// expressions into `params`: an op that holds no region and ends no
-/// block, read alone, as [`export_body`] reads it among the body's.
-///
-/// # Errors
-///
-/// An op holding a region or one no instruction stands for, or one whose
-/// values are not named after their registers.
-pub fn export_instruction(
-    ctx: &Context,
-    params: &ExportContext,
-    name: &str,
-    op: Ptr<Operation>,
-) -> Result<MirInstr> {
-    if op.deref(ctx).num_regions() != 0 {
-        return input_err_noloc!(
-            "a `{}` of `{name}` holds regions, which no lone instruction does",
-            Operation::get_opid(op, ctx)
-        );
-    }
-    let mut export = BodyExport {
-        ctx,
-        params,
-        name,
-        reg_types: HashMap::new(),
-        spans: SpanTable::default(),
-        slots: HashMap::new(),
-    };
-    let results: Vec<Value> = op.deref(ctx).results().collect();
-    let spans = vec![None; results.len()];
-    let results = export.define_spans(&results, spans)?;
-    export.family_instruction(op, &results)
 }
 
 /// Export each item of `module`, in its order, its expressions into

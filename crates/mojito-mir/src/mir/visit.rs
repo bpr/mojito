@@ -16,12 +16,8 @@ use super::{
 };
 use mojito_checked::checked::ComptimeSequence;
 use mojito_hir::hir::VarId;
-use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::{
-    FieldIndex, LaneMask, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, VariantIndex,
-};
-use std::collections::BTreeSet;
-use std::convert::Infallible;
+use mojito_types::param_expr::ParamRef;
+use mojito_types::types::{LaneMask, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, VariantIndex};
 
 /// Where a visited type sits. A client that treats sites differently
 /// matches on it.
@@ -71,63 +67,6 @@ pub enum ParamDeclSite {
     MethodContract,
     /// A subscript call's generic contract.
     SubscriptContract,
-}
-
-/// The binders named by the compile-time values an instruction carries,
-/// as MLIR's `AttrTypeWalker` reaches an op's attributes.
-///
-/// Those are a constant, a `comptime assert`'s condition, and a fast-math
-/// flag. A call's bracket
-/// arguments are types the walk gives [`TypeVisitor::visit_param_arg`],
-/// no attribute the spliced body reads, and stay out
-/// ([`mojito_ir::inline_cost::SymbolicReads::binders`]).
-pub struct CarriedBinders<'b>(pub &'b mut BTreeSet<ParamId>);
-
-impl TypeVisitor for CarriedBinders<'_> {
-    type Error = Infallible;
-
-    fn visit_constant(&mut self, constant: &Const) -> Result<(), Infallible> {
-        if let Const::Param(value) = constant
-            && !value.is_closed()
-        {
-            self.0
-                .extend(value.free_parameters().into_iter().map(|param| param.id));
-        }
-        Ok(())
-    }
-    fn visit_ty(&mut self, _: &Ty, _: TySite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_ty_arg(&mut self, _: &TyArg) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_alternatives(&mut self, _: &[Ty]) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_index(&mut self, _: &VariantIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_index(&mut self, _: &FieldIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_step(&mut self, _: &Proj, _: Option<&Ty>) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_lane_mask(&mut self, _: &LaneMask) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_arg(&mut self, _: &MirParamArg, _: ParamArgSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_decls(&mut self, _: &[ParamDecl], _: ParamDeclSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_ref(&mut self, _: &ParamRef) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
-        Ok(())
-    }
 }
 
 /// Take an `Option`'s contents by the walk's mutability.
