@@ -42,6 +42,14 @@ pub struct TransferRoots {
     arguments: Vec<Option<VarId>>,
 }
 
+/// What a call is called on: a method call's receiver operand, or the
+/// root of the place a called value is read from.
+#[derive(Clone, Copy)]
+pub enum CalledOn<'e> {
+    Operand(&'e HirExpr),
+    Root(VarId),
+}
+
 impl Emitter<'_> {
     /// The loans the value of `expression` carries into the slot it is
     /// stored in, as the lowering's `aggregate_borrows` finds them of the
@@ -55,7 +63,8 @@ impl Emitter<'_> {
     /// its operand's; a field read, its object's when its type can hold a
     /// reference; a conditional expression or a value-returning `and`/`or`
     /// whose type can, both arms'; a call's, its result's
-    /// ([`Self::call_loans`]); a subscript's, its view's
+    /// ([`Self::call_loans`]), an invoked value's those of the pointer its
+    /// contract returns; a subscript's, its view's
     /// ([`Self::subscript_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
     /// borrows, else its source's; and a materialized temporary, a loan of
@@ -150,6 +159,7 @@ impl Emitter<'_> {
             } => Ok(Vec::new()),
             CheckedOp::Call { .. } => self.call_loans(used, node),
             op if op.is_method_call() => self.method_loans(used, node),
+            CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
                 match child(used, *object) {
                     Some(object) => self.subscript_loans(node, object),
@@ -276,7 +286,7 @@ impl Emitter<'_> {
     }
 
     /// The roots of the destinations call `node`'s transfers name: the
-    /// root of the place of its receiver `receiver`, or of its positional
+    /// root of what it is called on, `receiver`, or of its positional
     /// argument among `args`, under the uses over it, `None` for a default
     /// the call fills. A destination without a place of its own, such as
     /// one reached through a call's reference result or a filled default,
@@ -285,7 +295,7 @@ impl Emitter<'_> {
         &mut self,
         expression: &HirExpr,
         node: &CheckedExpr,
-        receiver: Option<&HirExpr>,
+        receiver: Option<CalledOn<'_>>,
         args: &[Option<CheckedNodeId>],
     ) -> Result<TransferRoots, EmitError> {
         let mut roots = TransferRoots {
@@ -294,7 +304,14 @@ impl Emitter<'_> {
         };
         for transfer in &node.call_transfers {
             let (operand, root) = match transfer.dest {
-                CheckedTransferDest::Receiver => (receiver, &mut roots.receiver),
+                CheckedTransferDest::Receiver => match receiver {
+                    Some(CalledOn::Root(root)) => {
+                        roots.receiver = Some(root);
+                        continue;
+                    }
+                    Some(CalledOn::Operand(receiver)) => (Some(receiver), &mut roots.receiver),
+                    None => (None, &mut roots.receiver),
+                },
                 CheckedTransferDest::Argument(index) if index < args.len() => (
                     args[index].and_then(|argument| child(expression, argument)),
                     &mut roots.arguments[index],
@@ -364,6 +381,18 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// The loans of the places the origin of the pointer call `node`'s
+    /// contract returns names; `None` for any other result.
+    fn contract_pointer_loans(&mut self, node: &CheckedExpr) -> Option<Vec<MirLoan>> {
+        let reference = node.op.selected_call()?.result_ty.pointer_lit_ref()?;
+        let mutable = reference.mutability.known()?;
+        pointer_origin_loans(
+            (&mut self.owner_slots, &self.slot_tys),
+            &reference.origin,
+            mutable,
+        )
+    }
+
     /// The loans the result of method call `node`, which `expression`
     /// evaluates, carries, as the method arm of the lowering's
     /// `aggregate_borrows` finds them: a value of its receiver's own type,
@@ -394,15 +423,7 @@ impl Emitter<'_> {
         if callee.is_some_and(|callee| callee.receiver_value_result) {
             return self.aggregate_borrows(object);
         }
-        if let Some(contract) = node.op.selected_call()
-            && let Some(reference) = contract.result_ty.pointer_lit_ref()
-            && let Some(mutable) = reference.mutability.known()
-            && let Some(loans) = pointer_origin_loans(
-                (&mut self.owner_slots, &self.slot_tys),
-                &reference.origin,
-                mutable,
-            )
-        {
+        if let Some(loans) = self.contract_pointer_loans(node) {
             return Ok(loans);
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {

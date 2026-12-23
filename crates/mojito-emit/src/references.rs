@@ -76,8 +76,9 @@ impl<'a> Emitter<'a> {
     /// The `!lit.ref` call `call` returns by its `ref` result convention,
     /// `reference`, as the lowering's `reference_handle` builds it: the
     /// direct call's `kgen.call`, an accessor's
-    /// ([`Self::subscript_call_returning`]), or a method's
-    /// ([`Self::method_call_returning`]), its result typed as the
+    /// ([`Self::subscript_call_returning`]), a method's
+    /// ([`Self::method_call_returning`]), or an invoked value's
+    /// ([`Self::invocation`]), its result typed as the
     /// reference. A reference an address builtin or `field_ref`
     /// (`reference.address`) returns, a `rebind` of one
     /// (`reference.rebind`), and a reference to a reference, are refused.
@@ -105,6 +106,7 @@ impl<'a> Emitter<'a> {
                     this.subscript_call_returning(ctx, call, node, handle_ty)
                 }
                 op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
+                CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
                 _ => this.refuse(&producer_label(node)),
             })
         })
@@ -155,8 +157,8 @@ impl<'a> Emitter<'a> {
     /// mutability, as the caller writes through it (`written`), and setup
     /// loans when the read of it is the call's setup's (`setup`); then the
     /// slot's root place, typed as the referent and reached through the
-    /// slot. An accessor's or a method's reference its consumer's setup
-    /// awaits lends through setup loans, its read beginning after them;
+    /// slot. A reference its consumer's setup awaits, unless a direct call
+    /// returns it, lends through setup loans, its read beginning after them;
     /// a pointer's pointee is a shared alias of the storage; a referent a
     /// view receiver reaches takes the view's own loans' place, setup; and
     /// a setup read also lends the chain's root receiver.
@@ -172,7 +174,7 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let awaited = !matches!(node.op, CheckedOp::Call { .. }) && self.awaits_setup_read(node.id);
+        let awaited = !self.calls_function(node) && self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
         self.held_reference_place(
             ctx,

@@ -85,6 +85,7 @@
 //! emitter's ops are checked against the import's by exporting both
 //! (`tests/emit_test.rs`).
 
+mod callables;
 mod calls;
 mod closures;
 mod collectors;

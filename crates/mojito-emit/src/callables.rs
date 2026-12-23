@@ -1,0 +1,384 @@
+//! Calls of a function value, the counterpart of upstream's call emission
+//! over a callee that is an expression rather than a declared function: a
+//! callable local, parameter, or compile-time binder called by name
+//! ([`Emitter::named_value_call`]), and an invoked expression
+//! ([`Emitter::invocation`]), a callable field or any other value, as the
+//! MIR lowering's `call_through_value`, `field_invocation`, and
+//! `invoke_expr` build them.
+//!
+//! The callee is evaluated first, then the operands and the call's setup,
+//! as a direct call's are ([`crate::calls`]). The call is a
+//! `kgen.call_indirect` of the callee's value, or, when its type is a
+//! parameter with a `def(...)` bound, which upstream reads as a trait whose
+//! one requirement is `__call__(read self, ...)`, that requirement's
+//! `mojito.call_method` on the callee's immutable `!lit.ref`
+//! ([`Emitter::bound_callee`]). A generic callee's call carries the
+//! contract its solved arguments instantiate
+//! ([`mojito_ir::callable_contract`]).
+//!
+//! What a call leaves out, names, or gathers is placed by the callee's
+//! layout, which a function type does not declare: a call omitting an
+//! argument (`call_value.omitted`), passing a keyword one
+//! (`call_value.keywords`), or of a `*args` or `**kwargs` callee
+//! (`call_value.variadic`) is refused.
+
+use pliron::context::Context;
+use pliron::op::Op;
+use pliron::value::Value;
+
+use mojito_checked::checked::{CheckedConstruction, CheckedExpr, CheckedNodeId, CheckedOp};
+use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::lit::var::{Access, RefLoadOp};
+use mojito_dialect::mojito::call::{
+    CallIndirectAttr, MethodCallAttr, OptionalBound, OptionalConvention, PayloadResultAdapter,
+    import_spread, optional_name,
+};
+use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
+use mojito_dialect::types::{import_ty_args, import_type};
+use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::call_contract::{callable_contract, called_bound_requirement, is_callable_bound};
+use mojito_ir::callable_contract::call_instantiation;
+use mojito_ir::closures::generic_callable_param_decls;
+use mojito_ir::instantiation::peel_refs;
+use mojito_ir::origin_loans::anchors_call_arguments;
+use mojito_ir::{Const, MirPlace, Proj, UseMode, place_holds_reference};
+use mojito_types::types::{Ty, TyKind};
+
+use crate::calls::{CallSetup, CallTarget, child, raise_conversion, unnamed_param_args};
+use crate::emitter::{EmitError, Emitter};
+use crate::exprs::callable_value;
+use crate::loans::CalledOn;
+use crate::methods::Address;
+
+/// The value a call calls: a function value, or the reference to a
+/// `def(...)` bound's, the place it was read from, which the call borrows,
+/// when it has one, and its type.
+struct ValueCallee {
+    value: Value,
+    place: Option<MirPlace>,
+    ty: Ty,
+}
+
+impl Emitter<'_> {
+    /// Whether the call by name `node`, spelled `name`, calls a value: a
+    /// local or a parameter of this frame, or a callable binder of a
+    /// declaration enclosing it.
+    pub fn names_value(&self, node: &CheckedExpr, name: &str) -> bool {
+        self.names_local(node, name) || self.binders.callable(name).is_some()
+    }
+
+    /// The call `node`, which `expression` evaluates, of the value `name`
+    /// names ([`Self::names_value`]), as the lowering's
+    /// `call_through_value` builds it, typed `result` when given, else as
+    /// the node: a slot's value borrowed where it lies, as upstream passes
+    /// a callee by reference, or a callable binder's parameter constant,
+    /// which has no place. A `ref` binding the check gave an alias is
+    /// refused.
+    pub fn named_value_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        name: &str,
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        let location = node.location();
+        if !self.names_local(node, name) {
+            let Some((constant, ty)) = self.binders.callable(name) else {
+                return self.refuse("callee.name");
+            };
+            let constant = Const::Param(constant);
+            let value = self.constant_at(ctx, &location, (Some(ty.clone()), None), &constant)?;
+            let callee = ValueCallee {
+                value,
+                place: None,
+                ty,
+            };
+            return self.value_call(ctx, (expression, node), callee, result);
+        }
+        let slot = self.local_slot(node)?;
+        if self.aliases.contains_key(&slot) {
+            return self.refuse("callee.alias");
+        }
+        let Some(ty) = self.slot_tys.get(&slot).cloned() else {
+            return self.refuse("callee.untyped");
+        };
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let value = if is_callable_bound(&ty) {
+            self.bound_callee(ctx, &place, (&location, node))?
+        } else if self.runtime_aliases.contains(&slot) {
+            let referent = match ty.kind() {
+                TyKind::Ref(reference) => reference.referent.clone(),
+                _ => ty.clone(),
+            };
+            let value = self.referent(ctx, slot, (&ty, &referent), &location)?;
+            self.value_tys.insert(value, referent);
+            value
+        } else {
+            self.borrowed_slot(ctx, slot, &ty, &location)?
+        };
+        let callee = ValueCallee {
+            value,
+            place: Some(place),
+            ty,
+        };
+        self.value_call(ctx, (expression, node), callee, result)
+    }
+
+    /// The invocation `node`, which `expression` evaluates, of its callee
+    /// expression, as the lowering's `invoke_expr` builds it, typed
+    /// `result` when given, else as the node: a construction through an
+    /// initializer's witness (`T()`) is that witness's call
+    /// ([`Self::initializer_witness_call`]); a field of a value is called
+    /// from its own place; and any other callee is its value, an
+    /// immediately invoked lambda's held in a slot, from which it is
+    /// called as a declared closure is.
+    pub fn invocation(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
+        let CheckedOp::Invoke {
+            callee, param_args, ..
+        } = &node.op
+        else {
+            return self.refuse("expr.Invoke");
+        };
+        if node
+            .op
+            .callee()
+            .and_then(|callee| callee.construction.as_deref())
+            .is_some_and(|construction| matches!(construction, CheckedConstruction::Initializer(_)))
+        {
+            return self.initializer_witness_call(ctx, expression, node);
+        }
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        let Some(callee) = child(expression, *callee) else {
+            return self.refuse("call.operand");
+        };
+        let core = self.handled(callee);
+        let Some(callee_node) = self.tables.expression(core.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        // A struct's callable parameter (`Self.f`) is a compile-time value,
+        // not a field.
+        if let CheckedOp::Member { field, .. } = &callee_node.op
+            && callable_value(callee_node).is_none()
+            && param_args.is_empty()
+            && let Some(object) = core.children.first()
+            && self.type_receiver(object).is_none()
+        {
+            let Some(ty) = callee_node.ty.clone() else {
+                return self.refuse("callee.untyped");
+            };
+            let mut place = self.place(object)?;
+            place.project(Proj::Field(field.clone()), ty.clone());
+            let callee = self.placed_callee(ctx, place, ty, (&location, node))?;
+            return self.value_call(ctx, (expression, node), callee, result);
+        }
+        let value = self.value(ctx, callee)?;
+        let Some(ty) = callee_node
+            .ty
+            .clone()
+            .or_else(|| self.value_tys.get(&value).cloned())
+        else {
+            return self.refuse("callee.untyped");
+        };
+        let callee = if matches!(callee_node.op, CheckedOp::Lambda { .. }) {
+            let slot = self.hold(ctx, value, &ty)?;
+            let place = MirPlace::root(slot, Some(ty.clone()));
+            self.placed_callee(ctx, place, ty, (&location, node))?
+        } else {
+            ValueCallee {
+                value,
+                place: None,
+                ty,
+            }
+        };
+        self.value_call(ctx, (expression, node), callee, result)
+    }
+
+    /// The callee of type `ty` at `place`, read for call `node` at
+    /// `location`: its value, or a `def(...)` bound's reference
+    /// ([`Self::bound_callee`]).
+    fn placed_callee(
+        &mut self,
+        ctx: &mut Context,
+        place: MirPlace,
+        ty: Ty,
+        (location, node): (&SourceSpan, &CheckedExpr),
+    ) -> Result<ValueCallee, EmitError> {
+        let value = if is_callable_bound(&ty) {
+            self.bound_callee(ctx, &place, (location, node))?
+        } else {
+            let value = self.load_place(ctx, &place, &ty, (location, place.root))?;
+            self.value_tys.insert(value, ty.clone());
+            value
+        };
+        Ok(ValueCallee {
+            value,
+            place: Some(place),
+            ty,
+        })
+    }
+
+    /// The receiver a `def(...)` bound's `__call__` takes of the callee at
+    /// `place`, call `node`'s at `location`, as the lowering's
+    /// `address_bound_callee` makes it of the callee's read: the place's
+    /// immutable reference, or the one a reference parameter holds.
+    fn bound_callee(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        (location, node): (&SourceSpan, &CheckedExpr),
+    ) -> Result<Value, EmitError> {
+        if self.whole_reference_parameter(place)
+            && place_holds_reference(place, self.ref_bindings.contains(&place.root))
+        {
+            return self.stored_handle_operand(ctx, place, location);
+        }
+        self.place_receiver(ctx, place, (location, node), Some(Address::IMMUTABLE))
+    }
+
+    /// The value of slot `slot`, typed `ty`, read at `location` by a
+    /// shared borrow: a call neither copies nor consumes its callee.
+    fn borrowed_slot(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let read = self.fresh(location, Some(slot));
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::BorrowShared),
+            constructor: optional_name(None),
+        });
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), handle).get_operation();
+        self.define(ctx, op, &[read]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok(value)
+    }
+
+    /// The call `node`, which `expression` evaluates, of `callee`, already
+    /// built, as the lowering's `emit_indirect_invocation` builds it: its
+    /// operands, the interior invalidations it makes, its call op
+    /// ([`Self::value_target`]), the loans it transfers, the callee's place
+    /// its receiver's, and, when it raises, its error region.
+    fn value_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        callee: ValueCallee,
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
+        let Some((args, keywords)) = node.op.call_arguments() else {
+            return self.refuse("expr.Call");
+        };
+        if !keywords.is_empty() {
+            return self.refuse("call_value.keywords");
+        }
+        if let Some(signature) = callable_contract(peel_refs(&callee.ty)) {
+            if signature.variadic.is_some() || signature.kw_variadic.is_some() {
+                return self.refuse("call_value.variadic");
+            }
+            if args.len() < signature.params.len() {
+                return self.refuse("call_value.omitted");
+            }
+        }
+        let mut setup = CallSetup::default();
+        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
+        let operands = self.call_operands_into(ctx, (expression, node), args, &mut setup);
+        self.anchors_allowed = anchors;
+        let operands = operands?;
+        self.close_setup(ctx, node, setup);
+        let location = node.location();
+        let dest = self.fresh(&location, None);
+        self.call_invalidations(ctx, expression, node, args)?;
+        let edge = self.raise_edge(
+            ctx,
+            (node.effects.raises.as_ref(), raise_conversion(node)),
+            &location,
+        )?;
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let placed: Vec<Option<CheckedNodeId>> = args.iter().copied().map(Some).collect();
+        let called_on = callee.place.map(|place| CalledOn::Root(place.root));
+        let roots = self.transfer_roots(expression, node, called_on, &placed)?;
+        self.called.insert(node.id);
+        self.call_sites.insert(location.without_syntax());
+        let target = self.value_target(ctx, node, &callee.ty)?;
+        let operands = std::iter::once(callee.value).chain(operands).collect();
+        self.call_op(
+            ctx,
+            target,
+            operands,
+            (dest, ty),
+            (edge.as_ref(), Some((node, &roots))),
+        )
+    }
+
+    /// What call `node` of a value of type `callee_ty` calls, as the
+    /// lowering's `bound_call_from_indirect` decides it: the `__call__`
+    /// requirement of a `def(...)` bound the check resolved to it, else the
+    /// function value itself.
+    fn value_target(
+        &self,
+        ctx: &Context,
+        node: &CheckedExpr,
+        callee_ty: &Ty,
+    ) -> Result<CallTarget, EmitError> {
+        let failed = |error| self.failed(&error);
+        let (CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. }) = &node.op
+        else {
+            return self.refuse("expr.Call");
+        };
+        let param_args = unnamed_param_args(param_args);
+        let (contract, arguments) = call_instantiation(node.op.callee(), Some(callee_ty)).unzip();
+        let arguments = arguments.unwrap_or_default();
+        let instantiated_args = import_ty_args(ctx, &arguments).map_err(failed)?;
+        let decls = generic_callable_param_decls(callee_ty);
+        let param_decls =
+            import_generator(ctx, &decls, NoneType::get(ctx).into()).map_err(failed)?;
+        let spread = import_spread(None).map_err(failed)?;
+        let resolved = node.op.callable_target();
+        if let Some(requirement) = called_bound_requirement(callee_ty, resolved) {
+            return Ok(CallTarget::Bound(MethodCallAttr {
+                method: "__call__".to_string(),
+                resolved: optional_name(Some(&requirement)),
+                refresult: node
+                    .op
+                    .selected_call()
+                    .is_some_and(|contract| contract.reference_result.is_some()),
+                result_adapter: PayloadResultAdapter::Absent,
+                recv_writes: false,
+                receiver_convention: OptionalConvention::Absent,
+                param_decls,
+                instantiated_args,
+                spread,
+                refined_bound: OptionalBound::Absent,
+                param_args,
+            }));
+        }
+        let instantiated_contract = match contract {
+            Some(contract) => OptionalType::Some(import_type(ctx, &contract).map_err(failed)?),
+            None => OptionalType::Absent,
+        };
+        Ok(CallTarget::Value(CallIndirectAttr {
+            resolved: optional_name(resolved),
+            param_decls,
+            instantiated_args,
+            instantiated_contract,
+            spread,
+            param_args,
+        }))
+    }
+}

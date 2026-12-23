@@ -2308,7 +2308,7 @@ impl<'a> Flatten<'a> {
         callee_place: Option<&MirPlace>,
         callee_ty: Option<&Ty>,
     ) -> Reg {
-        let bound = callee_ty.is_some_and(crate::mir::bound_calls::is_callable_bound);
+        let bound = callee_ty.is_some_and(mojito_ir::call_contract::is_callable_bound);
         match callee_place.filter(|place| bound && place.is_typed()) {
             Some(place) => {
                 self.address_lowered_operand(

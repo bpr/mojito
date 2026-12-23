@@ -3,8 +3,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
-use mojito_types::types::{FuncTy, GenericFuncTy};
 
 pub(super) fn verify_intrinsic_index(
     prefix: &str,
@@ -107,151 +107,6 @@ pub(super) fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
         pointer if let Some((element, _)) = pointer.pointer_layout() => Some(vec![element.clone()]),
         other => tuple_elements(other).map(|elements| elements.into_iter().cloned().collect()),
     }
-}
-
-/// Rebuild the executable callable shape from the symbolic generic contract.
-/// The full dependent/type substitution is performed here rather than by
-/// inspecting parameter-materialization instructions; `arguments` is the
-/// checker-retained declaration-order witness. The caller's binders the
-/// contract or its arguments name (`T._union_case_types[id]`, a `comptime
-/// for`'s `$iter`, an enclosing pack `Ts`) stay bound in the result, as
-/// `#kgen.bind_params` keeps them; only the contract's own binders must be
-/// substituted.
-pub(in crate::mir) fn instantiate_generic_callable_contract(
-    contract: &Ty,
-    arguments: &[TyArg],
-) -> Result<Ty, String> {
-    let Some(GenericFuncTy {
-        decls: binders,
-        func:
-            FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                transfers,
-            },
-    }) = contract.as_generic_func()
-    else {
-        return Err("retained contract is not generic".to_string());
-    };
-    let decls = binders.as_slice();
-    if decls.len() != arguments.len() {
-        return Err(format!(
-            "{} retained argument(s) for {} declaration(s)",
-            arguments.len(),
-            decls.len()
-        ));
-    }
-    let argument_maps = generic_argument_maps(decls, arguments)?;
-    let packs = solved_packs(decls, arguments);
-    let bound = caller_binders(contract, arguments);
-    let mut instantiate = |ty: &Ty| {
-        // A collector typed by a solved pack (`*args: *Ts`) collects its
-        // elements; a spread of it elsewhere (`Tuple[*Ts]`) lists them.
-        let expanded = match ty.kind() {
-            TyKind::Param { binder, .. } => packs
-                .iter()
-                .find(|(pack, _)| *pack == binder.name.trim_start_matches('*'))
-                .map_or_else(
-                    || ty.clone(),
-                    |(_, elements)| TyKind::RuntimePack(elements.clone()).into(),
-                ),
-            _ => packs.iter().fold(ty.clone(), |ty, (pack, elements)| {
-                mojito_types::types::expand_pack_spread(&ty, pack, elements)
-            }),
-        };
-        instantiate_checked_type(
-            &expanded,
-            &argument_maps.types,
-            &argument_maps.values,
-            &bound,
-        )
-    };
-    let instantiated = Ty::new(TyKind::Func(Box::new(FuncTy {
-        environment: environment.clone(),
-        params: params
-            .iter()
-            .map(&mut instantiate)
-            .collect::<Result<Vec<_>, _>>()?,
-        names: names.clone(),
-        ret: instantiate(ret)?,
-        required: required.clone(),
-        variadic: variadic.as_ref().map(&instantiate).transpose()?,
-        kw_variadic: kw_variadic.as_ref().map(&instantiate).transpose()?,
-        positional_only: *positional_only,
-        keyword_only: *keyword_only,
-        raises: *raises,
-        error: error.as_ref().map(instantiate).transpose()?,
-        conventions: conventions.clone(),
-        ref_params: ref_params.clone(),
-        ref_return: ref_return.clone(),
-        transfers: transfers.clone(),
-    })));
-    validate_dependent_bindings_in(&instantiated, &bound)?;
-    Ok(instantiated)
-}
-
-pub(super) fn generic_argument_maps(
-    declarations: &[ParamDecl],
-    arguments: &[TyArg],
-) -> Result<GenericArgumentMaps, String> {
-    let mut types = HashMap::new();
-    let mut values = HashMap::new();
-    for (declaration, argument) in declarations.iter().zip(arguments) {
-        let name = declaration.name().trim_start_matches('*').to_string();
-        match (declaration, argument) {
-            (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
-                types.insert(id.clone(), ty.clone());
-            }
-            // A value the call leaves to the elaborated instance (an
-            // origin's `mut=` the caller's binders decide) binds nothing
-            // here.
-            (_, argument) if argument.leaves_open(declaration) => {}
-            // An argument with no binding (an aggregate holding a deferred
-            // slot) binds nothing, so its references stay.
-            (
-                ParamDecl::Value { .. } | ParamDecl::Type { variadic: true, .. },
-                argument @ TyArg::Val(_),
-            ) => {
-                if let Some(value) = argument.value_expr() {
-                    values.insert(name, value);
-                }
-            }
-            (ParamDecl::Type { .. }, TyArg::Val(_)) => {
-                return Err(format!(
-                    "type parameter '{}' retains a value argument",
-                    declaration.name()
-                ));
-            }
-            (ParamDecl::Value { .. }, TyArg::Ty(_)) => {
-                return Err(format!(
-                    "value parameter '{}' retains a type argument",
-                    declaration.name()
-                ));
-            }
-            // Origins erase from the runtime ABI, so they contribute no entry to
-            // the type/value argument maps used for generic instantiation.
-            (_, TyArg::Origin(..)) => {}
-            (ParamDecl::Origin { .. }, _) => {
-                return Err(format!(
-                    "origin parameter '{}' retains a type or value argument",
-                    declaration.name()
-                ));
-            }
-        }
-    }
-    Ok(GenericArgumentMaps { types, values })
 }
 
 /// Verify an indirect call whose callee register carries a checked anonymous
@@ -411,36 +266,4 @@ pub(super) fn verify_callable_contract_call(
             ));
         }
     }
-}
-
-/// The packs `declarations` declares that `arguments` solve, each with its
-/// element types.
-fn solved_packs<'a>(declarations: &'a [ParamDecl], arguments: &[TyArg]) -> Vec<(&'a str, Vec<Ty>)> {
-    declarations
-        .iter()
-        .zip(arguments)
-        .filter_map(|(declaration, argument)| match (declaration, argument) {
-            (ParamDecl::Type { variadic: true, .. }, argument) => argument
-                .type_list_elements()
-                .map(|elements| (declaration.name().trim_start_matches('*'), elements)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The caller's binders a call through `contract` with `arguments` names:
-/// those free in the symbolic contract and those its arguments reference.
-fn caller_binders(contract: &Ty, arguments: &[TyArg]) -> HashSet<String> {
-    let mut binders = HashSet::new();
-    mojito_types::types::referenced_parameters(contract, &mut binders);
-    for argument in arguments {
-        if let TyArg::Ty(ty) = argument {
-            mojito_types::types::referenced_parameters(ty, &mut binders);
-        } else if let Some(ty) = argument.as_type_value() {
-            mojito_types::types::referenced_parameters(ty, &mut binders);
-        } else if let Some(expr) = argument.as_residual() {
-            expr.referenced_parameters(&mut binders);
-        }
-    }
-    binders
 }

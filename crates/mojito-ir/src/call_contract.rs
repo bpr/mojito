@@ -9,12 +9,13 @@
 //! ([`owned_convention`]) ends an owned register ([`owned_register`]), as
 //! both MIR's and the dialects' lifetime checks read it.
 
+use crate::instantiation::peel_refs;
 use crate::value::{MirWitness, Reg};
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_symbol::symbol::is_callable_contract_dispatch;
+use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{FuncTy, Ty, TyArg, TyKind};
 use std::collections::HashMap;
@@ -254,6 +255,30 @@ pub fn callable_contract(ty: &Ty) -> Option<&FuncTy> {
     }
 }
 
+/// Whether `ty`, through any references, is a type parameter with a
+/// `def(...)` bound.
+pub fn is_callable_bound(ty: &Ty) -> bool {
+    matches!(
+        peel_refs(ty).kind(),
+        TyKind::Param {
+            callable_bound: Some(_),
+            ..
+        }
+    )
+}
+
+/// The requirement a call through a value of type `callee` calls, when the
+/// check resolved it to `resolved`: a `def(...)` bound's `__call__`.
+///
+/// `None` for a callee that is no such bound's, or a call resolved to
+/// another function, which calls the value itself.
+pub fn called_bound_requirement(callee: &Ty, resolved: Option<&str>) -> Option<String> {
+    is_callable_bound(callee)
+        .then(|| callable_requirement_target(peel_refs(callee)))
+        .flatten()
+        .filter(|requirement| resolved.is_none_or(|target| target == requirement))
+}
+
 /// The signature a call of `target` on a receiver of type `receiver`
 /// binds when it calls a `def(...)` bound's `__call__` requirement, over
 /// a generic bound's own binders; `None` for any other call.
@@ -359,13 +384,6 @@ pub fn index_parameter(
             IndexParameter::Solved(argument.value_expr())
         }
         _ => IndexParameter::Rebuilt,
-    }
-}
-
-fn peel_refs(ty: &Ty) -> &Ty {
-    match ty.kind() {
-        TyKind::Ref(reference) => peel_refs(&reference.referent),
-        _ => ty,
     }
 }
 

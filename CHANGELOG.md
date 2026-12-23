@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits calls of a function value: a local,
+  a parameter, or a compile-time parameter called by name (`f(x)`), a
+  callable field (`h.f(x)`), a lambda invoked where it stands, and any other
+  callee expression, calls through a `def(...)` bound included. Over the
+  corpus 222 more functions emit identically, and 20 more of the library's
+  (R3413).
+
+- A call through a `def(...)` bound of a field, or of a `mut` or `ref`
+  parameter, now takes the callee's address before its arguments are
+  evaluated, as at the pin, and no longer reads the callee's value first.
+
 - The emitter (`mojito-emit`) now emits a method called at explicit
   compile-time parameters (`s.get[1]()`, `S.st[1](2)`), through a trait
   bound and returning a reference included. Over the corpus 309 more

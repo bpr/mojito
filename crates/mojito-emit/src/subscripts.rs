@@ -47,9 +47,7 @@ use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
-use crate::calls::{
-    CallSetup, CallTarget, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
-};
+use crate::calls::{CallSetup, CollectorOperand, RaiseEdge, binding, child, raise_conversion};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -258,10 +256,7 @@ impl<'a> Emitter<'a> {
             (receiver, count, spread),
             &ty,
         )?;
-        match &mut target {
-            CallTarget::Function { param_args: at, .. } => *at = param_args,
-            CallTarget::Witness { gap, .. } => gap.param_args = param_args,
-        }
+        target.set_param_args(param_args);
         let dest = match &result {
             ResultRegister::Fresh => Some(self.fresh(&location, None)),
             ResultRegister::Bounded => None,

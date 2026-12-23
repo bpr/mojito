@@ -36,7 +36,8 @@
 //! displays a body reads; and the constructions displays and initializer
 //! lists are, built where their consumer reads them; and the `VariadicPack` or `VariadicList` a
 //! call or a subscript passes its callee's `*args`, borrowed or owned, a
-//! tuple display's among them.
+//! tuple display's among them; and calls of a function value, named, a
+//! field, or any other expression, through a `def(...)` bound included.
 //!
 //! The library's own bodies are compared the same way, every unit of the
 //! `std` package ([`library_bodies_emit_as_they_lower`]), under the
@@ -66,7 +67,7 @@ use emit_support::{Lowered, Outcome, assert_emitted};
 
 /// The library bodies emitted identically, at least: each slice that
 /// builds more raises it.
-const LIBRARY_EMITTED: usize = 1901;
+const LIBRARY_EMITTED: usize = 1921;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -890,9 +891,58 @@ def main():
     _ = o.flag()
 ";
 
+/// Calls of function values: a parameter's, raising and discarded; a
+/// `def(...)` bound's, through a `ref` and a `mut` parameter, a field, a
+/// field of a field, and a field of a `ref` parameter; and a lambda invoked
+/// where it stands.
+const CALLED_VALUES: &str = "\
+struct H[F: def(Int) -> Int](Movable):
+    var f: Self.F
+
+    def __init__(out self, var f: Self.F):
+        self.f = f^
+
+    def go(self) -> Int:
+        return self.f(3)
+
+    def nested(self) -> Int:
+        return self.f(self.f(3))
+
+struct Outer[F: def(Int) -> Int](Movable):
+    var h: H[Self.F]
+
+    def __init__(out self, var h: H[Self.F]):
+        self.h = h^
+
+    def go(self) -> Int:
+        return self.h.f(5)
+
+def field_of_ref[F: def(Int) -> Int](ref h: H[F]) -> Int:
+    return h.f(3)
+
+def by_ref[F: def(Int) -> Int](ref f: F) -> Int:
+    return f(3)
+
+def by_mut[F: def(Int) -> Int](mut f: F) -> Int:
+    return f(3)
+
+def raises_through(f: def(Int) raises thin -> Int) raises -> Int:
+    return f(f(1))
+
+def statement(f: def(Int) thin -> Int):
+    f(1)
+    _ = f(2)
+
+def lambda_here() -> Int:
+    return (lambda (x: Int) -> Int: x + 2)(3)
+
+def main():
+    pass
+";
+
 /// Functions read as values: a function specialized by a bracket, a
 /// static member, a module function's name assigned and reassigned, and
-/// a static member of a parametric struct, none of them called.
+/// a static member of a parametric struct, one of them called.
 const CALLABLES: &str = "\
 @fieldwise_init
 struct P(Copyable):
@@ -2051,6 +2101,55 @@ fn emits_member_reads() {
 #[test]
 fn emits_callable_constants() {
     emits_as_lowered(CALLABLES, &["fname", "stm", "names", "pst"]);
+}
+
+#[test]
+fn emits_calls_of_named_values() {
+    emits_as_lowered(CALLABLES, &["call_value"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/initializer_value.mojo"),
+        &["run", "P.swapped"],
+    );
+    emits_as_lowered(CALLED_VALUES, &["raises_through", "statement"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
+        &["S.get"],
+    );
+}
+
+#[test]
+fn emits_calls_through_callable_bounds() {
+    emits_as_lowered(
+        include_str!("../assets/ok/bound_call_storage_receiver_address.mojo"),
+        &["twice", "apply"],
+    );
+    emits_as_lowered(CALLED_VALUES, &["by_ref", "by_mut"]);
+}
+
+#[test]
+fn emits_invocations() {
+    emits_as_lowered(
+        CALLED_VALUES,
+        &[
+            "H.go",
+            "H.nested",
+            "Outer.go",
+            "field_of_ref",
+            "lambda_here",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pack_element_default_construction.mojo"),
+        &["Row.defaults"],
+    );
+}
+
+#[test]
+fn emits_reference_results_of_called_values() {
+    emits_as_lowered(
+        include_str!("../assets/ok/ref_result_through_read_param.mojo"),
+        &["main"],
+    );
 }
 
 #[test]
@@ -5514,7 +5613,16 @@ fn refuses_what_it_does_not_build() {
         "bare",
         "eval.Identifier",
     );
-    refuses(CALLABLES, "call_value", "call.indirect");
+    refuses(
+        include_str!("../assets/ok/evaluated_default_argument.mojo"),
+        "main",
+        "call_value.omitted",
+    );
+    refuses(
+        include_str!("../assets/ok/function_typed_kwargs.mojo"),
+        "main",
+        "call_value.keywords",
+    );
     refuses(
         "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\
          def main():\n    inner(1, \"a\")\n",

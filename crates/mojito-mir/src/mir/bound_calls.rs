@@ -11,10 +11,11 @@
 use super::instantiation::peel_refs;
 use super::legacy_places::{LegacyCursor, LegacyOperandTables};
 use super::{MirFunction, MirInstr, callable_bound_requirement};
-use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
+use mojito_ir::call_contract::called_bound_requirement;
+use mojito_symbol::symbol::is_callable_contract_dispatch;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, Ty, TyKind};
+use mojito_types::types::{FuncTy, Ty};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -163,18 +164,6 @@ pub fn upgrade_bound_receivers(
     }
 }
 
-/// Whether `ty`, through any references, is a type parameter with a
-/// `def(...)` bound.
-pub(super) fn is_callable_bound(ty: &Ty) -> bool {
-    matches!(
-        peel_refs(ty).kind(),
-        TyKind::Param {
-            callable_bound: Some(_),
-            ..
-        }
-    )
-}
-
 /// The requirement call a lowered indirect call through a `def(...)`
 /// bound is, `instruction` itself for any other call: the bound's
 /// `__call__` on its read receiver, `callee`, the callee's address
@@ -185,18 +174,12 @@ pub(super) fn bound_call_from_indirect(
     callee_ty: Option<&Ty>,
     reference_result: Option<RefTy>,
 ) -> MirInstr {
-    let requirement = callee_ty
-        .map(peel_refs)
-        .filter(|ty| is_callable_bound(ty))
-        .and_then(callable_requirement_target)
-        .map(SymbolRef::new)
-        .filter(|requirement| {
-            matches!(
-                &instruction,
-                MirInstr::CallIndirect { resolved, .. }
-                    if resolved.as_ref().is_none_or(|target| target == requirement)
-            )
-        });
+    let requirement = match (&instruction, callee_ty) {
+        (MirInstr::CallIndirect { resolved, .. }, Some(callee)) => {
+            called_bound_requirement(callee, resolved.as_deref()).map(SymbolRef::new)
+        }
+        _ => None,
+    };
     match instruction {
         MirInstr::CallIndirect {
             dest,

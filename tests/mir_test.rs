@@ -4717,6 +4717,67 @@ def main():
 }
 
 #[test]
+fn callable_bound_callee_is_addressed_ahead_of_its_arguments() {
+    // Upstream forms the reference `f.__call__` takes of a callee before it
+    // evaluates the arguments. A field and a reference parameter are
+    // addressed where they lie, and nothing reads the callee's value.
+    let source = r"
+struct H[F: def(Int) -> Int](Movable):
+    var f: Self.F
+
+    def __init__(out self, var f: Self.F):
+        self.f = f^
+
+    def go(self) -> Int:
+        return self.f(3)
+
+def by_mut[F: def(Int) -> Int](mut f: F) -> Int:
+    return f(3)
+
+def main():
+    pass
+";
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    for (name, field) in [("H.go", Some("f")), ("by_mut", None)] {
+        let body = &compiled
+            .mir()
+            .functions
+            .iter()
+            .find(|(function, _)| function == name)
+            .unwrap_or_else(|| panic!("`{name}` MIR"))
+            .1
+            .body;
+        let instructions = nested_instructions(body);
+        let Some(MirInstr::MakeRef { dest, place }) = instructions.first() else {
+            panic!("`{name}` addresses its callee first: {instructions:?}");
+        };
+        assert!(
+            match (place.proj.as_slice(), field) {
+                ([], None) => true,
+                ([Proj::Field(projected)], Some(field)) => projected == field,
+                _ => false,
+            },
+            "`{name}`: {place:?}"
+        );
+        assert!(
+            instructions.iter().any(
+                |instruction| matches!(instruction, MirInstr::MethodCall { recv, .. } if recv == dest)
+            ),
+            "`{name}` calls through that reference"
+        );
+        assert!(
+            !instructions.iter().any(|instruction| matches!(
+                instruction,
+                MirInstr::LoadPlace { .. } | MirInstr::ReadRef { .. } | MirInstr::GetField { .. }
+            )),
+            "`{name}` reads no callee value: {instructions:?}"
+        );
+    }
+}
+
+#[test]
 fn callable_bound_function_value_passes_its_slot_address() {
     // A `def(...)` bound does not refine `RegisterPassable`, so upstream's
     // `read f: F` is a `!lit.ref`: a function name or nested `def` passed

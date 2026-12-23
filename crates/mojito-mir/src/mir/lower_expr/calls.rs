@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::CheckedOp;
+use mojito_ir::callable_contract::call_instantiation;
 use mojito_types::types::{ScalarKind, TyKind};
 
 impl<'a> Flatten<'a> {
@@ -231,26 +232,12 @@ impl<'a> Flatten<'a> {
     }
 
     /// The instantiation a call through the generic callable `callable_ty`
-    /// carries, as Mojo's `#kgen.bind_params` does: the contract the
-    /// check's solved arguments instantiate, with those arguments in
-    /// declaration order. A `def[...]` binder, a generic lambda or nested
-    /// `def`, an expression callee, and a value of a `def[...]` bound all
-    /// carry one; `None` for a callee that is not generic, or a call the
-    /// check left unsolved.
+    /// carries ([`call_instantiation`]).
     pub(in crate::mir) fn indirect_instantiation(
         call: Node<'a>,
         callable_ty: Option<&Ty>,
     ) -> Option<(Ty, Vec<TyArg>)> {
-        call.instantiated_callable_contract().or_else(|| {
-            let contract = generic_callable_contract(callable_ty?)?;
-            let arguments = call.instantiated_args();
-            if arguments.is_empty() {
-                return None;
-            }
-            crate::mir::verify::instantiate_generic_callable_contract(contract, &arguments)
-                .ok()
-                .map(|contract| (contract, arguments))
-        })
+        call_instantiation(call.selected_callee(), callable_ty)
     }
 
     /// Whether a call of `info` by name is a direct call of its lifted
@@ -847,19 +834,5 @@ impl<'a> Flatten<'a> {
             self.emit(instruction);
         }
         dest
-    }
-}
-
-/// The generic contract a callee of type `ty` is called through: its own
-/// `def[...]` type, behind any reference, or its `def[...]` bound's.
-fn generic_callable_contract(ty: &Ty) -> Option<&Ty> {
-    match ty.kind() {
-        TyKind::GenericFunc(_) => Some(ty),
-        TyKind::Ref(reference) => generic_callable_contract(&reference.referent),
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => generic_callable_contract(bound),
-        _ => None,
     }
 }

@@ -39,9 +39,12 @@ use super::{
     FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirIntrinsicSubscript, MirPlace, MirProgram, MirTerm, Proj, Reg, Signature,
 };
+use mojito_ir::callable_contract::{
+    instantiate_generic_callable_contract, validate_dependent_bindings_in,
+};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{DependentType, ParamDecl, Ty, TyArg, tuple_elements};
+use mojito_types::types::{ParamDecl, Ty, TyArg, tuple_elements};
 use std::collections::{HashMap, HashSet};
 
 pub fn verify(program: &MirProgram) -> Vec<String> {
@@ -86,7 +89,6 @@ mod concrete;
 mod drops;
 mod instr;
 mod intrinsics;
-pub(in crate::mir) use intrinsics::instantiate_generic_callable_contract;
 mod loans;
 mod lowered;
 mod places;
@@ -287,9 +289,4 @@ impl<'a> InstrCx<'a> {
 struct ReferenceCapability<'a> {
     target: &'a Ty,
     permission: ReferencePermission,
-}
-
-struct GenericArgumentMaps {
-    types: mojito_types::types::TySubst,
-    values: HashMap<String, mojito_types::param_expr::ParamExpr>,
 }

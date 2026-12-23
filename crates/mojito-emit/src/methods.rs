@@ -90,6 +90,7 @@ use crate::calls::{
 use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
+use crate::loans::CalledOn;
 use crate::write_backs::write_back;
 
 impl<'a> Emitter<'a> {
@@ -355,17 +356,15 @@ impl<'a> Emitter<'a> {
             (receiver_value, filled.placed.len(), spread),
             &ty,
         )?;
-        match &mut target {
-            CallTarget::Function { param_args, .. } => *param_args = method_param_args(node),
-            CallTarget::Witness { gap, .. } => gap.param_args = method_param_args(node),
-        }
+        target.set_param_args(method_param_args(node));
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.invalidate_argument(ctx, receiver)?;
         self.call_invalidations(ctx, expression, node, &written)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
-        let roots = self.transfer_roots(expression, node, Some(receiver), &placed)?;
+        let roots =
+            self.transfer_roots(expression, node, Some(CalledOn::Operand(receiver)), &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
@@ -1203,7 +1202,7 @@ impl<'a> Emitter<'a> {
     /// `mojito.ref_make` of the place in the load's stead, or, for a place
     /// holding a reference, of the place that reference is
     /// ([`mojito_ir::stored_handle`]).
-    fn place_receiver(
+    pub fn place_receiver(
         &mut self,
         ctx: &mut Context,
         place: &MirPlace,
@@ -1750,12 +1749,18 @@ fn declares_parameters(node: &CheckedExpr) -> bool {
 /// not write through (`lend_immutably`), a mutable reference typed
 /// immutable, as `call_resolved_methods`' `lend_immutably` retypes it.
 #[derive(Clone)]
-struct Address {
+pub struct Address {
     mutability: Mutability,
     lend_immutably: bool,
 }
 
 impl Address {
+    /// A `read self`'s address.
+    pub const IMMUTABLE: Self = Self {
+        mutability: Mutability::Immutable,
+        lend_immutably: false,
+    };
+
     /// A consumed receiver's address: as mutable as its place allows.
     const MUTABLE: Self = Self {
         mutability: Mutability::Mutable,

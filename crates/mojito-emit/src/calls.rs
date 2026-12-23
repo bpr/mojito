@@ -7,7 +7,9 @@
 //! the struct's copy initializer, or its fieldwise copy when it declares
 //! none; and a construction through an initializer's witness, the
 //! `kgen.call_param` of that witness ([`Emitter::initializer_witness_call`]).
-//! A call op is a `kgen.call` or a `kgen.call_param` ([`CallTarget`]).
+//! A call op is a `kgen.call`, a `kgen.call_param`, or, of a function
+//! value, a `kgen.call_indirect` or a `mojito.call_method`
+//! ([`CallTarget`], [`crate::callables`]).
 //!
 //! An operand is built as upstream's call emission builds it for the
 //! parameter it binds ([`OperandBinding`]): a `mut` or `ref` argument is its
@@ -74,7 +76,9 @@ use mojito_checked::checked::{
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
-use mojito_dialect::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr};
+use mojito_dialect::kgen::call::{
+    CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
+};
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -84,8 +88,8 @@ use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
-    CallAttr, CallParamAttr, OptionalConvention, OptionalParam, PayloadParamArg,
-    PayloadResultAdapter, import_spread, optional_name,
+    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalConvention,
+    OptionalParam, PayloadParamArg, PayloadResultAdapter, import_spread, optional_name,
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
@@ -292,8 +296,11 @@ pub struct FunctionCall {
 /// What a call calls, as upstream's call emission picks its op: a
 /// declared function's `kgen.call`, at its compile-time parameters
 /// `param_args`, the instance a static call's spelled type names
-/// `receiver` carried beside; or a requirement's `kgen.call_param` of a
-/// witness, through a trait bound or of an initializer, carrying `gap`.
+/// `receiver` carried beside; a requirement's `kgen.call_param` of a
+/// witness, through a trait bound or of an initializer, carrying `gap`; or
+/// the value operand 0 is ([`crate::callables`]), a function value's
+/// `kgen.call_indirect` or, through a `def(...)` bound, its `__call__`'s
+/// `mojito.call_method`.
 pub enum CallTarget {
     Function {
         callee: FuncSymbolAttr,
@@ -304,6 +311,8 @@ pub enum CallTarget {
         witness: GetWitnessAttr,
         gap: CallParamAttr,
     },
+    Value(CallIndirectAttr),
+    Bound(MethodCallAttr),
 }
 
 impl CallTarget {
@@ -315,6 +324,19 @@ impl CallTarget {
             param_args: Vec::new(),
             receiver: None,
         }
+    }
+
+    /// Call the target at the parameter arguments `param_args`.
+    pub fn set_param_args(&mut self, param_args: Vec<PayloadParamArg>) {
+        let held = match self {
+            Self::Function {
+                param_args: held, ..
+            } => held,
+            Self::Witness { gap, .. } => &mut gap.param_args,
+            Self::Value(gap) => &mut gap.param_args,
+            Self::Bound(gap) => &mut gap.param_args,
+        };
+        *held = param_args;
     }
 }
 
@@ -390,16 +412,8 @@ impl Emitter<'_> {
         {
             return Ok(zero);
         }
-        let local = node.binding.is_some_and(|binding| {
-            self.owner_slots.contains_key(&binding)
-                || self
-                    .vars
-                    .iter()
-                    .take(self.cfg.n_params)
-                    .any(|var| var == name)
-        });
-        if local || self.binders.callable(name).is_some() {
-            return self.refuse("call.indirect");
+        if self.names_value(node, name) {
+            return self.named_value_call(ctx, (expression, node), name, result);
         }
         if name == "__RuntimeTuple" && kwargs.is_empty() && !self.overloads.is_function(name) {
             return self.refuse("call.runtime_tuple");
@@ -653,8 +667,9 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
-        let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
-            &node.op
+        let (CheckedOp::Call { args, kwargs, .. }
+        | CheckedOp::Invoke { args, kwargs, .. }
+        | CheckedOp::MethodCall { args, kwargs, .. }) = &node.op
         else {
             return self.refuse("call.witness");
         };
@@ -809,6 +824,8 @@ impl Emitter<'_> {
             CallTarget::Witness { witness, gap } => {
                 CallParamOp::new(ctx, witness, gap, values, types).get_operation()
             }
+            CallTarget::Value(gap) => CallIndirectOp::new(ctx, gap, values, types).get_operation(),
+            CallTarget::Bound(gap) => CallMethodOp::new(ctx, gap, values, types).get_operation(),
         };
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
@@ -941,7 +958,8 @@ impl Emitter<'_> {
     /// Whether `value` is the result of a non-raising call that is the
     /// last op of the block, so a binding stored next is the call's result
     /// storage, as the lowering's `produced_in_place` decides: a
-    /// `kgen.call`, or a `kgen.call_param` through a trait bound, which
+    /// `kgen.call`, a call of a function value, or a `kgen.call_param`
+    /// through a trait bound, which
     /// the lowering decides on while it is still a method call; neither an
     /// initializer's witness call nor a subscript's accessor call
     /// ([`Emitter::subscript_calls`]) is one.
@@ -952,6 +970,8 @@ impl Emitter<'_> {
         let tail = self.block().deref(ctx).get_tail();
         !self.subscript_calls.contains(&producer)
             && (Operation::is_op::<CallOp>(producer, ctx)
+                || Operation::is_op::<CallIndirectOp>(producer, ctx)
+                || Operation::is_op::<CallMethodOp>(producer, ctx)
                 || Operation::get_op::<CallParamOp>(producer, ctx)
                     .and_then(|call| call.gap(ctx))
                     .is_some_and(|gap| gap.receiver))
@@ -1462,13 +1482,12 @@ impl Emitter<'_> {
     /// after its last operand, each ranked by the parameter order its
     /// checked contract binds the arguments in ([`CallSetup::rank`]), as
     /// the lowering's `close_call_setup` ranks them; a subscript's keeps
-    /// source order, as the lowering closes it. A direct call's reference result its
-    /// consumer's setup awaits begins its read after them, as the
-    /// lowering's `close_call_setup` begins it. An accessor's or a
-    /// method's begins after its slot's loans
-    /// ([`Self::reference_result_place`]).
+    /// source order, as the lowering closes it. A direct call's reference
+    /// result its consumer's setup awaits begins its read before them, as
+    /// the lowering's `direct_call` begins it. Any other call's begins after
+    /// its slot's loans ([`Self::reference_result_place`]).
     pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, mut setup: CallSetup) {
-        if matches!(node.op, CheckedOp::Call { .. }) {
+        if self.calls_function(node) {
             self.begin_awaited_setup_read(ctx, node.id);
         }
         if !matches!(
@@ -1479,6 +1498,14 @@ impl Emitter<'_> {
             setup.rank(contract);
         }
         setup.close(self, ctx);
+    }
+
+    /// Whether `node` is a direct call of a declared function by name, as
+    /// the lowering's `direct_call` builds one, rather than of a function
+    /// value or a nested `def`.
+    pub fn calls_function(&self, node: &CheckedExpr) -> bool {
+        matches!(&node.op, CheckedOp::Call { name, .. } if !self.names_value(node, name))
+            && self.closure(node.binding).is_none()
     }
 
     /// Whether the reference result `call` returns is the one its
@@ -1621,7 +1648,7 @@ impl Emitter<'_> {
     /// materialized, and not an origin-bearing pointer; an `@implicit`
     /// conversion's, its source's; a direct call's
     /// not by address or retained, an accessor chain's rooted at a place
-    /// ([`Self::chain_root_reads_place`]).
+    /// ([`Self::chain_root_reads_place`]), an invoked value's always.
     pub fn setup_reference(
         &mut self,
         operand: &HirExpr,
@@ -1652,7 +1679,8 @@ impl Emitter<'_> {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
                 self.chain_root_reads_place(call)
             }
-            _ => node.op.is_method_call() && self.chain_root_reads_place(call),
+            _ if node.op.is_method_call() => self.chain_root_reads_place(call),
+            _ => matches!(node.op, CheckedOp::Invoke { .. }),
         };
         reads.then_some(node.id)
     }

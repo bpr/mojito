@@ -1186,6 +1186,7 @@ impl Emitter<'_> {
             && !matches!(
                 node.op,
                 CheckedOp::Call { .. }
+                    | CheckedOp::Invoke { .. }
                     | CheckedOp::Index { .. }
                     | CheckedOp::MultiIndex { .. }
                     | CheckedOp::Mlir {

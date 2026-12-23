@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3473**.
+Next free ID: **R3476**.
 
 ## Ordered Work
 
@@ -1425,6 +1425,9 @@ refused by `closure.*` labels. The R3284 census is
   - Probe: `nested_callable_parameter_symbol.mojo`'s `outer` and
     `callable_bound_function_value_address.mojo`'s `main`
     (`place.implicit.Inflate`).
+  - Probe: `generic_def_bracket_function_value.mojo`'s `main` and
+    `nested`, and `lambda_generic_comptime.mojo`'s `main`, whose value
+    calls emit since R3413.
   - The R3284 census refuses 31 bodies first here (21
     `expr.implicit.Inflate`, 10 `place.implicit.Inflate`).
   - Done when the probes' ops export to the MIR lowering's text
@@ -1600,6 +1603,8 @@ intro holds the stage's rules.
     `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
     `trait_requirement_variadic_collector`'s `scaled`, and
     `trait_default_wrapper_conventions`'s `S.options` (a method).
+  - Probe: `function_typed_kwargs`'s `main`, a `**kwargs` callee called
+    through a function value (`call_value.keywords`, `callables.rs`).
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the call's collector position and postlude).
   - Model: Opus, Not Planned.
@@ -1740,6 +1745,15 @@ intro holds the stage's rules.
     `TrivialDispatch.call`.
   - Probe: `eval.ParamConstant` (1): `simd_non_power_of_two_width`'s
     `main`.
+  - Probe: `call_value.omitted` (3), a call through a held function that
+    leaves out a defaulted argument: `evaluated_default_argument`'s `main`,
+    `instance_method_value`'s `main` and `S.via_self`.
+    - The lowering's fill finds the function a local holds
+      (`callable_targets`, over the finished body), whose declaration names
+      the default. The emitter reads the function type, which names none.
+    - The same rule places a keyword argument (`call_value.keywords`, no
+      body of its own) and gathers `*args` (`call_value.variadic`, which
+      R3474 keeps from being reached).
   - Library bodies `library_bodies_emit_as_they_lower`
     (`tests/emit_test.rs`) prints at labels above:
     `expr.implicit.ParamAssert` (18), `eval.ParamConstant` (9), and
@@ -1769,34 +1783,6 @@ oracle, the calls most bodies are refused at are emitted (each may hide later
 refusals, so they come early), then the ops only the library spells, the
 passes and the elaborator stop reading MIR, and MIR is retired. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3413 Calls of a function value are not emitted**
-
-  The emitter refuses an invocation whose callee is a value rather than
-  a function the check selected.
-  - Counterparts: `invoke_expr`, `call_through_value`, `field_invocation`,
-    `emit_indirect_invocation`, `bound_call_from_indirect`
-    (`kgen.call_indirect`, or `__call__` on a callable bound),
-    `address_bound_callee`, and `callable_receiver_place`. An immediately
-    invoked lambda without storage is this entry's; one with storage is
-    R3448's.
-  - Labels in the R3418 census: `call.indirect` (208), `expr.Invoke`
-    (19), `eval.Invoke` (3).
-  - A `def(...)` bound's `__call__` reached by `f(x)` stays a
-    `call.method` in the lowering (73 bodies): build it as the
-    `mojito.call_method` gap, a `CallMethodOp` with its `MethodCallAttr`,
-    as the import does, where `bound_call_from_indirect` builds it.
-    - `produced_in_place` (`crates/mojito-emit/src/calls.rs`) counts it,
-      as the lowering's counts a `MethodCall`.
-    - The emitter's `witness_target` (`methods.rs`) refuses a bound call
-      with no witness as `method.dispatch`; no method call reaches it, as
-      the check rejects `f.__call__(x)` (`docs/non-goals.md`).
-  - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
-    `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
-    `twice`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3412.
-  - Model: Opus, Planned.
 
 - [ ] **R3402 Inline MLIR ops are not emitted**
 
@@ -1854,6 +1840,8 @@ intro holds the stage's rules.
     lowering: `mojito.variant_make`'s payload `__moveinit__`
     (`Emitter::destroy_pointee` already names `mojito.pointer_destroy`'s
     element destructor).
+  - Probe: a walrus read an invoked value takes (`expr.Named`, 1):
+    `augmented_lambda_value`'s `main`.
   - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
     `field_ref` returns, refused as `reference.address` (7,
     `pointer_address_builtins`' `look`); it takes the reference result's
@@ -5240,6 +5228,54 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (found while landing R1874, 2026-11-05).
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3473 A call through a function-typed parameter rejects keyword
+  arguments**
+
+  Problem: `return f(b=1, a=5)` in `def param(f: def(a: Int, b: Int) thin ->
+  Int) -> Int` prints `4` at the pin over `sub`. Mojito stops with "passes
+  keyword operands its callee's layout does not place (b, a)".
+  - The same call through a local (`var f = sub`) works.
+  - Cause: the argument fill places a keyword by the declaration of the
+    function a value statically holds, and a parameter holds none.
+  - Lever: the function type names its parameters (`FuncTy::names`), which
+    is what the pin places the keywords by.
+  - Probe: `kw3.mojo` in `/home/bpr/claude/probes/r3413/fx`.
+  - Found while planning R3413 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3474 A variadic function cannot be held in a local**
+
+  Problem: `var f = total` over `def total(*xs: Int) -> Int` fails before
+  the program runs, with "a keyword-only marker precedes at least one
+  parameter". At the pin `f(1, 2, 3)` prints `6`.
+  - Holding the function is enough. The local need not be called.
+  - Cause: the type of `total` holds a keyword-only marker after its last
+    parameter, which `import_func` (`crates/mojito-dialect/src/kgen/func.rs`)
+    refuses.
+  - Once it is held, the emitter must gather the call's `*args`
+    (`call_value.variadic` in `crates/mojito-emit/src/callables.rs`).
+  - Probe: `variadic.mojo` in `/home/bpr/claude/probes/r3413/fx`.
+  - Found while planning R3413 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3475 A `@fieldwise_init` construction does not infer a `def(...)`
+  bound from a function**
+
+  Problem: `Holder(inc)` over `@fieldwise_init struct Holder[F: def(Int) ->
+  Int](Movable)` with `var f: Self.F` is rejected with "requires one
+  monomorphic callable type or nominal callable conformance", where the pin
+  constructs it and `h.f(3)` prints `4`.
+  - The same struct with `def __init__(out self, var f: Self.F)` written out
+    works, and so does `Holder[F](f^)` at an explicit parameter.
+  - Suspected cause: the error names the thin function type, so the
+    synthesized initializer's inference seems to bind `F` to it, where a
+    declared initializer's binds the function's inflated type.
+  - Found while landing R3413 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R56 A method called on a borrowed comprehension binder loses its
   receiver**

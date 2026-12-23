@@ -8,7 +8,8 @@
 //! lowering names by convention ([`slots`]), the parameters a call binds
 //! ([`call_contract`]) and what it binds its written arguments against
 //! and where each goes ([`call_shape`]), what each argument it leaves out
-//! takes ([`call_defaults`]), the lattices of moves, loans, interior origins,
+//! takes ([`call_defaults`]), the contract a call of a generic callable
+//! value binds ([`callable_contract`]), the lattices of moves, loans, interior origins,
 //! and owned values ([`move_lattice`], [`loan_lattice`],
 //! [`register_loan_lattice`], [`interior_lattice`], [`value_set`]), the
 //! loans an origin a type names keeps live ([`origin_loans`]),
@@ -37,6 +38,7 @@ pub mod call_contract;
 pub mod call_defaults;
 pub mod call_order;
 pub mod call_shape;
+pub mod callable_contract;
 pub mod closures;
 pub mod collectors;
 pub mod comptime_thunks;

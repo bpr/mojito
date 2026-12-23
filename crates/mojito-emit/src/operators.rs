@@ -770,7 +770,7 @@ impl<'a> Emitter<'a> {
     /// `value`, an owned value of type `ty`, stored into a slot of its
     /// own, typed at its binding, as the lowering's `DefVar` of a held
     /// temporary stores it. Returns the slot.
-    fn hold(&mut self, ctx: &mut Context, value: Value, ty: &Ty) -> Result<VarId, EmitError> {
+    pub fn hold(&mut self, ctx: &mut Context, value: Value, ty: &Ty) -> Result<VarId, EmitError> {
         let slot = self.synthetic_slot(ctx, ty)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {

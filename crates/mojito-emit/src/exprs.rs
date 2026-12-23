@@ -324,7 +324,24 @@ impl<'a> Emitter<'a> {
         Ok((read, handle))
     }
 
-    /// The local slot name node `node` reads, as the lowering's
+    /// The referent of `slot`, a reference parameter typed `slot_ty` or a
+    /// `ref` binding holding a reference typed `slot_ty`, read at
+    /// `location` as a `ty` through [`Self::slot_handle`].
+    pub fn referent(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        (slot_ty, ty): (&Ty, &Ty),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let (read, handle) = self.slot_handle(ctx, slot, slot_ty, location)?;
+        let ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
+        self.define(ctx, op, &[read]);
+        Ok(op.deref(ctx).get_result(0))
+    }
+
+    /// The local slot name node `node` reads, or a call by name calls, as the lowering's
     /// `local_binding_var` finds it: the slot its binding was bound to,
     /// or a parameter's, which its first read binds, found by HIR's
     /// resolution of the name, else, in a statement HIR keeps whole, by
@@ -350,7 +367,7 @@ impl<'a> Emitter<'a> {
         // An opaque statement's names are resolved by their binding, and
         // a parameter's first by its spelling.
         let resolved = self.cfg.slots.get(&node.id).copied().or_else(|| {
-            let CheckedOp::Identifier(name, _) = &node.op else {
+            let (CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. }) = &node.op else {
                 return None;
             };
             self.vars
@@ -392,15 +409,22 @@ impl<'a> Emitter<'a> {
             .get(&node.id)
             .and_then(|slot| self.vars.get(*slot as usize))
             .map_or(name, String::as_str);
-        let local = node.binding.is_some_and(|binding| {
+        (!self.names_local(node, spelling) && self.overloads.is_function(spelling))
+            .then(|| spelling.to_string())
+    }
+
+    /// Whether node `node`, a name or a call by name spelled `spelling`,
+    /// names a slot of this frame: a local's its binding was bound to, or a
+    /// parameter's.
+    pub fn names_local(&self, node: &CheckedExpr, spelling: &str) -> bool {
+        node.binding.is_some_and(|binding| {
             self.owner_slots.contains_key(&binding)
                 || self
                     .vars
                     .iter()
                     .take(self.cfg.n_params)
                     .any(|var| var == spelling)
-        });
-        (!local && self.overloads.is_function(spelling)).then(|| spelling.to_string())
+        })
     }
 
     /// `value`, the value of `expression` its consumer takes, as the
@@ -782,6 +806,7 @@ impl<'a> Emitter<'a> {
             } => self.external_call(ctx, expression, node, (symbol, operands)),
             CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
             op if op.is_method_call() => self.method_call(ctx, expression, node),
+            CheckedOp::Invoke { .. } => self.invocation(ctx, (expression, node), None),
             CheckedOp::Prefix(op, ..) if *op != PrefixOp::Not && contracted(node) => {
                 self.operator_call(ctx, expression, node)
             }
@@ -1231,15 +1256,11 @@ impl<'a> Emitter<'a> {
         (slot_ty, uses): (&Ty, Uses),
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let (read, handle) = self.slot_handle(ctx, slot, slot_ty, &location)?;
         let read_ty = node.ty.clone().unwrap_or_else(|| match slot_ty.kind() {
             TyKind::Ref(reference) => reference.referent.clone(),
             _ => slot_ty.clone(),
         });
-        let ty = import_type(ctx, &read_ty).map_err(|error| self.failed(&error))?;
-        let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
-        self.define(ctx, op, &[read]);
-        let value = op.deref(ctx).get_result(0);
+        let value = self.referent(ctx, slot, (slot_ty, &read_ty), &location)?;
         if !uses.copy {
             return Ok(value);
         }

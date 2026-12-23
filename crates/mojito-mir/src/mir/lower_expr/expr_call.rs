@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::{CheckedConstruction, CheckedExpr};
+use mojito_ir::call_contract::is_callable_bound;
 use mojito_types::types::TyKind;
 
 impl<'a> Flatten<'a> {
@@ -40,7 +41,16 @@ impl<'a> Flatten<'a> {
             return self.call_through_value(call, callee, None, args, kwargs);
         }
         if let Some(variable) = local {
-            let callee = if self.runtime_aliases.contains(&variable)
+            let place = self.var_place(variable);
+            // A reference parameter's `def(...)` bound callee is addressed
+            // where it lies, so its own place is read, not its referent
+            // through a handle the call would leave unread.
+            let callee = if let Some(ty) = place.ty.clone().filter(is_callable_bound)
+                && self.runtime_aliases.contains(&variable)
+                && !self.place_holds_reference(&place)
+            {
+                self.read_callee_place(call.location(), place, ty)
+            } else if self.runtime_aliases.contains(&variable)
                 || self.aliases.contains_key(&variable)
             {
                 self.read_slot(variable, call.location(), None)
@@ -202,10 +212,24 @@ impl<'a> Flatten<'a> {
         )
     }
 
+    /// The callee of type `ty` read whole from `place` at `location`: one
+    /// `place.load`, which [`Self::address_bound_callee`] turns into the
+    /// place's reference for a `def(...)` bound.
+    fn read_callee_place(&mut self, location: SourceSpan, place: MirPlace, ty: Ty) -> Reg {
+        let callee = self.fresh_typed(location, Some(place.root), ty);
+        self.emit(MirInstr::LoadPlace {
+            dest: callee,
+            place,
+        });
+        callee
+    }
+
     /// The invocation of callable field `field` of `object`
-    /// (`holder.callback(1)`), its checked type `callable`: the field's
-    /// value is read from the receiver and called indirectly, its place the
-    /// callee's, so a stored closure environment stays reachable.
+    /// (`holder.callback(1)`), its checked type `callable`: the field of an
+    /// object with a place is read from its own place, as a named callee
+    /// is, and that of any other out of the object's value; it is called
+    /// indirectly, its place the callee's, so a stored closure environment
+    /// stays reachable.
     fn field_invocation(
         &mut self,
         call: Node<'a>,
@@ -215,17 +239,24 @@ impl<'a> Flatten<'a> {
         args: &[Node<'a>],
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Reg {
-        let (recv, recv_place) = self.lower_call_receiver(object);
-        let callee = self.fresh_typed(call.location(), None, callable.clone());
-        self.emit(MirInstr::GetField {
-            dest: callee,
-            base: recv,
-            field: field.to_owned(),
-        });
-        let callee_place = recv_place.map(|mut place| {
+        let (callee, callee_place) = if let Some(mut place) = self.callable_receiver_place(object) {
             place.project(Proj::Field(field.to_owned()), callable.clone());
-            place
-        });
+            let callee = self.read_callee_place(call.location(), place.clone(), callable.clone());
+            (callee, Some(place))
+        } else {
+            let (recv, recv_place) = self.lower_call_receiver(object);
+            let callee = self.fresh_typed(call.location(), None, callable.clone());
+            self.emit(MirInstr::GetField {
+                dest: callee,
+                base: recv,
+                field: field.to_owned(),
+            });
+            let callee_place = recv_place.map(|mut place| {
+                place.project(Proj::Field(field.to_owned()), callable.clone());
+                place
+            });
+            (callee, callee_place)
+        };
         let resolved = callable_target(&call.checked.op);
         let raises = call.raises();
         self.emit_indirect_invocation(

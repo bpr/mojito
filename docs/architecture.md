@@ -1117,7 +1117,9 @@ policy or data-model responsibilities to focused children:
   otherwise, through which a body owning a moved capture writes the
   caller's storage, as upstream's `read self` takes a `!lit.ref`. A call
   through a `def(...)` bound passes its callee's place the same way
-  (`Flatten::address_bound_callee`). A first-class use is the storage itself, as
+  (`Flatten::address_bound_callee`), the reference formed where the callee
+  is written, ahead of the arguments, from its own place: a local's or a
+  parameter's slot, or a field of the object's. A first-class use is the storage itself, as
   upstream's `emitClosure` returns it: the check types the value as a
   struct nested in the closure's declaration
   (`symbol::nested_closure_storage_name`), registered as a checker struct
