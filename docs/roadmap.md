@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3490**.
+Next free ID: **R3491**.
 
 ## Ordered Work
 
@@ -17103,6 +17103,27 @@ residue found inside a task moves to the task that owns its fix.
 ### Packaging, Artifacts, And Developer Tooling
 
 Track: `tooling`.
+
+- [ ] **R3490 A `cargo` command beside a smoke or focused run fails its
+  native fixtures**
+
+  Problem: `scripts/smoke` and `scripts/focused` run `target/debug/mojito`,
+  built with `backend-pliron`. A plain `cargo build` or `cargo run` in the
+  same tree replaces it, and each native fixture still to run fails with
+  "this mojito build lacks the `backend-pliron` feature".
+  - The loop then takes the failures for the last task's, and spends a repair
+    session on them.
+  - Cause: both scripts run the shared path, `BIN` in `scripts/tierlib.py`.
+  - Lever: after the build, copy the binary to a path of the script's own
+    (`target/smoke/`) and run that. Take the copy only once its build is known
+    to be the one with the feature, and check that the copy still finds the
+    bundled library and the runtime archive.
+  - Seen after R3440 (2026-12-23): another session's `cargo run` swapped the
+    binary 100 s into the run, and 33 fixtures failed. A run with nothing
+    beside it passed on the same commit.
+  - Done when a smoke run passes with a plain `cargo build` started during it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1954 An older artifact's parameterized associated type keeps
   its one-binder pack arguments**
