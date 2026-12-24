@@ -6,7 +6,15 @@
 //! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]) and builds
 //! the `kgen.generator` of it: each slot a `lit.var.decl` or an entry
 //! argument, and each value named `r<N>`, its register.
-//! [`emit_program`] builds a whole program's. The frame is a lowering unit's ([`emit_unit`]): a top-level
+//! [`emit_program`] builds a whole program's.
+//!
+//! Every symbol is declared before any body is emitted, as upstream's
+//! emitter declares it ([`declare_program`]): the program's structs and
+//! frames, and what each body nests ([`closure_analysis`],
+//! [`comptime_thunks`]), each closure's storage over binders of its own
+//! ([`storage_binders`]).
+//!
+//! The frame is a lowering unit's ([`emit_unit`]): a top-level
 //! `def`'s, a struct's method's or initializer's, a trait default's, or
 //! the wrapper of one a struct inherits, each with its receiver and its
 //! named result, an `out` parameter or an initializer's `out self`; a
@@ -86,13 +94,17 @@
 //! a stable label ([`EmitError::Refused`]), which fails the compile.
 
 mod address_ops;
+mod binders;
 mod callables;
 mod calls;
+mod closure_analysis;
 mod closure_storage;
 mod closures;
 mod collectors;
 mod comprehensions;
+mod comptime_thunks;
 mod conversions;
+mod declare;
 mod defaults;
 mod destructuring;
 mod emitter;
@@ -107,6 +119,7 @@ mod places;
 mod program;
 mod references;
 mod stmts;
+mod storage_binders;
 mod storage_members;
 mod stores;
 mod subscripts;
@@ -116,5 +129,6 @@ mod variant_ops;
 mod walruses;
 mod write_backs;
 
+pub use declare::{Declared, declare_program};
 pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};
 pub use program::{EmittedProgram, emit_program};

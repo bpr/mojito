@@ -83,16 +83,16 @@ mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-ir          the values an op holds, below MIR and the dialects
                    (registers, constants, places, locations, core rows),
-                   the ownership, call, inlining, and folding rules
-                   both crates' passes read, and the program's
-                   declarations, built before any body
+                   and the ownership, call, inlining, and folding rules
+                   both crates' passes read (declares nothing)
 mojito-mir         the MIR the emitted ops export to, its verifier and its
                    text (no lowering, no reader)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)
-mojito-emit        the emitter: a body's ops built straight from the
-                   checked program's HIR (upstream's IREmitter); no MIR
+mojito-emit        the emitter: the program's declarations, then each
+                   body's ops built straight from the checked program's
+                   HIR (upstream's IREmitter); no MIR
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)

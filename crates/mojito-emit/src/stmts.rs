@@ -432,7 +432,7 @@ impl Emitter<'_> {
     }
 
     /// A compile-time test's value, as its op's `i1` attribute takes it
-    /// ([`mojito_ir::binders::EnclosingBinders::comptime_test_value`]).
+    /// ([`crate::binders::EnclosingBinders::comptime_test_value`]).
     pub fn comptime_test(&self, value: Option<&ParamExpr>) -> Result<Const, EmitError> {
         match value.and_then(|value| self.binders.comptime_test_value(value)) {
             Some(value) => Ok(value),

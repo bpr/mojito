@@ -48,14 +48,8 @@ use mojito_dialect::mojito::{
 };
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr, VarId};
-use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::call_bindings::lends_parameter_immutably;
-use mojito_ir::closures::CaptureSlots;
-use mojito_ir::comptime_thunks::ComptimeThunks;
-use mojito_ir::declare::{
-    DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
-    replace_abstract_self, requirement_binders,
-};
+use mojito_ir::call_defaults::replace_abstract_self;
 use mojito_ir::origin_loans::TransferDomains;
 use mojito_ir::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_ir::{LoopLabel, MirLoan, MirLoc, TryLabel};
@@ -63,9 +57,16 @@ use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 
+use crate::binders::{EnclosingBinders, value_and_type_binders};
 use crate::calls::AwaitedSetup;
+use crate::closure_analysis::CaptureSlots;
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
+use crate::comptime_thunks::ComptimeThunks;
+use crate::declare::{
+    DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
+    requirement_binders,
+};
 use crate::storage_members::StorageCall;
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};

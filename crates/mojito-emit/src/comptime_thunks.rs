@@ -4,11 +4,10 @@
 //! Upstream's parser gives a local alias its value attribute
 //! (`lit.alias.decl`), and a call inside a parameter expression the
 //! generator it applies. Here the check names each expression it lifts
-//! (`$comptime$<owner>$c<k>`), and the owner's lowering builds the function
-//! that name applies. Both MIR's lowering and the emitter read the rule,
-//! once per body, before either builds an op of it ([`ComptimeThunks::of`]),
-//! and the declaration pass, before either builds any body
-//! ([`ComptimeThunks::declared`]).
+//! (`$comptime$<owner>$c<k>`), and the emitter builds the function that name
+//! applies beside its owner's. It reads the rule once per body, before it
+//! builds an op of it ([`ComptimeThunks::of`]), and the declaration pass
+//! before any body ([`ComptimeThunks::declared`]).
 
 use std::collections::{HashMap, HashSet};
 

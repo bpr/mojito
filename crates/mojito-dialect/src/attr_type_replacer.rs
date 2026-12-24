@@ -5,10 +5,10 @@
 //! type and every part an attribute holds, by the policy a client gives as
 //! a [`Replacement`]: a call's binding of its callee's parameters
 //! ([`Instantiation`], which `transforms::instantiation` applies to a
-//! cloned generator), or the move of a closure storage's enclosing binders
-//! to its own ([`StorageBinders`], which the emitter applies to each
-//! generator it built under the storage, by [`replace_generator`]). The
-//! walk over the same parts is `attr_type_walker`'s.
+//! cloned generator), or the emitter's move of a closure storage's
+//! enclosing binders to its own, applied to each generator it built under
+//! the storage ([`replace_generator`]). The walk over the same parts is
+//! `attr_type_walker`'s.
 
 use std::collections::HashMap;
 
@@ -27,7 +27,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ir::instantiation::Instantiation;
-use mojito_ir::storage_binders::StorageBinders;
 use mojito_ir::{Const, MirParamArg};
 use mojito_types::param_expr::{ParamError, ParamRef};
 use mojito_types::types::{
@@ -125,49 +124,6 @@ impl Replacement for Instantiation<'_> {
 
     fn param_arg(&self, arg: &mut MirParamArg) -> std::result::Result<(), ParamError> {
         self.instantiate_param_arg(arg)
-    }
-}
-
-/// The move of a storage's enclosing binders, which leaves no site open.
-impl Replacement for StorageBinders {
-    const REPLACES_CONTRACTS: bool = true;
-
-    fn ty(&self, ty: &Ty) -> std::result::Result<Ty, ParamError> {
-        Ok(self.moved(ty))
-    }
-
-    fn constant(&self, constant: &mut Const) -> std::result::Result<(), ParamError> {
-        self.move_constant(constant);
-        Ok(())
-    }
-
-    fn variant_index(&self, index: &mut VariantIndex) -> std::result::Result<(), ParamError> {
-        self.move_variant_index(index);
-        Ok(())
-    }
-
-    fn field_index(&self, index: &mut FieldIndex) -> std::result::Result<(), ParamError> {
-        self.move_field_index(index);
-        Ok(())
-    }
-
-    fn binder(&self, binder: &mut ParamRef) -> std::result::Result<(), ParamError> {
-        self.move_param_ref(binder);
-        Ok(())
-    }
-
-    fn ty_arg(&self, arg: &mut TyArg) -> std::result::Result<(), ParamError> {
-        self.move_ty_arg(arg);
-        Ok(())
-    }
-
-    fn param_arg(&self, arg: &mut MirParamArg) -> std::result::Result<(), ParamError> {
-        self.move_param_arg(arg);
-        Ok(())
-    }
-
-    fn param_decls(&self, decls: &mut [ParamDecl]) {
-        self.move_decls(decls);
     }
 }
 

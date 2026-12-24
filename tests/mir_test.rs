@@ -3042,7 +3042,7 @@ def main():
             Path::new("nested.mojo"),
         )
         .expect("the program compiles");
-    let declared = mojito::mir::declare_program(compiled.checked(), None);
+    let declared = mojito::emit::declare_program(compiled.checked(), None);
     assert_eq!(declared.invariant_errors, Vec::<String>::new());
     let declarations = declared.declarations;
     for (name, _) in &compiled.mir().functions {

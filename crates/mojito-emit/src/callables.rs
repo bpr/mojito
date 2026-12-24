@@ -45,7 +45,6 @@ use mojito_ir::call_contract::{callable_contract, called_bound_requirement, is_c
 use mojito_ir::call_defaults::{DefaultBindings, value_bindings};
 use mojito_ir::call_shape::{CallShape, ShapedCallee};
 use mojito_ir::callable_contract::call_instantiation;
-use mojito_ir::closures::generic_callable_param_decls;
 use mojito_ir::instantiation::peel_refs;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::{Const, MirPlace, Proj, UseMode};
@@ -54,6 +53,7 @@ use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 use crate::calls::{
     CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written,
 };
+use crate::closure_analysis::generic_callable_param_decls;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;

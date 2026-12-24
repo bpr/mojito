@@ -36,20 +36,20 @@ use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::binders::EnclosingBinders;
-use mojito_ir::closures::{
-    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, capture_parameters, def_of,
-    scope_registry, shadowed_captures,
-};
-use mojito_ir::declare::DefaultSite;
 use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::storage_binders::StorageBinders;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{Ty, TyArg};
 
+use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
+use crate::closure_analysis::{
+    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, capture_parameters, def_of,
+    scope_registry, shadowed_captures,
+};
 use crate::closure_storage::StorageReceiver;
+use crate::declare::DefaultSite;
 use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
+use crate::storage_binders::StorageBinders;
 use crate::thunks::emit_defaults;
 
 /// The closures a body sees: the binders its declaration begins with,

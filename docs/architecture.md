@@ -81,12 +81,16 @@ depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
 which builds a body's `kgen.generator` straight from the checked program's
 HIR region tree through the dialects' builders (stage W4 of
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
+declares the program before it emits a body, as upstream's emitter does
+(`declare.rs`, over the closure analysis of `closure_analysis.rs` and the
+lifted expressions of `comptime_thunks.rs`), and `mojito-ir` declares
+nothing. It
 builds the frame of every lowering unit the program spells (a top-level
 `def`, a struct's method or initializer, a trait default, and the
 wrapper of one a struct inherits, with its receiver and its named
 result) and of the module initializer, a function taking `*args` or
 `**kwargs` binding each collector's one slot by one rule
-(`mojito_ir::declare::body_parameter_ty`), the statements and
+(`mojito_emit::declare::body_parameter_ty`), the statements and
 structured control flow, places, leaf expressions, operators (an `and`
 or `or` whose result is an operand's value included), and direct calls
 (their operands, call-result slots, error regions, and transfers of
@@ -126,7 +130,7 @@ upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda there, its lifted
 body's generator framed in the scope its declaration sees and returned
 beside the body's, over the closure
-analysis (`mojito_ir::closures`). It builds a
+analysis (`mojito_emit::closure_analysis`). It builds a
 capturing closure's storage in a slot, by its `__init__` over the
 captures, and calls and reads it there. The lifted body is that storage's
 method: it takes the storage as its leading `read` parameter, and binds
@@ -134,7 +138,7 @@ each capture, at its head, to a reference to the field keeping it
 (`Emitter::capture_storage_prologue`), as upstream's
 `liftClosureIntoMethod` does. The storage's synthesized members and its
 `__call__` witness are emitted beside that method (`storage_members.rs`),
-by the rules `mojito_ir::closures`' `ClosureStorage` states. Once everything lifted under a storage is
+by the rules `mojito_emit::closure_analysis`' `ClosureStorage` states. Once everything lifted under a storage is
 emitted, each reference to an enclosing binder the storage declares as its
 own moves to it (`Emitter::own_storage_binders`), as `liftClosure` replaces
 them. A call of any other closure is
@@ -152,7 +156,7 @@ fieldwise constructor and lifecycle members the compiler synthesizes for a
 struct, built field by field, with the functions lifted for its
 parameters' evaluated defaults and for its compile-time expressions, which
 the declaration pass and the emitter find by one rule
-(`mojito_ir::comptime_thunks::ComptimeThunks::of`). A local `comptime`
+(`mojito_emit::comptime_thunks::ComptimeThunks::of`). A local `comptime`
 binding of a parameter expression has no slot and no op: each read is the
 expression, as upstream's alias is its value attribute, and a display is
 built where it crosses to run time. It refuses
@@ -216,7 +220,7 @@ Vec<Stmt>
   -> source validation
   -> comptime elaboration
   -> check
-  -> declarations, every one (mojito_ir::declare::declare_program)
+  -> declarations, every one (mojito_emit::declare::declare_program)
   -> HIR region tree
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied)
@@ -540,8 +544,7 @@ import (every compilation that links the bundled library):
   package callable's summaries as committed effects. The
   checked arena, explicit destruction, and lowering therefore see the
   program's own statements alone.
-- **Declaration** (`mir::declare_program`, crate `mojito-ir`'s
-  `declare.rs`) declares the program's structs and frames before any
+- **Declaration** (`mojito_emit::declare_program`, `declare.rs`) declares the program's structs and frames before any
   body, as upstream's emitter declares each symbol first, and links the
   package's declarations (`declarations::link_declarations`).
   **Lowering** (`mir::emit_program`) lowers the checked
@@ -1046,15 +1049,14 @@ policy or data-model responsibilities to focused children:
   oracle and free helpers, and `method_calls`/`origins` are themselves
   directory modules split by responsibility. See `docs/symbol-map.md` for
   the per-file responsibility map.
-- `mir/mod.rs` lowers ordinary code; `mir/ir.rs` defines the MIR data model and
-  `mir/nested.rs` owns nested-function lifting, over the analysis of a
-  body's closures below MIR (`mojito_ir::closures`: its nested
-  declarations, their captures and storages, and the registry a body
-  resolves a closure through), which the emitter reads too. It declares
-  nothing: the declaration pass declares each lifted body, default's or
+- `mir/ir.rs` defines the MIR data model, and `mojito-emit`'s `closures.rs`
+  owns nested-function lifting, over the analysis of a body's closures
+  (`mojito_emit::closure_analysis`: its nested declarations, their captures
+  and storages, and the registry a body resolves a closure through). The
+  walk of a body declares nothing: the declaration pass declares each lifted body, default's or
   compile-time expression's function, and closure storage before any body
-  is lowered (`mojito_ir::declare::nested`), as upstream declares a
-  closure's storage before it emits its body, so the lowering takes the
+  is emitted (`mojito_emit::declare::nested`), as upstream declares a
+  closure's storage before it emits its body, so the emitter takes the
   program's declarations by shared reference. A
   lifted function without storage (a capture-free `def`) is a generator over its enclosing declarations'
   binders: its declaration names the declaration it is nested in
@@ -1123,8 +1125,8 @@ policy or data-model responsibilities to focused children:
   declaration pass declares the storage, its members, its method, and
   everything nested in it over the struct's binders at once
   (`declare::nested::own_storage_binders`), and once the closure is
-  lowered, `mir/nested.rs`'s `own_storage_binders`, by the rule both share
-  with the emitter (`mojito_ir::storage_binders::StorageBinders`),
+  emitted, `Emitter::own_storage_binders`, by the rule both share
+  (`mojito_emit::storage_binders::StorageBinders`),
   moves every reference in those bodies to them, while the
   declaration names the storage at the enclosing binders and passes them
   to the `__init__` as its compile-time arguments. The struct
@@ -1588,7 +1590,7 @@ for the display, which the check names by the binding and applies to every
 binder in scope (`Checker::record_display_binding`). MIR keeps the binding,
 a reference to its value's node, for the scope that declares it, as an SSA
 use names its definition (`DisplayBinding`, `ComptimeThunks::display`), and lifts the display under
-that name where it is declared (`mojito_ir::comptime_thunks`), and every
+that name where it is declared (`mojito_emit::comptime_thunks`), and every
 header over the name carries that one application. A type or a parameter
 argument reads the sequence: an element by position is `param_list.get`
 over it and the length is the builtin application `param_list.length`
@@ -1636,13 +1638,13 @@ occurrences of one
 expression over the same bindings share it, as the pin identifies them by
 structure, and arithmetic over applications stays arithmetic. What a body
 lifts is found once, before any op of it is built
-(`mojito_ir::comptime_thunks::ComptimeThunks::of`, which walks the body's
+(`mojito_emit::comptime_thunks::ComptimeThunks::of`, which walks the body's
 checked nodes with `CheckedTables::walk` and skips a nested declaration's
 body and every statement no path reaches: an untaken `comptime if` arm, the
 statements after a `return`), over the narrowest scope that
 declares its binders. The declaration pass declares those functions by
-the same walk before any body has its HIR (`ComptimeThunks::declared`). MIR's lowering and the emitter both build those
-functions, and read the expression as that application wherever
+the same walk before any body has its HIR (`ComptimeThunks::declared`). The emitter builds those
+functions, and reads the expression as that application wherever
 it denotes one (`ComptimeThunks::application`). Every other position
 reads the constant as its value too, lowered as any parameter constant
 is, as the pin reads its `kgen.param.constant`: only the lifted function
@@ -2780,7 +2782,7 @@ a callable — a local `comptime` binding, a `comptime if` condition, a
 operand, a module constant's initializer — is bound by the check as a
 parameter expression (an `Apply` of the callee, or of a
 function the check names for a general expression, which MIR lifts,
-`mojito_ir::comptime_thunks::ComptimeThunks::of`), and served by
+`mojito_emit::comptime_thunks::ComptimeThunks::of`), and served by
 the elaborator below MIR, which runs the instance's reference closure as
 `kgen.func` ops on the VM (`Specializer::demand_application`,
 `Backend::load_fragment`, `VmBackend::evaluate`). A closed value is the check's too: a
@@ -4362,7 +4364,7 @@ forwarding call, and only a dispatched call reaches a wrapper instance, as
 on the pin. Its parameters'
 defaults are its member's, held once by the member's lowered declaration,
 as upstream's wrapper takes them from `getTraitFunctionSignature`: the
-declaration pass's `adopt_member_defaults` (`mojito-ir/src/declare.rs`)
+declaration pass's `adopt_member_defaults` (`mojito-emit/src/declare.rs`)
 copies them onto the wrapper's declaration once the package is attached, an evaluated default applied to the wrapper's
 instantiation of the member (`CheckedConst::Evaluate::arguments`, read off its
 checked forwarding-call op's `CheckedCallee::instantiated_args`), so the elaborator binds the member's default
@@ -5840,7 +5842,7 @@ emission::emit_package_unit(unit: &UnitProgram, declarations: &MirDeclarations)
 ```
 
 Compilation declares the program first (`declare_program`, crate
-`mojito-ir`) and emits it with `emit_declared_program`, which also checks
+`mojito-emit`) and emits it with `emit_declared_program`, which also checks
 its lifetimes; `emitted_program` does both for a program importing no
 package. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
@@ -6739,7 +6741,7 @@ synthesized tier, `DeclarationTable::synthesize`), and records the
 inflation, which the seal makes an `ImplicitOp::Inflate` node wrapping the
 reference's, which MIR lowers as an empty
 `MakeStruct`, and which the declaration pass declares the struct from
-(`inflated_function_declarations`, `mojito-ir/src/declare.rs`). A capture-free nested `def` or lambda inflates too, its
+(`inflated_function_declarations`, `mojito-emit/src/declare.rs`). A capture-free nested `def` or lambda inflates too, its
 `__CALL__` the nested generator applied to the enclosing binders
 (`Checker::nested_callable_symbol`), and a bracket over a generic one
 (`inner[5]`) applied next to the arguments the bracket bound; the elaborator names the requirement

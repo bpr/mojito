@@ -4,15 +4,15 @@
 //! resolved for it, the storage struct the check declared for a capturing
 //! one, and the registry a body resolves a nested binding through, as
 //! upstream's `ClosureEmitter` reads a closure's declaration where its
-//! body is emitted. Both MIR's lowering and the emitter read them.
+//! body is emitted. The declaration pass declares what it finds
+//! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use mojito_ast::ast::{ArgConvention, CaptureKind};
 use mojito_checked::checked::{
-    CheckedClosureStorage, CheckedDef, CheckedFnParam, CheckedNodeId, CheckedProgram,
-    CheckedStmtId, CheckedStmtOp,
+    CheckedClosureStorage, CheckedDef, CheckedNodeId, CheckedProgram, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_checked::declaration::FunctionDeclaration;
@@ -92,7 +92,7 @@ pub struct ClosureStorage {
     /// the closure names, in its fields, its signature, or its body, as the
     /// check collected them (`CheckedClosureUses::binders`), which
     /// [`crate::storage_binders`] moves to its own once its members are
-    /// lowered, then the origin parameter each reference field
+    /// emitted, then the origin parameter each reference field
     /// refers through, already its own.
     pub param_decls: Vec<ParamDecl>,
     /// `param_decls` declared as the struct's own
@@ -599,26 +599,6 @@ pub fn forwarded_reference(method: &FunctionDeclaration) -> Option<RefTy> {
     })
 }
 
-/// The mutability each slot's `ref` handle of a nested function has, its
-/// `leading` captures or storage first: that of the `!lit.ref` type
-/// `arguments`, aligned with `regular`, declares it at.
-pub fn nested_handle_binders(
-    leading: usize,
-    caller_params: &[(usize, &CheckedFnParam)],
-    regular: &[(usize, &CheckedFnParam)],
-    arguments: &[Option<RefTy>],
-) -> Vec<Option<Mutability>> {
-    std::iter::repeat_n(None, leading)
-        .chain(caller_params.iter().map(|(_, parameter)| {
-            regular
-                .iter()
-                .position(|(_, candidate)| std::ptr::eq(*candidate, *parameter))
-                .and_then(|position| arguments.get(position).cloned().flatten())
-                .map(|reference| reference.mutability)
-        }))
-        .collect()
-}
-
 /// The declared list of the generic callable `callable`, or of the one a
 /// reference to it (a captured callable) refers to.
 pub fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
@@ -691,13 +671,13 @@ fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
 }
 
 /// The storage struct of the capture-list `def` or capturing lambda
-/// `child`, lowered from the declaration the check made (`declared`),
+/// `child`, made from the declaration the check made (`declared`),
 /// whose captured siblings `registry` registers: a reference field to a
 /// captured sibling refers to its storage struct, and the struct is applied
 /// to the enclosing binders the check collected
 /// ([`CheckedClosureStorage::uses`]), as upstream's `emitClosureInstance`
 /// applies it; [`crate::storage_binders`] moves them to the storage's own
-/// once its members are lowered. `None` for one the check recorded no uses
+/// once its members are emitted. `None` for one the check recorded no uses
 /// for.
 ///
 /// [`CheckedClosureStorage::uses`]: CheckedClosureStorage::uses

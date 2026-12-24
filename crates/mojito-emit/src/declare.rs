@@ -1,5 +1,5 @@
 //! A program's declarations, built from its checked program before any
-//! body is lowered, as upstream's emitter declares each function's symbol
+//! body is emitted, as upstream's emitter declares each function's symbol
 //! and type before it emits a body.
 //!
 //! [`declare_program`] declares every struct the program spells or a
@@ -9,7 +9,7 @@
 //! lift, and its nested `def`s and lambdas, with each closure storage and
 //! its members. It links an imported package's declarations, adopts each
 //! trait default wrapper's member defaults, and records each struct's
-//! lifecycle members. A body's lowering reads every declaration from the
+//! lifecycle members. The walk of a body reads every declaration from the
 //! result and makes none.
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
@@ -28,8 +28,10 @@ use mojito_checked::declarations::{CollectorParams, Declarations, link_declarati
 use mojito_checked::package::PackageDeclarations;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
+use mojito_ir::call_defaults::replace_abstract_self;
+use mojito_ir::slots::returns_out_self;
+use mojito_ir::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,8 +42,6 @@ pub mod nested;
 use nested::{declare_body, declare_module_thunks, declare_thunk};
 
 use crate::binders::{EnclosingBinders, value_and_type_binders};
-use crate::slots::returns_out_self;
-use crate::struct_reads::LIFECYCLE_MEMBERS;
 
 /// A program's declarations, and the violations of the checked-program
 /// contract found building them.
@@ -528,9 +528,10 @@ impl ParameterDefault {
 ///
 /// It is an evaluated parameter default's (`$default$<owner>$<parameter>`),
 /// or a compile-time expression's (`$comptime$…`,
-/// [`crate::comptime_thunks::ComptimeThunks::declared`]). It holds its name, the node of the expression it returns at `ty`, and
-/// the binders the expression reads, which it declares as its own and the
-/// elaborator instantiates with its owner instance's arguments.
+/// [`crate::comptime_thunks::ComptimeThunks::declared`]). It holds its name,
+/// the node of the expression it returns at `ty`, and the binders the
+/// expression reads, which it declares as its own and the elaborator
+/// instantiates with its owner instance's arguments.
 pub struct LiftedThunk {
     pub name: String,
     pub node: CheckedNodeId,
@@ -764,13 +765,6 @@ pub fn runtime_variadic_index<P: DeclaredParam>(
             })
             .count(),
     )
-}
-
-/// `ty`, a requirement's type spelled over the abstract `Self`, with
-/// `Self` the type `replacement`: its trait's `_Self` where the
-/// requirement's defaults are lifted, a receiver's type at a call.
-pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
-    mojito_types::types::rewrite_ty(ty, &mut SelfAs(replacement)).ok()
 }
 
 /// `ty`, a declaration's checked type for `description`; when the check
@@ -1521,22 +1515,6 @@ fn default_constant(checked: &CheckedProgram, default: CheckedNodeId) -> Option<
             instantiated_args: conversion.instantiated_args.clone(),
         }),
         _ => CheckedConst::from_node(checked.tables(), default),
-    }
-}
-
-/// The rewrite of a requirement's abstract `Self` to another type.
-struct SelfAs<'a>(&'a Ty);
-
-impl mojito_types::types::TyRewrite for SelfAs<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        matches!(ty.kind(), TyKind::SelfType).then(|| self.0.clone())
-    }
-
-    fn expr(
-        &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-        Ok(expr.clone())
     }
 }
 

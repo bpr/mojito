@@ -10,8 +10,7 @@
 //! (`$default$f$x`) to the arguments of the binders it declares
 //! ([`OmittedDefault`]). [`omitted_arguments`] binds each slot a call
 //! leaves out, and [`passes_positionally`] says where the filled operand
-//! goes. Both MIR's argument fill and the emitter read these rules; each
-//! builds the default's ops itself.
+//! goes. The emitter builds the default's ops by these rules.
 
 use crate::Const;
 use mojito_ast::ast::ArgConvention;
@@ -23,12 +22,11 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, mentions, names_binder, replace_argument_parameters,
-    replace_parameters,
+    ParamDecl, Ty, TyArg, TyKind, TyRewrite, mentions, names_binder, replace_argument_parameters,
+    replace_parameters, rewrite_ty,
 };
 
 use crate::call_shape::ShapedCallee;
-use crate::declare::replace_abstract_self;
 
 /// The arguments a call binds the callee's binders, and those in scope
 /// around it, to; at a call of a requirement, the receiver's value type
@@ -314,6 +312,13 @@ pub fn close_parameter_type(ty: &Ty, bound: &[(ParamDecl, TyArg)]) -> Option<Ty>
     .then_some(closed)
 }
 
+/// `ty`, a requirement's type spelled over the abstract `Self`, with
+/// `Self` the type `replacement`: its trait's `_Self` where the
+/// requirement's defaults are lifted, a receiver's type at a call.
+pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
+    rewrite_ty(ty, &mut SelfAs(replacement)).ok()
+}
+
 /// The type a literal default's constant has before conversion.
 pub fn literal_type(literal: &CheckedConst) -> Ty {
     match literal {
@@ -557,6 +562,19 @@ fn declared_within(caller: &str, enclosing: &str, declarations: &Declarations) -
             .and_then(|declaration| declaration.enclosing.as_deref());
     }
     false
+}
+
+/// The rewrite of a requirement's abstract `Self` to another type.
+struct SelfAs<'a>(&'a Ty);
+
+impl TyRewrite for SelfAs<'_> {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        matches!(ty.kind(), TyKind::SelfType).then(|| self.0.clone())
+    }
+
+    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        Ok(expr.clone())
+    }
 }
 
 #[cfg(test)]

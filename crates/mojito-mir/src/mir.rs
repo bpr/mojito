@@ -21,7 +21,6 @@ pub use mojito_checked::declarations::{
 };
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
-pub use mojito_ir::declare::{Declared, declare_program};
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::{PopOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;

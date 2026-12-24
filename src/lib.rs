@@ -102,10 +102,10 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     let checked = checker::check_program(program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
     let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
-    let mir::Declared {
+    let emit::Declared {
         declarations,
         invariant_errors,
-    } = mir::declare_program(&checked, None);
+    } = emit::declare_program(&checked, None);
     if !invariant_errors.is_empty() {
         return Err(invalid(invariant_errors));
     }

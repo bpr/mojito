@@ -6,19 +6,21 @@
 //! holds with the struct's. [`StorageBinders`] is that replacement's rule
 //! at each kind of site: the declaration pass applies it to what is
 //! declared under a storage ([`crate::declare::nested`]), and the emitter
-//! to the ops it built there, by the dialects' replacer (`attr_type_replacer`).
+//! to the ops it built there, as the policy ([`Replacement`]) of the dialects'
+//! replacer.
 
 use std::collections::HashMap;
 
-use mojito_checked::checked::ComptimeSequence;
-use mojito_types::param_expr::{ParamBindings, ParamContext, ParamExpr, ParamId, ParamRef};
+use mojito_dialect::attr_type_replacer::Replacement;
+use mojito_ir::value::{Const, MirParamArg};
+use mojito_types::param_expr::{
+    ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamRef,
+};
 use mojito_types::types::{
-    FieldIndex, GenericConstraint, LaneMask, ParamDecl, Ty, TyArg, VariantIndex, names_binder,
+    FieldIndex, GenericConstraint, ParamDecl, Ty, TyArg, VariantIndex, names_binder,
     own_parameter_bindings, replace_argument_parameters, replace_constraint_parameters,
     replace_parameters, replace_value_parameters,
 };
-
-use crate::value::{Const, MirParamArg};
 
 /// The replacement of each enclosing binder a storage declares by the
 /// storage's own.
@@ -120,18 +122,6 @@ impl StorageBinders {
             .map(|moved| *index = moved);
     }
 
-    pub fn move_lane_mask(&self, mask: &mut LaneMask) {
-        let Ok(()) = mask
-            .try_map_exprs(&mut |expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *mask = moved);
-    }
-
-    pub fn move_sequence(&self, source: &mut ComptimeSequence) {
-        let Ok(()) = source
-            .try_map_exprs(&mut |expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *source = moved);
-    }
-
     pub fn move_param_ref(&self, param: &mut ParamRef) {
         if let Some(own) = self.owned.get(&param.id) {
             *param = own.binder();
@@ -210,5 +200,48 @@ impl StorageBinders {
                     TyArg::Origin(..) => false,
                 }
         })
+    }
+}
+
+/// The move of a storage's enclosing binders, which leaves no site open.
+impl Replacement for StorageBinders {
+    const REPLACES_CONTRACTS: bool = true;
+
+    fn ty(&self, ty: &Ty) -> Result<Ty, ParamError> {
+        Ok(self.moved(ty))
+    }
+
+    fn constant(&self, constant: &mut Const) -> Result<(), ParamError> {
+        self.move_constant(constant);
+        Ok(())
+    }
+
+    fn variant_index(&self, index: &mut VariantIndex) -> Result<(), ParamError> {
+        self.move_variant_index(index);
+        Ok(())
+    }
+
+    fn field_index(&self, index: &mut FieldIndex) -> Result<(), ParamError> {
+        self.move_field_index(index);
+        Ok(())
+    }
+
+    fn binder(&self, binder: &mut ParamRef) -> Result<(), ParamError> {
+        self.move_param_ref(binder);
+        Ok(())
+    }
+
+    fn ty_arg(&self, arg: &mut TyArg) -> Result<(), ParamError> {
+        self.move_ty_arg(arg);
+        Ok(())
+    }
+
+    fn param_arg(&self, arg: &mut MirParamArg) -> Result<(), ParamError> {
+        self.move_param_arg(arg);
+        Ok(())
+    }
+
+    fn param_decls(&self, decls: &mut [ParamDecl]) {
+        self.move_decls(decls);
     }
 }

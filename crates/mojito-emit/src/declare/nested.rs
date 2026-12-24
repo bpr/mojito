@@ -8,11 +8,11 @@
 //! before it emits the body, and once the body is emitted `liftClosure`
 //! moves what the storage holds to the storage's own parameters. Here the
 //! declarations take that form at once ([`own_storage_binders`]), and the
-//! bodies move to it once they are lowered.
+//! bodies move to it once they are emitted.
 //!
 //! A closure whose storage the check recorded no uses for, and a
 //! compile-time expression its application does not declare, are declared
-//! no further: the body's lowering reports each.
+//! no further: the body's emission reports each.
 
 use std::collections::HashMap;
 
@@ -36,7 +36,7 @@ use super::{
     fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
-use crate::closures::{
+use crate::closure_analysis::{
     ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_root_children,
     capture_parameters, def_of, scope_registry, thunk_callables,
 };

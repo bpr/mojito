@@ -7,9 +7,9 @@ use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
 use crate::ct::CtValue;
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
-use crate::emit::EmittedProgram;
+use crate::emit::{Declared, EmittedProgram, declare_program};
 use crate::error::{OwnershipError, ParseError, TypeError};
-use crate::mir::{Declared, MirDeclarations, MirProgram};
+use crate::mir::{MirDeclarations, MirProgram};
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
@@ -100,7 +100,7 @@ impl CompiledProgram {
     }
 
     /// The program's declarations: built from the checked program before
-    /// any body ([`crate::mir::declare_program`]), what the emitter lifts as
+    /// any body ([`crate::emit::declare_program`]), what the emitter lifts as
     /// it emits (nested `def`s, closure storages, compile-time expression
     /// functions) among them, and linked with an imported package's.
     pub const fn declarations(&self) -> &MirDeclarations {
@@ -1027,7 +1027,7 @@ impl Compiler {
             invariant_errors,
         } = {
             let _declare = timing::span("declare");
-            crate::mir::declare_program(
+            declare_program(
                 &checked,
                 package.as_deref().map(|package| &package.declarations),
             )

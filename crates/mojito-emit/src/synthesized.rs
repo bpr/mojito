@@ -24,14 +24,14 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, VarId};
 use mojito_ir::call_contract::owned_convention;
-use mojito_ir::closures::CaptureSlots;
-use mojito_ir::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::{MirPlace, Proj, UseMode};
 use mojito_types::origin::RefTy;
 use mojito_types::types::{ParamDecl, Ty, TyKind, trivially_register_passable_leaf};
 
+use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
+use crate::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitter, Frame, NamedResult};
 
 /// The body of a synthesized member: the fields it initializes in its

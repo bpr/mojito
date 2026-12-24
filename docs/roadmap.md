@@ -1286,18 +1286,18 @@ closure without storage where its declaration stands, as upstream's
 `ClosureEmitter` does (`crates/mojito-emit/src/closures.rs`), its lifted
 body beside the enclosing one (`emit_unit`), and calls it by
 name or reads it as its `mojito.closure_make`. The analysis both read is
-`mojito_ir::closures`. A capturing closure's storage is built, called, and
+`mojito_emit::closure_analysis`. A capturing closure's storage is built, called, and
 read in the enclosing body since R3448 (2026-12-23,
 `crates/mojito-emit/src/closure_storage.rs`), and its lifted body, the
 storage's method, is framed there since R3449 (2026-12-23). The enclosing
 binders a storage declares as its own move to it in the emitted ops since
 R3450 (2026-12-23), by the rule MIR's lowering applies
-(`mojito_ir::storage_binders`). The storage's synthesized members and its
+(`mojito_emit::storage_binders`). The storage's synthesized members and its
 `__call__` witness are emitted beside the method since R3451 (2026-12-23,
 `crates/mojito-emit/src/storage_members.rs`), and a function inflated where
 it binds a `def(...)` bound since R3452 (2026-12-23), so no closure
 construct is left out. Each closure and storage is declared before any body
-since R3453 (2026-12-23, `mojito_ir::declare::nested`). The R3284 census is
+since R3453 (2026-12-23, `mojito_emit::declare::nested`). The R3284 census is
 `target/probes/r3284x/c2.tsv`.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
@@ -1435,22 +1435,9 @@ Track: `waist-w4c-retire`.
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
 after `waist-w4c`: what asserts on MIR is moved, and the crate and the
 import and export are deleted. What the emitter kept to match the MIR
-lowering's text went with R3505 (2026-12-23). The `waist` track's intro
-holds the stage's rules.
-
-- [ ] **R3506 The declaration pass and the closure analysis sit in
-  `mojito-ir`, where upstream's emitter declares**
-
-  Slice W4.11h of `docs/pliron-backend-pivot-plan.md`. They were put below
-  MIR so both lowerings could read them, and one is left.
-  - Move `mojito_ir::{declare, closures, comptime_thunks, storage_binders}`
-    into `mojito-emit`.
-  - `mojito_ir::call_defaults` reads `declare::replace_abstract_self`, and
-    `mojito-dialect`'s `attr_type_replacer.rs` reads `StorageBinders`.
-    What a lower crate reads stays below.
-  - Done when `mojito-ir` declares nothing.
-  - Depends on R3499.
-  - Model: Opus, Not Planned.
+lowering's text went with R3505 (2026-12-23), and the declaration pass and
+the closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
+track's intro holds the stage's rules.
 
 - [ ] **R3507 The lowering tests assert on MIR instructions**
 
@@ -3134,7 +3121,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `def pick(ref[o] y: Int) -> Int`, with no capture list, fails
     alike, where the pin prints `4` for `pick(xs) + k` over `3` and `1`.
   - Once it checks, it is the first closure whose `__call__` witness
-    returns a reference (`mojito_ir::closures::forwarded_reference`). Pin
+    returns a reference (`mojito_emit::closure_analysis::forwarded_reference`). Pin
     it beside `emits_storage_members` (`tests/emit_test.rs`).
   - Found while landing R3451 (2026-12-23).
   - Depends on nothing.
@@ -13890,7 +13877,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   value", and "carries 0 of its 2 compile-time arguments"), where the pin
   prints `13` for `head(zs)` over `[9]` and `k = 4`.
   - The witness forwards the slot's value
-    (`ClosureStorage::forwarded_argument`, `mojito_ir::closures`), and never
+    (`ClosureStorage::forwarded_argument`, `mojito_emit::closure_analysis`), and never
     binds the method's implicit `ys_is_origin` and `ys_is_mut`.
   - Upstream's `emitStorageCallWitness` declares the method's own
     parameters and passes each argument as the method takes it.

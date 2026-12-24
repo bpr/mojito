@@ -4,7 +4,7 @@
 //! the enclosing struct's and functions' declared parameters, then the
 //! declaration's own, then the indices of the `comptime for` loops entered.
 //!
-//! MIR's lowering and the dialects' emitter read the same rule, as
+//! The declaration pass and the walk of a body read the same rule, as
 //! upstream's emitter resolves a declaration reference against the
 //! parameters its scope declares.
 
@@ -17,7 +17,7 @@ use mojito_checked::closure_uses::LoopIndex;
 use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
-use crate::value::Const;
+use mojito_ir::value::Const;
 
 /// The binders in scope at a declaration: the enclosing struct's and
 /// functions', then its own.

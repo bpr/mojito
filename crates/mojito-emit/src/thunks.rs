@@ -1,7 +1,7 @@
 //! The functions a body lifts for the elaborator to run, each returning one
 //! checked expression: a parameter's evaluated default
 //! (`$default$<owner>$<parameter>`) and a compile-time expression
-//! (`$comptime$<owner>$c<k>`, [`mojito_ir::comptime_thunks`]).
+//! (`$comptime$<owner>$c<k>`, [`crate::comptime_thunks`]).
 //!
 //! Upstream has neither function: its parser gives a parameter its default
 //! as an attribute, and an alias its value, over the generators they apply.
@@ -26,16 +26,16 @@ use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, VarId};
 use mojito_ir::MirPlace;
-use mojito_ir::binders::EnclosingBinders;
-use mojito_ir::closures::{CaptureSlots, NestedInfo, thunk_callables};
-use mojito_ir::comptime_thunks::{ComptimeThunks, DisplayBinding};
-use mojito_ir::declare::{DefaultSite, ParameterDefault};
 use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
+use crate::binders::EnclosingBinders;
 use crate::calls::child;
+use crate::closure_analysis::{CaptureSlots, NestedInfo, thunk_callables};
 use crate::closures::ClosureScope;
+use crate::comptime_thunks::{ComptimeThunks, DisplayBinding};
+use crate::declare::{DefaultSite, ParameterDefault};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
 
 /// The function of each default among `sites` that is not a constant, over the

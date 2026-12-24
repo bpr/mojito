@@ -103,7 +103,6 @@ use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::{CallShape, ShapedCallee};
-use mojito_ir::closures::NestedInfo;
 use mojito_ir::collectors::pack_value_type;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
@@ -118,6 +117,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
+use crate::closure_analysis::NestedInfo;
 use crate::closure_storage::CallCaptures;
 use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;

@@ -31,15 +31,15 @@ use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::closures::{
-    CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
-};
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{MirLoan, MirPlace, Proj};
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::{CallTarget, child};
+use crate::closure_analysis::{
+    CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
+};
 use crate::emitter::{EmitError, Emitter};
 
 /// The storage a closure's lifted body is a method of, which it takes as

@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A program's declarations are now built by the emitter's own crate, as in
+  Mojo: `declare_program` and `Declared` moved from `mojito::mir` to
+  `mojito::emit`, and `mojito-ir` declares nothing (R3506).
+
 - The emitter no longer builds a read whose value nothing uses. A place passed
   by address, a `ref` binding's handle, an element of a `*args` pack, and a
   materialized temporary bound or iterated in its slot are passed without

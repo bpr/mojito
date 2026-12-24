@@ -20,13 +20,13 @@ use mojito_checked::checked::CheckedDef;
 use mojito_checked::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_hir::hir::{Cfg, VarId};
-use mojito_ir::closures::{CaptureSlots, ForwardedArgument, forwarded_reference};
-use mojito_ir::declare::body_parameter_ty;
 use mojito_ir::{MirPlace, UseMode, mir_place_handle_ty};
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 
+use crate::closure_analysis::{CaptureSlots, ForwardedArgument, forwarded_reference};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
+use crate::declare::body_parameter_ty;
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, refused};
 use crate::synthesized::{SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 
