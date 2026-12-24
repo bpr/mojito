@@ -1,0 +1,3 @@
+Compilation error: invalid input program.
+use of uninitialized value 'y.a'
+note: 'y.a' declared here

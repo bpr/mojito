@@ -466,6 +466,3 @@ fn replace_constant(
         .set(ATTR_KEY_VALUE.clone(), value);
     true
 }
-
-#[cfg(test)]
-mod tests;

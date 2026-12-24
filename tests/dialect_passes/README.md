@@ -69,13 +69,26 @@ after the pass, or the pass itself refuses it, and the report is compared
 with `<case>.error`. A `check-lifetimes` error case is a compile's module
 with an operand edited by hand, or the module `import-mojo` prints of a
 program the pass refuses; its `<case>.mojo` says which
-(`check-lifetimes/use_after_move.mojo`). A rule of an op's verifier, or of
+(`check-lifetimes/use_after_move.mojo`). Its report starts with the location
+of the use it refuses, when the case keeps that value's, and is otherwise the
+module's. A rule of an op's verifier, or of
 the symbol uses, that no pass is about has its case in
 `tests/dialect_verifier/`.
 
+## Cases unit tests read
+
+What a pass reads of a body, but does not print, is a unit test over a case's
+input, read by `print::tests::pass_case`
+(`crates/mojito-dialect/src/print.rs`): `owned_values` and `register_loans`
+under `check-lifetimes` hold one generator for each fact
+`transforms/check_lifetimes/tests/` asks.
+
 ## Adding a case
 
-Write it from a real compile, keeping what the case pins:
+Write it from a real compile, keeping what the case pins. A case about one
+rule over a few ops, such as which loads `cse` merges, may be written by hand
+instead, in the form of `tests/dialect_verifier/README.md` ("A rule of one
+op"): it has no `.mojo` beside it, and `mojito opt -` makes it canonical.
 
 1. Write a small Mojo program and print its artifact as the
    pre-elaboration pipeline reads it: `MOJITO_PRE_ELABORATION=0 mojito

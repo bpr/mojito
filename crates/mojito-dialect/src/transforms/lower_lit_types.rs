@@ -1781,6 +1781,3 @@ fn first_use_location(
 fn kgen_pointer(element: Ty) -> Ty {
     Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
 }
-
-#[cfg(test)]
-mod tests;

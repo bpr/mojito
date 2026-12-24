@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+field 'x.a' destroyed out of the middle of a value, preventing the overall value from being destroyed

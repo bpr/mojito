@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.comptime_if` expected 2 regions (one then per condition plus else), but got 3

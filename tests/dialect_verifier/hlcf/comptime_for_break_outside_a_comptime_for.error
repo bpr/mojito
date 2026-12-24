@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.comptime_for_break` is not nested within a suitable parent operation of `kgen.generator`

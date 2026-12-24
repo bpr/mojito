@@ -594,15 +594,12 @@ fn run_pass(
 mod tests {
     use super::*;
     use crate::export::export_declarations;
+    use crate::print::tests::pass_case;
 
     #[test]
     fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
-        let input = include_str!(
-            "../../../../tests/dialect_passes/check-lifetimes/destructor_closes_cycle.mlir"
-        );
-        let ctx = &mut Context::new();
-        crate::register(ctx).expect("the dialects register");
-        let module = crate::print::parse_module(ctx, input).expect("the case parses");
+        let (mut ctx, module) = pass_case("check-lifetimes/destructor_closes_cycle");
+        let ctx = &mut ctx;
         let declarations = &export_declarations(ctx, &ExportContext::default(), module, &|_| None)
             .expect("the case's declarations read");
         let findings = lower_lit_pipeline(ctx, module, declarations).expect("the case lowers");

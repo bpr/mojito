@@ -1,0 +1,3 @@
+Compilation error: invalid input program.
+use of invalidated interior reference 'values["element"]'
+note: origin was invalidated here (bytes 0..0)

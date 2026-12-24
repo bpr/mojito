@@ -1,0 +1,3 @@
+[fused<mojito.span <30, 35, Absent>>["interior.mojo": line: 3, column: 5]] Compilation error: invalid input program.
+use of uninitialized value 'values'
+note: 'values' declared here

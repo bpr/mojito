@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.yield` branch input #0 has type lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)> but target expected lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)> along the control-flow edge to the end of the parent operation

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+value 'x.a' cannot be consumed, because 'x' is used later

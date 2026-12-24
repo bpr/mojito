@@ -285,6 +285,3 @@ fn tuple_elements(ctx: &Context, tuple: TypeHandle) -> Vec<TypeHandle> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

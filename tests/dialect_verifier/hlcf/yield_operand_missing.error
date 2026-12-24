@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.yield` specifies 0 branch inputs but target expected 1 along the control-flow edge to the end of the parent operation

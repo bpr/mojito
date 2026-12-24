@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `mojito opt --pass check-lifetimes` reports a violation at the use it is
+  about, where it reported at the module. The tests of the `hlcf` ops and of
+  the passes over the dialects are dialect text under
+  `tests/dialect_verifier/` and `tests/dialect_passes/` (R3520).
+
 - A module whose body or `lit.try` names an error slot its body does not keep
   is refused by the verifier, where `mojito opt --pass lower-lit` panicked on
   it. The tests of the `lit` and `mojito` ops are dialect text under

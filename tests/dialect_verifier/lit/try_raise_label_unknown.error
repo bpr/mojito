@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.try_raise` does not reference an enclosing try

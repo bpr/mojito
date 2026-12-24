@@ -253,6 +253,3 @@ enum Effect {
     /// walk counts.
     Nested,
 }
-
-#[cfg(test)]
-mod tests;

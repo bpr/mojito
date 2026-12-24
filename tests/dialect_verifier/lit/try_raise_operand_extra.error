@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.try_raise` specifies 1 branch inputs but target expected 0 along the control-flow edge to the beginning of region #3

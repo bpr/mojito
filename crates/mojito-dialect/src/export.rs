@@ -2835,3 +2835,37 @@ impl VariantKind {
         .find_map(|(is, kind)| is.then_some(kind))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::print::tests::verifier_case;
+
+    /// An op's results come before its regions' entry arguments, an `if`'s
+    /// elifs before its `else`, a `match`'s cases before its `else`, a
+    /// `try`'s handlers before its `else`, and a raising call's flag after
+    /// its value.
+    #[test]
+    fn defined_values_come_in_mir_order() {
+        for (case, registers) in [
+            ("hlcf/if_elif", vec![3, 4, 5]),
+            ("hlcf/match", vec![3, 1, 2]),
+            ("lit/try", vec![9, 2, 1, 3, 4, 5]),
+            ("kgen/call_raising", vec![1, 3]),
+        ] {
+            let (ctx, module) = verifier_case(case);
+            let function = module
+                .get_body(&ctx, 0)
+                .deref(&ctx)
+                .iter(&ctx)
+                .find(|op| Operation::is_op::<GeneratorOp>(*op, &ctx))
+                .unwrap();
+            let body = function.deref(&ctx).get_region(0).deref(&ctx).get_head();
+            let found: Vec<u32> = defined_values(&ctx, body.unwrap())
+                .into_iter()
+                .map(|value| value_register(&ctx, value).unwrap())
+                .collect();
+            assert_eq!(found, registers, "{case}");
+        }
+    }
+}

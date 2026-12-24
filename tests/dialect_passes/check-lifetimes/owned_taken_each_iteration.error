@@ -1,3 +1,3 @@
-Compilation error: invalid input program.
+[fused<mojito.span <1902, 1914, Absent>>["owned_ends_once.mojo": line: 85, column: 13]] Compilation error: invalid input program.
 use of uninitialized value '(call result)'
 note: '(call result)' declared here

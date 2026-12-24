@@ -561,6 +561,3 @@ fn constant(ctx: &mut Context, k: &Const, ty: TypeHandle) -> Result<Ptr<Operatio
     let constant = import_constant(ctx, k, ty)?;
     Ok(ParamConstantOp::new(ctx, constant, ty).get_operation())
 }
-
-#[cfg(test)]
-mod tests;

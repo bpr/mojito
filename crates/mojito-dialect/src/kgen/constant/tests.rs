@@ -1,15 +1,17 @@
-//! The form gap a constant's attribute carries, and the constant ops'
-//! effects. What each op accepts and refuses is a case under
+//! The form gap a constant's attribute carries, the location a
+//! `kgen.source_loc` reports, and the constant ops' effects. What each op accepts and refuses is a case under
 //! `tests/dialect_verifier/`.
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::operation::Operation;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_ir::Const;
+use mojito_common::token::SourceSpan;
 use mojito_ir::effects::Effects;
+use mojito_ir::{Const, SourcePoint};
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
@@ -17,11 +19,14 @@ use mojito_types::types::{Ty, TyArg, TyKind, nominal_type};
 
 use super::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_constant, import_constant,
+    resolve_source_loc,
 };
 use crate::effects::op_effects;
 use crate::kgen::call::tests::first;
+use crate::lowering_detail::place_for_lowering;
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::print::tests::verifier_case;
+use crate::rewriter::nested_ops;
 use crate::types::{ExportContext, import_type};
 
 /// The form gap rides on the constants whose value alone reads as another
@@ -128,6 +133,69 @@ fn each_op_declares_its_effects() {
         effects(first::<IsRunInComptimeInterpreterOp>(&ctx, root)),
         Effects::ANY
     );
+}
+
+/// A location reports the site its count names, the last one's when it
+/// counts further, its own span with no chain, and the unknown location
+/// where no text holds the site: the constants the native lowering makes of
+/// it.
+#[test]
+fn a_location_reports_the_site_its_count_names() {
+    let (mut ctx, module) = verifier_case("kgen/source_loc_sites");
+    place_for_lowering(&mut ctx, module, &|_| None, &locate).unwrap();
+    let locations: Vec<SourceLocOp> = nested_ops(&ctx, module.get_operation())
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<SourceLocOp>(op, &ctx))
+        .collect();
+    let at = |line, column, file: &str| SourcePoint {
+        line,
+        column,
+        file: file.to_string(),
+    };
+    let inner = || at(2, 3, "/src/std/debug.mojo");
+    let outermost = || at(6, 7, "/src/probe.mojo");
+    let own = || at(8, 1, "/src/probe.mojo");
+    let expected = [
+        inner(),
+        inner(),
+        at(4, 5, "/src/probe.mojo"),
+        outermost(),
+        outermost(),
+        own(),
+        own(),
+        SourcePoint::unknown(),
+    ];
+    assert_eq!(locations.len(), expected.len());
+    for (location, expected) in locations.into_iter().zip(expected) {
+        assert_eq!(location.reported(&ctx), expected);
+        let mut made = Vec::new();
+        resolve_source_loc(&mut ctx, location, &mut |ctx, op| {
+            made.extend(
+                Operation::get_op::<ParamConstantOp>(op, ctx).map(|op| op.constant(ctx).unwrap()),
+            );
+        })
+        .unwrap();
+        let made = made
+            .iter()
+            .map(|constant| export_constant(&ctx, &ExportContext::default(), constant).unwrap())
+            .map(|constant| match constant {
+                Const::Value(value) => value,
+                other => panic!("a location is values, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(CtValue::Tuple(made), expected.value());
+    }
+}
+
+/// Where the test's one source text places `span`: ten bytes a line.
+fn locate(span: &SourceSpan) -> Option<SourcePoint> {
+    let file = span.source.as_deref()?;
+    let start = i64::try_from(span.span.0).ok()?;
+    Some(SourcePoint {
+        line: start / 10 + 1,
+        column: start % 10 + 1,
+        file: format!("/src/{file}"),
+    })
 }
 
 fn registered() -> Context {

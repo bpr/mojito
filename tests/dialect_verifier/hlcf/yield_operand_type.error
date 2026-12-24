@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.yield` branch input #0 has type lit.struct <"Bool" []> but target expected lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> along the control-flow edge to the end of the parent operation

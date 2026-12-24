@@ -174,15 +174,26 @@ pub(crate) mod tests {
     use pliron::operation::verify_operation;
     use pliron::printable::Printable;
 
-    use super::{named_text, parse_module};
+    use super::parse_module;
     use crate::kgen::call::verify_symbol_uses;
 
     /// The clean case `name`, `<dialect>/<case>`, of
     /// `tests/dialect_verifier/`, read into a fresh context and verified as
     /// that directory's runner verifies it.
     pub(crate) fn verifier_case(name: &str) -> (Context, ModuleOp) {
+        case("dialect_verifier", name)
+    }
+
+    /// The input of the case `name`, `<pass>/<case>`, of
+    /// `tests/dialect_passes/`, read as [`verifier_case`] reads one.
+    pub(crate) fn pass_case(name: &str) -> (Context, ModuleOp) {
+        case("dialect_passes", name)
+    }
+
+    fn case(directory: &str, name: &str) -> (Context, ModuleOp) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/dialect_verifier")
+            .join("../../tests")
+            .join(directory)
             .join(format!("{name}.mlir"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -196,29 +207,5 @@ pub(crate) mod tests {
             })
             .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)));
         (ctx, module)
-    }
-
-    /// Check that `module` prints ([`named_text`]) as the golden `name`
-    /// under `dir`, a directory of the crate's sources, holds:
-    /// `<dir>/<name>.mlir`, each line's trailing spaces trimmed.
-    /// `UPDATE_EXPECT=1` rewrites the golden.
-    pub(crate) fn prints_as(ctx: &Context, module: ModuleOp, dir: &str, name: &str) {
-        let printed = named_text(ctx, module).unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
-        let text: String = printed
-            .lines()
-            .map(|line| format!("{}\n", line.trim_end()))
-            .collect();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join(dir)
-            .join(format!("{name}.mlir"));
-        if std::env::var_os("UPDATE_EXPECT").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &text).unwrap();
-            return;
-        }
-        let expected = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        assert_eq!(text, expected, "{}", path.display());
     }
 }

@@ -1,0 +1,385 @@
+builtin.module @main 
+{
+  ^block1v1():
+    kgen.generator () [] [builtin_sym_name: builtin.identifier two_of_an_interior, mojito_symbol: builtin.string "two_of_an_interior", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block2v1():
+        s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !0;
+        s1_v1 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !1;
+        s2_v2 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !2;
+        r0_v3 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !3;
+        r10_v4 = mojito.loans_establish (s1_v1, s0_v0, s0_v0) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Some[Interior(Known("element"))]>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !4;
+        r11_v5 = mojito.loans_establish (s2_v2, s0_v0, s0_v0) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Some[Interior(Known("element"))]>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !5;
+        r12_v6 = lit.ref_load (s1_v1) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !6;
+        mojito.destroy (s1_v1) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !7;
+        r13_v7 = lit.ref_load (s2_v2) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !8;
+        mojito.destroy (s2_v2) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !9;
+        mojito.destroy (s0_v0) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !10;
+        hlcf.return r0_v3
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier whole_beside_an_interior, mojito_symbol: builtin.string "whole_beside_an_interior", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block3v1():
+        s0_v8 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !11;
+        s1_v9 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !12;
+        s2_v10 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !13;
+        r0_v11 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !14;
+        r10_v12 = mojito.loans_establish (s1_v9, s0_v8) [] [mojito_loans: mojito.loans <[<false, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !15;
+        r11_v13 = mojito.loans_establish (s2_v10, s0_v8, s0_v8) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Some[Interior(Known("element"))]>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !16;
+        r12_v14 = lit.ref_load (s1_v9) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !17;
+        mojito.destroy (s1_v9) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !18;
+        r13_v15 = lit.ref_load (s2_v10) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !19;
+        mojito.destroy (s2_v10) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !20;
+        mojito.destroy (s0_v8) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !21;
+        hlcf.return r0_v11
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier interior_beside_a_whole, mojito_symbol: builtin.string "interior_beside_a_whole", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block4v1():
+        s0_v16 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !22;
+        s1_v17 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !23;
+        s2_v18 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !24;
+        r0_v19 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !25;
+        r10_v20 = mojito.loans_establish (s1_v17, s0_v16, s0_v16) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Some[Interior(Known("element"))]>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !26;
+        r11_v21 = mojito.loans_establish (s2_v18, s0_v16) [] [mojito_loans: mojito.loans <[<false, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !27;
+        r12_v22 = lit.ref_load (s1_v17) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !28;
+        mojito.destroy (s1_v17) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !29;
+        r13_v23 = lit.ref_load (s2_v18) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !30;
+        mojito.destroy (s2_v18) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !31;
+        mojito.destroy (s0_v16) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !32;
+        hlcf.return r0_v19
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier shared_whole_beside_an_interior, mojito_symbol: builtin.string "shared_whole_beside_an_interior", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block5v1():
+        s0_v24 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !33;
+        s1_v25 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !34;
+        s2_v26 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !35;
+        r0_v27 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !36;
+        r10_v28 = mojito.loans_establish (s1_v25, s0_v24) [] [mojito_loans: mojito.loans <[<false, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !37;
+        r11_v29 = mojito.loans_establish (s2_v26, s0_v24, s0_v24) [] [mojito_loans: mojito.loans <[<false, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Some[Interior(Known("element"))]>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !38;
+        r12_v30 = lit.ref_load (s1_v25) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !39;
+        mojito.destroy (s1_v25) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !40;
+        r13_v31 = lit.ref_load (s2_v26) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !41;
+        mojito.destroy (s2_v26) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !42;
+        mojito.destroy (s0_v24) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !43;
+        hlcf.return r0_v27
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier two_mutable, mojito_symbol: builtin.string "two_mutable", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block6v1():
+        s0_v32 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !44;
+        s1_v33 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !45;
+        s2_v34 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !46;
+        r0_v35 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !47;
+        r10_v36 = mojito.loans_establish (s1_v33, s0_v32) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !48;
+        r11_v37 = mojito.loans_establish (s2_v34, s0_v32) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !49;
+        r12_v38 = lit.ref_load (s1_v33) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !50;
+        mojito.destroy (s1_v33) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !51;
+        r13_v39 = lit.ref_load (s2_v34) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !52;
+        mojito.destroy (s2_v34) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !53;
+        mojito.destroy (s0_v32) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !54;
+        hlcf.return r0_v35
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier store_to_the_owner, mojito_symbol: builtin.string "store_to_the_owner", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block7v1():
+        s0_v40 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !55;
+        s1_v41 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !56;
+        s2_v42 = lit.var_decl () [] [mojito_var: mojito.var <"second", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !57;
+        r0_v43 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !58;
+        r10_v44 = mojito.loans_establish (s1_v41, s0_v40) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !59;
+        r11_v45 = lit.ref_load (s2_v42) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !60;
+        mojito.destroy (s2_v42) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !61;
+        lit.ref_store (r11_v45, s0_v40) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+        r12_v46 = lit.ref_load (s1_v41) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !62;
+        mojito.destroy (s1_v41) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !63;
+        mojito.destroy (s0_v40) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !64;
+        hlcf.return r0_v43
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier moved_after_the_last_read, mojito_symbol: builtin.string "moved_after_the_last_read", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block8v1():
+        s0_v47 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !65;
+        s1_v48 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !66;
+        s2_v49 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r11", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !67;
+        r0_v50 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !68;
+        r9_v51 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !69;
+        r10_v52 = mojito.loans_establish (s1_v48, s0_v47) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !70;
+        r12_v53 = lit.ref_load (s1_v48) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !71;
+        mojito.destroy (s1_v48) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !72;
+        hlcf.if (r9_v51) [] []: <(lit.struct <"Bool" []>) -> ()>
+        {
+          ^block9v1():
+            r11_v54 = lit.load_consume (s0_v47) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !73;
+            lit.ref_store (r11_v54, s2_v49) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"S" []>), false>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !74;
+            mojito.destroy (s2_v49) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !75;
+            hlcf.yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block10v1():
+            mojito.destroy (s0_v47) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            hlcf.yield () [] []: <() -> ()>
+        };
+        hlcf.return r0_v50
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier moved_in_a_try, mojito_symbol: builtin.string "moved_in_a_try", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block11v1():
+        s0_v55 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !76;
+        s1_v56 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !77;
+        s2_v57 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r11", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !78;
+        r0_v58 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !79;
+        r10_v59 = mojito.loans_establish (s1_v56, s0_v55) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !80;
+        lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Absent]>]: <() -> ()>
+        {
+          ^block12v1():
+            r11_v61 = lit.load_consume (s0_v55) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !81;
+            lit.ref_store (r11_v61, s2_v57) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"S" []>), false>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !82;
+            mojito.destroy (s2_v57) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !83;
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block13v1():
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block14v1():
+            hlcf.unreachable () [] []: <() -> ()>
+        }
+        
+        {
+          ^block15v1():
+            hlcf.unreachable () [] []: <() -> ()>
+        };
+        r12_v60 = lit.ref_load (s1_v56) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !84;
+        mojito.destroy (s1_v56) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !85;
+        mojito.destroy (s0_v55) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !86;
+        hlcf.return r0_v58
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier read_before_the_loop, mojito_symbol: builtin.string "read_before_the_loop", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block16v1():
+        s0_v62 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !87;
+        s1_v63 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !88;
+        r0_v64 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !89;
+        r9_v65 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !90;
+        r10_v66 = mojito.loans_establish (s1_v63, s0_v62) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !91;
+        r12_v67 = lit.ref_load (s1_v63) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !92;
+        mojito.destroy (s1_v63) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !93;
+        hlcf.loop () [] [label: builtin.string "loop<0>"]: <() -> ()>
+        {
+          ^block17v1():
+            hlcf.if (r9_v65) [] []: <(lit.struct <"Bool" []>) -> ()>
+            {
+              ^block18v1():
+                mojito.destroy (s0_v62) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+                hlcf.break () [] [label: builtin.string "loop<0>"]: <() -> ()>
+            }
+            
+            {
+              ^block19v1():
+                hlcf.yield () [] []: <() -> ()>
+            };
+            hlcf.if (r9_v65) [] []: <(lit.struct <"Bool" []>) -> ()>
+            {
+              ^block20v1():
+                r11_v68 = lit.load_consume (s0_v62) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !94;
+                lit.ref_store (r11_v68, s0_v62) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"S" []>), false>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+                hlcf.yield () [] []: <() -> ()>
+            }
+            
+            {
+              ^block21v1():
+                hlcf.yield () [] []: <() -> ()>
+            };
+            hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()>
+        };
+        hlcf.return r0_v64
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier read_by_a_case_not_reached, mojito_symbol: builtin.string "read_by_a_case_not_reached", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block22v1():
+        s0_v69 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !95;
+        s1_v70 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !96;
+        s2_v71 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r11", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !97;
+        r0_v72 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !98;
+        r10_v73 = mojito.loans_establish (s1_v70, s0_v69) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !99;
+        r11_v74 = lit.load_consume (s0_v69) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !100;
+        lit.ref_store (r11_v74, s2_v71) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"S" []>), false>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !101;
+        mojito.destroy (s2_v71) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !102;
+        hlcf.match () [] []: <() -> ()>
+        {
+          ^block23v1():
+            hlcf.yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block24v1():
+            hlcf.match_complete () [] []: <() -> ()>
+        }
+        
+        {
+          ^block25v1():
+            r12_v75 = lit.ref_load (s1_v70) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !103;
+            mojito.destroy (s1_v70) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !104;
+            hlcf.match_complete () [] []: <() -> ()>
+        };
+        hlcf.return r0_v72
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier read_by_a_handler_not_reached, mojito_symbol: builtin.string "read_by_a_handler_not_reached", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block26v1():
+        s0_v76 = lit.var_decl () [] [mojito_var: mojito.var <"values", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !105;
+        s1_v77 = lit.var_decl () [] [mojito_var: mojito.var <"first", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !106;
+        s2_v78 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r11", false>]: <() -> (lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !107;
+        r0_v79 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !108;
+        r10_v80 = mojito.loans_establish (s1_v77, s0_v76) [] [mojito_loans: mojito.loans <[<true, false, false, Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent, Absent>], Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !109;
+        r11_v81 = lit.load_consume (s0_v76) [] [mojito_place: mojito.place <Some(lit.struct <"S" []>), Some(lit.struct <"S" []>), Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !110;
+        lit.ref_store (r11_v81, s2_v78) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"S" []>), false>]: <(lit.struct <"S" []>, lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !111;
+        mojito.destroy (s2_v78) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !112;
+        lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Absent]>]: <() -> ()>
+        {
+          ^block27v1():
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block28v1():
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block29v1():
+            hlcf.unreachable () [] []: <() -> ()>
+        }
+        
+        {
+          ^block30v1():
+            r12_v82 = lit.ref_load (s1_v77) [] [mojito_var_use: mojito.var_use <BorrowShared, Absent>]: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"S" []>)> !113;
+            mojito.destroy (s1_v77) [] []: <(lit.ref <lit.struct <"S" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !114;
+            lit.try_yield () [] []: <() -> ()>
+        };
+        hlcf.return r0_v79
+    }
+}
+
+outlined_attributes:
+!0 = [builtin_given_names = builtin.given_names [s0]]
+!1 = [builtin_given_names = builtin.given_names [s1]]
+!2 = [builtin_given_names = builtin.given_names [s2]]
+!3 = [builtin_given_names = builtin.given_names [r0]]
+!4 = [builtin_given_names = builtin.given_names [r10]]
+!5 = [builtin_given_names = builtin.given_names [r11]]
+!6 = [builtin_given_names = builtin.given_names [r12]]
+!7 = @[fused[?]], []
+!8 = [builtin_given_names = builtin.given_names [r13]]
+!9 = @[fused[?]], []
+!10 = @[fused[?]], []
+!11 = [builtin_given_names = builtin.given_names [s0]]
+!12 = [builtin_given_names = builtin.given_names [s1]]
+!13 = [builtin_given_names = builtin.given_names [s2]]
+!14 = [builtin_given_names = builtin.given_names [r0]]
+!15 = [builtin_given_names = builtin.given_names [r10]]
+!16 = [builtin_given_names = builtin.given_names [r11]]
+!17 = [builtin_given_names = builtin.given_names [r12]]
+!18 = @[fused[?]], []
+!19 = [builtin_given_names = builtin.given_names [r13]]
+!20 = @[fused[?]], []
+!21 = @[fused[?]], []
+!22 = [builtin_given_names = builtin.given_names [s0]]
+!23 = [builtin_given_names = builtin.given_names [s1]]
+!24 = [builtin_given_names = builtin.given_names [s2]]
+!25 = [builtin_given_names = builtin.given_names [r0]]
+!26 = [builtin_given_names = builtin.given_names [r10]]
+!27 = [builtin_given_names = builtin.given_names [r11]]
+!28 = [builtin_given_names = builtin.given_names [r12]]
+!29 = @[fused[?]], []
+!30 = [builtin_given_names = builtin.given_names [r13]]
+!31 = @[fused[?]], []
+!32 = @[fused[?]], []
+!33 = [builtin_given_names = builtin.given_names [s0]]
+!34 = [builtin_given_names = builtin.given_names [s1]]
+!35 = [builtin_given_names = builtin.given_names [s2]]
+!36 = [builtin_given_names = builtin.given_names [r0]]
+!37 = [builtin_given_names = builtin.given_names [r10]]
+!38 = [builtin_given_names = builtin.given_names [r11]]
+!39 = [builtin_given_names = builtin.given_names [r12]]
+!40 = @[fused[?]], []
+!41 = [builtin_given_names = builtin.given_names [r13]]
+!42 = @[fused[?]], []
+!43 = @[fused[?]], []
+!44 = [builtin_given_names = builtin.given_names [s0]]
+!45 = [builtin_given_names = builtin.given_names [s1]]
+!46 = [builtin_given_names = builtin.given_names [s2]]
+!47 = [builtin_given_names = builtin.given_names [r0]]
+!48 = [builtin_given_names = builtin.given_names [r10]]
+!49 = [builtin_given_names = builtin.given_names [r11]]
+!50 = [builtin_given_names = builtin.given_names [r12]]
+!51 = @[fused[?]], []
+!52 = [builtin_given_names = builtin.given_names [r13]]
+!53 = @[fused[?]], []
+!54 = @[fused[?]], []
+!55 = [builtin_given_names = builtin.given_names [s0]]
+!56 = [builtin_given_names = builtin.given_names [s1]]
+!57 = [builtin_given_names = builtin.given_names [s2]]
+!58 = [builtin_given_names = builtin.given_names [r0]]
+!59 = [builtin_given_names = builtin.given_names [r10]]
+!60 = [builtin_given_names = builtin.given_names [r11]]
+!61 = @[fused[?]], []
+!62 = [builtin_given_names = builtin.given_names [r12]]
+!63 = @[fused[?]], []
+!64 = @[fused[?]], []
+!65 = [builtin_given_names = builtin.given_names [s0]]
+!66 = [builtin_given_names = builtin.given_names [s1]]
+!67 = [builtin_given_names = builtin.given_names [s2]]
+!68 = [builtin_given_names = builtin.given_names [r0]]
+!69 = [builtin_given_names = builtin.given_names [r9]]
+!70 = [builtin_given_names = builtin.given_names [r10]]
+!71 = [builtin_given_names = builtin.given_names [r12]]
+!72 = @[fused[?]], []
+!73 = [builtin_given_names = builtin.given_names [r11]]
+!74 = @[fused[?]], []
+!75 = @[fused[?]], []
+!76 = [builtin_given_names = builtin.given_names [s0]]
+!77 = [builtin_given_names = builtin.given_names [s1]]
+!78 = [builtin_given_names = builtin.given_names [s2]]
+!79 = [builtin_given_names = builtin.given_names [r0]]
+!80 = [builtin_given_names = builtin.given_names [r10]]
+!81 = [builtin_given_names = builtin.given_names [r11]]
+!82 = @[fused[?]], []
+!83 = @[fused[?]], []
+!84 = [builtin_given_names = builtin.given_names [r12]]
+!85 = @[fused[?]], []
+!86 = @[fused[?]], []
+!87 = [builtin_given_names = builtin.given_names [s0]]
+!88 = [builtin_given_names = builtin.given_names [s1]]
+!89 = [builtin_given_names = builtin.given_names [r0]]
+!90 = [builtin_given_names = builtin.given_names [r9]]
+!91 = [builtin_given_names = builtin.given_names [r10]]
+!92 = [builtin_given_names = builtin.given_names [r12]]
+!93 = @[fused[?]], []
+!94 = [builtin_given_names = builtin.given_names [r11]]
+!95 = [builtin_given_names = builtin.given_names [s0]]
+!96 = [builtin_given_names = builtin.given_names [s1]]
+!97 = [builtin_given_names = builtin.given_names [s2]]
+!98 = [builtin_given_names = builtin.given_names [r0]]
+!99 = [builtin_given_names = builtin.given_names [r10]]
+!100 = [builtin_given_names = builtin.given_names [r11]]
+!101 = @[fused[?]], []
+!102 = @[fused[?]], []
+!103 = [builtin_given_names = builtin.given_names [r12]]
+!104 = @[fused[?]], []
+!105 = [builtin_given_names = builtin.given_names [s0]]
+!106 = [builtin_given_names = builtin.given_names [s1]]
+!107 = [builtin_given_names = builtin.given_names [s2]]
+!108 = [builtin_given_names = builtin.given_names [r0]]
+!109 = [builtin_given_names = builtin.given_names [r10]]
+!110 = [builtin_given_names = builtin.given_names [r11]]
+!111 = @[fused[?]], []
+!112 = @[fused[?]], []
+!113 = [builtin_given_names = builtin.given_names [r12]]
+!114 = @[fused[?]], []

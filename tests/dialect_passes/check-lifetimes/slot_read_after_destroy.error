@@ -1,3 +1,3 @@
-Compilation error: invalid input program.
+[fused<mojito.span <1371, 1372, Some(0)>>["slot_ends_once.mojo": line: 56, column: 10]] Compilation error: invalid input program.
 use of uninitialized value 'm'
 note: 'm' declared here

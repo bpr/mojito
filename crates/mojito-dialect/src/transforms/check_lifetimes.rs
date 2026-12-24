@@ -30,6 +30,7 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
+use pliron::location::Location;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::printable::Printable;
@@ -39,7 +40,8 @@ use pliron::value::Value;
 use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
-use crate::rewriter::PatternRewriter;
+use crate::location::{location_span, value_location};
+use crate::rewriter::{PatternRewriter, named_values};
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
@@ -90,7 +92,7 @@ impl Pass for CheckLifetimesPass {
         };
         let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
         if let Err(violation) = check_and_elaborate(ctx, module, &declarations)? {
-            return input_err!(op.deref(ctx).loc(), "{violation}");
+            return input_err!(violation_location(ctx, op, &violation), "{violation}");
         }
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::Changed;
@@ -590,6 +592,27 @@ pub fn elaborate_drops(
         check.elaborate(ctx, function, &callees)?;
     }
     Ok(())
+}
+
+/// The location in `module` of the value `violation` is reported at,
+/// `module`'s own where no value has the violation's span.
+fn violation_location(
+    ctx: &Context,
+    module: Ptr<Operation>,
+    violation: &OwnershipError,
+) -> Location {
+    let reported = |location: &Location| {
+        location_span(ctx, location).is_ok_and(|span| {
+            span.is_some_and(|(span, _)| {
+                span.span == violation.span() && span.source.as_deref() == violation.source()
+            })
+        })
+    };
+    named_values(ctx, module)
+        .into_iter()
+        .map(|(_, value)| value_location(ctx, value))
+        .find(reported)
+        .unwrap_or_else(|| module.deref(ctx).loc().clone())
 }
 
 /// The generators of `module`, in its order, each with its symbol.

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.match_next` is not nested within a suitable parent operation of `kgen.generator`

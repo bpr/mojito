@@ -517,6 +517,3 @@ fn wrapper_read(ctx: &Context, op: Ptr<Operation>, types: &TrivialTypes) -> Resu
         && types.copy_is_identity(ctx, field)?)
     .then_some(base))
 }
-
-#[cfg(test)]
-mod tests;

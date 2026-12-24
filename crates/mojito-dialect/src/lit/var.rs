@@ -474,4 +474,4 @@ fn verify_slot(ctx: &Context, op: Ptr<Operation>, slot: Value) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

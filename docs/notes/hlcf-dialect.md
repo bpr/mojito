@@ -1455,8 +1455,8 @@ differs. The census now asks the verifier's own edge rule
 skip a nearer loop, 695 `try`s without an `else`, and one raise that
 reaches an outer `try` past a nearer one. No corpus fixture round-trips
 whole yet, as every one holding a region op holds a call, a constant, or
-an allocation first; the crate's unit tests round-trip hand-built bodies
-of every op and refuse each malformed shape.
+an allocation first; the cases under `tests/dialect_verifier/{hlcf,lit}/`
+print and read every op back and refuse each malformed shape.
 
 ## Calls
 

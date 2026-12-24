@@ -1186,9 +1186,8 @@ entry names its slice there.
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
   `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`,
-  `waist-w4c`, `waist-w4c-tests`, `waist-w4c-op-tests`, `waist-w4c-retire`,
-  and `waist-w4d` tracks, and W5 the `waist-w5` track, so each loop run lands
-  in a day.
+  `waist-w4c`, `waist-w4c-tests`, `waist-w4c-retire`, and `waist-w4d` tracks,
+  and W5 the `waist-w5` track, so each loop run lands in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1325,10 +1324,9 @@ its own tests. A test of what the emitter builds is a case of
 program with the ops it expects written beside it
 (`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
 deleted, were ported on 2026-12-24 (R3507, R3511, R3512), and the front
-end's others, the elaborator's unit tests, and the LLVM lowering's that day
-(R3513, R3515, R3516). A test that asks what functions a program defines or
-calls reads its module (`tests/module_ops/mod.rs`). The dialect crate's own
-tests are the `waist-w4c-op-tests` track.
+end's others, the elaborator's unit tests, the LLVM lowering's, and the dialect
+crate's that day (R3513, R3515 to R3520). A test that asks what functions a
+program defines or calls reads its module (`tests/module_ops/mod.rs`).
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
 
@@ -1343,47 +1341,13 @@ tests are the `waist-w4c-op-tests` track.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-### Move The Waist: The Dialects' Op Tests Build Ops
-
-Track: `waist-w4c-op-tests`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i's last part:
-test files of `crates/mojito-dialect/src` build a `MirProgram`, import it,
-and export it again. Each module is dialect text instead, as upstream's op
-tests are (`kgen-ops.mlir`, `kgen-errors.mlir`), in the form R3517
-(2026-12-24) gave the `kgen` ops' tests:
-
-- A refusal of an op or a symbol use is a case of `tests/dialect_verifier/`
-  with an `.error` file, and `DIALECT_OPS` (`inventory.rs`) names it.
-- A round trip is a clean case there.
-- A test of an op's Rust interface, such as its effects, reads a clean case
-  with `print::tests::verifier_case`.
-- A refusal of the import alone goes with the import. Check first that an op
-  or a symbol use holds its rule.
-- `tests/dialect_verifier/README.md` ("A rule of one op") says how to write a
-  case.
-
-- [ ] **R3520 The tests of `hlcf`, the fold, and the passes build their
-  functions from MIR**
-
-  Slice W4.11i11 of `docs/pliron-backend-pivot-plan.md`. 106 tests, in
-  `hlcf/tests.rs`, `fold/tests.rs`, one of
-  `transforms/pre_elaboration.rs`, and the `tests.rs` files under
-  `transforms/{canonicalize,check_lifetimes,cse,lower_lit_ops,lower_lit_types,symbol_uses}`.
-  - A pass test that compares a whole function is a golden case under
-    `tests/dialect_passes/`.
-  - Delete the helpers of `kgen/call/tests.rs` and `lit/var/tests.rs` that
-    build MIR once no test calls them.
-  - Depends on R3517, R3518, R3519.
-  - Model: Opus, Not Planned.
-
 ### Move The Waist: MIR Is Deleted
 
 Track: `waist-w4c-retire`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c`, `waist-w4c-tests`, and `waist-w4c-op-tests`: the crate and
-the import and export are deleted. What the emitter kept to match the MIR
+after `waist-w4c` and `waist-w4c-tests`: the crate and the import and export
+are deleted. What the emitter kept to match the MIR
 lowering's text went with R3505 (2026-12-23), and the declaration pass and
 the closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
 track's intro holds the stage's rules.
