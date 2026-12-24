@@ -10845,8 +10845,7 @@ Mojito's switch for the pre-elaboration pipeline turns both off.
 After the pipeline and the last `eliminate-dead-symbols`, `finish_concrete`
 refuses what upstream's LLVM translation refuses in the folded program
 (`check-llvm-translation`, `mojito_dialect::transforms::translation_check`,
-R1519, asking of each `kgen.func` what `mir::verify::llvm_translation_findings`
-asks of a MIR function): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
+R1519): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
 or whose index LLVM's verifier rejects. It also refuses a surviving
 function whose signature, call whose result, or other value has no LLVM
 type, with `LowerKGENToLLVM`'s "failed to convert func signature" and

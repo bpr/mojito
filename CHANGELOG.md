@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `mojito::mir::verify::llvm_translation_findings` is gone:
+  `check-llvm-translation` holds the rule over ops. The LLVM lowering's unit
+  tests, its last callers, lower modules in dialect text (R3516).
+
 - `CompiledProgram::drop_elaborated_mir`, `PackageBodies::{all, failures}`, and
   `PackageDeclarations::failures` are gone. The elaborator's unit tests, their
   last callers, elaborate the program's module and assert on its `kgen.func`

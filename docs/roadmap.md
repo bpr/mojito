@@ -1325,10 +1325,10 @@ its own tests. A test of what the emitter builds is a case of
 program with the ops it expects written beside it
 (`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
 deleted, were ported on 2026-12-24 (R3507, R3511, R3512), and the front
-end's others and the elaborator's unit tests that day (R3513, R3515). A test
-that asks what functions a program defines or calls reads its module
-(`tests/module_ops/mod.rs`). The dialect crate's own tests are the
-`waist-w4c-op-tests` track.
+end's others, the elaborator's unit tests, and the LLVM lowering's that day
+(R3513, R3515, R3516). A test that asks what functions a program defines or
+calls reads its module (`tests/module_ops/mod.rs`). The dialect crate's own
+tests are the `waist-w4c-op-tests` track.
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
 
@@ -1340,16 +1340,6 @@ that asks what functions a program defines or calls reads its module
     refusal, delete the test, and the refusal with it if it is unreachable.
     Otherwise name a fixture that does.
   - Found while landing R3524 (2026-12-24), and failing before it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3516 The LLVM lowering's unit tests build MIR**
-
-  Slice W4.11i7 of `docs/pliron-backend-pivot-plan.md`. The 57 tests of
-  `crates/mojito-pliron/src/kgen_to_llvm/tests.rs` build a `MirProgram`,
-  import it, and lower the ops.
-  - Write the `kgen.func` each lowers in dialect text, and keep every
-    refusal test.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -6467,7 +6457,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   position may call", where the pin prints `ran`.
   - The pin rejects `!kgen.deferred` only in LLVM lowering, on a function
     or call that survives inlining and DCE. Mojito already makes that
-    rejection in `verify::llvm_translation_findings` (R1630), so the
+    rejection in `check-llvm-translation` (R1630), so the
     checker's two rules are a subset restriction on top of it.
   - Lever: delete `kgen_deferred_runtime_read`,
     `kgen_deferred_runtime_call`, and `deferred_result_bodies` (the

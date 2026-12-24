@@ -101,34 +101,6 @@ pub fn laneless_simd_lane(
         .find_map(|ty| mojito_types::types::laneless_simd_dtype(&ty))
 }
 
-/// What LLVM translation rejects in a folded function body.
-///
-/// The pin's verifier rejects it once upstream's pipeline has folded the
-/// instance: an LLVM intrinsic call whose `immarg` index
-/// ([`LlvmIntrinsic::index_is_immediate`]) no `const` defines ("immarg
-/// operand has non-immediate parameter"), or whose index
-/// [`LlvmIntrinsic::index_error`] refuses. Only a body the post-elaboration
-/// pipeline has folded answers it: before `sroa`, `mem-2-reg`, and `sccp`
-/// the index is still a pack element.
-///
-/// It also rejects what has no LLVM type ([`has_no_llvm_type`]) yet
-/// survived the pipeline, as upstream's KGEN-to-LLVM lowering does: a
-/// signature that mentions one ("failed to convert func signature"), a
-/// call whose result does ("failed to convert call result type"), and any
-/// other value of one.
-///
-/// [`has_no_llvm_type`]: mojito_types::types::has_no_llvm_type
-/// [`LlvmIntrinsic::index_is_immediate`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_is_immediate
-/// [`LlvmIntrinsic::index_error`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_error
-pub fn llvm_translation_findings(function: &MirFunction, signature: Signature) -> Vec<String> {
-    let mut constants = HashMap::new();
-    integer_constants(&function.body, &mut constants);
-    let mut errors = Vec::new();
-    untranslatable_values(function, signature, &mut errors);
-    translation_blocks(function, &function.body, &constants, &mut errors);
-    errors
-}
-
 /// The program-wide concreteness findings: every function body, and every
 /// declaration the bodies are checked against. A declaration's availability
 /// clauses and conformance conditions are decided when it is instantiated,
@@ -725,106 +697,6 @@ fn concrete_llvm_intrinsic(
     }
 }
 
-/// [`llvm_translation_findings`] over `blocks` and the regions they hold.
-fn untranslatable_values(function: &MirFunction, signature: Signature, errors: &mut Vec<String>) {
-    if signature
-        .param_tys(function)
-        .iter()
-        .chain(signature.declaration().map(|_| signature.ret_ty()).as_ref())
-        .any(is_untranslatable)
-    {
-        errors.push("failed to convert func signature".to_string());
-    }
-    let mut call_results = HashMap::new();
-    for instruction in crate::mir::nested_instructions(&function.body) {
-        match instruction {
-            MirInstr::Call { dest, func, .. } => {
-                call_results.insert(dest.0, format!("'{}'", func.0));
-            }
-            MirInstr::CallIndirect { dest, .. } => {
-                call_results.insert(dest.0, "indirect call".to_string());
-            }
-            _ => {}
-        }
-    }
-    let mut defined = Vec::new();
-    crate::mir::defined_registers(&function.body, &mut defined);
-    for reg in defined {
-        let Some(ty) = function
-            .reg_types
-            .get(&reg.0)
-            .filter(|ty| is_untranslatable(ty))
-        else {
-            continue;
-        };
-        errors.push(match call_results.get(&reg.0) {
-            Some(callee) => format!("{callee}: failed to convert call result type"),
-            None => format!(
-                "failed to legalize operation defining %r{} of type `{ty}`",
-                reg.0
-            ),
-        });
-    }
-    for (var, ty) in &function.var_tys {
-        if is_untranslatable(ty) {
-            errors.push(format!("failed to legalize slot {var} of type `{ty}`"));
-        }
-    }
-}
-
-fn translation_blocks(
-    function: &MirFunction,
-    block: &MirBlock,
-    constants: &HashMap<u32, i128>,
-    errors: &mut Vec<String>,
-) {
-    for instruction in &block.instrs {
-        for region in crate::mir::instruction_regions(instruction) {
-            translation_blocks(function, region, constants, errors);
-        }
-        if let MirInstr::SourceLoc { dest, .. } = &**instruction {
-            errors.push(format!(
-                "r{}: a `kgen.source_loc` the driver did not resolve",
-                dest.0
-            ));
-            continue;
-        }
-        let MirInstr::CallLlvmIntrinsic {
-            dest,
-            intrinsic,
-            args,
-            ..
-        } = &**instruction
-        else {
-            continue;
-        };
-        let ty = |reg: &Reg| function.reg_types.get(&reg.0).cloned();
-        let operands: Vec<_> = args
-            .iter()
-            .map(|reg| (ty(reg), constants.get(&reg.0).copied()))
-            .collect();
-        errors.extend(llvm_index_finding(
-            intrinsic,
-            dest.as_ref().and_then(ty).as_ref(),
-            &operands,
-        ));
-    }
-}
-
-/// Record in `constants` the integer each `const` of one integer lane in
-/// `blocks` and the regions they hold defines, by register number.
-fn integer_constants(block: &MirBlock, constants: &mut HashMap<u32, i128>) {
-    for instruction in &block.instrs {
-        for region in crate::mir::instruction_regions(instruction) {
-            integer_constants(region, constants);
-        }
-        let MirInstr::Const { dest, k } = &**instruction else {
-            continue;
-        };
-        constants.extend(integer_constant(k).map(|value| (dest.0, value)));
-    }
-}
-
 /// The instruction a site sits in, as far as the role of its finding
 /// depends on it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1079,6 +951,7 @@ mod tests {
     use crate::mir::{MirFunctionDeclaration, MirPlace, MirTerm, Reg};
     use mojito_types::origin::{Mutability, Origin, RefTy};
     use mojito_types::symbol_ref::SymbolRef;
+    use std::collections::HashMap;
 
     fn ref_int() -> Ty {
         TyKind::Ref(RefTy {
@@ -1283,28 +1156,13 @@ mod tests {
     }
 
     #[test]
-    fn attribute_valued_function_is_concrete_but_not_translatable() {
+    fn an_attribute_valued_function_is_concrete() {
         let function = attribute_constant(TyKind::KgenDeferred.into());
         let declaration =
             MirFunctionDeclaration::positional("attr", [], TyKind::KgenDeferred.into());
         let signature = Signature::of(Some(&declaration));
         let findings = concrete_function_findings("attr", &function, signature, None);
         assert!(findings.is_empty(), "{findings:?}");
-        let findings = llvm_translation_findings(&function, signature);
-        assert!(
-            findings.contains(&"failed to convert func signature".to_string()),
-            "{findings:?}"
-        );
-    }
-
-    #[test]
-    fn surviving_attribute_value_is_not_translatable() {
-        let findings = llvm_translation_findings(
-            &attribute_constant(TyKind::KgenDeferred.into()),
-            Signature::undeclared(),
-        );
-        assert_eq!(findings.len(), 1, "{findings:?}");
-        assert!(findings[0].contains("failed to legalize operation defining %r0"));
     }
 
     #[test]

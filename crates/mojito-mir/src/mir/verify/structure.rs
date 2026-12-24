@@ -563,6 +563,7 @@ mod tests {
     use crate::mir::{Const, ErrorSlot, MirFunctionDeclaration, MirProgram, SpanTable};
     use mojito_checked::checked::ComptimeSequence;
     use mojito_types::param_expr::{ParamContext, ParamId, ParamRef};
+    use std::collections::HashMap;
 
     fn one(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
         MirBlock {

@@ -42,7 +42,7 @@ use mojito_ir::callable_contract::{
 };
 use mojito_types::ct::CtValue;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub fn verify(program: &MirProgram) -> Vec<String> {
     let mut errors = Vec::new();
@@ -99,7 +99,7 @@ mod types;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use calls::*;
 use concrete::verify_concrete_program;
-pub use concrete::{concrete_function_findings, laneless_simd_lane, llvm_translation_findings};
+pub use concrete::{concrete_function_findings, laneless_simd_lane};
 use drops::{verify_register_destroys, verify_slot_ends};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use instr::*;
@@ -113,8 +113,7 @@ use mojito_ir::type_facts::{
 };
 pub use mojito_ir::type_facts::{
     accessible_as, atomic_holds, contains_type_param, erased_instance_of, erased_struct_agrees,
-    integer_constant, is_untranslatable, llvm_index_finding, rebound_types, reference_record,
-    residual_arguments_conflict, types_agree, types_compatible,
+    rebound_types, reference_record, residual_arguments_conflict, types_agree, types_compatible,
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use places::*;
