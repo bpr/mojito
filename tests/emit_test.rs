@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::checked_package::Package;
-use mojito::compiler::CompiledProgram;
+use mojito::compiler::{CompiledProgram, ImportedSource};
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::{export_body, mir_ordered_ops};
 use mojito::dialect::kgen::constant::ParamConstantOp;
@@ -8940,7 +8940,7 @@ fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
 /// Each value the ops of `kind` in `main` produce is located at the text it
 /// came from and the slot it was read out of, as `values` spells them.
 fn locates<O: Op>(source: &str, values: &[(&str, Option<u32>)]) {
-    let (ctx, module) = Compiler::default()
+    let ImportedSource { ctx, module, .. } = Compiler::default()
         .import_source(source, Path::new("emit.mojo"))
         .expect("the probe is emitted");
     let ops: Vec<Ptr<Operation>> = module.get_body(&ctx, 0).deref(&ctx).iter(&ctx).collect();

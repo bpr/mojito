@@ -20,7 +20,7 @@ use std::process::ExitCode;
 /// mojito import-mojo [FILE] # print the module the compile's first pass reads
 /// mojito emit-dialect [FILE] # print the program's Pliron dialect module
 /// mojito exec  [FILE]   # execute an artifact
-/// mojito opt [--pass NAME]... [--emit-dialect] [FILE] # run named passes, print the result
+/// mojito opt [--link] [--pass NAME]... [--emit-dialect] [FILE] # run named passes, print the result
 /// mojito demo           # the built-in showcase (also the no-arg default)
 /// ```
 ///
@@ -65,8 +65,8 @@ fn main() -> ExitCode {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
         return ExitCode::FAILURE;
     }
-    if command != Some("opt") && (!cli.passes.is_empty() || cli.emit_dialect) {
-        eprintln!("--pass and --emit-dialect are only valid with the opt command");
+    if command != Some("opt") && (!cli.passes.is_empty() || cli.emit_dialect || cli.link_package) {
+        eprintln!("--pass, --link, and --emit-dialect are only valid with the opt command");
         return ExitCode::FAILURE;
     }
     if cli.timings {
@@ -104,7 +104,7 @@ fn run_command(command: Option<&str>, file: Option<&str>, cli: &CliArgs) -> Exit
         Some("link") => stage_link(file, cli),
         Some("precompile") => stage_precompile(file, cli),
         Some("exec") => stage_exec(file, cli),
-        Some("opt") => stage_opt(file, &cli.passes, cli.emit_dialect),
+        Some("opt") => stage_opt(file, cli),
         Some("-h" | "--help" | "help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -161,6 +161,9 @@ struct CliArgs {
     /// `--emit-dialect` for `opt`: print an artifact as plain dialect text,
     /// after its passes.
     emit_dialect: bool,
+    /// `--link` for `opt`: declare what the package the module links
+    /// declares in the module itself, before the passes.
+    link_package: bool,
 }
 
 impl CliArgs {
@@ -195,6 +198,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut runtime_lib = None;
     let mut passes = Vec::new();
     let mut emit_dialect = false;
+    let mut link_package = false;
     let mut defines = Vec::new();
     let mut iter = raw.into_iter();
     while let Some(arg) = iter.next() {
@@ -279,6 +283,8 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
             passes.push(iter.next().ok_or("--pass requires a name")?);
         } else if arg == "--emit-dialect" {
             emit_dialect = true;
+        } else if arg == "--link" {
+            link_package = true;
         } else if arg.starts_with('-') && arg != "-" && !matches!(arg.as_str(), "-h" | "--help") {
             return Err(format!("unknown option '{arg}'"));
         } else {
@@ -304,6 +310,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         runtime_lib,
         passes,
         emit_dialect,
+        link_package,
         defines,
     })
 }
@@ -529,13 +536,20 @@ fn stage_emit_mir(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     }
 }
 
-/// `import-mojo`, after upstream's `kgen-translate -import-mojo`: compile
-/// source through ownership analysis and print the module the passes begin
-/// from, before `lower-semantic-cf` and `check-lifetimes`.
+/// `import-mojo`, after upstream's `kgen-translate -import-mojo`: check
+/// source and print the module the emitter builds of it, which the passes
+/// begin from, its ownership not checked.
 fn stage_import_mojo(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let compiler = cli.compiler(cli.backend);
-    let result = compile_input(&compiler, file)
-        .and_then(|compiled| compiled.import_mojo().map_err(|error| error.to_string()));
+    let result = read_input(file).and_then(|source| {
+        let imported = match file {
+            Some(path) if path != "-" => compiler.import_source(&source, Path::new(path)),
+            _ => compiler.import_unlinked(&source),
+        }
+        .map_err(|error| describe_failure(&error, file, &source, CompilerError::to_string))?;
+        print_warnings(imported.warnings(), file, &source);
+        imported.text().map_err(|error| error.to_string())
+    });
     match result {
         Ok(text) => {
             print!("{text}");
@@ -883,22 +897,41 @@ fn compile_input_describing(
     file: Option<&str>,
     describe: fn(&CompilerError) -> String,
 ) -> Result<mojito::CompiledProgram, String> {
-    let source = {
-        let _read = mojito::timing::span("input.read");
-        read_source(file).map_err(|e| format!("cannot read input: {e}"))?
-    };
+    let source = read_input(file)?;
     let program = match file {
         Some(path) if path != "-" => compiler.compile_source(&source, Path::new(path)),
         _ => compiler.compile_unlinked(&source),
     }
-    .map_err(|error| match &error {
-        CompilerError::Module(module) => format_module_error(module, file.unwrap_or("-"), &source),
-        _ => describe(&error),
-    })?;
-    for warning in program.warnings() {
-        eprintln!("{}", format_warning(warning, file.unwrap_or("-"), &source));
-    }
+    .map_err(|error| describe_failure(&error, file, &source, describe))?;
+    print_warnings(program.warnings(), file, &source);
     Ok(program)
+}
+
+/// The source `file` or standard input holds, or why it was not read.
+fn read_input(file: Option<&str>) -> Result<String, String> {
+    let _read = mojito::timing::span("input.read");
+    read_source(file).map_err(|e| format!("cannot read input: {e}"))
+}
+
+/// `error` of compiling `source`, a module error at its place in it and any
+/// other by `describe`.
+fn describe_failure(
+    error: &CompilerError,
+    file: Option<&str>,
+    source: &str,
+    describe: fn(&CompilerError) -> String,
+) -> String {
+    match error {
+        CompilerError::Module(module) => format_module_error(module, file.unwrap_or("-"), source),
+        error => describe(error),
+    }
+}
+
+/// Print each of `warnings` on standard error.
+fn print_warnings(warnings: &[mojito::checked::Warning], file: Option<&str>, source: &str) {
+    for warning in warnings {
+        eprintln!("{}", format_warning(warning, file.unwrap_or("-"), source));
+    }
 }
 
 /// A warning on one line: `warning: FILE:LINE: message` for the input
@@ -946,15 +979,18 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 /// verifying after each, and print the result.
 ///
 /// The passes are those registered over the dialects
-/// (`dialect::transforms::pass_named`), and none runs unasked. The input is
-/// dialect text (`emit-dialect`'s or `import-mojo`'s form,
-/// `tests/dialect_passes`) or an artifact (`dialect::artifact`), whose
-/// module the passes run on in place. An artifact prints as an artifact;
-/// `--emit-dialect` prints it as plain dialect text.
-fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCode {
+/// (`dialect::transforms::pass_named`) and the elaborator
+/// ([`ELABORATE_GENERATORS`]), and none runs unasked. The input is dialect
+/// text (`emit-dialect`'s or `import-mojo`'s form, `tests/dialect_passes`) or
+/// an artifact (`dialect::artifact`), whose module the passes run on in
+/// place. An artifact prints as an artifact until it is elaborated;
+/// `--emit-dialect` prints it as plain dialect text. A module linking the
+/// bundled library resolves through its package, and `--link` declares what
+/// the package declares in the module itself.
+fn stage_opt(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let printed = read_bytes(file)
         .map_err(|e| format!("cannot read input: {e}"))
-        .and_then(|bytes| opt_input(&bytes, names, emit_dialect));
+        .and_then(|bytes| opt_input(&bytes, cli));
     match printed {
         Ok(text) => {
             print!("{text}");
@@ -967,12 +1003,12 @@ fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCo
     }
 }
 
-/// The module `bytes` spells, run through the passes `names` and printed.
-/// Dialect text is an artifact when its module carries an artifact version,
-/// which `emit_dialect` takes off.
-fn opt_input(bytes: &[u8], names: &[String], emit_dialect: bool) -> Result<String, String> {
+/// The module `bytes` spells, run through the passes `cli` names and
+/// printed. Dialect text is an artifact when its module carries an artifact
+/// version, which `--emit-dialect` takes off.
+fn opt_input(bytes: &[u8], cli: &CliArgs) -> Result<String, String> {
     use mojito::dialect::artifact::{artifact_version, clear_artifact_version, read_module};
-    let passes = dialect_passes(names)?;
+    let passes = opt_passes(&cli.passes)?;
     let mut ctx = dialect_context()?;
     if !is_dialect_text(bytes) {
         return Err("the input is not dialect text: it opens no `builtin.module`".to_string());
@@ -980,18 +1016,41 @@ fn opt_input(bytes: &[u8], names: &[String], emit_dialect: bool) -> Result<Strin
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let module = mojito::dialect::print::parse_module(&mut ctx, text)
         .map_err(|e| e.disp(&ctx).to_string())?;
-    if artifact_version(&ctx, module).is_none() {
-        return run_dialect_passes(&mut ctx, module, &passes);
+    if artifact_version(&ctx, module).is_some() {
+        read_module(&ctx, module).map_err(|e| e.to_string())?;
+        if cli.emit_dialect {
+            clear_artifact_version(&ctx, module);
+        }
     }
-    let program = read_module(&ctx, module).map_err(|e| e.to_string())?;
-    let concrete_form = emit_dialect || !passes.is_empty();
-    if concrete_form && is_concrete(&program) && passes.iter().all(|pass| pass.concrete) {
-        return opt_concrete(program, &passes);
+    let package = load_linked_package(&mut ctx, module)?;
+    if cli.link_package {
+        mojito::dialect::link::link_package(&mut ctx, module, None, &[])
+            .map_err(|e| format!("the package does not link: {}", e.disp(&ctx)))?;
     }
-    if emit_dialect {
-        clear_artifact_version(&ctx, module);
+    let bodies = package.as_deref().map(|package| &package.bodies);
+    run_passes(&mut ctx, module, &passes, bodies)
+}
+
+/// The bundled library's package, its declarations loaded into `ctx`, when
+/// `module` links one.
+fn load_linked_package(
+    ctx: &mut mojito::dialect::pliron::context::Context,
+    module: mojito::dialect::pliron::builtin::ops::ModuleOp,
+) -> Result<Option<std::sync::Arc<mojito::package::ImportedPackage>>, String> {
+    use mojito::dialect::kgen::module::{links_package, load_package};
+    if !links_package(ctx, module) {
+        return Ok(None);
     }
-    run_dialect_passes(&mut ctx, module, &passes)
+    let package = mojito::package::bundled_std_package(true)
+        .map_err(|e| e.to_string())?
+        .ok_or("the module links a package, and there is no bundled library")?;
+    let declarations = mojito::declarations::Declarations::of_package(std::sync::Arc::clone(
+        &package.declarations,
+    ));
+    if let Some(imported) = declarations.imported {
+        load_package(ctx, mojito::dialect::import::STD_PACKAGE, imported);
+    }
+    Ok(Some(package))
 }
 
 /// Whether `bytes` is dialect text: a `builtin.module`.
@@ -999,51 +1058,105 @@ fn is_dialect_text(bytes: &[u8]) -> bool {
     bytes.trim_ascii_start().starts_with(b"builtin.module")
 }
 
-/// The dialect passes `names` names, in order.
-fn dialect_passes(
-    names: &[String],
-) -> Result<Vec<&'static mojito::dialect::transforms::RegisteredPass>, String> {
+/// The name of the elaborator among `opt`'s passes, after upstream's
+/// `ElaborateGenerators`.
+const ELABORATE_GENERATORS: &str = "elaborate-generators";
+
+/// One of the passes `opt` runs.
+enum OptPass {
+    /// A pass over the dialects.
+    Dialect(&'static mojito::dialect::transforms::RegisteredPass),
+    /// The elaborator, which leaves a module of `kgen.func`s.
+    ElaborateGenerators,
+}
+
+impl OptPass {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Dialect(pass) => pass.name,
+            Self::ElaborateGenerators => ELABORATE_GENERATORS,
+        }
+    }
+}
+
+/// The passes `names` names, in order.
+fn opt_passes(names: &[String]) -> Result<Vec<OptPass>, String> {
     use mojito::dialect::transforms::{pass_named, pass_names};
     names
         .iter()
         .map(|name| {
-            pass_named(name).ok_or_else(|| {
+            if name == ELABORATE_GENERATORS {
+                return Ok(OptPass::ElaborateGenerators);
+            }
+            pass_named(name).map(OptPass::Dialect).ok_or_else(|| {
                 format!(
                     "unknown pass '{name}'; passes over the dialects: {}",
-                    pass_names().collect::<Vec<_>>().join(", ")
+                    pass_names()
+                        .chain([ELABORATE_GENERATORS])
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )
             })
         })
         .collect()
 }
 
-/// The concrete artifact `program` ([`is_concrete`]) imported as the
-/// elaborator's `kgen.func`s, which a pass of the concrete pipeline reads,
-/// run through `passes`, and printed as plain dialect text.
-fn opt_concrete(
-    program: mojito::mir::MirProgram,
-    passes: &[&mojito::dialect::transforms::RegisteredPass],
-) -> Result<String, String> {
-    let lowered =
-        mojito::mir::LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
-    let mut ctx = dialect_context()?;
-    let module = mojito::dialect::import::import_concrete_program(&mut ctx, &lowered, &|_| None)
-        .map_err(|e| e.disp(&ctx).to_string())?;
-    run_dialect_passes(&mut ctx, module, passes)
+/// Elaborate the generators of `module`, against `bodies` when it links a
+/// package, from upstream's roots: the program's entry roots, or, when it
+/// has none, every generator declaring no parameter.
+fn elaborate_generators(
+    ctx: &mut mojito::dialect::pliron::context::Context,
+    module: mojito::dialect::pliron::builtin::ops::ModuleOp,
+    bodies: Option<&mojito::dialect::package::PackageBodies>,
+) -> Result<(), String> {
+    use mojito::dialect::kgen::module::entry_roots;
+    use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
+    let params = mojito::dialect::types::ExportContext::default();
+    let declarations =
+        mojito::dialect::export::export_declarations(ctx, &params, module, &|_| None)
+            .map_err(|e| e.disp(ctx).to_string())?;
+    let mut entries = entry_roots(ctx, module);
+    if entries.is_empty() {
+        entries = mojito::dialect::transforms::lower_lit_types::module_functions(ctx, module)
+            .into_iter()
+            .filter_map(|op| mojito::dialect::kgen::ops::Signature::of(ctx, op).ok())
+            .map(|signature| signature.symbol)
+            .filter(|name| {
+                declarations
+                    .function(name)
+                    .is_some_and(|declaration| declaration.param_decls.is_empty())
+            })
+            .collect();
+    }
+    let target = mojito::native::target::NativeTarget::host();
+    let options = ElaboratorOptions {
+        target: target.as_ref(),
+        optimize_interpreter: false,
+    };
+    elaborate_module(
+        ctx,
+        &|_| None,
+        None,
+        (module, &declarations),
+        bodies,
+        &entries,
+        options,
+    )
+    .and_then(Elaborated::whole)
+    .map_err(|e| e.to_string())?;
+    mojito::dialect::artifact::clear_artifact_version(ctx, module);
+    Ok(())
 }
 
-/// Whether the elaborator could have left `program`: no function has a
-/// compile-time parameter, each has a body, and each body is lowered.
-fn is_concrete(program: &mojito::mir::MirProgram) -> bool {
-    let lowered = |(_, function): &(_, mojito::mir::MirFunction)| function.is_lowered();
-    program.functions.iter().all(lowered)
-        && program.declarations.functions.iter().all(|declaration| {
-            declaration.param_decls.is_empty()
-                && program
-                    .functions
-                    .iter()
-                    .any(|(name, _)| *name == declaration.lowered_name)
-        })
+/// Whether `module` holds a `kgen.generator`, so it is not elaborated.
+fn holds_generators(
+    ctx: &mojito::dialect::pliron::context::Context,
+    module: mojito::dialect::pliron::builtin::ops::ModuleOp,
+) -> bool {
+    use mojito::dialect::pliron::operation::Operation;
+    mojito::dialect::transforms::lower_lit_types::module_functions(ctx, module)
+        .into_iter()
+        .any(|op| Operation::is_op::<mojito::dialect::kgen::ops::GeneratorOp>(op, ctx))
 }
 
 /// A context with every dialect registered.
@@ -1054,11 +1167,13 @@ fn dialect_context() -> Result<mojito::dialect::pliron::context::Context, String
 }
 
 /// `module` verified, run through `passes`, each followed by the verifier,
-/// and printed with its values' names.
-fn run_dialect_passes(
+/// and printed with its values' names. A pass of the concrete pipeline alone
+/// is refused while the module holds generators, which it would not read.
+fn run_passes(
     ctx: &mut mojito::dialect::pliron::context::Context,
     module: mojito::dialect::pliron::builtin::ops::ModuleOp,
-    passes: &[&mojito::dialect::transforms::RegisteredPass],
+    passes: &[OptPass],
+    bodies: Option<&mojito::dialect::package::PackageBodies>,
 ) -> Result<String, String> {
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::pass::AnalysisManager;
@@ -1069,10 +1184,23 @@ fn run_dialect_passes(
     };
     verify(ctx, "")?;
     for pass in passes {
-        (pass.build)(&[])
-            .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-            .map_err(|e| format!("pass `{}`: {}", pass.name, e.disp(ctx)))?;
-        verify(ctx, &format!(" after pass `{}`", pass.name))?;
+        let name = pass.name();
+        match pass {
+            OptPass::ElaborateGenerators => elaborate_generators(ctx, module, bodies)
+                .map_err(|e| format!("pass `{name}`: {e}"))?,
+            OptPass::Dialect(pass) => {
+                if !pass.generators && holds_generators(ctx, module) {
+                    return Err(format!(
+                        "pass `{name}` reads the elaborator's `kgen.func`s, and the module holds \
+                         `kgen.generator`s: run `--pass {ELABORATE_GENERATORS}` before it"
+                    ));
+                }
+                (pass.build)(&[])
+                    .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+                    .map_err(|e| format!("pass `{name}`: {}", e.disp(ctx)))?;
+            }
+        }
+        verify(ctx, &format!(" after pass `{name}`"))?;
     }
     mojito::dialect::print::named_text(ctx, module).map_err(|e| e.disp(ctx).to_string())
 }
@@ -1109,6 +1237,7 @@ fn print_usage() {
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\
          \x20 --pass NAME            a pass for opt to run (repeatable, in order)\n\
+         \x20 --link                 declare the linked package's symbols in opt's module\n\
          \x20 --emit-dialect         print opt's artifact input as plain dialect text\n\
          \x20 -D, --define NAME[=VALUE] a compile-time define get_env reads (repeatable)\n\
 \n\

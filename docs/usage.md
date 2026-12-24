@@ -142,11 +142,11 @@ Commands:
 | `own` | `check`, naming an ownership error's source byte range |
 | `run` | compile and execute on the register VM |
 | `emit-mir` | compile and print the program's artifact: its dialect module, verified and versioned (`docs/artifact-format.md`) |
-| `import-mojo` | compile as `check` does and print the module the passes begin from, before `lower-semantic-cf` and `check-lifetimes`, after upstream's `kgen-translate -import-mojo`: plain dialect text, for `opt`, which `exec` refuses since its drops are not elaborated |
+| `import-mojo` | check types and print the module the emitter builds, before `lower-semantic-cf` and `check-lifetimes`, after upstream's `kgen-translate -import-mojo`: plain dialect text linking `std`, for `opt`. A program whose ownership `check` refuses prints too. `exec` refuses it, since its drops are not elaborated |
 | `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute an artifact: the dialect module `emit-mir` prints |
-| `opt` | run each `--pass NAME` in order, verifying after each, and print the result; no pass runs unasked. The input is dialect text (`emit-dialect`'s or `import-mojo`'s form, `tests/dialect_passes`) or an artifact, the dialect module `emit-mir` prints. An artifact prints as an artifact; `--emit-dialect` prints it as plain dialect text. An artifact whose bodies keep their slots needs `--pass lower-lit` before a later pass, and one every function of which is concrete is read as `kgen.func`s, and printed as dialect text, when every pass runs over them |
+| `opt` | run each `--pass NAME` in order, verifying after each, and print the result; no pass runs unasked. The input is dialect text (`emit-dialect`'s or `import-mojo`'s form, `tests/dialect_passes`) or an artifact, the dialect module `emit-mir` prints. An artifact prints as an artifact; `--emit-dialect` prints it as plain dialect text. An artifact whose bodies keep their slots needs `--pass lower-lit` before a later pass. `--pass elaborate-generators` elaborates the module and leaves `kgen.func`s, which a pass of the concrete pipeline reads and is refused without. A module that links `std` resolves through the bundled package, and `--link` declares the package's symbols in the module itself |
 
 `run` and `exec` instantiate every reachable generic body before execution,
 as the native backend does: the VM runs the elaborator's `kgen.func` ops,

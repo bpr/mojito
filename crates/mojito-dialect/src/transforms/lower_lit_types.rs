@@ -255,7 +255,7 @@ pub fn module_functions(ctx: &Context, module: ModuleOp) -> Vec<Ptr<Operation>> 
 /// Whether the memory walk lowers `function`: a generator keeping its
 /// slots, or one in both forms at once, keeping none and binding nothing,
 /// which MIR lowers too ([`lowered_generator`]).
-fn lowers_memory(ctx: &Context, function: Ptr<Operation>) -> bool {
+pub fn lowers_memory(ctx: &Context, function: Ptr<Operation>) -> bool {
     Operation::is_op::<GeneratorOp>(function, ctx)
         && (keeps_slots(ctx, function) || !lowered_generator(ctx, function))
 }

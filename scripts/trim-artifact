@@ -17,7 +17,8 @@ becomes its bare file name.
 `--extern SYMBOL`, repeatable, keeps the function SYMBOL, which no kept op
 names, as its `kgen.extern_generator`: before `check-lifetimes` no op names
 the destructor, copy, or move constructor that pass calls. The script reads
-the module `mojito import-mojo` prints too, which that pass runs on.
+the module `mojito import-mojo` prints too, which that pass runs on, once
+`mojito opt --link` has declared what it names of the library.
 
 The result is the module's text, keeping the location aliases its ops use:
 pipe it through `mojito opt -`, which verifies it and reprints it

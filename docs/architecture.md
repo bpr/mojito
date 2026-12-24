@@ -263,12 +263,11 @@ accessor and each computed once:
 
 | Phase | Accessor | What it is | Who consumes it |
 |---|---|---|---|
-| Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, `import-mojo`, tests |
+| Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, tests |
 | Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
-| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the two rows below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
+| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the row below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every finished package body joined, each exported from the package's ops (`PackageBodies::all`); the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
-| Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`FinishedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
-| Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (`artifact_mir()`, tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
+| Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
 | Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
 
 ### The Bundled Library Is An Imported Package
@@ -637,11 +636,11 @@ declaration that does not decode is judged the same way: the elaborator
 refuses one its lookups reached (`MonoErrorKind::Decode`), or one a package
 body it materializes reached while it was lowered or finished
 (`PackageBodies::reached`), and only
-`drop_elaborated_mir` and `artifact_mir`, which materialize every package
+`drop_elaborated_mir` and `emit_mir`, which materialize every package
 declaration, report every record that does not decode
 (`PackageDeclarations::failures`).
 
-The entry roots are defined once, by `mir::entry_roots`: `main` and
+The entry roots are defined once, by `kgen::module::entry_roots`: `main` and
 the module initializer `__toplevel__`, each when the program defines it.
 Source execution, artifact execution, and a native executable all elaborate
 from them. A native caller that wants another root (a scalar entry under
@@ -729,13 +728,11 @@ alone, as it reads the slot op it replaces. The corpus binary's `artifact`
 group compares the production run with the serialized artifact's run
 per fixture.
 
-`CompiledProgram::emit_mir` serializes the artifact program
-(`artifact_mir`: the drop-elaborated program with the package bodies its
-elaboration looked up) as the dialects' module of its generators and
-declarations, in text (`dialect::artifact::write_artifact`,
+`CompiledProgram::emit_mir` serializes the module the elaborator reads,
+the package linked into it with the bodies its elaboration looked up
+(`dialect::link::link_package`), in text (`dialect::artifact::write_artifact`,
 `docs/artifact-format.md`); elaborating the artifact from its
-entry roots looks up no other package body. Post-drop verification findings fold into its
-`invariant_errors`, which every consumer refuses when non-empty. Production
+entry roots looks up no other package body. Production
 backends therefore never re-lower checked syntax. `CompilerError` identifies
 the failing stage. Individual stage functions remain public seams for phase
 tests and diagnostic tools; every executing test goes through `Compiler`
@@ -6421,8 +6418,9 @@ verifiers run after every pass. A value-returning body whose end is never
 reached ends in `hlcf.unreachable`, and a `return` that names no value returns
 the function's named result, inside a `try` as elsewhere. Types compare by
 `mojito_ir::type_facts::types_compatible`, where upstream's are equal (R3085).
-MIR's verifier reads an artifact as it is read (R3504), not what the emitter,
-a pass, or the elaborator builds.
+A generator's entry block has the type its `funcTypeGenerator` signs, but for
+a receiver's and a collector's, and MIR's verifier reads no program a command
+runs.
 
 `verify-parameters` (`transforms/verify_parameters.rs`) is upstream's
 `VerifyParameters`: it checks that each parameter a body, a struct, or a trait
@@ -6436,8 +6434,8 @@ an artifact it reads. Upstream's `simplifyParameters` is not ported (R3530),
 and it does not look at an origin's binder (R3068) or at an inflated
 function's declaration (R3531).
 
-`mir::verify` is the semantic verifier over MIR, of an artifact's export and
-of the concrete program. From MIR plus
+`mir::verify` is the semantic verifier over MIR, of the exports a test or
+`emit-dialect` reads. From MIR plus
 `MirDeclarations` alone it checks place completeness and projection
 consistency, register bounds and register-type completeness, store/binding/
 return/call-argument type consistency (through the checker's coercion
@@ -10754,9 +10752,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`print::named_text`); no pass runs unasked. Given an artifact
   (`dialect::artifact`: the module `emit-mir` prints), it runs the passes
   on the artifact's module in place and prints an artifact;
-  `--emit-dialect` takes the version off. An artifact every function of
-  which is concrete is imported as `kgen.func`s when it is given only
-  passes that run over them. `tests/dialect_pass_test.rs` pins each case
+  `--emit-dialect` takes the version off. `--pass elaborate-generators` is
+  the elaborator, from upstream's roots: the entry roots, or every generator
+  of no parameters when there is none. A pass over `kgen.func`s alone is
+  refused on a module still holding generators. A module that links `std`
+  resolves through the bundled package, and `--link` declares the package's
+  symbols in it (`link::link_package`). `tests/dialect_pass_test.rs` pins each case
   under `tests/dialect_passes/<pass>/`, a module in dialect text, by the
   whole module the pass leaves, and each case under `tests/dialect_verifier/`
   by the verifier's report. The passes of upstream's
@@ -10766,9 +10767,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the module holds (`export::export_declarations`), where the production
   seams call the same functions with the declarations they hold. The module
   they begin from is what `mojito import-mojo` prints
-  (`CompiledProgram::import_mojo`), after upstream's `kgen-translate
-  -import-mojo`: plain dialect text, no artifact, since its drops are not
-  elaborated and `exec` elaborates none.
+  (`Compiler::import_source`), after upstream's `kgen-translate
+  -import-mojo`: plain dialect text linking `std`, its ownership not
+  checked. It is no artifact, since its drops are not elaborated and `exec`
+  elaborates none.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` turns the pipeline off, and
   `Compiler::with_pre_elaboration(bool)` sets it whatever the environment
   says. The bundled package is imported once per setting
@@ -11866,12 +11868,11 @@ reimplementing every scalar/list/string/SIMD rule from scratch.
 The normative version-1 grammar, compatibility policy, canonical ordering, and
 serialization inventory live in [`mir-text-format.md`](mir-text-format.md).
 An artifact is written in format 2 (`docs/artifact-format.md`): the
-dialects' module of the artifact program's generators and materialized
-declarations, verified, carrying `mojito.artifact_version`, and printed
+program's own module, its package linked into it, verified, carrying `mojito.artifact_version`, and printed
 once in a fresh context with its given names kept
 (`dialect::artifact::write_artifact`). `dialect::artifact::read_artifact`
-reads it back (parse, version, op and symbol verifiers, export, MIR
-verifier). Format 1, MIR text, is retired (`docs/non-goals.md`): the rest
+reads it back (parse, version, op, symbol, and parameter verifiers, then the
+declarations its ops carry). Format 1, MIR text, is retired (`docs/non-goals.md`): the rest
 of this section describes MIR's printed text, which `disassemble` writes
 for inspection and tests, and which nothing reads.
 

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'kgen.generator' op argument #0 type is Reg but `funcTypeGenerator` expected Bool

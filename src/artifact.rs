@@ -11,10 +11,11 @@
 use crate::backend::BackendKind;
 use crate::compiler::{Execution, finish_elaborated};
 use crate::dialect::artifact::{ModuleArtifact, read_artifact};
+use crate::dialect::kgen::module::entry_roots;
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
+use crate::dialect::transforms::lower_lit_types::{lowers_memory, module_functions};
 use crate::dialect::transforms::pre_elaboration::lower_artifact_module;
-use crate::mir::{MirFunction, entry_roots};
 use crate::native::elaborate::{Elaborated, ElaboratorOptions, Placing, elaborate_module};
 use crate::native::mono::MonoError;
 use crate::runtime::RuntimeError;
@@ -38,7 +39,7 @@ pub fn run_artifact(
     let ModuleArtifact {
         mut ctx,
         module,
-        program,
+        declarations,
     } = read_artifact(input, source_name).map_err(|error| ArtifactRunError::Read(error.0))?;
     let unplaced = |_: &crate::token::SourceSpan| None;
     let target = crate::native::target::NativeTarget::host();
@@ -50,13 +51,15 @@ pub fn run_artifact(
         target: target.as_ref(),
         optimize_interpreter: false,
     };
-    let lowered = |(_, function): &(_, MirFunction)| function.is_lowered();
-    if !program.functions.iter().all(lowered) {
-        lower_artifact_module(&mut ctx, module, &program.declarations)
+    if module_functions(&ctx, module)
+        .into_iter()
+        .any(|function| lowers_memory(&ctx, function))
+    {
+        lower_artifact_module(&mut ctx, module, &declarations)
             .map_err(ArtifactRunError::LowerLit)?;
     }
-    let entries = entry_roots(&program);
-    let generators = (module, &program.declarations);
+    let entries = entry_roots(&ctx, module);
+    let generators = (module, &declarations);
     let elaborated = elaborate_module(
         &mut ctx, &unplaced, place, generators, None, &entries, options,
     )
@@ -87,7 +90,7 @@ pub fn run_artifact(
 #[derive(Debug)]
 pub enum ArtifactRunError {
     /// The artifact did not parse, carries no version this reader reads, or
-    /// a verifier or its export refused it.
+    /// a verifier refused it.
     Read(String),
     /// `lower-lit` refused a body the artifact holds unlowered, or the
     /// verifier found it ill-formed after.

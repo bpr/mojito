@@ -78,6 +78,16 @@ pub fn loaded_package(ctx: &Context, name: &str) -> Option<ImportedDeclarations>
         .cloned()
 }
 
+/// Whether `module`'s link dependencies name a package.
+pub fn links_package(ctx: &Context, module: ModuleOp) -> bool {
+    module
+        .get_operation()
+        .deref(ctx)
+        .attributes
+        .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
+        .is_some_and(|LinkDependenciesAttr(dependencies)| !dependencies.is_empty())
+}
+
 /// The package `module`'s link dependencies name, resolved through
 /// `packages`, else through the packages the context has loaded
 /// ([`loaded_package`]); `None` when it names none.

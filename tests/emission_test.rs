@@ -136,7 +136,9 @@ fn runs(source: &str) -> Result<Vec<(Option<ModuleStage>, String)>, String> {
 fn printed(source: &str, path: &Path, stage: Option<ModuleStage>) -> Result<String, String> {
     let compiler = Compiler::default();
     let (ctx, module) = match stage {
-        None => compiler.import_source(source, path),
+        None => compiler
+            .import_source(source, path)
+            .map(|imported| (imported.ctx, imported.module)),
         Some(stage) => compiler
             .compile_source(source, path)
             .and_then(|program| program.module_at(stage)),

@@ -1307,8 +1307,9 @@ the `waist-w4b` tracks. Since R3286 (2026-12-23) the emitter
 (`crates/mojito-emit`) builds every body `run` and the package hold, and the
 MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
 in the module the emitter built until they run, and since R3500
-(2026-12-24) a package's bodies are ops in the package's own context. MIR is
-left as the form an artifact crosses in, and as what the MIR verifier reads.
+(2026-12-24) a package's bodies are ops in the package's own context. Since
+R3504 (2026-12-24) an artifact is written and read as ops. MIR is left in the
+elaborator's constants (R3501) and as what tests and `emit-dialect` read.
 These entries take it out of the pipeline, and the `waist-w4c-retire` track
 deletes it. The `waist` track's intro holds the stage's rules.
 
@@ -1326,29 +1327,6 @@ deletes it. The `waist` track's intro holds the stage's rules.
     dialects have it over ops in `transforms/initializers.rs`.
   - Done when `import_ops` is gone.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3504 The artifact's writer and reader go through MIR**
-
-  Slice W4.11f of `docs/pliron-backend-pivot-plan.md`.
-  - `dialect::artifact::{program_module, write_module}` import the program
-    they print, and `read_module` exports the module it parsed for the MIR
-    verifier, its declarations, and its entry names.
-  - `opt` imports a closed artifact again as `kgen.func`s
-    (`opt_concrete`, `src/main.rs`) for a pass over concrete functions.
-  - `CompiledProgram::artifact_mir` joins the declarations the artifact
-    needs to a `MirProgram`. Gather them on the module.
-  - Read the declarations and the entry names from the module's own ops.
-  - Probe: `opt` accepts a generator whose `functionType`, slots, and entry
-    block agree with each other but not with its `funcTypeGenerator` (an
-    argument more, or one of another type). Only the MIR verifier compares
-    them, as an artifact is read. Hold the rule in `GeneratorOp`'s verifier.
-  - `import-mojo` prints an export of a compiled program, so it refuses one
-    that fails its ownership check. Upstream's prints what the parser built.
-    Print the module `Compiler::import_source` returns.
-  - Done when `emit-mir`, `import-mojo`, `exec`, and `opt` build no
-    `MirProgram`.
-  - Depends on R3499, R3500.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: The Front End's And The Backend's Tests Read Ops

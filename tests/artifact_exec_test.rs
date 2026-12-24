@@ -3,7 +3,12 @@
 //! under `tests/snapshots/artifacts` are hand-made programs that hold an op
 //! each, which a compile's artifact need not.
 
+use mojito::dialect;
 use mojito::dialect::artifact::write_artifact;
+use mojito::dialect::import::import_parametric_program;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::print::{canonical_text, parse_module};
+use mojito::mir::MirProgram;
 use mojito::{ArtifactRunError, BackendKind, Compiler, run_artifact};
 use std::path::Path;
 
@@ -403,8 +408,37 @@ fn lowered_memory_ops_execute_on_the_vm() {
         .compile_source(lowered_memory::SOURCE, Path::new("lowered_memory.mojo"))
         .expect("compiles");
     let program = lowered_memory::lowered(compiled.drop_elaborated_mir());
-    let text = write_artifact(&program, &|_| None).expect("the lowered program is written");
+    let mut ctx = Context::new();
+    dialect::register(&mut ctx).expect("the dialects register");
+    let module = import_parametric_program(
+        &mut ctx,
+        &MirProgram {
+            declarations: program.declarations.materialized(),
+            ..program
+        },
+        &|_| None,
+    )
+    .unwrap_or_else(|error| panic!("the lowered program imports: {}", error.err));
+    let text = write_artifact(&ctx, module).expect("the lowered program is written");
     let execution = run_artifact(text.as_bytes(), "lowered_memory.mlir", BackendKind::Vm)
         .expect("the lowered program runs");
     assert_eq!(execution.output, lowered_memory::OUTPUT);
+}
+
+/// A value's register rides in its given name, so a text with the names
+/// erased is refused as it is read, not elaborated with registers missing.
+#[test]
+fn an_artifact_with_its_names_erased_is_refused() {
+    let mut ctx = Context::new();
+    dialect::register(&mut ctx).expect("the dialects register");
+    let text = std::str::from_utf8(CONTROL_FLOW).expect("the artifact is text");
+    let module = parse_module(&mut ctx, text).expect("the artifact parses");
+    let erased = canonical_text(&ctx, module).expect("the artifact reprints");
+    let error = run_artifact(erased.as_bytes(), "erased.mlir", BackendKind::Vm)
+        .expect_err("the erased artifact is refused");
+    assert!(matches!(error, ArtifactRunError::Read(_)), "{error}");
+    assert!(
+        error.to_string().contains("named after its register"),
+        "{error}"
+    );
 }

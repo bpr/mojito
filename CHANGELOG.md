@@ -8,6 +8,27 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An artifact is written and read as ops, and `emit-mir`, `import-mojo`,
+  `exec`, and `opt` build no MIR (R3504). The bundled package is linked into
+  the program's own module (`dialect::link`), and the reader takes the
+  declarations and the entry roots from the module it verified. An artifact
+  now keeps the location of a region's terminator.
+
+- `mojito import-mojo` prints what the emitter built, as upstream's prints
+  what its parser built: the module links `std`, and a program whose
+  ownership `check` refuses prints too (R3504).
+
+- `mojito opt --pass elaborate-generators` runs the elaborator. A pass over
+  `kgen.func`s alone is refused on a module still holding generators, where
+  an artifact whose functions were all closed was read as `kgen.func`s
+  unasked. `opt` resolves a module that links `std`, and `--link` declares
+  the package's symbols in the module (R3504).
+
+- A generator whose entry block or result does not have the type its
+  `funcTypeGenerator` signs is refused, as is one that records no
+  `mojito_body`, and an undeclared one that takes an argument or raises
+  (R3504, `tests/dialect_verifier/kgen/generator_*`).
+
 - The elaborator checks the instances it builds as ops, by two passes of
   upstream's: `kgen-verifier` (`KGENVerifier`) in every build, and
   `ensure-no-parameters` (`EnsureNoParameters`) in debug builds. No build

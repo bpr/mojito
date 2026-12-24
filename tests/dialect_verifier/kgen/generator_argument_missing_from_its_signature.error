@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'kgen.generator' op `funcTypeGenerator` expected 0 arguments but region has 1

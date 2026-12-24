@@ -43,18 +43,21 @@ use pliron::verify_err;
 
 use mojito_checked::declaration::InlineLevel;
 
+use mojito_ir::type_facts::{accessible_as, reference_record};
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::types::TransferSet;
+use mojito_types::types::{TransferSet, TyKind};
 
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
-use super::pog::PogList;
+use super::pog::{PogList, VariadicKind};
 use super::types::{FuncType, GeneratorType};
 use crate::lit::signature::FnOriginMetadata;
 use crate::location::without_arguments;
+use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, referent};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
     ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
+use crate::types::{ExportContext, export_type};
 
 pliron::dict_key!(
     /// The key of a generator's `!kgen.generator` signature.
@@ -158,7 +161,14 @@ impl Verify for GeneratorOp {
                 "a `kgen.generator`'s entry block takes its `functionType`'s inputs"
             );
         }
-        Ok(())
+        let recorded = self.get_operation().deref(ctx);
+        if !recorded.attributes.0.contains_key(&ATTR_KEY_MOJITO_BODY) {
+            return verify_err!(
+                self.loc(ctx),
+                "a `kgen.generator` carries its `mojito_body`"
+            );
+        }
+        verify_signed_body(ctx, *self, &arguments)
     }
 }
 
@@ -606,6 +616,102 @@ fn verify_signature(op: &dyn Op, ctx: &Context) -> Result<Vec<TypeHandle>> {
     Ok(inputs)
 }
 
+/// Check that the body of `generator`, whose entry block takes `arguments`,
+/// has the type its `funcTypeGenerator` signs, as upstream's
+/// `FunctionLike` verifier compares an entry block with its function type.
+///
+/// The body takes no `byref_error` input, whose slot it holds itself
+/// ([`BodyAttr::error_slot`]). An argument is the value its input signs or
+/// the address of one: the slot of a body keeping its slots, or, lowered,
+/// the pointer a by-address convention passes. A receiver and a collector
+/// have the type the entry gives them, which their inputs do not spell. A
+/// body no source declares, the module initializer's, takes nothing and
+/// never raises.
+fn verify_signed_body(
+    ctx: &Context,
+    generator: GeneratorOp,
+    arguments: &[TypeHandle],
+) -> Result<()> {
+    let operation = generator.get_operation();
+    let signature = Signature::of(ctx, operation)?;
+    let func = signature_func(ctx, signature.func_type_generator)?;
+    let signed: Vec<_> = function_inputs(ctx, func.values)
+        .unwrap_or_default()
+        .into_iter()
+        .zip(&func.metadata.conventions)
+        .enumerate()
+        .filter(|(_, (_, convention))| **convention != PayloadConvention::ByrefError)
+        .map(|(index, (input, _))| (input, func.args.pogs.get(index)))
+        .collect();
+    if arguments.len() != signed.len() {
+        return verify_err!(
+            generator.loc(ctx),
+            "'kgen.generator' op `funcTypeGenerator` expected {} arguments but region has {}",
+            signed.len(),
+            arguments.len()
+        );
+    }
+    let results = |function: TypeHandle| {
+        function
+            .deref(ctx)
+            .downcast_ref::<FunctionType>()
+            .map(FunctionType::res_types)
+    };
+    if results(func.values) != function_type(ctx, operation).and_then(results) {
+        return verify_err!(
+            generator.loc(ctx),
+            "a `kgen.generator`'s `functionType` returns what its `funcTypeGenerator` signs"
+        );
+    }
+    let declared = operation
+        .deref(ctx)
+        .attributes
+        .0
+        .contains_key(&ATTR_KEY_MOJITO_FN_DECL);
+    if !declared && (func.metadata.effects.throws || !signed.is_empty()) {
+        return verify_err!(
+            generator.loc(ctx),
+            "a `kgen.generator` carrying no `mojito_fn_decl` takes no argument and raises nothing"
+        );
+    }
+    let params = ExportContext::default();
+    let keeps_slots = operation
+        .deref(ctx)
+        .attributes
+        .0
+        .contains_key(&ATTR_KEY_MOJITO_SLOTS);
+    for (index, (&argument, (input, pog))) in arguments.iter().zip(signed).enumerate() {
+        if pog.is_some_and(|pog| pog.variadic != VariadicKind::NotVararg) {
+            continue;
+        }
+        let input = export_type(ctx, &params, input)?;
+        let signed = reference_record(&input).map_or(&input, |reference| &reference.referent);
+        if matches!(signed.kind(), TyKind::SelfType) {
+            continue;
+        }
+        let held = if keeps_slots {
+            referent(ctx, argument).unwrap_or(argument)
+        } else {
+            argument
+        };
+        let held = export_type(ctx, &params, held)?;
+        let addressed = reference_record(&held)
+            .map(|reference| &reference.referent)
+            .or_else(|| held.kind().kgen_pointee());
+        if ![Some(&held), addressed]
+            .into_iter()
+            .flatten()
+            .any(|held| accessible_as(held, signed) || accessible_as(held, &input))
+        {
+            return verify_err!(
+                generator.loc(ctx),
+                "'kgen.generator' op argument #{index} type is {held} but `funcTypeGenerator` expected {input}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Upstream's `InlineLevel` number of `level`.
 const fn inline_ordinal(level: InlineLevel) -> u64 {
     match level {
@@ -634,6 +740,7 @@ mod tests {
     use super::*;
     use crate::hlcf::ReturnOp;
     use crate::kgen::func::{import_func, import_generator};
+    use crate::mojito::OptionalName;
     use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
     use pliron::irfmt::parsers::spaced;
@@ -687,6 +794,25 @@ mod tests {
             &signature,
             function_type,
         );
+        let none = crate::types::import_type(ctx, &Ty::none_type()).unwrap();
+        let declared = FnDeclAttr {
+            method: false,
+            synthesized: false,
+            enclosing: OptionalName::Absent,
+            region_binders: import_generator(ctx, &[], none).unwrap(),
+        };
+        let recorded = BodyAttr {
+            error_slot: PayloadErrorSlot::Absent,
+            removed_params: Vec::new(),
+            callee_removed_params: Vec::new(),
+            removed_args: Vec::new(),
+            callee_removed_args: Vec::new(),
+        };
+        {
+            let attributes = &mut generator.get_operation().deref_mut(ctx).attributes;
+            attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), declared);
+            attributes.set(ATTR_KEY_MOJITO_BODY.clone(), recorded);
+        }
         let argument = generator.body(ctx).deref(ctx).get_argument(0);
         ReturnOp::new(ctx, Some(argument))
             .get_operation()

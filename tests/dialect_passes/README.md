@@ -67,8 +67,8 @@ A case with a `<case>.error` file beside it expects failure, after
 `mlir-opt -verify-diagnostics`: reading the text, the verifier before or
 after the pass, or the pass itself refuses it, and the report is compared
 with `<case>.error`. A `check-lifetimes` error case is a compile's module
-with an operand edited by hand, since `import-mojo` prints a program only
-once its ownership is checked; its `<case>.mojo` says which
+with an operand edited by hand, or the module `import-mojo` prints of a
+program the pass refuses; its `<case>.mojo` says which
 (`check-lifetimes/use_after_move.mojo`). A rule of an op's verifier, or of
 the symbol uses, that no pass is about has its case in
 `tests/dialect_verifier/`.
@@ -79,8 +79,7 @@ Write it from a real compile, keeping what the case pins:
 
 1. Write a small Mojo program and print its artifact as the
    pre-elaboration pipeline reads it: `MOJITO_PRE_ELABORATION=0 mojito
-   emit-mir prog.mojo > prog.mir` (`docs/artifact-format.md`). For a pass
-   of the concrete pipeline, print the concrete program instead. The
+   emit-mir prog.mojo > prog.mir` (`docs/artifact-format.md`). The
    program is valid Mojo: run it at the pin too, since Mojito still
    accepts some programs the pin rejects.
 2. Trim it to the functions the case is about and what they name:
@@ -92,7 +91,11 @@ Write it from a real compile, keeping what the case pins:
    the cut.
 3. Print it as dialect text: `mojito opt --emit-dialect case.mir >
    <pass>/<case>.mlir`, which refuses a shape the pipeline never makes,
-   such as a call of a function the module does not declare. A case about a later run of the pass,
+   such as a call of a function the module does not declare. For a pass of
+   the concrete pipeline, elaborate it too: `mojito opt --pass
+   elaborate-generators case.mir > <pass>/<case>.mlir`, from `main` or,
+   when the cut kept no `main`, from each generator of no parameters. Keep
+   the body of each function those reach. A case about a later run of the pass,
    which reads bodies earlier passes changed, holds the module as that run
    reads it: run the passes before it over that text
    (`mojito opt --pass remove-unused-params …`) and keep their output as
@@ -105,9 +108,10 @@ Write it from a real compile, keeping what the case pins:
 
 A `lower-semantic-cf`, `check-lifetimes`, or `lower-lit` case reads a body
 before it is lowered, which `emit-mir` never prints. Start from
-`mojito import-mojo prog.mojo > prog.mlir`, the module the passes begin
-from, in place of step 1, and skip step 3, since it is dialect text
-already:
+`mojito import-mojo prog.mojo | mojito opt --link - > prog.mlir`, the
+module the passes begin from, in place of step 1, and skip step 3, since it
+is dialect text already. `--link` declares what the program names of `std`,
+which the module links:
 
 ```sh
 scripts/trim-artifact prog.mlir FUNCTION... --extern S.__deinit__ |

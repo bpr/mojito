@@ -198,10 +198,9 @@ pub fn export_program(
     export_items(ctx, params, module, |item| {
         functions.extend(declare_item(&mut declarations, item));
     })?;
-    declarations.collectors = collector_params(&declarations);
     Ok(MirProgram {
         functions,
-        declarations,
+        declarations: completed(declarations),
         invariant_errors: Vec::new(),
     })
 }
@@ -232,8 +231,7 @@ pub fn export_type_declarations(
                 .push(export_trait(ctx, params, declaration)?);
         }
     }
-    declarations.collectors = collector_params(&declarations);
-    Ok(declarations)
+    Ok(completed(declarations))
 }
 
 /// The declarations of the program `module` stands for, as
@@ -262,8 +260,7 @@ pub fn export_declarations(
             declare_item(&mut declarations, export_item(ctx, params, op)?);
         }
     }
-    declarations.collectors = collector_params(&declarations);
-    Ok(declarations)
+    Ok(completed(declarations))
 }
 
 /// The source declaration the function op `op`, carrying `signature`,
@@ -695,6 +692,16 @@ fn declare_item(
         ExportedItem::Struct(declaration) => declarations.structs.push(declaration),
     }
     None
+}
+
+/// `declarations`, read from a module's items in their order, as a lookup
+/// reads them: the traits by name, and the collector lists resolved.
+fn completed(mut declarations: Declarations) -> Declarations {
+    declarations
+        .traits
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    declarations.collectors = collector_params(&declarations);
+    declarations
 }
 
 /// The collector lists `declarations` spell, as linking builds them.

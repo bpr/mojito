@@ -456,6 +456,37 @@ impl<'a> GeneratorModule<'a> {
         Ok(())
     }
 
+    /// Declare each trait and struct of the program's the module does not
+    /// hold, at its end.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn declare_missing_types(&mut self, ctx: &mut Context) -> Result<()> {
+        let block = self.module.get_body(ctx, 0);
+        let (mut traits, mut structs) = (HashSet::new(), HashSet::new());
+        for op in block.deref(ctx).iter(ctx) {
+            if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+                traits.extend(declaration.symbol(ctx));
+            } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+                structs.extend(structure.symbol(ctx));
+            }
+        }
+        for declaration in &self.declarations.traits {
+            if !traits.contains(&declaration.name) {
+                let op = import_trait(ctx, &mut self.legalizer, declaration)?;
+                op.get_operation().insert_at_back(block, ctx);
+            }
+        }
+        for declaration in &self.declarations.structs {
+            if !structs.contains(&declaration.name) {
+                let op = import_struct(ctx, &mut self.legalizer, declaration)?;
+                op.get_operation().insert_at_back(block, ctx);
+            }
+        }
+        Ok(())
+    }
+
     /// The generators the module `module` already holds, declared by
     /// `declarations`: a program's, as the emitter built it and the passes
     /// before elaboration left it, or an artifact's, as it was read. A

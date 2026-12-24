@@ -592,8 +592,10 @@ fn compile(path: &Path) -> Result<mojito::CompiledProgram, Failed> {
 /// import-mojo`). The whole artifact, package bodies and all, is written,
 /// read, and run by the `artifact` group.
 fn roundtrip_text(path: &Path) -> Result<String, Failed> {
-    compile(path)?
-        .import_mojo()
+    let source = fs::read_to_string(path).map_err(|error| fail(format!("read: {error}")))?;
+    Compiler::default()
+        .import_source(&source, path)
+        .and_then(|imported| imported.text())
         .map_err(|error| fail(format!("print the module: {error}")))
 }
 

@@ -28,8 +28,8 @@ one with an operand, a type, or an attribute edited by hand, cut to the
 function it is about, so the two differ in what the rule reads alone.
 
 1. Write a small Mojo program and run it at the pin.
-2. Print it with `mojito import-mojo prog.mojo`, cut it with
-   `scripts/trim-artifact`, and pass it through `mojito opt -`, as
+2. Print it with `mojito import-mojo prog.mojo | mojito opt --link -`, cut it
+   with `scripts/trim-artifact`, and pass it through `mojito opt -`, as
    `tests/dialect_passes/README.md` describes for a case read before it is
    lowered. A struct or a trait no rule reads can be deleted from the module,
    and so can a struct's conformances. A struct whose field a place steps

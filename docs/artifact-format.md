@@ -27,22 +27,23 @@ text, so the module format starts at 2. A reader refuses a module without
 the attribute ("not an artifact"), another major, or a newer minor. A module without the attribute is
 plain dialect text, the form `mojito emit-dialect` and `mojito import-mojo`
 print and the pass goldens under `tests/dialect_passes` hold. `import-mojo`
-prints bodies whose drops are not elaborated, which `exec` would run
-without a destructor, so its module is no artifact.
+prints what the emitter built, linking `std`, its drops not elaborated and
+its ownership not checked, so its module is no artifact.
 
 ## Content
 
-The module holds the artifact program (`CompiledProgram::artifact_mir`):
-the program's own generators after the pre-elaboration pipeline, and the
-package bodies its elaboration reached, as a linked executable holds only
-what its entry points reach.
+The module is the program's own, as the elaborator reads it: its
+generators after the pre-elaboration pipeline. `link::link_package` joins
+the package it links to it.
 
-- Every declaration is materialized (`Declarations::materialized`), so the
-  module links no package and carries no `dependencies` attribute.
-- The import is `import::import_parametric_program`: each lowered body is
-  a `kgen.generator`, a body keeping its variable slots holds them, and each bodiless
-  declaration is a `kgen.extern_generator`. Each body counts the registers it names and no
-  more.
+- Each package body the program's elaboration reached is cloned into it, as
+  a linked executable holds only what its entry points reach.
+- Every declaration of the package is materialized
+  (`Declarations::materialized`), a function's as a
+  `kgen.extern_generator`, so the module links no package and carries no
+  `dependencies` attribute.
+- Its traits come first, by name, then its structs, its generators, and its
+  bodiless declarations, the program's own before the package's.
 - The module is verified before it is printed: each op's verifier, then
   each call's callee against the module's symbols (`verify_symbol_uses`,
   no package).
@@ -53,15 +54,14 @@ A value is printed with its given name, `r<N>`, joined to Pliron's unique
 id (`r14_v3`). The given name is the value's register: the passes, the
 elaborator, the VM's loader, and the export read it (`value_register`),
 and attributes such as `mojito.try_error_slots` name registers by number.
-So an artifact keeps its given names, and a text with them erased does not
-read back. MLIR's value names are cosmetic; this is a divergence, filed on
+So an artifact keeps its given names, and the reader refuses a text with
+them erased. MLIR's value names are cosmetic; this is a divergence, filed on
 the roadmap.
 
 ## Locations
 
-Each op's location is the fused MIR span the import gives it, with the line
-and column the writer's source map fills (`CompiledProgram::source_point`),
-and the text ends in Pliron's location alias table (`!N = ...`). The reader
+Each op's location is the fused span the emitter gives it, with the line
+and column of its source, and the text ends in Pliron's location alias table (`!N = ...`). The reader
 keeps the span's offsets and file; `exec` places nothing.
 
 ## Determinism
@@ -76,16 +76,17 @@ from.
 
 `read_artifact` parses the text as a module into a fresh context
 (`print::parse_module`), checks its version, verifies it as above and by
-`verify-parameters`, and exports it to the program it stands for
-(`export_program`, no package), which is verified as MIR until the reader exports
-nothing (R3504). Text that begins with `mojito-mir ` is format 1 and is refused
+`verify-parameters`, checks that each value is named, and reads what it
+declares from its own ops (`export::export_declarations`). A module that
+links a package is refused. No MIR is built. Text that begins with `mojito-mir ` is format 1 and is refused
 by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,
 elaborates from the entry roots, cloning the generators of the module it
 read, finishes the concrete program with the
 optimizing pipeline, and runs it on the VM. `mojito opt FILE` with no pass
-prints the artifact it read.
+prints the artifact it read, and `--pass elaborate-generators` elaborates it,
+which leaves plain dialect text of `kgen.func`s.
 
 ## Cost
 

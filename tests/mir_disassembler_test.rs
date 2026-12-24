@@ -161,7 +161,6 @@ fn simd_declaration() -> MirStructDeclaration {
     let artifact = include_bytes!("snapshots/artifacts/simd_declaration.mlir");
     mojito::dialect::artifact::read_artifact(artifact, "simd_declaration.mlir")
         .expect("read the SIMD declaration's artifact")
-        .program
         .declarations
         .structure("SIMD")
         .cloned()

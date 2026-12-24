@@ -26,7 +26,6 @@ use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::verify_operation;
 use mojito_dialect::pliron::printable::Printable;
-use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -67,9 +66,6 @@ pub struct CompiledProgram {
     /// With an imported package, the elaborated program with every package
     /// body joined to it.
     complete: OnceLock<MirProgram>,
-    /// With an imported package, the elaborated program with the package
-    /// bodies its elaboration reached joined to it.
-    artifact: OnceLock<MirProgram>,
     concrete: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
     /// The elaborator's output before its final passes, exported.
     staged: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
@@ -244,11 +240,7 @@ impl CompiledProgram {
     /// elaborator refuses.
     pub fn concrete_mir(&self) -> Result<&FinishedProgram, CompilerError> {
         self.concrete
-            .get_or_init(|| {
-                let finished = self.finished_program();
-                self.count_elaboration(&finished);
-                finished
-            })
+            .get_or_init(|| self.finished_program())
             .as_ref()
             .map_err(|failure| failure.clone().into())
     }
@@ -387,97 +379,34 @@ impl CompiledProgram {
         &self.exports
     }
 
-    /// The program an artifact holds: [`Self::elaborated_mir`] with the
-    /// imported package bodies its elaboration reached joined to it, as a
-    /// linked executable holds only what its entry points reach. Elaborating
-    /// it from its entry roots looks up no other package body
-    /// ([`FinishedProgram::imported`]).
+    /// Emit this program's artifact as text: the module the elaborator reads
+    /// ([`Self::module_at`] at [`ModuleStage::Elaborable`]), the imported
+    /// package linked into it ([`crate::dialect::link::link_package`]) with
+    /// the package bodies its elaboration reached, as a linked executable
+    /// holds only what its entry points reach. `exec` runs it
+    /// ([`crate::dialect::artifact::write_artifact`]).
     ///
     /// # Errors
     ///
-    /// When the program does not elaborate ([`Self::concrete_mir`]).
-    pub fn artifact_mir(&self) -> Result<&MirProgram, CompilerError> {
-        let concrete = self.concrete_mir()?;
-        let Some(package) = &self.package else {
-            return Ok(self.elaborated_mir());
-        };
-        Ok(self.artifact.get_or_init(|| {
-            let mut artifact = self.elaborated_mir().clone();
-            for name in &concrete.imported {
-                match package.bodies.export(name) {
-                    Ok(Some(function)) => artifact.functions.push((name.clone(), function)),
-                    Ok(None) => {}
-                    Err(error) => artifact.invariant_errors.push(error),
-                }
-                // A `_REMOVED_ARG` clone a package body's finish made has
-                // no record in the package: its declaration goes with it.
-                if mojito_symbol::symbol::removed_argument_generator(name) != name
-                    && let Some(declaration) = package.declarations.function(name)
-                {
-                    artifact.declarations.functions.push(declaration.clone());
-                }
-                artifact
-                    .invariant_errors
-                    .extend(package.bodies.findings(name));
-            }
-            // An own body no entry reaches still names the clones it
-            // calls, whose generators the elaboration never asked for.
-            let called: BTreeSet<&str> = artifact
-                .functions
-                .iter()
-                .flat_map(|(_, function)| crate::mir::nested_instructions(&function.body))
-                .filter_map(crate::mir::direct_call_target)
-                .filter(|name| {
-                    mojito_symbol::symbol::removed_argument_generator(name) != *name
-                        && !artifact
-                            .declarations
-                            .functions
-                            .iter()
-                            .any(|declaration| declaration.lowered_name == **name)
-                })
-                .collect();
-            let clones: Vec<_> = called
-                .into_iter()
-                .filter_map(|name| package.declarations.function(name).cloned())
-                .collect();
-            artifact.declarations.functions.extend(clones);
-            // The artifact materializes every declaration, so its verdict
-            // is the whole package's.
-            artifact
-                .invariant_errors
-                .extend(package.declarations.failures());
-            artifact
-        }))
-    }
-
-    /// Emit this program's artifact ([`Self::artifact_mir`]) as text: the
-    /// dialects' module of its generators and declarations, which `exec`
-    /// runs ([`crate::dialect::artifact::write_artifact`]).
-    ///
-    /// # Errors
-    ///
-    /// When the program does not elaborate, or its artifact does not
-    /// verify or has no module.
+    /// When the program does not elaborate, the package does not link, or
+    /// the artifact does not verify.
     pub fn emit_mir(&self) -> Result<String, CompilerError> {
-        let artifact = self.artifact_mir()?;
-        if !artifact.invariant_errors.is_empty() {
-            return Err(CompilerError::Verify(artifact.invariant_errors.clone()));
-        }
-        crate::dialect::artifact::write_artifact(artifact, &|span| self.source_point(span))
-            .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
-    }
-
-    /// This program as the emitter built it ([`Self::mir`]), as text: the
-    /// dialects' module `lower-semantic-cf` and `check-lifetimes` read, its
-    /// bodies keeping their slots, holding no drop, after upstream's
-    /// `kgen-translate -import-mojo`. It is no artifact, so `exec` refuses
-    /// it ([`crate::dialect::artifact::write_module`]).
-    ///
-    /// # Errors
-    ///
-    /// When the module does not import or verify.
-    pub fn import_mojo(&self) -> Result<String, CompilerError> {
-        crate::dialect::artifact::write_module(self.mir(), &|span| self.source_point(span))
+        let (_, elaborated) = self.finished_module()?;
+        let ProgramModule { mut ctx, module } =
+            self.elaborable_module().map_err(CompilerError::Verify)?;
+        crate::dialect::link::link_package(
+            &mut ctx,
+            module,
+            self.package.as_deref().map(|package| &package.bodies),
+            &elaborated.imported,
+        )
+        .map_err(|error| {
+            CompilerError::Verify(vec![format!(
+                "the artifact's package does not link: {}",
+                error.disp(&ctx)
+            )])
+        })?;
+        crate::dialect::artifact::write_artifact(&ctx, module)
             .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
@@ -569,6 +498,7 @@ impl CompiledProgram {
             self.concrete_pipeline(),
             &locate,
         )?;
+        self.count_elaboration(&ctx, &elaborated);
         Ok((ctx, elaborated))
     }
 
@@ -578,43 +508,43 @@ impl CompiledProgram {
         Ok(exported(&ctx, elaborated)?)
     }
 
-    /// Record what the elaboration of `concrete` multiplied and what it
-    /// read from the imported package.
-    fn count_elaboration(&self, concrete: &Result<FinishedProgram, ElaborationFailure>) {
-        if let Ok(concrete) = concrete {
-            timing::count(
-                "concrete_functions",
-                concrete.program.functions.len() as u64,
-            );
-            let counts = &concrete.counts;
-            timing::count("concrete_instructions", counts.concrete_instructions as u64);
-            timing::count("generators", counts.generators.len() as u64);
-            timing::count("generator_instances", counts.generator_instances() as u64);
-            timing::count(
-                "generator_instructions",
-                counts.generator_instructions() as u64,
-            );
-            timing::count(
-                "generator_instance_instructions",
-                counts.generator_instance_instructions() as u64,
-            );
-            timing::count("concrete_blocks", counts.concrete_blocks as u64);
-            timing::count("generator_blocks", counts.generator_blocks() as u64);
-            timing::count(
-                "generator_instance_blocks",
-                counts.generator_instance_blocks() as u64,
-            );
-            for row in &counts.generators {
-                timing::note("generator", || {
-                    format!(
-                        "{} {} {} {}",
-                        row.template,
-                        row.instances,
-                        row.template_instructions,
-                        row.instance_instructions
-                    )
-                });
-            }
+    /// Record under `--timings` what `elaborated`, finished in `ctx`,
+    /// multiplied and what it read from the imported package.
+    fn count_elaboration(&self, ctx: &Context, elaborated: &Elaborated) {
+        if !timing::enabled() {
+            return;
+        }
+        let sizes = concrete_sizes(ctx, elaborated.module);
+        let mut counts = elaborated.counts.clone();
+        counts.recount(&sizes);
+        timing::count("concrete_functions", sizes.len() as u64);
+        timing::count("concrete_instructions", counts.concrete_instructions as u64);
+        timing::count("generators", counts.generators.len() as u64);
+        timing::count("generator_instances", counts.generator_instances() as u64);
+        timing::count(
+            "generator_instructions",
+            counts.generator_instructions() as u64,
+        );
+        timing::count(
+            "generator_instance_instructions",
+            counts.generator_instance_instructions() as u64,
+        );
+        timing::count("concrete_blocks", counts.concrete_blocks as u64);
+        timing::count("generator_blocks", counts.generator_blocks() as u64);
+        timing::count(
+            "generator_instance_blocks",
+            counts.generator_instance_blocks() as u64,
+        );
+        for row in &counts.generators {
+            timing::note("generator", || {
+                format!(
+                    "{} {} {} {}",
+                    row.template,
+                    row.instances,
+                    row.template_instructions,
+                    row.instance_instructions
+                )
+            });
         }
         if let Some(package) = &self.package {
             timing::count(
@@ -690,6 +620,35 @@ impl CheckedSource {
     #[must_use]
     pub fn statements(&self) -> &[Stmt] {
         &self.own
+    }
+}
+
+/// A program emitted and taken no further, as [`Compiler::import_source`]
+/// leaves it: its module, which links the package it imports.
+pub struct ImportedSource {
+    /// What holds the module.
+    pub ctx: Context,
+    pub module: ModuleOp,
+    checked: CheckedProgram,
+}
+impl ImportedSource {
+    /// The nonfatal diagnostics the check recorded, in source order.
+    #[must_use]
+    pub fn warnings(&self) -> &[mojito_checked::checked::Warning] {
+        self.checked.warnings()
+    }
+    /// The module as text, as `mojito import-mojo` prints it.
+    ///
+    /// # Errors
+    ///
+    /// As [`CompilerError::Verify`], a failure of the print.
+    pub fn text(&self) -> Result<String, CompilerError> {
+        crate::dialect::print::named_text(&self.ctx, self.module).map_err(|error| {
+            CompilerError::Verify(vec![format!(
+                "the module's print failed: {}",
+                error.disp(&self.ctx)
+            )])
+        })
     }
 }
 
@@ -938,13 +897,8 @@ impl Compiler {
     /// Compile source without a module base, as used for standard input.
     pub fn compile_unlinked(&self, source: &str) -> Result<CompiledProgram, CompilerError> {
         let parsed = parse(source).map_err(CompilerError::Parse)?;
-        self.compile_linking(SourceTexts::default(), |package| match package {
-            Some(package) => inject_prelude_with_package(
-                parsed.clone(),
-                LinkOptions::default(),
-                &package.modules,
-            ),
-            None => inject_prelude(parsed.clone()).map(from_source),
+        self.compile_linking(SourceTexts::default(), |package| {
+            link_unlinked(&parsed, package)
         })
     }
     /// Link in-memory source as `entry` and check it, importing the bundled
@@ -970,25 +924,22 @@ impl Compiler {
         &self,
         source: &str,
         entry: &Path,
-    ) -> Result<(Context, ModuleOp), CompilerError> {
+    ) -> Result<ImportedSource, CompilerError> {
         let sources = SourceTexts::with_entry(entry.display().to_string(), source);
-        let FrontEnd {
-            checked, package, ..
-        } = self.check_linking(source, entry)?;
-        let declarations = declare_importing(&checked, package.as_deref())?;
-        let mut ctx = Context::new();
-        let EmittedProgram { module, .. } =
-            crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
-                sources.locate(span)
-            })
-            .map_err(CompilerError::Verify)?;
-        verify_operation(module.get_operation(), &ctx).map_err(|error| {
-            CompilerError::Verify(vec![format!(
-                "the emitted module does not verify: {}",
-                error.disp(&ctx)
-            )])
-        })?;
-        Ok((ctx, module))
+        import_checked(self.check_linking(source, entry)?, &sources)
+    }
+    /// [`Self::import_source`] without a module base, as used for standard
+    /// input.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::import_source`].
+    pub fn import_unlinked(&self, source: &str) -> Result<ImportedSource, CompilerError> {
+        let parsed = parse(source).map_err(CompilerError::Parse)?;
+        let (statements, package) =
+            self.link_importing(|package| link_unlinked(&parsed, package))?;
+        let front = self.check_importing(&statements, package, &mut CheckContext::new())?;
+        import_checked(front, &SourceTexts::default())
     }
     /// Elaborate, check, verify, and ownership-verify an already linked
     /// statement set, whose one module, emitted and checked here, artifact
@@ -1140,7 +1091,6 @@ impl Compiler {
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
             complete: OnceLock::new(),
-            artifact: OnceLock::new(),
             concrete: OnceLock::new(),
             staged: OnceLock::new(),
             target: self.target.clone(),
@@ -1275,15 +1225,15 @@ impl Compiler {
         backend: &mut crate::backend::Backend,
     ) -> Result<Ran, Box<ExecutionFailure>> {
         let locate = |span: &crate::token::SourceSpan| program.source_point(span);
-        let (mut ctx, elaborated) = {
+        let (mut ctx, mut elaborated) = {
             let _prepare = timing::span("prepare");
             program
                 .elaborate_placed(Some((&locate, PlacementFor::Interpreter)))
                 .map_err(|failure| Ran::default().failed(failure.into()))?
         };
         let compile_time = Ran {
-            output: elaborated.compile_time_output,
-            stderr: elaborated.compile_time_stderr,
+            output: std::mem::take(&mut elaborated.compile_time_output),
+            stderr: std::mem::take(&mut elaborated.compile_time_stderr),
         };
         let module = elaborated.module;
         let roots: Vec<String> = program
@@ -1300,6 +1250,7 @@ impl Compiler {
             &locate,
         )
         .map_err(|error| compile_time.failed(CompilerError::Elaborate(error)))?;
+        program.count_elaboration(&ctx, &elaborated);
         {
             let _run = timing::span("vm");
             backend.run_module(&ctx, module, &elaborated.entries)
@@ -1400,6 +1351,50 @@ impl From<ElaborationFailure> for CompilerError {
             ElaborationFailure::Elaborate(error) => Self::Elaborate(error),
         }
     }
+}
+
+/// `parsed`, which no file holds, linked with the prelude alone.
+fn link_unlinked(
+    parsed: &[Stmt],
+    package: Option<&ImportedPackage>,
+) -> Result<LinkedProgram, ModuleError> {
+    match package {
+        Some(package) => {
+            inject_prelude_with_package(parsed.to_vec(), LinkOptions::default(), &package.modules)
+        }
+        None => inject_prelude(parsed.to_vec()).map(from_source),
+    }
+}
+
+/// The module of the program `front` checked, its sites placed against
+/// `sources` ([`Compiler::import_source`]).
+///
+/// # Errors
+///
+/// As [`CompilerError::Verify`], a declaration or a body that was not
+/// emitted, or the verifier's finding.
+fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSource, CompilerError> {
+    let FrontEnd {
+        checked, package, ..
+    } = front;
+    let declarations = declare_importing(&checked, package.as_deref())?;
+    let mut ctx = Context::new();
+    let EmittedProgram { module, .. } =
+        crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
+            sources.locate(span)
+        })
+        .map_err(CompilerError::Verify)?;
+    verify_operation(module.get_operation(), &ctx).map_err(|error| {
+        CompilerError::Verify(vec![format!(
+            "the emitted module does not verify: {}",
+            error.disp(&ctx)
+        )])
+    })?;
+    Ok(ImportedSource {
+        ctx,
+        module,
+        checked,
+    })
 }
 
 /// The declarations of `checked`, linked with `package`'s when it imports

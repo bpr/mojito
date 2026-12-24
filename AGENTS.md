@@ -30,8 +30,8 @@ remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
 that every pass up to the elaborator runs on in place, and an imported
 package's bodies are such ops in the package's own context, cloned into a
-program that reaches them. MIR is what an artifact is exported to and
-imported from, until the `waist-w4c` tracks of the roadmap delete it. The
+program that reaches them. MIR is a form tests and `emit-dialect` export
+the ops to, until the `waist-w4c` tracks of the roadmap delete it. The
 serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
 elaborates as `run` does. MIR text artifacts are no longer read.

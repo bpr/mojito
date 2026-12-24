@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a `kgen.generator` carrying no `mojito_fn_decl` takes no argument and raises nothing

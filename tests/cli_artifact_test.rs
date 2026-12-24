@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 fn mojito() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mojito"))
@@ -90,4 +90,98 @@ fn emit_mir_reports_source_failures_on_stderr() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("emit-mir error:"));
+}
+
+/// `mojito` run with `args` over the source or module `input`.
+fn piped(args: &[&str], input: &[u8]) -> Output {
+    let mut child = mojito()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mojito");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write the input");
+    child.wait_with_output().expect("wait for mojito")
+}
+
+/// The standard output of a run that succeeded.
+fn succeeded(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// `import-mojo` prints what the emitter built, so a program its ownership
+/// check refuses still has a module, and the pass is what refuses it.
+#[test]
+fn import_mojo_prints_a_program_its_ownership_check_refuses() {
+    let source = b"def take(var s: String):\n    print(s)\n\n\n\
+                   def main():\n    var s = String(\"a\")\n    take(s^)\n    print(s)\n";
+    let check = piped(&["check", "-"], source);
+    assert!(!check.status.success());
+    let module = succeeded(piped(&["import-mojo", "-"], source));
+    let lowered = succeeded(piped(&["opt", "--pass", "lower-semantic-cf", "-"], &module));
+    let refused = piped(&["opt", "--pass", "check-lifetimes", "-"], &lowered);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("use of uninitialized value 's'"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+/// `opt` elaborates only when it is asked to: a pass over the elaborator's
+/// `kgen.func`s is refused on an artifact's generators, and runs after
+/// `elaborate-generators`.
+#[test]
+fn opt_elaborates_an_artifact_when_asked() {
+    let artifact = succeeded(piped(&["emit-mir", "-"], b"def main():\n    print(42)\n"));
+    let refused = piped(
+        &["opt", "--pass", "dead-argument-elimination", "-"],
+        &artifact,
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("run `--pass elaborate-generators`"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let concrete = succeeded(piped(
+        &[
+            "opt",
+            "--pass",
+            "elaborate-generators",
+            "--pass",
+            "dead-argument-elimination",
+            "-",
+        ],
+        &artifact,
+    ));
+    let concrete = String::from_utf8(concrete).expect("the module is text");
+    assert!(concrete.contains("kgen.func ") && !concrete.contains("kgen.generator ("));
+    assert!(!concrete.contains("mojito_artifact_version"));
+}
+
+/// `opt --link` declares what the module names of the package it links, so
+/// the module links none.
+#[test]
+fn opt_links_the_package_an_imported_module_names() {
+    let module = succeeded(piped(
+        &["import-mojo", "-"],
+        b"def main():\n    print(42)\n",
+    ));
+    assert!(String::from_utf8_lossy(&module).contains("kgen.link_dependencies <[\"std\"]>"));
+    let linked = succeeded(piped(&["opt", "--link", "-"], &module));
+    let linked = String::from_utf8(linked).expect("the module is text");
+    assert!(!linked.contains("link_dependencies"));
+    assert!(linked.contains("kgen.extern_generator "));
 }

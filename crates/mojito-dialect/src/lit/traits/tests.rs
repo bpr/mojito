@@ -114,8 +114,8 @@ fn imported(ctx: &mut Context) -> (ModuleOp, TraitDeclOp) {
 
 fn traits() -> Vec<TraitDeclaration> {
     let empty = TraitDeclaration {
-        name: "E".to_string(),
-        param_decls: vec![TraitDeclaration::self_binder("E")],
+        name: "U".to_string(),
+        param_decls: vec![TraitDeclaration::self_binder("U")],
         refines: Vec::new(),
         requirements: Vec::new(),
     };
