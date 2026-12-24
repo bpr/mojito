@@ -45,7 +45,7 @@ def split_module(text):
                  not lines[n].startswith('    ^'))
     ops, current = [], None
     for line in lines[start:end]:
-        if TOP_LEVEL.match(line) and line not in ('    {', '    };'):
+        if TOP_LEVEL.match(line) and line not in ('    {', '    }', '    };'):
             current = [line]
             ops.append(current)
         else:

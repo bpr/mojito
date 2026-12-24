@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <728, 732, Absent>>["call_method.mojo": line: 25, column: 13], fused<mojito.span <728, 732, Absent>>["call_method.mojo": line: 25, column: 13]]] Compilation error: verification failed.
+`mojito.call_method` of `__trait_dispatch.__call__$ov$Reg` through a monomorphic `def(...)` bound carries compile-time parameter metadata

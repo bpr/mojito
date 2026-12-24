@@ -9,8 +9,7 @@
 //! function's inflated type to its callee's direct call.
 
 use super::{MirFunction, MirInstr, callable_bound_requirement};
-use mojito_ir::instantiation::peel_refs;
-use mojito_symbol::symbol::is_callable_contract_dispatch;
+use mojito_ir::call_contract::inflated_bound_contract;
 use mojito_types::types::{FuncTy, Ty};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -36,17 +35,8 @@ pub fn bound_call_contract<'t, S: BuildHasher>(
 }
 
 /// The signature a `def(...)` bound's `__call__` requirement call binds
-/// on a function's inflated type: the type's [`INFLATED_CALLEE`] signature,
-/// as its declaration records it, at the receiver's application.
-///
-/// Upstream's `#__CALL__#` is the inflated type's `__call__` witness, so
-/// the requirement call binds its callee's signature. The arguments of a
-/// callee nested in another body lead with the binders in scope where it
-/// is declared ([`super::nested_application_scope`]), which the signature
-/// names by identity and the application replaces. `None` for any other
-/// call, or a receiver whose signature the application does not close.
-///
-/// [`INFLATED_CALLEE`]: mojito_symbol::symbol::INFLATED_CALLEE
+/// on a function's inflated type
+/// ([`mojito_ir::call_contract::inflated_bound_contract`]).
 pub fn inflated_bound_call_contract(
     instruction: &MirInstr,
     function: &MirFunction,
@@ -61,24 +51,10 @@ pub fn inflated_bound_call_contract(
     else {
         return None;
     };
-    if method != "__call__" || !is_callable_contract_dispatch(target) {
-        return None;
-    }
-    let receiver = peel_refs(function.reg_types.get(&recv.0)?);
-    let callee = mojito_symbol::symbol::inflated_callee(receiver)?;
-    let (name, _) = receiver.kind().as_non_pointer_struct()?;
-    let mojito_types::types::ParamDecl::Value { ty: signature, .. } =
-        declarations.structure(name)?.param_decls.first()?
-    else {
-        return None;
-    };
-    let scope = super::nested_application_scope(
-        &callee.symbol,
-        |name| declarations.function(name),
-        |name| declarations.structure(name),
-        |name| declarations.trait_declaration(name),
-    );
-    let arguments = callee.arguments.get(..scope.len())?;
-    mojito_types::types::struct_instance_types(&scope, arguments, std::slice::from_ref(signature))?
-        .pop()
+    inflated_bound_contract(
+        function.reg_types.get(&recv.0)?,
+        method,
+        target,
+        declarations,
+    )
 }

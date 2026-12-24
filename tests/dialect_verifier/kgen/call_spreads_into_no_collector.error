@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1431, 1447, Absent>>["call.mojo": line: 81, column: 20], fused<mojito.span <1431, 1447, Absent>>["call.mojo": line: 81, column: 20]]] Compilation error: verification failed.
+`kgen.call` of `collects` spreads a pack into a callee that collects no positional pack

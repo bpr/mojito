@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ir::call_contract::{contract_permits_mutability, contract_permits_origin};
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
@@ -204,41 +205,12 @@ pub(super) fn verify_callable_contract_call(
         ) {
             (true, Some(reference)) => {
                 if let Some(signature) = ref_return.as_deref() {
-                    let mutability_matches = match signature.mutability {
-                        mojito_types::origin::SigMutability::Immutable => {
-                            reference.mutability == mojito_types::origin::Mutability::Immutable
-                        }
-                        mojito_types::origin::SigMutability::Mutable => {
-                            reference.mutability == mojito_types::origin::Mutability::Mutable
-                        }
-                        mojito_types::origin::SigMutability::BoolParam(_)
-                        | mojito_types::origin::SigMutability::Infer => true,
-                    };
-                    if !mutability_matches {
+                    if !contract_permits_mutability(signature, reference) {
                         errors.push(format!(
                             "{prefix}: indirect-call reference result mutability does not match its callable contract"
                         ));
                     }
-                    let origin_matches = match &signature.origin {
-                        mojito_types::origin::SigOrigin::Bound(expected) => {
-                            &reference.origin == expected
-                        }
-                        mojito_types::origin::SigOrigin::Static => {
-                            reference.origin == mojito_types::origin::Origin::Static
-                        }
-                        mojito_types::origin::SigOrigin::Untracked { mutable } => {
-                            reference.origin
-                                == mojito_types::origin::Origin::Untracked { mutable: *mutable }
-                        }
-                        mojito_types::origin::SigOrigin::UnsafeAny { .. }
-                        | mojito_types::origin::SigOrigin::Self_
-                        | mojito_types::origin::SigOrigin::Param(_)
-                        | mojito_types::origin::SigOrigin::Projected(_, _)
-                        | mojito_types::origin::SigOrigin::Union(_)
-                        | mojito_types::origin::SigOrigin::Infer
-                        | mojito_types::origin::SigOrigin::Carried(_) => true,
-                    };
-                    if !origin_matches {
+                    if !contract_permits_origin(signature, reference) {
                         errors.push(format!(
                             "{prefix}: indirect-call reference result origin does not match its callable contract"
                         ));

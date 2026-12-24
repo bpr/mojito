@@ -134,7 +134,7 @@ builtin.module @main
             r7_v32 = kgen.struct_create (r10_v31) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !31;
             hlcf.return r7_v32
         };
-        hlcf.return 
+        hlcf.unreachable () [] []: <() -> ()>
     };
     kgen.extern_generator () [] [builtin_sym_name: builtin.identifier Error, mojito_symbol: builtin.string "Error", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("negative"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("negative"))>)]>) -> (lit.struct <"Error" []>)>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
 }

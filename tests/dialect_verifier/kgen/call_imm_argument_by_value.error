@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1826, 1842, Absent>>["call.mojo": line: 105, column: 15], fused<mojito.span <1826, 1842, Absent>>["call.mojo": line: 105, column: 15]]] Compilation error: verification failed.
+`kgen.call` of `by_address` receives argument #0 by address, but is passed a Mem value

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1897, 1909, Absent>>["call.mojo": line: 109, column: 22], fused<mojito.span <1897, 1909, Absent>>["call.mojo": line: 109, column: 22]]] Compilation error: verification failed.
+`kgen.call` of `reference` returns a Mem, but its callee returns a reference to Mem

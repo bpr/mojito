@@ -575,6 +575,7 @@ assets/ok/function_typed_kwargs.mojo	main	exe-differential	sanitized
 assets/ok/function_value_array_display.mojo	main	exe-differential	sanitized
 assets/ok/function_value_array_element_binding.mojo	main	exe-differential	sanitized
 assets/ok/function_value_declared_defaults.mojo	main	exe-differential	sanitized
+assets/ok/function_value_returns_its_bound_origin.mojo	main	exe-differential	sanitized
 assets/ok/generator_binds_origin_binder.mojo	main	exe-differential	sanitized
 assets/ok/generator_runtime_value.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_construction.mojo	main	exe-differential	sanitized
@@ -912,6 +913,7 @@ assets/ok/mut_pointer_parameter_reassign.mojo	main	exe-differential	sanitized
 assets/ok/mut_pointer_parameter_reseat.mojo	main	exe-differential	sanitized
 assets/ok/mut_ref_writeback.mojo	main	exe-differential	sanitized
 assets/ok/named_out_result_runs_no_move.mojo	main	exe-differential	sanitized
+assets/ok/named_result_returned_inside_try.mojo	main	exe-differential	sanitized
 assets/ok/named_result_transferred.mojo	main	exe-differential	sanitized
 assets/ok/named_shared_views.mojo	main	exe-differential	sanitized
 assets/ok/native_borrowed_reads.mojo	main	exe-differential	sanitized

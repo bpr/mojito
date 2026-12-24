@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' verifiers now hold a call to its callee's signature and
+  declaration, and a `return` to its function's result, where upstream's
+  `verifyCallOp`, `FuncSymbolAttr::verifySymbolUses`, and
+  `HLCF::ReturnOp::verify` do. Only the MIR verifier did, so `mojito opt`
+  accepted dialect text that broke them. Their cases are under
+  `tests/dialect_verifier/` (R3502).
+
+- A bare `return` inside a `try` of a function with a named result, or of an
+  initializer, returns the result. It returned nothing, which stopped the VM
+  (R3502, `assets/ok/named_result_returned_inside_try.mojo`).
+
+- A call of a function value whose type declares its reference result's
+  origin (`def[o: MutOrigin](ref[o] Int) thin -> ref[o] Int`) is no longer
+  refused by the verifier (R3502,
+  `assets/ok/function_value_returns_its_bound_origin.mojo`).
+
 - An imported package's bodies are now held and finished as the ops the
   emitter built, in one context per package, and a program clones each it
   reaches, as upstream materializes a package's generators. They were kept as

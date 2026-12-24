@@ -350,17 +350,15 @@ impl Emitter<'_> {
     /// The exit returning `value`: an initializer's `return value` stores the
     /// value into its `out self` and returns nothing else, and an exit
     /// returning nothing else returns the named result's value, forwarded out
-    /// of its slot. Neither op has a location. An exit inside a `try` part is
-    /// not rewritten.
+    /// of its slot. Neither op has a location. The end of a body whose
+    /// result is a value is `hlcf.unreachable`: the checker has held every
+    /// path to an exit before it.
     fn exit(
         &mut self,
         ctx: &mut Context,
         value: Option<Value>,
     ) -> Result<Ptr<Operation>, EmitError> {
         let mut value = value;
-        if self.try_depth > 0 {
-            return Ok(ReturnOp::new(ctx, value).get_operation());
-        }
         if let (Some(stored), Some(receiver)) = (value, self.receiver_result) {
             let slot = self.slot(receiver)?;
             let access = Access::Store(VarStoreAttr {
@@ -375,6 +373,9 @@ impl Emitter<'_> {
             && let Some((result, ty)) = self.returned_result.clone()
         {
             value = Some(self.forward(ctx, result, &ty)?);
+        }
+        if value.is_none() && self.returns_value {
+            return Ok(terminator_op::<UnreachableOp>(ctx));
         }
         Ok(ReturnOp::new(ctx, value).get_operation())
     }

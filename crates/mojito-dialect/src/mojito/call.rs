@@ -40,7 +40,9 @@ use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;
 use crate::hlcf::ops::new_op;
-use crate::kgen::call::{RaiseEdgeInterface, registers_held, verify_attribute_arguments};
+use crate::kgen::call::{
+    RaiseEdgeInterface, registers_held, verify_attribute_arguments, verify_call_method,
+};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::{ParamKey, export_key, import_key};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -441,7 +443,7 @@ impl Verify for CallMethodOp {
                 operands.arguments.len()
             );
         }
-        Ok(())
+        verify_call_method(ctx, *self, &gap)
     }
 }
 

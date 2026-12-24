@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <541, 545, Absent>>["call_indirect.mojo": line: 26, column: 6], fused<mojito.span <541, 545, Absent>>["call_indirect.mojo": line: 26, column: 6]]] Compilation error: verification failed.
+`kgen.call_indirect` of `an indirect callable` receives argument #0 by address, but is passed a Mem value

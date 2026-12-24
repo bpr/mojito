@@ -647,7 +647,7 @@ builtin.module @main
           ^block111v1():
             hlcf.unreachable () [] []: <() -> ()>
         } !25;
-        hlcf.return 
+        hlcf.unreachable () [] []: <() -> ()>
     }
 }
 

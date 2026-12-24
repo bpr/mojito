@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <2150, 2161, Absent>>["call.mojo": line: 122, column: 20], fused<mojito.span <2150, 2161, Absent>>["call.mojo": line: 122, column: 20]]] Compilation error: verification failed.
+`kgen.call` of `Grid.joined` returns a Grid[n + 2], but its callee returns Grid[n + 1]

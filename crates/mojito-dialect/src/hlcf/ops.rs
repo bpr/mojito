@@ -23,7 +23,7 @@ use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
-use pliron::op::{Op, op_impls};
+use pliron::op::{Op, op_cast, op_impls};
 use pliron::operation::Operation;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -33,18 +33,21 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ir::fold::select_condition;
+use mojito_ir::type_facts::types_compatible;
 use mojito_ir::{Const, LoopLabel};
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, TyKind};
 
 use super::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface, op_name,
     parent_node, region_index_holding,
 };
 use crate::kgen::constant::constant_bool;
-use crate::kgen::ops::{FuncOp, FunctionLikeInterface, GeneratorOp};
+use crate::kgen::ops::{
+    FuncOp, FunctionLikeInterface, GeneratorOp, body_function_type, returns_reference,
+};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
-use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{PayloadDtype, import_type, read};
+use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::types::{PayloadDtype, export_pair, import_type, read};
 
 pliron::dict_key!(
     /// The key of a loop's, a `break`'s, a `continue`'s, a `lit.try`'s, or
@@ -829,12 +832,14 @@ impl ControlFlowTerminator for ComptimeForContinueOp {
     }
 }
 
-/// `hlcf.return`: the values a `kgen.generator` returns.
+/// `hlcf.return`: the values a function op returns.
 ///
-/// It takes MIR's `return`'s one optional value. Upstream's takes one
-/// operand per result of the enclosing generator. Its operand's type is
-/// not compared with the generator's result, as MIR's verifier compares
-/// the two by `types_compatible`, not by identity.
+/// It takes one operand per result of the enclosing function op, of that
+/// result's type, as upstream's `checkOperandTypes` holds it to
+/// (`ReturnOp::verify`). The two are compared by [`types_compatible`],
+/// where upstream's are equal. A function op here has at most one result, and a
+/// return from one whose result is `!kgen.none` may name no value. A
+/// function returning a reference declares the type referred to.
 #[pliron_op(
     name = "hlcf.return",
     format = "operands(CharSpace(`,`))",
@@ -873,11 +878,53 @@ impl Verify for ReturnOp {
         if self.get_operation().deref(ctx).get_num_operands() > 1 {
             return verify_err!(self.loc(ctx), "`hlcf.return` returns at most one value");
         }
-        if enclosing_function(ctx, self.get_operation()).is_none() {
+        let Some(function) = enclosing_function(ctx, self.get_operation()) else {
             return verify_err!(
                 self.loc(ctx),
                 "`hlcf.return` sits beneath a `kgen.generator` or a `kgen.func`"
             );
+        };
+        // A function op without a body type is its own verifier's to report.
+        if body_function_type(ctx, function).is_none() {
+            return Ok(());
+        }
+        let returned = operands(ctx, self.get_operation());
+        let by_reference = returns_reference(ctx, function);
+        let function = Operation::get_op_dyn(function, ctx);
+        let results = op_cast::<dyn FunctionLikeInterface>(function.as_ref())
+            .map_or_else(Vec::new, |function| function.result_types(ctx));
+        if returned.is_empty()
+            && let Some(result) = results
+                .iter()
+                .find(|result| read::<NoneType>(ctx, **result).is_none())
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`hlcf.return` returns no value, but its function returns {}",
+                result.disp(ctx)
+            );
+        }
+        if returned.len() > results.len() {
+            return verify_err!(
+                self.loc(ctx),
+                "`hlcf.return` returns a value, but its function returns none"
+            );
+        }
+        for (value, result) in returned.iter().zip(results) {
+            let Some((found, expected)) = export_pair(ctx, value.get_type(ctx), result) else {
+                continue;
+            };
+            let returned = match found.kind() {
+                TyKind::Ref(reference) if by_reference => Some(&reference.referent),
+                _ => (!by_reference).then_some(&found),
+            };
+            if !returned.is_some_and(|returned| types_compatible(returned, &expected)) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`hlcf.return` returns a {found}, but its function returns {}{expected}",
+                    if by_reference { "a reference to " } else { "" }
+                );
+            }
         }
         Ok(())
     }

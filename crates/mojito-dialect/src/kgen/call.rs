@@ -33,6 +33,8 @@
 //! defines for it or the declaration its linked package holds, and each
 //! nominal `kgen.struct_create` against the struct the module or that
 //! package declares for it, as MLIR's symbol-use verification does.
+//! [`verify`] holds a call to its callee: the op's own verifier to the
+//! signature that types the callee, and the symbol uses to its declaration.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::TypeAttr;
@@ -80,6 +82,8 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::types::{ExportContext, export_type};
 use crate::types::{PayloadTyArg, read};
+
+pub(crate) use verify::verify_call_method;
 
 pliron::dict_key!(
     /// The key of a `kgen.call`'s callee ([`FuncSymbolAttr`]).
@@ -392,7 +396,8 @@ impl Verify for CallOp {
             return verify_err!(self.loc(ctx), "`kgen.call` carries its `mojito_call`");
         };
         verify_attribute_arguments(ctx, self, &callee.symbol, &gap.param_args)?;
-        verify_spread(self, ctx, spread_position(&gap.spread))
+        verify_spread(self, ctx, spread_position(&gap.spread))?;
+        verify::verify_call(ctx, *self, &callee, &gap)
     }
 }
 
@@ -613,7 +618,8 @@ impl Verify for CallIndirectOp {
                 );
             }
         }
-        verify_spread(self, ctx, spread_position(&gap.spread))
+        verify_spread(self, ctx, spread_position(&gap.spread))?;
+        verify::verify_call_indirect(ctx, *self, &gap)
     }
 }
 
@@ -786,7 +792,8 @@ impl Verify for CallParamOp {
                 "copy-reference result adapter is not attached to a value-yielding __next__ call"
             );
         }
-        verify_spread(self, ctx, spread_position(&gap.spread))
+        verify_spread(self, ctx, spread_position(&gap.spread))?;
+        verify::verify_call_param(ctx, *self, &callee, &gap)
     }
 }
 
@@ -804,7 +811,8 @@ impl Verify for CallParamOp {
 /// as MIR's verifier reads it through `Declarations::imported`. A
 /// nominal struct creation is judged against its struct's declaration, the
 /// module's or the package's
-/// ([`crate::kgen::aggregate::verify_struct_creations`]).
+/// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held
+/// to its callee's declaration too ([`verify::verify_call_uses`]).
 pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
     let block = module.get_body(ctx, 0);
     let mut defined = std::collections::HashMap::new();
@@ -860,7 +868,8 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
             );
         }
     }
-    crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())
+    crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())?;
+    verify::verify_call_uses(ctx, module, packages)
 }
 
 /// The function symbol `op` calls or holds: a `kgen.call`'s callee, a
@@ -1051,6 +1060,8 @@ fn collect_symbol_uses(
         }
     }
 }
+
+mod verify;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -2769,7 +2769,9 @@ through witness tables, and the `CopyIteratorReference` result adapter) is there
 through retained-template residue: function values/indirect calls,
 overloaded generic names, generic methods, comptime-class inferred calls,
 open instantiations, conflicting unrolled occurrences, and abstract-body
-pre-checks. Its verification witnesses live in `mir::verify`:
+pre-checks. A call through a bound is held to its requirement by the
+dialects' call verifier (`kgen/call/verify.rs`), and on concrete MIR by
+`mir::verify`:
 `verify_iterator_result_adapter`, the subscript abstract-target tolerance, the `MethodCall`
 abstract-`__next__` adapter symmetry, `CallIndirect`'s callable-contract
 validation, and the direct-`Call` undeclared-callee tolerance — the set the
@@ -3356,7 +3358,7 @@ nested lambda binds its callee's signature, the inflated type's
 arguments bind the binders in scope where it is declared
 (`mir::nested_application_scope`, which the elaborator applies the
 nested generator over), and the verifier checks the call against the
-result (`mir::inflated_bound_call_contract`). `mir::call_operand_parameters` maps each operand
+result (`mojito_ir::call_contract::inflated_bound_contract`). `mir::call_operand_parameters` maps each operand
 to its parameter. A method call's receiver is one more such operand
 (`mir::by_address_receiver`): a `mut`/`ref` receiver, or a `read` one of a
 memory-only type, is a `ref.make` of the receiver's storage,
@@ -6373,7 +6375,25 @@ member's `Self` is its receiver's value type (`bind_trait_self`); a
 binder has one source, so `bind_type` and `bind_value` keep the first
 binding. Elaborated MIR carries none.
 
-`mir::verify` is the standalone semantic verifier of record. From MIR plus
+A rule over ops sits where upstream has it. An op's own verifier compares
+what its operands, results, and attributes say: a call against the signature
+of the callee it names (`kgen/call/verify.rs`, upstream's `verifyCallOp`,
+shared by `kgen.call`, `kgen.call_indirect`, `kgen.call_param`, and
+`mojito.call_method`), and an `hlcf.return` against its function's result.
+What only a declaration of the module or its package decides is a symbol
+use's (`kgen::call::verify_symbol_uses`, upstream's
+`FuncSymbolAttr::verifySymbolUses`): whether an argument or a receiver is
+passed by address, which requirement a witness names, and what a method call
+binds. `check-lifetimes` holds what a value's end decides. In debug builds
+both verifiers run after every pass. A value-returning body whose end is
+never reached ends in `hlcf.unreachable`, and a `return` that names no value
+returns the function's named result, inside a `try` as elsewhere. Types
+compare by `mojito_ir::type_facts::types_compatible`, where upstream's are
+equal (R3085). The rules MIR's verifier still holds alone are R3523's,
+R3524's, and R3525's.
+
+`mir::verify` is the semantic verifier over MIR, of a parametric body's export
+in debug builds and of the concrete program. From MIR plus
 `MirDeclarations` alone it checks place completeness and projection
 consistency, register bounds and register-type completeness, store/binding/
 return/call-argument type consistency (through the checker's coercion
@@ -10682,7 +10702,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   materializes the body; a refusal of a package body's lowering or pass is
   a finding too, and leaves the body unfinished. A program seam's
   finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
-  rules no op's verifier does yet (R3502), reads an export of the program's
+  rules no op's verifier does yet (R3523, R3524, R3525), reads an export of the program's
   module in debug builds alone, after emission and after the pipeline
   (`compiler::debug_verified`), and one of each finished package body in debug
   builds, and `elaborated_mir()` verifies in every
@@ -10698,7 +10718,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   which is concrete is imported as `kgen.func`s when it is given only
   passes that run over them. `tests/dialect_pass_test.rs` pins each case
   under `tests/dialect_passes/<pass>/`, a module in dialect text, by the
-  whole module the pass leaves. The passes of upstream's
+  whole module the pass leaves, and each case under `tests/dialect_verifier/`
+  by the verifier's report. The passes of upstream's
   `buildLowerLITPipeline` are registered with the others:
   `lower-semantic-cf`, `check-lifetimes` (`check_and_elaborate`), and
   `lower-lit`, the last two over the declarations

@@ -348,8 +348,12 @@ step, directly after `check-pliron`. Put a new whole-corpus sweep there, not in 
 `tests/dialect_passes/<pass>/` holds the pass tests of the passes over the
 dialects, dialect text in and the printed module out, run by
 `tests/dialect_pass_test.rs`; a new pass adds its cases there
-(`tests/dialect_passes/README.md`). A rule only MIR's verifier holds is
-tested in `tests/verify_test.rs`.
+(`tests/dialect_passes/README.md`). `tests/dialect_verifier/<dialect>/`
+holds the cases of the dialects' verifiers, a clean module and the refused
+ones edited from it, run by the same binary
+(`tests/dialect_verifier/README.md`): a new rule of an op's verifier or a
+symbol use adds its cases there. A rule only MIR's verifier holds is tested
+in `tests/verify_test.rs`.
 
 `tests/emission/<directory>/` holds the tests of what the emitter builds, in
 the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with

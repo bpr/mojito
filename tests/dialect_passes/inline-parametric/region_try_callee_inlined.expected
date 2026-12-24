@@ -1700,7 +1700,7 @@ builtin.module @main
             r11_v77 = kgen.struct_create (r10_v76) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !30;
             hlcf.return r11_v77
         } !31;
-        hlcf.return 
+        hlcf.unreachable () [] []: <() -> ()>
     };
     kgen.generator () [] [builtin_sym_name: builtin.identifier region_try_callee_inlined, mojito_symbol: builtin.string "region_try_callee_inlined", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
@@ -1771,8 +1771,8 @@ builtin.module @main
                 r15_v100 = kgen.struct_create (r14_v99) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !70;
                 hlcf.break (r15_v100) [] [label: builtin.string "inlined_cf_scope"]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
             } !71;
-            hlcf.unreachable () [] []: <() -> ()>
-        } !72;
+            hlcf.unreachable () [] []: <() -> ()> !72
+        } !73;
         hlcf.return r1_v81
     };
     kgen.extern_generator () [] [builtin_sym_name: builtin.identifier Error___deinit__, mojito_symbol: builtin.string "Error.__deinit__", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.none )>, <[DeinitMem], <false, false>, <Default, [Plain], Plain, []>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <2: i32>, functionType: builtin.type builtin.function <(kgen.param <SelfType>) -> (kgen.none )>, mojito_fn_decl: mojito.fn_decl <true, true, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>;
@@ -1853,4 +1853,5 @@ outlined_attributes:
 !69 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0], fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r14]]
 !70 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0], fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r15]]
 !71 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], []
-!72 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0], fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!72 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], []
+!73 = @[fused[fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0], fused<mojito.span <222, 232, Absent>>["region_try_callee_inlined.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]

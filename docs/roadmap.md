@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3523**.
+Next free ID: **R3527**.
 
 ## Ordered Work
 
@@ -1358,29 +1358,87 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3502 Rules of the MIR verifier over parametric bodies are held by
-  no op's verifier**
+- [ ] **R3523 A place, a reference, or a loan typed unlike what it names
+  verifies**
 
-  Slice W4.11d of `docs/pliron-backend-pivot-plan.md`.
-  - First write the list: each rule of `crates/mojito-mir/src/mir/verify`
-    a body before elaboration is held to, beside the op verifier that holds
-    it, or none. Then move what is left, all in one task.
-  - Probe: rules the dialects accept breaking, each pinned in
-    `tests/verify_test.rs`: a value destroyed twice, a default constructing
-    by its struct's name (`verifier_rejects_a_default_naming_a_struct`),
-    and a call's result typed unlike its contract
-    (`verifier_checks_a_def_bound_requirement_call`).
-  - Not tried on the dialects: a requirement call passing by value a
-    receiver taken by address
-    (`verifier_requires_a_reference_at_a_requirement_operand`).
-  - A rule only malformed MIR could break, and no op can spell, is dropped
-    with its test.
-  - Until then a debug build exports the program's module twice for the MIR
-    verifier (`debug_verified`, `src/compiler.rs`). Delete the function and
-    its calls once the ops hold the rules.
-  - Done when every rule on the list names its op verifier, and the tests
-    of each run on dialect text.
-  - Depends on nothing.
+  Slice W4.11d2 of `docs/pliron-backend-pivot-plan.md`. Only MIR's verifier
+  holds these rules, in `mir/verify/{places, instr, loans, subscripts}.rs`.
+  Upstream's are in each op's `verify` and, for a field,
+  `RefStructGEROp::verifySymbolUses`.
+  - `mojito.ref_make`, `mojito.ref_project`, `lit.ref_struct_ger`: the
+    result refers to the place's storage. A step's field exists and has its
+    type, a constant tuple or array step is in range, a dynamic index is an
+    index, and a variant step names an arm.
+  - The `mojito_place` attribute: `root_ty` is the slot's type, and
+    `through` is a reference slot.
+  - `lit.ref_load`, `lit.ref_store`, `lit.load_consume`: the value has the
+    referent's type, and a store writes through a mutable reference.
+  - `mojito.var_declare`: a vector is not bound to its storage slot, an
+    in-place binding has its producer, and no slot or register is a
+    `RuntimePack`.
+  - `mojito.storage_get`, `mojito.literal_materialize`,
+    `mojito.pointer_convert`: the index is an index, the lane can hold the
+    literal, and the element and address space may convert.
+  - A binary op takes no bare numeric literal beside a typed operand.
+  - `mojito.closure_make` captures as many values as its callee binds, each
+    of its parameter's type.
+  - `pop.external_call` names a symbol of the external table, with its
+    operands and result.
+  - `mojito.loans_establish`, `mojito.interiors_invalidate`: at least one
+    loan, the interior root is the place's, an interior segment exists, no
+    permission is recovered, and an inclusive invalidation has an interior.
+  - `mojito.destroy`, `mojito.drop_reg`, `mojito.value_copy`,
+    `mojito.value_move`: each names its type's recorded member.
+  - Each rule gets a clean and a refused case under
+    `tests/dialect_verifier/`, and its test in `tests/verify_test.rs` goes.
+  - Depends on R3502.
+  - Model: Opus, Planned.
+
+- [ ] **R3524 No pass checks the parameters a body names**
+
+  Slice W4.11d3 of `docs/pliron-backend-pivot-plan.md`. Upstream's
+  `verify-parameters` (`VerifyParameters.cpp`) checks that each parameter a
+  body names is declared with its declared type, and each symbol use. Only
+  MIR's `verify_scope` (`mir/verify/scope.rs`) checks the first here.
+  - Port it as `transforms/verify_parameters.rs`, registered by name,
+    reading an op's parameters with `attr_type_walker.rs` and calling
+    `kgen::call::verify_symbol_uses`.
+  - Run it in debug builds where upstream's pipeline does: in
+    `check_lit_pipeline`, in `lower_lit_module`, and in `run_pipeline`
+    after each `inline-parametric` and at its end.
+  - Probe: a type naming another function's binder, a binder index its
+    generator lacks, or a binder of another kind.
+  - Probe: a struct's arguments out of its binders' positions
+    (`misplaced_instance_argument`), and an origin binder that does not name
+    its raw sibling (`misnamed_raw_origins`).
+  - Probe: a struct's own `mut` binder outside its declaration, and an
+    unsolved `mut` slot.
+  - Probe: a use of a parameter `mojito_body` records as removed.
+  - Probe: a dependent callable's index that is corrupt or unbound
+    (`verifier_rejects_corrupt_or_unbound_dependent_callable_indices`).
+  - The pass's `simplifyParameters` is not part of this. File it as a
+    divergence.
+  - Done when each probe has its case under
+    `tests/dialect_passes/verify-parameters/` and the unit tests of
+    `scope.rs` are gone.
+  - Depends on R3502.
+  - Model: Opus, Planned.
+
+- [ ] **R3525 A debug build exports the module to MIR only to verify it**
+
+  Slice W4.11d4 of `docs/pliron-backend-pivot-plan.md`. What is left to MIR's
+  verifier once R3523 and R3524 land is that an owned register ends once,
+  which upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
+  - Probe: `check-lifetimes` accepts a doubled `mojito.drop_reg`. Track
+    owned registers in `check_lifetimes/moves.rs`, by `RegisterEnds`.
+  - Probe: a read of an owned register after its end.
+  - Probe: a destroy of a register whose type is not register-passable
+    (`verify_register_destroys`).
+  - A slot destroyed twice is refused by the scan already. Add its case.
+  - Then delete `debug_verified` (`src/compiler.rs`) and its calls, the
+    package's included, and what is left of `tests/verify_test.rs` but for
+    the rules R3503 needs.
+  - Depends on R3523, R3524.
   - Model: Opus, Planned.
 
 - [ ] **R3503 The elaborator exports each instance and the finished program
@@ -1390,10 +1448,10 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Sites: `Specializer::{check_instance, verified_output}`
     (`native/mono/seam.rs`) and `elaborate::concrete_program`.
   - List the rules of `mir/verify/{concrete, lowered}.rs` beside the op
-    verifiers as R3502 does, and move what is left first.
+    verifiers, and move what is left first.
   - `mir/lower_memory.rs` checks the lowered form and goes with them.
   - Done when no `kgen.func` is exported for a check.
-  - Depends on R3502.
+  - Depends on R3525.
   - Model: Opus, Planned.
 
 - [ ] **R3504 The artifact's writer and reader go through MIR**
@@ -1474,7 +1532,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - `tests/lowered_memory/`, which one test of `tests/artifact_exec_test.rs`
     uses, builds MIR. Write its module in dialect text.
   - Done when none of these names `mojito::mir`.
-  - Depends on R3502, since `checked_body` verifies through MIR until then.
+  - Depends on R3525, since `checked_body` verifies through MIR until then.
   - Model: Opus, Planned.
 
 - [ ] **R3514 The native backend's integration tests compile from MIR**
@@ -1531,7 +1589,7 @@ dialect text read by `print::parse_module`, and every refusal keeps its test.
   - The other dialects' tests share the helpers of `kgen/call/tests.rs`
     (`body`, `crosses`, `first`, `invalid`, `module`, `program`, `refused`).
     Write their successors over ops first, beside the old ones.
-  - Depends on R3502, which decides the rules an op's verifier holds.
+  - Depends on R3523, which decides the rules an op's verifier holds.
   - Model: Opus, Planned.
 
 - [ ] **R3518 The tests of the `pop` ops build them from MIR**
@@ -10407,7 +10465,7 @@ Track: `divergences`.
     def(Int32) thin -> None, declared def(Scalar[d]) -> None"), as does a
     method's `h: def(Scalar[Self.dtype]) -> None` on `C[DType.int32]`.
   - Reject the annotation at the parameter, as fields and elements are
-    rejected; do not close `verify_direct_call`'s declared types under
+    rejected; do not close `verify_call`'s declared types under
     the call's arguments, which would make the binder shapes run.
   - Found while landing R1767 (2026-10-31).
   - Depends on nothing.
@@ -11728,13 +11786,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   requirement**
 
   Upstream's symbol verifier rejects a `lit.call` to an unknown callee.
-  `verify_requirement_call` checks only a `__trait_dispatch.…`
-  `call.method` or subscript whose requirement
-  `MirDeclarations::call_requirement` finds, and accepts one it cannot.
+  A `kgen.call_param` naming no requirement is refused, but
+  `CallUses::verify_method` (`kgen/call/verify.rs`) accepts a
+  `__trait_dispatch.…` `mojito.call_method` whose requirement
+  `Declarations::call_requirement` does not find.
   - Fix: once every dispatch call binds, report one that does not.
   - A census of unbound dispatch calls leaves out a `def(...)` bound's
-    `__call__`, which `verify_bound_call` checks by its function type,
-    and `verify_inflated_bound_call` by an inflated callee's signature.
+    `__call__`, which `verify_call_method` checks by its function type,
+    and `verify_inflated` by an inflated callee's signature.
   - Found while landing R2319 (2026-11-18).
   - Depends on R3129, R3136, R1496.
   - Model: Opus, Not Planned.
@@ -11774,41 +11833,19 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2335 The verifier compares no operand type of a call through a
-  trait bound**
-
-  Upstream verifies a `lit.call` of `@Trait::method` against the
-  requirement's signature, operand types included. `verify_requirement_call`
-  (`mir/verify/calls.rs`) checks only the by-address half, since a
-  requirement's parameter types are spelled over `Self` and need the
-  receiver's substitution before they compare.
-  - Fix: substitute the receiver for `Self` in the requirement's
-    `param_types` and run `verify_operand_types` over the operands
-    `requirement_operand_parameters` binds, as `verify_direct_call` does.
-  - Probe: swap a keyword operand of a `__trait_dispatch.…` call for a
-    register of another type in a lowered generic call: the verifier
-    accepts it.
-  - Found while landing R2324 (2026-11-18).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3127 The verifier holds a method `call` to neither its receiver
-  type nor its reference result's mutability, and accepts an undeclared
-  callee**
+- [ ] **R3127 The verifier holds a method's `kgen.call` to neither its
+  receiver's type nor its reference result's mutability**
 
   Upstream verifies a `kgen.call` against its callee's whole function
-  type, the receiver operand and the result included, and a callee
-  symbol must resolve. `verify_direct_call` (`mir/verify/calls.rs`)
-  never compares operand 0 with the method's owner,
-  `verify_method_result` compares a reference result's referent alone,
-  and a `call` naming no declaration passes.
-  - The subscript contract checks R3116 deleted held a subscript to all
-    three; a subscript is now its accessor's `call`.
-  - Probe: rename a lowered `Box.__getitem__` call to
-    `Other.__getitem__` (same signature): no finding.
-  - Probe: retype a `ref[...] Item` accessor call's destination from an
-    immutable to a mutable reference: no finding.
-  - Probe: rename it to an undeclared `Box.__setitem__`: no finding.
+  type, the receiver operand and the result included. `verify_call`
+  (`crates/mojito-dialect/src/kgen/call/verify.rs`) never compares the
+  receiver with the method's owner, and `verify_result` compares a
+  reference result's referent alone.
+  - Probe: pass an `Other` value as the receiver of a `Reg.itself` call in
+    `tests/dialect_verifier/kgen/call.mlir`: it verifies.
+  - Probe: retype the result of a call of `def item(ref self) ->
+    ref[self.reg] Reg` on an immutable receiver from an immutable to a
+    mutable reference: it verifies.
   - Found landing R3116 (2026-12-13).
   - Off the dialect path: landing it closes no `mojito.*` gap
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
@@ -11820,15 +11857,15 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   collector's element type**
 
   Upstream's `lit.call` passes the pack it builds as one operand of the
-  collector's type. `verify_pack_spread` (`mir/verify/calls.rs`) checks
+  collector's type. `Call::verify_spread` (`kgen/call/verify.rs`) checks
   only that a spread operand is some pack kind (`VariadicPack`, `Tuple`,
   `RuntimePack`, a variadic list), and no check compares a `**` operand
   against `kw_variadic`.
   - Fix: compare the spread operand's element types against
     `declaration.variadic`, and the `**` operand against the keyword
     collector's type, at the direct, method, and indirect call sites.
-  - Probe: swap the spread operand of `g(1, 2)` over `def g(*xs: Int)`
-    for a `VariadicList[String]` register: the verifier accepts it.
+  - Probe: swap the spread operand of `g(a)` over `def g(*xs: Reg)` for a
+    `VariadicList[Other]` value: it verifies.
   - Found while landing R2324 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13944,7 +13981,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `inline-parametric` keeps a `def(...)` bound's `__call__` on
     an inflated nested lambda (`fold_witness_at`), which the verifier
     binds against the callee's signature
-    (`mir::inflated_bound_call_contract`), where upstream folds the
+    (`call_contract::inflated_bound_contract`), where upstream folds the
     `#__CALL__#` witness to the promoted function's direct call: `main`
     in `generic_struct_initializer_callable_bound.mojo` keeps `__call__`
     on `$inflated$…[Cell.__init__$ov$$$lambda$821[Int]]`, and
@@ -15139,11 +15176,12 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3085 A `kgen.call`'s operands are not checked against its callee's
   instantiated signature**
 
-  Upstream's call verifier compares each operand and result with the
-  callee's function type once its parameters are bound. `kgen.call` types
-  its callee by the declared generator, over unbound binders, so the
-  dialect cannot compare by identity and leaves operand binding to
-  `mir::verify`.
+  Upstream's call verifier requires each operand and result to have the
+  type of the callee's function type once its parameters are bound.
+  `kgen.call` types its callee by the declared generator, over unbound
+  binders, so the dialects' verifiers (`kgen/call/verify.rs`, and
+  `hlcf.return`'s) compare by `types_compatible`, which accepts any type
+  beside one that names a type parameter.
   - Probe: 69,757 `call`s in 1,860 fixtures pass operands unlike their
     callee's declared inputs, and 10,703 in 1,433 define a result unlike
     its declared result; 7,680 match (`dialect_census --calls`,
@@ -15151,6 +15189,13 @@ follow-ups the landed producer stages filed come last.
   - Lever: type `FuncSymbolAttr` by the generator applied to the call's
     compile-time arguments, then compare operands and results by identity
     in `CallOp`'s verifier (`crates/mojito-dialect/src/kgen/call.rs`).
+  - Probe: pass a `Reg` as the `other: Self` argument of the `join` call in
+    `tests/dialect_verifier/kgen/call_param.mlir`: it verifies.
+  - Probe: `types_compatible` ignores origins, a function type's argument
+    names, and its environment, where upstream converts such a function
+    value explicitly.
+  - Probe: a bare `hlcf.return` is accepted where the function returns
+    `!kgen.none`, whose value upstream returns.
   - Found while landing R3052 (2026-12-11).
   - Probe: `mojito.call`'s `param_args` (each compile-time argument by
     the declaration it binds) and `receiver` (the spelled receiver of a
@@ -15243,7 +15288,7 @@ follow-ups the landed producer stages filed come last.
     operand order kept (`mir::method_call_witness`).
   - Lever: give a `MirWitness` the callable bound's contract as its
     requirement (`mir::bound_call_contract`), emit the bound call as
-    `call.param`, and bind it in `verify_bound_call` and the dialects'
+    `call.param`, and bind it in `verify_call_method` and the dialects'
     `instantiation::fold_witnesses` from that form.
   - Then delete `mojito.operator_call` and its attribute. What
     `mojito.call_method` still holds is R3155's.

@@ -574,6 +574,7 @@ assets/ok/function_typed_kwargs.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_value_array_display.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_value_array_element_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_value_declared_defaults.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/function_value_returns_its_bound_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_binds_origin_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_runtime_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_type_construction.mojo	-	ineligible	no-scalar-entry-shape
@@ -911,6 +912,7 @@ assets/ok/mut_pointer_parameter_reassign.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mut_pointer_parameter_reseat.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mut_ref_writeback.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/named_out_result_runs_no_move.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/named_result_returned_inside_try.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/named_result_transferred.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/named_shared_views.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/native_borrowed_reads.mojo	-	ineligible	no-scalar-entry-shape

@@ -484,6 +484,14 @@ pub fn body_function_type(ctx: &Context, op: Ptr<Operation>) -> Option<TypeHandl
         .map(|func| func.values)
 }
 
+/// Whether the function op `op` returns a reference to the result its body
+/// type names (the signature's `refresult` effect).
+pub fn returns_reference(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Signature::of(ctx, op)
+        .and_then(|signature| signature_func(ctx, signature.func_type_generator))
+        .is_ok_and(|func| func.metadata.effects.refresult)
+}
+
 /// The `funcTypeGenerator` of the `kgen.func` `name` whose entry block's
 /// form is `values`, as upstream's elaborator builds an instance's.
 ///
@@ -756,7 +764,8 @@ mod tests {
         let mut ctx = Context::new();
         let (module, generator) = one_generator(&mut ctx);
         let none = crate::types::import_type(&ctx, &Ty::none_type()).unwrap();
-        let function_type = FunctionType::get(&ctx, vec![none], vec![none]).into();
+        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let function_type = FunctionType::get(&ctx, vec![none], vec![int]).into();
         generator
             .get_operation()
             .deref_mut(&ctx)

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1897, 1909, Absent>>["call.mojo": line: 109, column: 22], fused<mojito.span <1897, 1909, Absent>>["call.mojo": line: 109, column: 22]]] Compilation error: verification failed.
+`kgen.call` of `reference` leaves its compile-time argument #1 a placeholder (origin_unbound)

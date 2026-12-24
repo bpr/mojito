@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1595, 1602, Absent>>["call.mojo": line: 89, column: 16], fused<mojito.span <1595, 1602, Absent>>["call.mojo": line: 89, column: 16]]] Compilation error: verification failed.
+`kgen.call` of `owns` receives argument #0 by value, but is passed a ref[MutUntrackedOrigin] Reg

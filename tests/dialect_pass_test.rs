@@ -6,6 +6,11 @@
 //! with a `<case>.error` file instead expects reading, verifying, or
 //! running it to fail with that report, after `mlir-opt
 //! -verify-diagnostics`. See `tests/dialect_passes/README.md`.
+//!
+//! Each case under `tests/dialect_verifier/<dialect>/` is a module read and
+//! verified alone, in the shape of upstream's `kgen-verify-errors.mlir`: one
+//! with a `<case>.error` file is refused with that report, and one without
+//! verifies. See `tests/dialect_verifier/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::dialect;
@@ -21,40 +26,52 @@ use mojito::dialect::transforms::{self, RegisteredPass};
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dialect_passes");
-    let cases = cases(&root);
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let verified = cases(&tests.join("dialect_verifier"));
+    let cases = cases(&tests.join("dialect_passes"));
     let passes: Vec<String> = cases.iter().map(|(pass, _)| pass.clone()).collect();
     let mut trials = vec![Trial::test("dialect_pass::guard", move || guard(&passes))];
     for (pass, path) in cases {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
         trials.push(Trial::test(
             format!("dialect_pass::{pass}::{stem}"),
-            move || run_case(&pass, &path),
+            move || {
+                let registered = transforms::pass_named(&pass)
+                    .ok_or_else(|| format!("directory `{pass}` names no registered pass"))?;
+                run_case(Some(registered), &path)
+            },
+        ));
+    }
+    for (dialect, path) in verified {
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        trials.push(Trial::test(
+            format!("dialect_verifier::{dialect}::{stem}"),
+            move || run_case(None, &path),
         ));
     }
     libtest_mimic::run(&Arguments::from_args(), trials).exit();
 }
 
-/// Every `<pass>/<case>.mlir` under `root`, sorted.
+/// Every `<directory>/<case>.mlir` under `root`, sorted.
 fn cases(root: &Path) -> Vec<(String, PathBuf)> {
     let mut cases = Vec::new();
-    for directory in std::fs::read_dir(root).expect("read tests/dialect_passes") {
-        let directory = directory.expect("read tests/dialect_passes entry").path();
+    for directory in std::fs::read_dir(root).expect("read a case root") {
+        let directory = directory.expect("read a case root entry").path();
         if !directory.is_dir() {
             continue;
         }
-        let pass = directory
+        let name = directory
             .file_name()
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        for file in std::fs::read_dir(&directory).expect("read a pass directory") {
-            let file = file.expect("read a pass directory entry").path();
+        for file in std::fs::read_dir(&directory).expect("read a case directory") {
+            let file = file.expect("read a case directory entry").path();
             if file
                 .extension()
                 .is_some_and(|extension| extension == "mlir")
             {
-                cases.push((pass.clone(), file));
+                cases.push((name.clone(), file));
             }
         }
     }
@@ -82,18 +99,16 @@ fn guard(passes: &[String]) -> Result<(), Failed> {
     }
 }
 
-/// Read the case at `path`, check that it is canonical, run the pass `name`
-/// over it, and compare the module it leaves with the case's `.expected`,
-/// or the failure with its `.error`.
-fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
-    let pass = transforms::pass_named(name)
-        .ok_or_else(|| format!("directory `{name}` names no registered pass"))?;
+/// Read the case at `path`, check that it is canonical, run `pass` over it,
+/// and compare the module it leaves with the case's `.expected`, or the
+/// failure with its `.error`. Without a pass, the module only verifies.
+fn run_case(pass: Option<&RegisteredPass>, path: &Path) -> Result<(), Failed> {
     let input = std::fs::read_to_string(path).map_err(|error| format!("read case: {error}"))?;
     let error_file = path.with_extension("error");
     if error_file.exists() {
         let error = run(pass, &input)
             .err()
-            .ok_or("the case has an `.error` file but the pass accepts it")?;
+            .ok_or("the case has an `.error` file but nothing refuses it")?;
         expect_test::expect_file![error_file].assert_eq(&format!("{error}\n"));
         return Ok(());
     }
@@ -106,20 +121,25 @@ fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
         ));
     }
     let printed = run(pass, &input)?;
+    if pass.is_none() {
+        return Ok(());
+    }
     expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
     Ok(())
 }
 
-/// The module `input` spells, verified, run through `pass`, verified again,
-/// and printed; a failure as its report.
-fn run(pass: &RegisteredPass, input: &str) -> Result<String, String> {
+/// The module `input` spells, verified, run through `pass` if there is one,
+/// verified again, and printed; a failure as its report.
+fn run(pass: Option<&RegisteredPass>, input: &str) -> Result<String, String> {
     let ctx = &mut context()?;
     let module = parse_module(ctx, input).map_err(|error| error.disp(ctx).to_string())?;
     verify(ctx, module)?;
-    (pass.build)(&[])
-        .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-        .map_err(|error| error.disp(ctx).to_string())?;
-    verify(ctx, module)?;
+    if let Some(pass) = pass {
+        (pass.build)(&[])
+            .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+            .map_err(|error| error.disp(ctx).to_string())?;
+        verify(ctx, module)?;
+    }
     named_text(ctx, module).map_err(|error| error.disp(ctx).to_string())
 }
 

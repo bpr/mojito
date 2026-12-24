@@ -640,7 +640,7 @@ builtin.module @main
           ^block111v1():
             hlcf.unreachable () [] []: <() -> ()>
         } !17;
-        hlcf.return 
+        hlcf.unreachable () [] []: <() -> ()>
     }
 }
 

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`hlcf.return` returns a ref[MutUntrackedOrigin] Reg, but its function returns a reference to Mem

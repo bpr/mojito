@@ -144,13 +144,19 @@ pub fn program(function: MirFunction, mut callees: Vec<FunctionDeclaration>) -> 
 }
 
 /// The declaration `name` of a hand-built body `function`: each parameter
-/// at the type its entry binds, an `Int` result, and an `Error` raise when
-/// the body keeps an error slot.
+/// at the type its entry binds, the result its last block returns, an `Int`
+/// when it returns from no such block, and an `Error` raise when the body
+/// keeps an error slot.
 pub fn declared_body(name: &str, function: &MirFunction) -> FunctionDeclaration {
     let params: Vec<Ty> = (0..function.n_params)
         .map(|slot| mojito_mir::mir::body_slot_ty(function, slot).unwrap_or_else(Ty::none))
         .collect();
-    let mut declaration = declaration(name, &params, Ty::int());
+    let result = match &function.body.term {
+        MirTerm::Return(None) => Some(Ty::none()),
+        MirTerm::Return(Some(Reg(reg))) => function.reg_types.get(reg).cloned(),
+        _ => None,
+    };
+    let mut declaration = declaration(name, &params, result.unwrap_or_else(Ty::int));
     declaration.raises = function.error_slot.is_some();
     declaration.error_ty = declaration.raises.then(Ty::error);
     declaration
@@ -1012,18 +1018,19 @@ fn a_witness_of_no_requirement_is_refused() {
 
 #[test]
 fn a_callee_unlike_its_generator_is_refused() {
-    let mut program = plain();
-    program
-        .declarations
-        .functions
-        .push(declaration("k", &[], Ty::int()));
-    let (ctx, module) = edited_call(&program, |ctx, op| {
+    let (ctx, module) = edited_call(&plain(), |ctx, op| {
         let other = callee(ctx, op);
-        let signature =
-            crate::kgen::decl::import_declaration(ctx, &declaration("k", &[], Ty::int()))
-                .unwrap()
-                .0
-                .func_type_generator;
+        let mut renamed = plain()
+            .declarations
+            .functions
+            .into_iter()
+            .find(|function| function.lowered_name == "g")
+            .unwrap();
+        renamed.param_names = vec!["other".into()];
+        let signature = crate::kgen::decl::import_declaration(ctx, &renamed)
+            .unwrap()
+            .0
+            .func_type_generator;
         set_callee(ctx, op, FuncSymbolAttr { signature, ..other });
     });
     verify_operation(module.get_operation(), &ctx).unwrap();

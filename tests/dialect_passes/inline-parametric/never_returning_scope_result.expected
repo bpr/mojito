@@ -20,7 +20,7 @@ builtin.module @main
             } !1;
             hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()>
         } !2;
-        hlcf.return 
+        hlcf.unreachable () [] []: <() -> ()>
     };
     kgen.generator () [] [builtin_sym_name: builtin.identifier pick, mojito_symbol: builtin.string "pick", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
@@ -59,8 +59,8 @@ builtin.module @main
                 } !13;
                 hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()> !14
             } !15;
-            hlcf.unreachable () [] []: <() -> ()>
-        } !16;
+            hlcf.unreachable () [] []: <() -> ()> !16
+        } !17;
         hlcf.unreachable () [] []: <() -> ()>
     }
 }
@@ -83,3 +83,4 @@ outlined_attributes:
 !14 = @[fused[fused<mojito.span <125, 131, Absent>>["cases.mojo": line: 0, column: 0]]], []
 !15 = @[fused[callsite(name: "fail", loc: (fused<mojito.span <40, 64, Absent>>["cases.mojo": line: 0, column: 0]) at fused<mojito.span <125, 131, Absent>>["cases.mojo": line: 0, column: 0])]], []
 !16 = @[fused[fused<mojito.span <125, 131, Absent>>["cases.mojo": line: 0, column: 0]]], []
+!17 = @[fused[fused<mojito.span <125, 131, Absent>>["cases.mojo": line: 0, column: 0]]], []

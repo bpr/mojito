@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <2058, 2071, Absent>>["call.mojo": line: 118, column: 23], fused<mojito.span <2058, 2071, Absent>>["call.mojo": line: 118, column: 23]]] Compilation error: verification failed.
+`kgen.call` of `Grid.__init__` binds no value to its compile-time value parameter `length`

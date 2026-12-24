@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <650, 654, Absent>>["call_indirect.mojo": line: 32, column: 10], fused<mojito.span <650, 654, Absent>>["call_indirect.mojo": line: 32, column: 10]]] Compilation error: verification failed.
+indirect-call compile-time parameter metadata does not match its callable contract

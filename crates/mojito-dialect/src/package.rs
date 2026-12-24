@@ -795,7 +795,7 @@ impl<'a> HeldBodies<'a> {
     /// (`None` when it refused the body), and its verdict: the records it
     /// reached that do not decode, `reached` and those `view` notes, then
     /// `findings` and, in debug builds, those of MIR's verifier, which holds
-    /// rules no op's verifier does yet (R3502).
+    /// rules no op's verifier does yet (R3523).
     fn verdict(
         self,
         ctx: &Context,

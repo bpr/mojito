@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <876, 889, Absent>>["call_method.mojo": line: 33, column: 19], fused<mojito.span <876, 889, Absent>>["call_method.mojo": line: 33, column: 19]]] Compilation error: verification failed.
+`mojito.call_method` of `Mem.reads` returns a Mem, but its callee returns Reg

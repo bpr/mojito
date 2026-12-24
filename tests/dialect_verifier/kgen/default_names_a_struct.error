@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a default of `peek` constructs by the struct's name `Reg`, not the `__init__` its check selected

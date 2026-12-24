@@ -9,6 +9,7 @@
 //! ([`owned_convention`]) ends an owned register ([`owned_register`]), as
 //! both MIR's and the dialects' lifetime checks read it.
 
+use crate::binder_scopes::nested_application_scope;
 use crate::instantiation::peel_refs;
 use crate::value::{MirWitness, Reg};
 use mojito_ast::ast::ArgConvention;
@@ -16,8 +17,9 @@ use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
+use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigMutability, SigOrigin};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{FuncTy, Ty, TyArg, TyKind};
+use mojito_types::types::{FuncTy, ParamDecl, Ty, TyArg, TyKind, struct_instance_types};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -296,6 +298,77 @@ pub fn callable_bound_requirement<'t>(receiver: &'t Ty, target: &str) -> Option<
         },
         _ => None,
     }
+}
+
+/// Whether the reference `returned` by a call through a function type has the
+/// permission its `ref` result `signature` spells.
+pub fn contract_permits_mutability(signature: &RefSig, returned: &RefTy) -> bool {
+    match signature.mutability {
+        SigMutability::Immutable => returned.mutability == Mutability::Immutable,
+        SigMutability::Mutable => returned.mutability == Mutability::Mutable,
+        SigMutability::BoolParam(_) | SigMutability::Infer => true,
+    }
+}
+
+/// Whether the reference `returned` by a call through a function type has the
+/// origin its `ref` result `signature` spells.
+///
+/// An origin binder of the function type itself is the call's to bind, so
+/// any origin meets it.
+pub fn contract_permits_origin(signature: &RefSig, returned: &RefTy) -> bool {
+    match &signature.origin {
+        SigOrigin::Bound(Origin::Param(_)) => true,
+        SigOrigin::Bound(origin) => returned.origin == *origin,
+        SigOrigin::Static => returned.origin == Origin::Static,
+        SigOrigin::Untracked { mutable } => {
+            returned.origin == Origin::Untracked { mutable: *mutable }
+        }
+        SigOrigin::UnsafeAny { .. }
+        | SigOrigin::Self_
+        | SigOrigin::Param(_)
+        | SigOrigin::Projected(_, _)
+        | SigOrigin::Union(_)
+        | SigOrigin::Infer
+        | SigOrigin::Carried(_) => true,
+    }
+}
+
+/// The signature a call of `method`, resolved to `target`, binds on a
+/// receiver of a function's inflated type.
+///
+/// It is the type's `INFLATED_CALLEE` signature, as its declaration records
+/// it, at the receiver's application. Upstream's `#__CALL__#` is the
+/// inflated type's `__call__` witness, so a `def(...)` bound's requirement
+/// call binds its callee's signature. The arguments of a callee nested in
+/// another body lead with the binders in scope where it is declared
+/// ([`nested_application_scope`]), which the signature names by identity and
+/// the application replaces. `None` for any other call, or a receiver whose
+/// signature the application does not close.
+pub fn inflated_bound_contract(
+    receiver: &Ty,
+    method: &str,
+    target: &str,
+    declarations: &Declarations,
+) -> Option<Ty> {
+    if method != "__call__" || !is_callable_contract_dispatch(target) {
+        return None;
+    }
+    let receiver = peel_refs(receiver);
+    let callee = mojito_symbol::symbol::inflated_callee(receiver)?;
+    let (name, _) = receiver.kind().as_non_pointer_struct()?;
+    let ParamDecl::Value { ty: signature, .. } =
+        declarations.structure(name)?.param_decls.first()?
+    else {
+        return None;
+    };
+    let scope = nested_application_scope(
+        &callee.symbol,
+        |name| declarations.function(name),
+        |name| declarations.structure(name),
+        |name| declarations.trait_declaration(name),
+    );
+    let arguments = callee.arguments.get(..scope.len())?;
+    struct_instance_types(&scope, arguments, std::slice::from_ref(signature))?.pop()
 }
 
 /// Whether a call of `method`, resolved to `target`, on a receiver of

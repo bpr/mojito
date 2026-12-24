@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1522, 1550, Absent>>["call.mojo": line: 85, column: 31], fused<mojito.span <1522, 1550, Absent>>["call.mojo": line: 85, column: 31]]] Compilation error: verification failed.
+`kgen.call` of `collects_then_takes` passes a VariadicList[false, Reg, false] as argument #1, declared Other

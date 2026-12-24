@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1365, 1381, Absent>>["call.mojo": line: 77, column: 19], fused<mojito.span <1365, 1381, Absent>>["call.mojo": line: 77, column: 19]]] Compilation error: verification failed.
+`kgen.call` of `keyword` returns a Other, but its callee returns Reg

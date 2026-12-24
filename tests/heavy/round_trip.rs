@@ -41,12 +41,12 @@ const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[];
 
 /// The `assets/ok` fixtures whose `lit_lowered_mir` round-trips: the folder
 /// less [`NOT_ROUND_TRIPPED`]. A new fixture bumps it.
-const ROUND_TRIPS: usize = 2116;
+const ROUND_TRIPS: usize = 2118;
 
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2113;
+const CONCRETE_ROUND_TRIPS: usize = 2115;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open

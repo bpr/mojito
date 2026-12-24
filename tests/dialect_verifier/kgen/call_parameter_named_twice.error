@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1762, 1777, Absent>>["call.mojo": line: 101, column: 24], fused<mojito.span <1762, 1777, Absent>>["call.mojo": line: 101, column: 24]]] Compilation error: verification failed.
+`kgen.call` of `generic` supplies its compile-time parameter `T` more than once

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <650, 654, Absent>>["call_indirect.mojo": line: 32, column: 10], fused<mojito.span <650, 654, Absent>>["call_indirect.mojo": line: 32, column: 10]]] Compilation error: verification failed.
+`kgen.call_indirect` of `an indirect callable` returns ref[ImmOrigin(origin@385)] Mem, whose mutability is not its callable contract's

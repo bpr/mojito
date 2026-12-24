@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <732, 741, Absent>>["call_param.mojo": line: 37, column: 18], fused<mojito.span <732, 741, Absent>>["call_param.mojo": line: 37, column: 18]]] Compilation error: verification failed.
+`kgen.call_param` of `__trait_dispatch.part$ov$Self` names no requirement of the trait `Shape`

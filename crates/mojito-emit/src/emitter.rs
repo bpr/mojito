@@ -282,6 +282,8 @@ pub struct Emitter<'a> {
     /// Whether the body returns a reference, so a `return` returns its
     /// value's place's reference.
     pub returns_reference: bool,
+    /// Whether the body returns a value other than `None`.
+    pub returns_value: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
     /// The type of each value typed as it is built, a literal's, a copy's, or
@@ -316,8 +318,8 @@ pub struct Emitter<'a> {
     next_label: u32,
     /// The `try` whose body is being built, which a raise enters.
     pub raise_target: Option<TryTarget>,
-    /// How many `try`s a part being built is inside, where a frame's exits
-    /// stay as they are.
+    /// How many `try`s a part being built is inside, where a block's end is
+    /// the part's and not the frame's.
     pub try_depth: u32,
     /// The slot of an initializer's `out self`, which a `return value`
     /// stores into.
@@ -1090,7 +1092,8 @@ impl Frame {
             .map(|(_, ty)| slot_type(ctx, ty))
             .collect::<pliron::result::Result<Vec<_>>>()
             .map_err(failed)?;
-        let result = import_type(ctx, &BodySignature::of(declaration).ret_ty()).map_err(failed)?;
+        let ret_ty = BodySignature::of(declaration).ret_ty();
+        let result = import_type(ctx, &ret_ty).map_err(failed)?;
         let function_type = FunctionType::get(ctx, entry_types, vec![result]).into();
         let symbol = Legaliser::default().legalise(&name);
         let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
@@ -1134,6 +1137,7 @@ impl Frame {
                 conversion_view_loans: HashMap::new(),
                 ref_bindings,
                 returns_reference,
+                returns_value: !ret_ty.is_none_or_none_type(),
                 thunks,
                 thunk_result: match &source {
                     BodySource::Expression(ty) => Some(ty.clone()),
