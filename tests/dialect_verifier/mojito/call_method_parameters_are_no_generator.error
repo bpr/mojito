@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.call_method`'s `param_decls` is a `!kgen.generator`

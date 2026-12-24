@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+trait `T`'s requirement `__trait_dispatch.get` neither raises, returns a reference, nor carries a keyword collector's convention, a `where` clause, or an inline level

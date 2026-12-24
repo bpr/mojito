@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_struct_ger` selects one element, by its `field` or its `index`

@@ -570,7 +570,9 @@ generators hold more (§Module and functions):
   `!kgen.generator` symbols; and `lit.try`'s `mojito_try_error_slots`,
   each handler's error slot, its address's register after `lower-memory`
   and its variable slot before, where upstream's raise path names
-  the `__try_error__` declaration. The control-flow interfaces drop the
+  the `__try_error__` declaration. A variable slot is one the body
+  keeps (`verify_place_uses`), and so is `mojito.body`'s own. The
+  control-flow interfaces drop the
   constant operands upstream passes its interpreter.
 - **Trait declarations** (§Trait declarations). Upstream's `lower-lit`
   erases trait declarations, so their presence in `elaborated_mir` is
@@ -1313,8 +1315,9 @@ per remaining witness table. Export sorts the witness tables by trait,
 as the checker does. Import refuses a declaration answering a trait
 twice, with unsorted witness tables, or with an empty witness table for
 a trait it answers, since export would not give any back; none occurs
-in the corpus. Each op verifies its parent and slots, with a
-malformed-op test.
+in the corpus. Each op verifies its parent and slots, with a refused case
+of each rule, `tests/dialect_verifier/lit/{struct_decl,struct_field,alias_decl}_*`
+and `tests/dialect_verifier/kgen/{conformance,witness}_*`.
 
 On 2026-12-11, `dialect_census --decls --round-trip` round-tripped all
 2,599 own struct declarations of the 2085 counted fixtures exactly (1386
@@ -1344,8 +1347,10 @@ whose value the requirement does not hold (a defaulted requirement's,
 whose member function declares it) is an elided pog default, which
 `kgen::decl` now reads back for any declaration. Export refuses a
 `lit.fn` whose signature raises, returns a reference, or carries a `where`
-clause or an inline level, none of which a requirement keeps. Each op
-verifies its parent and slots, with a malformed-op test.
+clause or an inline level, none of which a requirement keeps, and the
+symbol uses, which read each declaration so, refuse it first. Each op
+verifies its parent and slots, with a refused case of each rule,
+`tests/dialect_verifier/lit/{trait_decl,fn}_*`.
 
 On 2026-12-11, `dialect_census --decls --round-trip` round-tripped all
 172 own trait declarations of the 2085 counted fixtures exactly, each a
@@ -1515,8 +1520,7 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 Each op's verifier is upstream's where upstream has one, with MIR's
 structure (`crates/mojito-mir/src/mir/verify/calls.rs`), and each op
 requires its gap attribute. Each rule has a refused case,
-`tests/dialect_verifier/{kgen,mojito}/call_*`, CA1 and CA2 a test in
-`mojito/call/tests.rs`:
+`tests/dialect_verifier/{kgen,mojito}/call_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -2110,7 +2114,8 @@ destructor insertion calls the destructor on the slot's or the place's
   anything and are kept, as MIR's `effects` answers for a form with no
   row. The deaths and pointer loads declare no effects, so they are kept.
 
-Each rule has a malformed-op test in `mojito/lifecycle/tests.rs`:
+Each rule has a refused case, named after its op in
+`tests/dialect_verifier/mojito/`:
 
 | Rule | Op | Check |
 |---|---|---|

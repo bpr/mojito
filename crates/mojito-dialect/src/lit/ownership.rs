@@ -170,6 +170,3 @@ pub(crate) fn verify_marked_place(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

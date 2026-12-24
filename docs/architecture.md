@@ -6400,8 +6400,9 @@ or an alternative's step with what its reference refers to, and
 `mojito.loans_establish` holds its loans' interiors, while the walk over
 symbol uses, which knows the function's slots and the declared fields, checks
 a field step (upstream's `RefStructGEROp::verifySymbolUses`), the types a
-place records, the slot it goes through, and that a `mojito.ref_make` or a
-loan gains no permission. A value op holds what its own types say: the lane a
+place records, the slot it goes through, that an error slot a body or a
+`lit.try` names by its number is one the body keeps, and that a
+`mojito.ref_make` or a loan gains no permission. A value op holds what its own types say: the lane a
 literal converts to, the element and address space a `mojito.pointer_convert`
 keeps, the element a pointer load ends, the storage a `mojito.storage_get`
 reads, the captures a `mojito.closure_make` binds of its callee, and the

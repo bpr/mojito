@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_load` carries one `mojito.var_use` or `mojito.place`

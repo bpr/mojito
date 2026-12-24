@@ -2,19 +2,16 @@
 //! share. What each call op accepts and refuses is a case under
 //! `tests/dialect_verifier/`.
 //!
-//! [`first`] and [`invalid`] read a module, as
-//! [`verifier_case`](crate::print::tests::verifier_case) gives one. The other
-//! helpers build a program as MIR, for the tests R3519 and R3520 name.
+//! [`first`] reads a module, as [`verifier_case`] gives one. The other
+//! helpers build a program as MIR, for the tests R3520 names.
 
 use std::collections::HashMap;
 
-use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
-use pliron::operation::{Operation, verify_operation};
-use pliron::printable::Printable;
+use pliron::operation::Operation;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{ResultConvention, StructConformance};
@@ -22,17 +19,13 @@ use mojito_checked::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, StructDeclaration,
 };
 use mojito_ir::Reg;
-use mojito_mir::mir::core::effects;
 use mojito_mir::mir::{MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 
-use super::{CallIndirectOp, CallOp, RaiseEdgeInterface, verify_symbol_uses};
-use crate::effects::{op_effects, would_be_trivially_dead};
+use super::{CallIndirectOp, CallOp, RaiseEdgeInterface};
 use crate::import::import_program;
-use crate::kgen::ops::GeneratorOp;
 use crate::print::tests::verifier_case;
-use crate::round_trip::{RoundTripError, round_trip};
 
 /// The first op of `T` beneath `op`.
 pub fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
@@ -47,15 +40,6 @@ pub fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>>
                 .find_map(|inner| first::<T>(ctx, inner))
         })
     })
-}
-
-/// The verifier's finding on `module`, which must hold `expected`.
-pub fn invalid(ctx: &Context, module: ModuleOp, expected: &str) {
-    let error = verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
-        .unwrap_err();
-    let message = error.disp(ctx).to_string();
-    assert!(message.contains(expected), "`{expected}` not in {message}");
 }
 
 /// A declaration of `name(params) -> ret`, its parameters named `x0`, ….
@@ -209,70 +193,12 @@ pub fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_ir::Sourc
     None
 }
 
-/// Round-trip a program MIR's verifier accepts, and count its ops.
-pub fn crosses(program: &MirProgram) -> usize {
-    assert_eq!(
-        mojito_mir::mir::verify::verify(program),
-        Vec::<String>::new()
-    );
-    round_trip(program, &unplaced, &|_| None)
-        .unwrap_or_else(|error| panic!("{error}"))
-        .ops
-}
-
-/// The import refusal of `program`, which must hold `expected`.
-pub fn refused(program: &MirProgram, expected: &str) {
-    let error = round_trip(program, &unplaced, &|_| None).unwrap_err();
-    let RoundTripError::Refused(message) = &error else {
-        panic!("expected a refusal `{expected}`, got {error}");
-    };
-    assert!(message.contains(expected), "`{expected}` not in {message}");
-}
-
 /// `program` imported into a fresh context, unverified.
 pub fn module(program: &MirProgram) -> (Context, ModuleOp) {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
     let module = import_program(&mut ctx, program, &unplaced).unwrap();
     (ctx, module)
-}
-
-/// Each op of `program`'s body declares the effects of the MIR instruction
-/// it stands for, by its core row, and one that has some is dead when its
-/// results are exactly when the instruction is. A copy's answer differs: MIR
-/// keeps one an instance may run a constructor for.
-pub fn effects_cross(program: &MirProgram) {
-    let (ctx, imported) = module(program);
-    let (name, function) = &program.functions[0];
-    let body = imported
-        .get_body(&ctx, 0)
-        .deref(&ctx)
-        .iter(&ctx)
-        .find_map(|op| Operation::get_op::<GeneratorOp>(op, &ctx))
-        .map(|generator| generator.body(&ctx))
-        .expect("the program's body");
-    let ops: Vec<_> = body.deref(&ctx).iter(&ctx).collect();
-    assert_eq!(ops.len(), function.body.instrs.len() + 1, "`{name}`");
-    for (op, instruction) in ops.into_iter().zip(&function.body.instrs) {
-        let declared = op_effects(&ctx, op);
-        let what = format!("`{}` for {instruction:?}", Operation::get_opid(op, &ctx));
-        assert_eq!(
-            declared,
-            effects(instruction, &function.reg_types),
-            "{what}"
-        );
-        let copy = matches!(
-            instruction.instr,
-            MirInstr::CopyValue { .. } | MirInstr::VariantCopy { .. }
-        );
-        if !copy && !declared.free_of_effects() {
-            assert_eq!(
-                would_be_trivially_dead(&ctx, op),
-                instruction.would_be_trivially_dead(&function.reg_types),
-                "{what}"
-            );
-        }
-    }
 }
 
 #[test]

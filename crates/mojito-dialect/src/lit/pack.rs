@@ -115,6 +115,3 @@ fn verify_pack_result(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

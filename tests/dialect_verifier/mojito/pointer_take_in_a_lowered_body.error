@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.pointer_take` in a lowered body, which `lower-lit` lowers

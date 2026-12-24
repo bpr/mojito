@@ -49,11 +49,13 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature as OpSignature};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::ops::TryOp;
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
 use crate::mojito::call::CallMethodOp;
 use crate::mojito::lifecycle::verify::verify_member_use;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
 use crate::types::{ExportContext, export_type};
 
 /// A `lit.ref_struct_ger` to an element by its index steps off storage
@@ -262,7 +264,8 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 /// arguments, what a `mojito.place` and a `mojito.loans` record of their
 /// places, what a `mojito.ref_make` may refer to and whether it may be
 /// written through, which member a copy, a move, or a death runs
-/// ([`verify_member_use`]), and that no `RuntimePack` leaves a signature.
+/// ([`verify_member_use`]), that an error slot named by its number is one
+/// the body keeps, and that no `RuntimePack` leaves a signature.
 pub fn verify_place_uses(
     ctx: &Context,
     params: &ExportContext,
@@ -580,8 +583,15 @@ struct Body<'a> {
 
 impl Body<'_> {
     /// Each parameter slot of `function` that binds a reference holds one,
-    /// and no slot holds a `RuntimePack`.
+    /// no slot holds a `RuntimePack`, and `function`'s error slot is one of
+    /// them when it is no register.
     fn verify_slots(&self, function: Ptr<Operation>) -> Result<()> {
+        let error_slot = function
+            .deref(self.ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .map(|body| body.error_slot);
+        self.verify_error_slots(function, error_slot.as_slice())?;
         for slot in &self.slots {
             if slot.ref_binding && reference_record(&slot.ty).is_none() {
                 return refuse(
@@ -605,6 +615,21 @@ impl Body<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Each error slot `op` names by its number is one the body keeps, as
+    /// upstream's `findNearestErrorSlot` returns a `lit.var.decl` in scope.
+    fn verify_error_slots(&self, op: Ptr<Operation>, named: &[PayloadErrorSlot]) -> Result<()> {
+        let missing = named.iter().find_map(|slot| match slot {
+            PayloadErrorSlot::Var(var) if *var as usize >= self.slots.len() => Some(var),
+            _ => None,
+        });
+        missing.map_or(Ok(()), |var| {
+            self.refuse(
+                op,
+                &format!("names slot ${var} its error slot, which its body does not keep"),
+            )
+        })
     }
 
     /// Check each place an op beneath `op` names, and each result it has;
@@ -661,6 +686,10 @@ impl Body<'_> {
         }
         if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
             return self.verify_loans(establish);
+        }
+        if let Some(handlers) = Operation::get_op::<TryOp>(op, ctx) {
+            let slots = handlers.error_slots(ctx);
+            return slots.map_or(Ok(()), |slots| self.verify_error_slots(op, &slots.0));
         }
         let Some(recorded) = carried_place(ctx, op) else {
             return Ok(());

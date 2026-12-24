@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ownership_mark_destroyed` carrying no `mojito.place` ends a slot

@@ -1363,18 +1363,6 @@ tests are (`kgen-ops.mlir`, `kgen-errors.mlir`), in the form R3517
 - `tests/dialect_verifier/README.md` ("A rule of one op") says how to write a
   case.
 
-- [ ] **R3519 The tests of the `lit` and `mojito` ops build them from MIR**
-
-  Slice W4.11i10 of `docs/pliron-backend-pivot-plan.md`. 63 tests, in
-  `lit/{ownership,pack,structs,traits,var}/tests.rs` and
-  `mojito/{call,lifecycle}/tests.rs`, and those of
-  `mojito/{loan,slot}/tests.rs`.
-  - `lit/var/tests.rs` holds a second set of MIR helpers (`crosses`,
-    `module`, `refused`, `slotted`, `nominal`, `declaring_members`), which
-    the other files here and `transforms/` share.
-  - Depends on R3517, for the helpers.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3520 The tests of `hlcf`, the fold, and the passes build their
   functions from MIR**
 

@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A module whose body or `lit.try` names an error slot its body does not keep
+  is refused by the verifier, where `mojito opt --pass lower-lit` panicked on
+  it. The tests of the `lit` and `mojito` ops are dialect text under
+  `tests/dialect_verifier/` (R3519).
+
 - A call whose error slot holds another type than its callee raises is refused
   by the op's verifier, as upstream's `verifyCallOp` compares the `__error__`
   input. Only the MIR import checked it for a declared callee. The tests of

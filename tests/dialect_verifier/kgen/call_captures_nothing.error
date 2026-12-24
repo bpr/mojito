@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.call` carries `mojito_captures` only when it records a captured-owner access

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.value_copy` in a lowered body names `I.__deinit__`, which drop elaboration calls

@@ -361,6 +361,3 @@ const fn is_generation(segment: &PayloadSeg) -> bool {
 const fn is_subtree(segment: &PayloadSeg) -> bool {
     matches!(segment, PayloadSeg::Subtree)
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a requirement's `lit.fn` body is one `hlcf.unreachable` block taking its `functionType`'s inputs

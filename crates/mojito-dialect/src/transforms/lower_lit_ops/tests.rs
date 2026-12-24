@@ -23,10 +23,10 @@ use super::{is_marker, lower_lit_ops};
 use crate::export::export_program;
 use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::call::tests::declaration;
-use crate::lit::ownership::tests::every_ownership_form;
 use crate::lit::pack::RefPackCreateOp;
-use crate::lit::pack::tests::every_reference_form;
-use crate::lit::var::tests::{int, module, nominal, slotted};
+use crate::lit::var::tests::{
+    every_ownership_form, every_reference_form, int, module, nominal, slotted,
+};
 use crate::mojito::lifecycle::{DestroyOp, PointerDestroyOp, PointerTakeOp, set_destructor};
 use crate::mojito::scalar::ScalarTruthOp;
 use crate::print::tests::prints_as;

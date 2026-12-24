@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.load_consume` stands for no `Copy` use

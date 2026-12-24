@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a `lit.trait_decl` holds its `lit.fn` requirements alone

@@ -42,6 +42,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "kgen::ops::tests::a_generator_with_two_blocks_is_refused",
             "kgen::ops::tests::a_generator_without_a_signature_or_a_level_is_refused",
             "kgen::ops::tests::a_generator_outside_a_module_is_refused",
+            "tests/dialect_verifier/kgen/generator_error_slot_out_of_range",
         ],
     },
     DialectOp {
@@ -73,9 +74,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "a trait declaration",
         entry: "R3078",
         malformed_tests: &[
-            "lit::traits::tests::a_trait_outside_a_module_is_refused",
-            "lit::traits::tests::a_trait_without_its_slots_is_refused",
-            "lit::traits::tests::a_trait_holding_another_op_is_refused",
+            "tests/dialect_verifier/lit/trait_decl_holds_another_op",
+            "tests/dialect_verifier/lit/trait_decl_outside_a_module",
+            "tests/dialect_verifier/lit/trait_decl_params_missing",
+            "tests/dialect_verifier/lit/trait_decl_parents_missing",
+            "tests/dialect_verifier/lit/trait_decl_symbol_missing",
         ],
     },
     DialectOp {
@@ -83,8 +86,13 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "a trait declaration's requirement",
         entry: "R3078",
         malformed_tests: &[
-            "lit::traits::tests::a_requirement_needs_a_trait_and_its_slots",
-            "lit::traits::tests::a_requirement_with_a_body_is_refused",
+            "tests/dialect_verifier/lit/fn_argument_missing",
+            "tests/dialect_verifier/lit/fn_facts_missing",
+            "tests/dialect_verifier/lit/fn_function_type",
+            "tests/dialect_verifier/lit/fn_outside_a_trait",
+            "tests/dialect_verifier/lit/fn_raises",
+            "tests/dialect_verifier/lit/fn_source_name_missing",
+            "tests/dialect_verifier/lit/fn_with_a_body",
         ],
     },
     DialectOp {
@@ -92,36 +100,57 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "a struct declaration",
         entry: "R3077",
         malformed_tests: &[
-            "lit::structs::tests::a_struct_outside_a_module_is_refused",
-            "lit::structs::tests::a_struct_without_its_slots_is_refused",
-            "lit::structs::tests::a_struct_holding_another_op_is_refused",
+            "tests/dialect_verifier/lit/struct_decl_canonical_trait_missing",
+            "tests/dialect_verifier/lit/struct_decl_conditions_missing",
+            "tests/dialect_verifier/lit/struct_decl_convention_missing",
+            "tests/dialect_verifier/lit/struct_decl_facts_missing",
+            "tests/dialect_verifier/lit/struct_decl_holds_another_op",
+            "tests/dialect_verifier/lit/struct_decl_linear_type_error_msg_missing",
+            "tests/dialect_verifier/lit/struct_decl_outside_a_module",
+            "tests/dialect_verifier/lit/struct_decl_params_missing",
+            "tests/dialect_verifier/lit/struct_decl_symbol_missing",
         ],
     },
     DialectOp {
         name: "lit.struct_field",
         form: "a struct declaration's field",
         entry: "R3077",
-        malformed_tests: &["lit::structs::tests::a_field_needs_a_struct_and_a_type"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/struct_field_name_missing",
+            "tests/dialect_verifier/lit/struct_field_outside_a_struct",
+            "tests/dialect_verifier/lit/struct_field_type_missing",
+        ],
     },
     DialectOp {
         name: "lit.alias_decl",
         form: "a struct declaration's associated type or value",
         entry: "R3077",
-        malformed_tests: &["lit::structs::tests::an_alias_value_of_another_type_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/alias_decl_outside_a_struct",
+            "tests/dialect_verifier/lit/alias_decl_param_decl_missing",
+            "tests/dialect_verifier/lit/alias_decl_value_missing",
+            "tests/dialect_verifier/lit/alias_decl_value_type",
+        ],
     },
     DialectOp {
         name: "kgen.conformance",
         form: "a struct's synthesized conformance answer and witness table for one trait",
         entry: "R3077",
         malformed_tests: &[
-            "lit::structs::tests::a_table_holding_another_op_or_no_trait_is_refused",
+            "tests/dialect_verifier/kgen/conformance_holds_another_op",
+            "tests/dialect_verifier/kgen/conformance_outside_a_struct",
+            "tests/dialect_verifier/kgen/conformance_trait_missing",
         ],
     },
     DialectOp {
         name: "kgen.witness",
         form: "one witness table entry",
         entry: "R3077",
-        malformed_tests: &["lit::structs::tests::a_witness_needs_a_table_and_its_entry"],
+        malformed_tests: &[
+            "tests/dialect_verifier/kgen/witness_member_missing",
+            "tests/dialect_verifier/kgen/witness_outside_a_conformance",
+            "tests/dialect_verifier/kgen/witness_requirement_missing",
+        ],
     },
     DialectOp {
         name: "hlcf.if",
@@ -223,6 +252,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         malformed_tests: &[
             "hlcf::tests::a_malformed_try_is_refused",
             "hlcf::tests::malformed_region_shapes_are_refused",
+            "tests/dialect_verifier/lit/try_error_slot_out_of_range",
         ],
     },
     DialectOp {
@@ -264,7 +294,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/kgen/call_result_read_before_its_error_region",
             "tests/dialect_verifier/kgen/call_signature_unlike_its_generator",
             "tests/dialect_verifier/kgen/call_undeclared",
-            "mojito::call::tests::a_malformed_captures_is_refused",
+            "tests/dialect_verifier/kgen/call_captures_nothing",
+            "tests/dialect_verifier/kgen/call_captured_root_of_no_slot",
+            "tests/dialect_verifier/kgen/call_captured_root_missing",
         ],
     },
     DialectOp {
@@ -298,6 +330,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/mojito/call_method_reference_result_by_value",
             "tests/dialect_verifier/mojito/call_method_adapter_off_next",
             "tests/dialect_verifier/mojito/call_method_unresolved_spread",
+            "tests/dialect_verifier/mojito/call_method_contract_missing",
+            "tests/dialect_verifier/mojito/call_method_parameters_are_no_generator",
+            "tests/dialect_verifier/mojito/call_method_spread_past_its_arguments",
         ],
     },
     DialectOp {
@@ -901,8 +936,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`value.copy`",
         entry: "R3057",
         malformed_tests: &[
-            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
-            "mojito::lifecycle::tests::a_copy_at_another_type_is_refused",
+            "tests/dialect_verifier/mojito/value_copy_member_in_a_lowered_body",
+            "tests/dialect_verifier/mojito/value_copy_result_type",
         ],
     },
     DialectOp {
@@ -910,17 +945,15 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`value.move`",
         entry: "R3057",
         malformed_tests: &[
-            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
-            "mojito::lifecycle::tests::a_move_at_another_type_is_refused",
+            "tests/dialect_verifier/mojito/value_move_member_in_a_lowered_body",
+            "tests/dialect_verifier/mojito/value_move_result_type",
         ],
     },
     DialectOp {
         name: "mojito.drop_reg",
         form: "`drop.reg`",
         entry: "R3057",
-        malformed_tests: &[
-            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
-        ],
+        malformed_tests: &["tests/dialect_verifier/mojito/drop_reg_member_in_a_lowered_body"],
     },
     DialectOp {
         name: "pop.array_create",
@@ -1150,25 +1183,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "a variable slot that is no parameter, which a body keeps until `lower-memory`",
         entry: "R3264",
         malformed_tests: &[
-            "lit::var::tests::a_slot_without_its_name_is_refused",
-            "lit::var::tests::a_slot_that_is_no_reference_is_refused",
-            "lit::var::tests::a_slot_outside_an_entry_block_is_refused",
+            "tests/dialect_verifier/lit/var_decl_var_missing",
+            "tests/dialect_verifier/lit/var_decl_into_no_reference",
+            "tests/dialect_verifier/lit/var_decl_outside_a_generator",
         ],
     },
     DialectOp {
         name: "mojito.var_declare",
         form: "`var.declare`",
         entry: "R3264",
-        malformed_tests: &["mojito::slot::tests::a_declaration_of_no_slot_is_refused"],
+        malformed_tests: &["tests/dialect_verifier/mojito/var_declare_of_no_slot"],
     },
     DialectOp {
         name: "lit.ref_load",
         form: "`var.use` that copies or borrows, `place.load`, and `ref.read`",
         entry: "R3264",
         malformed_tests: &[
-            "lit::var::tests::a_load_of_no_reference_is_refused",
-            "lit::var::tests::a_load_without_its_access_is_refused",
-            "lit::var::tests::a_use_on_the_wrong_load_is_refused",
+            "tests/dialect_verifier/lit/ref_load_through_no_reference",
+            "tests/dialect_verifier/lit/ref_load_access_missing",
+            "tests/dialect_verifier/lit/ref_load_of_a_place_access_missing",
+            "tests/dialect_verifier/lit/ref_load_of_a_move",
         ],
     },
     DialectOp {
@@ -1176,100 +1210,148 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`var.use` that moves or forwards, and `place.move`",
         entry: "R3264",
         malformed_tests: &[
-            "lit::var::tests::a_load_of_no_reference_is_refused",
-            "lit::var::tests::a_use_on_the_wrong_load_is_refused",
-            "lit::var::tests::a_use_of_no_slot_is_refused",
+            "tests/dialect_verifier/lit/load_consume_through_no_reference",
+            "tests/dialect_verifier/lit/load_consume_of_a_copy",
+            "tests/dialect_verifier/lit/load_consume_use_of_no_slot",
         ],
     },
     DialectOp {
         name: "lit.ref_store",
         form: "`var.store`, `place.store`, and `ref.write`",
         entry: "R3264",
-        malformed_tests: &["lit::var::tests::a_malformed_store_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ref_store_through_no_reference",
+            "tests/dialect_verifier/lit/ref_store_access_missing",
+            "tests/dialect_verifier/lit/ref_store_of_a_place_access_missing",
+            "tests/dialect_verifier/lit/ref_store_definition_of_no_slot",
+        ],
     },
     DialectOp {
         name: "lit.ref_struct_ger",
         form: "a place's field, tuple element, or parameter-indexed field step",
         entry: "R3264",
-        malformed_tests: &["lit::var::tests::a_malformed_struct_ger_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ref_struct_ger_of_two_elements",
+            "tests/dialect_verifier/lit/ref_struct_ger_through_no_reference",
+        ],
     },
     DialectOp {
         name: "mojito.ref_project",
         form: "a place's subscript, variant payload, or rebind step",
         entry: "R3264",
-        malformed_tests: &["mojito::slot::tests::a_malformed_project_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/ref_project_step_missing",
+            "tests/dialect_verifier/mojito/ref_project_through_no_reference",
+            "tests/dialect_verifier/mojito/ref_project_index_missing",
+        ],
     },
     DialectOp {
         name: "mojito.storage_get",
         form: "`index.get` of compiler-private storage",
         entry: "R3264",
-        malformed_tests: &["mojito::slot::tests::a_storage_read_naming_no_storage_is_refused"],
+        malformed_tests: &["tests/dialect_verifier/mojito/storage_get_intrinsic_missing"],
     },
     DialectOp {
         name: "mojito.ref_make",
         form: "`ref.make`",
         entry: "R3265",
-        malformed_tests: &["mojito::slot::tests::a_malformed_ref_make_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/ref_make_place_missing",
+            "tests/dialect_verifier/mojito/ref_make_of_no_place",
+            "tests/dialect_verifier/mojito/ref_make_into_no_reference",
+        ],
     },
     DialectOp {
         name: "lit.ownership_use",
         form: "`lifetime.keep_alive`",
         entry: "R3265",
-        malformed_tests: &["lit::ownership::tests::a_use_of_no_slot_is_refused"],
+        malformed_tests: &["tests/dialect_verifier/lit/ownership_use_of_no_slot"],
     },
     DialectOp {
         name: "lit.ref_pack_create",
         form: "`lit.ref.pack.create`",
         entry: "R3265",
-        malformed_tests: &["lit::pack::tests::a_malformed_pack_create_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ref_pack_create_operand_type",
+            "tests/dialect_verifier/lit/ref_pack_create_into_no_pack",
+        ],
     },
     DialectOp {
         name: "lit.ref_pack_concat",
         form: "`lit.ref.pack.concat`",
         entry: "R3265",
-        malformed_tests: &["lit::pack::tests::a_malformed_pack_concat_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ref_pack_concat_of_nothing",
+            "tests/dialect_verifier/lit/ref_pack_concat_operand_type",
+            "tests/dialect_verifier/lit/ref_pack_concat_into_no_pack",
+        ],
     },
     DialectOp {
         name: "lit.ownership_mark_initialized",
         form: "`ownership.mark_initialized`",
         entry: "R3266",
-        malformed_tests: &["lit::ownership::tests::a_malformed_mark_initialized_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ownership_mark_initialized_place_missing",
+            "tests/dialect_verifier/lit/ownership_mark_initialized_of_no_place",
+        ],
     },
     DialectOp {
         name: "lit.ownership_mark_destroyed",
         form: "`ownership.mark_destroyed`, and `consume.var`",
         entry: "R3266",
-        malformed_tests: &["lit::ownership::tests::a_malformed_mark_destroyed_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/lit/ownership_mark_destroyed_of_no_place",
+            "tests/dialect_verifier/lit/ownership_mark_destroyed_place_missing",
+        ],
     },
     DialectOp {
         name: "mojito.destroy",
         form: "`drop.var` and `drop.place`",
         entry: "R3266",
-        malformed_tests: &["mojito::lifecycle::tests::a_malformed_destroy_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/destroy_of_no_place",
+            "tests/dialect_verifier/mojito/destroy_place_missing",
+        ],
     },
     DialectOp {
         name: "mojito.pointer_take",
         form: "`pointer.take`",
         entry: "R3266",
-        malformed_tests: &["mojito::lifecycle::tests::a_malformed_pointer_load_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/pointer_take_element_missing",
+            "tests/dialect_verifier/mojito/pointer_take_in_a_lowered_body",
+        ],
     },
     DialectOp {
         name: "mojito.pointer_destroy",
         form: "`pointer.destroy`",
         entry: "R3266",
-        malformed_tests: &["mojito::lifecycle::tests::a_malformed_pointer_load_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/pointer_destroy_element_missing",
+            "tests/dialect_verifier/mojito/pointer_destroy_in_a_lowered_body",
+        ],
     },
     DialectOp {
         name: "mojito.loans_establish",
         form: "`loans.establish`",
         entry: "R3265",
-        malformed_tests: &["mojito::loan::tests::a_malformed_loans_establish_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/loans_establish_loans_missing",
+            "tests/dialect_verifier/mojito/loans_establish_operand_extra",
+            "tests/dialect_verifier/mojito/loans_establish_into_no_slot",
+            "tests/dialect_verifier/mojito/loans_establish_of_no_place",
+            "tests/dialect_verifier/mojito/loans_establish_interior_below_no_slot",
+        ],
     },
     DialectOp {
         name: "mojito.interiors_invalidate",
         form: "`interiors.invalidate`",
         entry: "R3265",
-        malformed_tests: &["mojito::loan::tests::a_malformed_invalidation_is_refused"],
+        malformed_tests: &[
+            "tests/dialect_verifier/mojito/interiors_invalidate_origin_missing",
+            "tests/dialect_verifier/mojito/interiors_invalidate_spares_no_slot",
+            "tests/dialect_verifier/mojito/interiors_invalidate_below_no_slot",
+        ],
     },
 ];
 
@@ -1748,6 +1830,17 @@ mod tests {
         assert_eq!(
             shadow_refusal(&unsupported, Shadow::Elaborated),
             instruction_refusal(&unsupported)
+        );
+        let multi = MirInstr::MultiIndex {
+            dest: Reg(1),
+            object: Reg(0),
+            args: Vec::new(),
+            call: None,
+        };
+        assert_eq!(instruction_family(&multi), Family::Rewritten);
+        assert_eq!(
+            instruction_refusal(&multi),
+            "`index.multi` names its accessor, whose call it is in every verified body"
         );
     }
 

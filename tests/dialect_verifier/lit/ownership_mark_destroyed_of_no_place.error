@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ownership_mark_destroyed` marks a place's reference, a slot or its step

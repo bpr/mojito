@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.var_decl` sits in a `kgen.generator`'s entry block

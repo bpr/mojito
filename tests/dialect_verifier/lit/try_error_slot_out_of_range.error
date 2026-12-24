@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.try` names slot $1 its error slot, which its body does not keep

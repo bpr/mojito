@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_store` carries one `mojito.var_store` or `mojito.place`

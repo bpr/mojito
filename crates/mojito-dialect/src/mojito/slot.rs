@@ -663,6 +663,3 @@ pub(crate) fn verify_reference_step(ctx: &Context, op: Ptr<Operation>) -> Result
 }
 
 pub(crate) mod verify;
-
-#[cfg(test)]
-mod tests;

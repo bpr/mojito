@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_pack_concat` concatenates reference packs, and its operand 1 is a lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
