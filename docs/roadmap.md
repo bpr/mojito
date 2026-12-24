@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3497**.
+Next free ID: **R3499**.
 
 ## Ordered Work
 
@@ -4702,22 +4702,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3474 A variadic function cannot be held in a local**
+- [ ] **R3497 The type of a function taking `*args` does not name the
+  collector**
 
-  Problem: `var f = total` over `def total(*xs: Int) -> Int` fails before
-  the program runs, with "a keyword-only marker precedes at least one
-  parameter". At the pin `f(1, 2, 3)` prints `6`.
-  - Holding the function is enough. The local need not be called.
-  - Cause: the type of `total` holds a keyword-only marker after its last
-    parameter, which `import_func` (`crates/mojito-dialect/src/kgen/func.rs`)
-    refuses.
-  - Once it is held, the emitter must gather the call's `*args`
-    (`call_value.variadic` in `crates/mojito-emit/src/callables.rs`).
-  - Probe: `variadic.mojo` in `/home/bpr/claude/probes/r3413/fx`.
-  - Probe: `hf5.mojo` in `/home/bpr/claude/probes/r3464/fx`, a function
-    taking `*args` beside a default. The type a held function has names its
-    defaults (`FuncTy::defaults`), so the call needs only its collector.
-  - Found while planning R3413 (2026-12-23).
+  Problem: `total if c else count` over `def total(*xs: Int) -> Int` and
+  `def count(*ys: Int) -> Int` is accepted. The pin rejects it ("ambiguous
+  merge: left value has type 'def total(*xs: Int) thin -> Int'"), as it does
+  two functions whose ordinary parameters differ in name.
+  - Cause: `FuncTy` (`crates/mojito-types/src/types.rs`) names its ordinary
+    parameters and neither collector, where upstream's function type names
+    every argument.
+  - A diagnostic of a call through a held function says `args` for the
+    collector's name for the same reason: the check looks the name up by the
+    callee's name (`Checker::collector_names`), which a local is not. The
+    table goes once the type holds the name.
+  - Probe: `merge_names.mojo` in `/home/bpr/claude/probes/r3474/fx`.
+  - Found while landing R3474 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -6559,6 +6559,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `var f = n[*Ts]` in a function over `*args: *Ts`, then
     `f(*args)`, is rejected by the check ("a call spreading the unbound
     pack among its arguments"), where the pin prints `2`.
+  - Probe: `comptime S = show[Int, String]`, then `S(1, String("b"))`
+    (`pack_direct.mojo` in `/home/bpr/claude/probes/r3474/fx`).
   - Found while landing R1521 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7783,6 +7785,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `verify_pack_spread` already accepts a `VariadicList`-typed spread
     operand, so only the checker's binding is missing.
   - Probe: the program above (pin: `3`).
+  - Probe: the same through a held function (`var f = total`, then
+    `f(*xs)`), `spread.mojo` in `/home/bpr/claude/probes/r3474/fx`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7814,6 +7818,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     *Ts)` is accepted at the pin, and `both(args[0], args[0])` rejected.
     `VariadicPack.__getitem_param__` already returns the element origin
     (`Self.origin._get_element[index]`, R2903).
+  - Probe: `var f = bump` over a `mut *xs: Int` function, then `f(a, b)`
+    (`mutable.mojo` in `/home/bpr/claude/probes/r3474/fx`). The function
+    type already holds the collector's convention
+    (`FuncTy::variadic_convention`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14452,6 +14460,24 @@ follow-ups the landed producer stages filed come last.
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
     out.
   - Depends on R3136.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3498 Eight `*_priced_kept` fixtures are inlined where the pin
+  keeps the call**
+
+  Problem: `assets/type_error/always_inline_closed_assert_priced_kept.mojo`
+  fails with "function instantiation of `gen` failed", where it expects `M`:
+  `M`, or the body it splices, now prices too low, so `M` is inlined into
+  `gen` and the failed constraint names the caller.
+  - The others: `dropped_address`, `fresh_splice`, `generic_initializer`,
+    `forwarding_splice`, `package_first_run`, `parameter_rebinding`, and
+    `simd_comparison`. The other eleven `*_priced_kept` fixtures pass.
+  - The cause is not known. Each was presumably green when it landed, so
+    bisect for the commit that moved the price first.
+  - Lever: `crates/mojito-dialect/src/transforms/inline_cost.rs`.
+  - Done when the eight pass as `corpus_test`'s `assets_type_error` cases.
+  - Found while landing R3474 (2026-12-23), and failing before it.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin

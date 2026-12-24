@@ -4418,9 +4418,10 @@ impl Checker {
             ret: ret_ty.clone(),
             required,
             variadic: variadic_idx.map(|vi| param_tys[vi].clone()),
+            variadic_convention: variadic_idx.and_then(|vi| params[vi].convention),
             kw_variadic: kw_variadic_idx.map(|index| param_tys[index].clone()),
             positional_only: pos_only,
-            keyword_only: kw_only,
+            keyword_only: FuncTy::keyword_only_start(kw_only, caller_regular.len()),
             raises: effect_raises,
             error: declared_error.clone(),
             conventions: caller_regular.iter().map(|p| p.convention).collect(),
@@ -4504,15 +4505,9 @@ impl Checker {
         }
         self.record_positional_collector(
             name,
-            def_shape(params).variadic_idx.map(|index| {
-                (
-                    params[index].name.as_str(),
-                    matches!(
-                        params[index].convention,
-                        Some(mojito_ast::ast::ArgConvention::Var)
-                    ),
-                )
-            }),
+            def_shape(params)
+                .variadic_idx
+                .map(|index| params[index].name.as_str()),
         );
         self.record_statement_binding(stmt, name);
         self.register_callable_origins(name, signature.origin_signature.clone());
@@ -5398,7 +5393,7 @@ fn closure_call_method(
         ref_return: func.ref_return.as_deref().cloned(),
         variadic: func.variadic.clone(),
         variadic_index,
-        variadic_convention: collector.and_then(|collector| collector.convention),
+        variadic_convention: func.variadic_convention,
         variadic_name: collector.map(|collector| collector.name.clone()),
         kw_variadic: func.kw_variadic.clone(),
         ..MethodSig::intrinsic(func.params.clone(), func.ret.clone())

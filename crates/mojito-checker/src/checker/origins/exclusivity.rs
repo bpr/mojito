@@ -210,20 +210,24 @@ impl Checker {
         self.check_argument_origin_exclusivity(callee, None, conventions, slots, args, kwargs)
     }
 
-    /// The arguments `callee`'s positional collector gathers, each with the
-    /// types its access carries origins through.
+    /// The name `callee`'s declaration gives its `*args` collector, `args`
+    /// for a callee no declaration names.
+    pub(in crate::checker) fn collector_name(&self, callee: &str) -> &str {
+        self.collector_names
+            .get(callee)
+            .map_or("args", String::as_str)
+    }
+
+    /// The arguments `callee`'s positional collector gathers under
+    /// `convention`, each with the types its access carries origins through.
     pub(in crate::checker) fn collected_arguments<'a>(
         &'a self,
-        callee: &str,
+        (callee, convention): (&str, Option<ArgConvention>),
         elements: Vec<(&'a Expr, Vec<Ty>)>,
     ) -> CollectedArguments<'a> {
         CollectedArguments {
-            name: self
-                .collector_names
-                .get(callee)
-                .map_or("args", String::as_str),
-            convention: (self.owned_collectors.get(callee) == Some(&true))
-                .then_some(ArgConvention::Var),
+            name: self.collector_name(callee),
+            convention,
             elements,
         }
     }
@@ -233,7 +237,7 @@ impl Checker {
     /// homogeneous element to the type the call resolves it to.
     pub(in crate::checker) fn generic_collected_arguments<'a>(
         &'a self,
-        callee: &str,
+        callee: (&str, Option<ArgConvention>),
         element: Option<&Ty>,
         positions: &[usize],
         args: &'a [Expr],

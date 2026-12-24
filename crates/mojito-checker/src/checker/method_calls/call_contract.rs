@@ -126,8 +126,7 @@ impl Checker {
     /// record, where the call stands in a compile-time position: each slot
     /// at its solved parameter type `bound` (`declared` before the solve),
     /// the run its collector `gathered` (`None` when one has no element to
-    /// take it, which records nothing) taken by `name`'s declared
-    /// convention, its own arguments over its whole declared list, and its
+    /// take it, which records nothing) taken under its convention, its own arguments over its whole declared list, and its
     /// result, read through `reference` for a reference result. A `Never`
     /// error raises nothing.
     pub(in crate::checker) fn stash_direct_call(
@@ -140,7 +139,7 @@ impl Checker {
             SlotConventions<'_>,
             SlotConventions<'_>,
         ),
-        gathered: Option<Vec<(usize, Ty)>>,
+        (gathered, collector_convention): (Option<Vec<(usize, Ty)>>, Option<ArgConvention>),
         (param_decls, instantiated_args): (&[ParamDecl], &[TyArg]),
         (result, reference, raises): (&Ty, Option<&mojito_types::origin::RefTy>, Option<&Ty>),
     ) {
@@ -157,8 +156,7 @@ impl Checker {
                 effective,
                 by_address: &by_address,
                 gathered,
-                collector_convention: (self.owned_collectors.get(name) == Some(&true))
-                    .then_some(ArgConvention::Var),
+                collector_convention,
                 param_decls: param_decls.to_vec(),
                 instantiated_args: instantiated_args.to_vec(),
                 result: result.clone(),

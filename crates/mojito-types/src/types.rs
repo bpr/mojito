@@ -5,6 +5,7 @@
 //! of `checker.rs` lets [`CtValue`](crate::ct::CtValue) represent `Type(Ty)`
 //! without making the checker the owner of all type-level facts.
 
+use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
 use std::collections::HashMap;
 use std::fmt;
@@ -2162,9 +2163,14 @@ pub struct FuncTy {
     pub ret: Ty,
     pub required: Vec<bool>,
     pub variadic: Option<Ty>,
+    /// How the positional collector takes its arguments, as upstream's
+    /// function type keeps one convention per argument: `var *xs` owns them.
+    pub variadic_convention: Option<ArgConvention>,
     /// Homogeneous element type collected by `**kwargs`, when present.
     pub kw_variadic: Option<Ty>,
     pub positional_only: Option<usize>,
+    /// Where the keyword-only parameters start, `None` when there are none
+    /// ([`Self::keyword_only_start`]).
     pub keyword_only: Option<usize>,
     pub raises: bool,
     pub error: Option<Ty>,
@@ -2190,6 +2196,17 @@ pub struct FuncTy {
 }
 
 impl FuncTy {
+    /// The `keyword_only` a function type of `params` regular parameters
+    /// holds for a declaration's marker `declared`.
+    ///
+    /// A declaration's collector marks where its keyword-only parameters
+    /// start even when it closes the list. Upstream's function type says it
+    /// by each argument's passing kind, so a marker no parameter follows is
+    /// none.
+    pub fn keyword_only_start(declared: Option<usize>, params: usize) -> Option<usize> {
+        declared.filter(|at| *at < params)
+    }
+
     /// The operand layout a call through a value of this type passes: its
     /// regular parameters, the positional collector where its keyword-only
     /// parameters start (a declaration's parameters after `*args` are
@@ -2248,6 +2265,7 @@ impl FuncTy {
             environment: self.environment.clone(),
             names: self.names.clone(),
             required: self.required.clone(),
+            variadic_convention: self.variadic_convention,
             positional_only: self.positional_only,
             keyword_only: self.keyword_only,
             raises: self.raises,
@@ -7408,6 +7426,7 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 params: from_params,
                 ret: from_ret,
                 variadic,
+                variadic_convention,
                 kw_variadic,
                 keyword_only,
                 conventions,
@@ -7422,6 +7441,7 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 params: to_params,
                 ret: to_ret,
                 variadic: to_variadic,
+                variadic_convention: to_variadic_convention,
                 kw_variadic: to_kw_variadic,
                 keyword_only: to_keyword_only,
                 conventions: to_conventions,
@@ -7436,6 +7456,8 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 // through places them. Whether a parameter has a default
                 // is that type's own, so it decides no conversion.
                 && variadic == to_variadic
+                && variadic_convention.unwrap_or(ArgConvention::Imm)
+                    == to_variadic_convention.unwrap_or(ArgConvention::Imm)
                 && kw_variadic == to_kw_variadic
                 && (variadic.is_none() || keyword_only == to_keyword_only)
                 && conventions == to_conventions
@@ -7878,6 +7900,7 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
                 ret,
                 required,
                 variadic,
+                variadic_convention,
                 kw_variadic,
                 positional_only,
                 keyword_only,
@@ -7920,6 +7943,7 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
             ret: signature[return_index].clone(),
             required: required.clone(),
             variadic: variadic_index.map(|index| signature[index].clone()),
+            variadic_convention: *variadic_convention,
             kw_variadic: kw_variadic_index.map(|index| signature[index].clone()),
             positional_only: *positional_only,
             keyword_only: *keyword_only,
@@ -10622,6 +10646,13 @@ fn expr_mentions(expr: &ParamExpr, predicate: &dyn Fn(&Ty) -> bool) -> bool {
     found
 }
 
+/// Render a collector of `element`s behind its `stars`; a pack's element
+/// (`*Ts`) spells its own.
+fn write_collector(f: &mut fmt::Formatter<'_>, stars: &str, element: Option<&Ty>) -> fmt::Result {
+    let element = element.map_or_default(ToString::to_string);
+    write!(f, "{stars}{}", element.trim_start_matches('*'))
+}
+
 /// Render a callable signature; a generic contract (`decls`) renders its
 /// binders and trailing `where` constraints so a constrained-vs-unconstrained
 /// mismatch is visible in diagnostics. A closure's storage struct
@@ -10647,13 +10678,26 @@ fn write_callable(
     } else {
         write!(f, "def(")?;
     }
-    for (i, p) in params.iter().enumerate() {
-        if i > 0 {
+    let layout = func.call_layout();
+    for (position, slot) in (0..layout.len())
+        .filter_map(|index| layout.slot(index))
+        .enumerate()
+    {
+        if position > 0 {
             write!(f, ", ")?;
         }
-        match func.names.get(i) {
-            Some(name) if closure => write!(f, "{name}: {p}")?,
-            _ => write!(f, "{p}")?,
+        match slot {
+            LayoutSlot::Regular(index) => match func.names.get(index) {
+                Some(name) if closure => write!(f, "{name}: {}", params[index])?,
+                _ => write!(f, "{}", params[index])?,
+            },
+            LayoutSlot::Variadic => {
+                if func.variadic_convention == Some(ArgConvention::Var) {
+                    write!(f, "var ")?;
+                }
+                write_collector(f, "*", func.variadic.as_ref())?;
+            }
+            LayoutSlot::KwVariadic => write_collector(f, "**", func.kw_variadic.as_ref())?,
         }
     }
     write!(f, ")")?;
@@ -11739,6 +11783,7 @@ mod encoding_tests {
                 ret: array,
                 required: vec![true],
                 variadic: None,
+                variadic_convention: None,
                 kw_variadic: None,
                 positional_only: None,
                 keyword_only: None,
@@ -12948,6 +12993,7 @@ mod generic_callable_identity_tests {
                 ret: param,
                 required: vec![true],
                 variadic: None,
+                variadic_convention: None,
                 kw_variadic: None,
                 positional_only: None,
                 keyword_only: None,

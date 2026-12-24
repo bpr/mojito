@@ -1075,8 +1075,8 @@ keeps more than upstream's slots.
 
 | Upstream slot | Mojito payload | From `FuncTy` |
 |---|---|---|
-| `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, the keyword collector), then the implicit `__error__` input for a typed `raises`, then a declaration's implicit `byref_result` input; one result, `ret`, `None` for a `byref_result` declaration |
-| `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a collector's as `Unspelled` too, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
+| `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, or after every regular argument when none is keyword-only, the keyword collector), then the implicit `__error__` input for a typed `raises`, then a declaration's implicit `byref_result` input; one result, `ret`, `None` for a `byref_result` declaration |
+| `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a keyword collector's as `Unspelled` too, a positional collector's its `variadic_convention`, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
 | `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
 | `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args`, `ref_result` (R3171), and `transfers` (R610) |
 | `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |

@@ -312,6 +312,7 @@ mod tests {
             ret: Ty::none(),
             required: Vec::new(),
             variadic: None,
+            variadic_convention: None,
             kw_variadic: None,
             positional_only: None,
             keyword_only: None,

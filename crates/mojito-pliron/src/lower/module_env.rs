@@ -5,9 +5,12 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
+use mojito_symbol::symbol::InstanceArg;
+use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, TyKind};
+use mojito_types::types::{FuncTy, TyArg, TyKind};
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};
 use pliron_llvm::types::{StructLayout, StructType};
@@ -256,18 +259,21 @@ pub fn contract_abi(
         kind: PlironErrorKind::Unsupported { construct },
         location: None,
     };
-    let Some(FuncTy {
-        params,
-        ret,
-        variadic,
-        kw_variadic,
-        raises,
-        error,
-        conventions,
-        ref_params,
-        ref_return,
-        ..
-    }) = contract.as_func()
+    let Some(
+        signature @ FuncTy {
+            params,
+            ret,
+            variadic,
+            variadic_convention,
+            kw_variadic,
+            raises,
+            error,
+            conventions,
+            ref_params,
+            ref_return,
+            ..
+        },
+    ) = contract.as_func()
     else {
         let construct = match contract.kind() {
             TyKind::GenericFunc(_) => "generic callable value invocation".to_string(),
@@ -275,9 +281,6 @@ pub fn contract_abi(
         };
         return Err(refuse(construct));
     };
-    if variadic.is_some() {
-        return Err(refuse("variadic indirect-call contract".into()));
-    }
     if let Some(space) = ref_params
         .iter()
         .flatten()
@@ -333,18 +336,46 @@ pub fn contract_abi(
     let mut lowered_params = Vec::with_capacity(params.len());
     let mut owned_params = Vec::with_capacity(params.len());
     let mut by_reference = Vec::with_capacity(params.len());
-    for (index, ty) in params.iter().enumerate() {
-        let lowered = lower_ty(name, ty, layout, declarations, None)?;
-        let convention = conventions.get(index).copied().flatten();
+    // The operands in the order a call passes them (`FuncTy::call_layout`):
+    // the regular parameters, each collector at its slot.
+    let call_layout = signature.call_layout();
+    for slot in (0..call_layout.len()).filter_map(|index| call_layout.slot(index)) {
+        let (ty, convention, addressed) = match slot {
+            LayoutSlot::Regular(index) => (
+                params[index].clone(),
+                conventions.get(index).copied().flatten(),
+                ref_params.get(index).is_some_and(Option::is_some)
+                    || matches!(
+                        conventions.get(index).copied().flatten(),
+                        Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
+                    ),
+            ),
+            LayoutSlot::Variadic => {
+                let Some(element) = variadic else { continue };
+                let owned = *variadic_convention == Some(ArgConvention::Var);
+                let mutable = owned || *variadic_convention == Some(ArgConvention::Mut);
+                let ty = collector_instance(
+                    LangItem::VariadicList,
+                    [
+                        TyArg::value(CtValue::Bool(mutable)),
+                        TyArg::Ty(element.clone()),
+                        TyArg::value(CtValue::Bool(owned)),
+                    ],
+                );
+                (ty, *variadic_convention, false)
+            }
+            LayoutSlot::KwVariadic => {
+                let Some(element) = kw_variadic else { continue };
+                let ty = collector_instance(LangItem::StringDict, [TyArg::Ty(element.clone())]);
+                (ty, Some(ArgConvention::Var), false)
+            }
+        };
+        let lowered = lower_ty(name, &ty, layout, declarations, None)?;
         // An owned parameter `lower-arg-conventions` keeps in memory
         // passes the pointer to the caller's temporary.
-        let by_ref = matches!(
-            convention,
-            Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
-        ) || ref_params.get(index).is_some_and(Option::is_some)
+        let by_ref = addressed
             || convention == Some(ArgConvention::Var)
-                && mojito_mir::mir::owned_in_memory(ty, declarations);
-        let owned = matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit));
+                && mojito_mir::mir::owned_in_memory(&ty, declarations);
         match &lowered {
             _ if by_ref => param_handles.push(ptr_ty),
             LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),
@@ -352,24 +383,11 @@ pub fn contract_abi(
             LowerTy::ZeroSized => {}
         }
         lowered_params.push(lowered);
-        owned_params.push(owned);
-        by_reference.push(by_ref);
-    }
-    if let Some(element) = kw_variadic {
-        let arguments = vec![mojito_symbol::symbol::InstanceArg::Ty(element.clone())];
-        let instance =
-            mojito_symbol::symbol::instance_symbol(LangItem::StringDict.linked(), &arguments);
-        let ty = Ty::new(TyKind::Struct(
-            SymbolRef::new(instance),
-            vec![mojito_types::types::TyArg::Ty(element.clone())],
+        owned_params.push(matches!(
+            convention,
+            Some(ArgConvention::Var | ArgConvention::Deinit)
         ));
-        let lowered = lower_ty(name, &ty, layout, declarations, None)?;
-        param_handles.push(ptr_ty);
-        lowered_params.push(lowered);
-        owned_params.push(true);
-        // The owned collector `lower-arg-conventions` keeps in memory
-        // passes the pointer to the caller's temporary.
-        by_reference.push(mojito_mir::mir::owned_in_memory(&ty, declarations));
+        by_reference.push(by_ref);
     }
     let func_ty = FuncType::get(ctx, result, param_handles, false);
     Ok(ContractAbi {
@@ -666,4 +684,18 @@ fn byte_run(ctx: &Context, bytes: &[u8]) -> Option<(TypeHandle, Box<dyn TypedAtt
             Box::new(BytesAttr::new(bytes.to_vec())) as Box<dyn TypedAttrInterface>,
         )
     })
+}
+
+/// The elaborated instance of the collector struct `item` at `arguments`,
+/// its origins erased as an instance's symbol erases them.
+fn collector_instance<const N: usize>(item: LangItem, arguments: [TyArg; N]) -> Ty {
+    let keys: Vec<InstanceArg> = arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            TyArg::Ty(ty) => Some(InstanceArg::Ty(ty.clone())),
+            value => value.value_expr().map(InstanceArg::Value),
+        })
+        .collect();
+    let instance = mojito_symbol::symbol::instance_symbol(item.linked(), &keys);
+    Ty::new(TyKind::Struct(SymbolRef::new(instance), arguments.into()))
 }

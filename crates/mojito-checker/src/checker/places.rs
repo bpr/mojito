@@ -222,18 +222,6 @@ impl Checker {
         }))
     }
 
-    /// The positions `name`'s positional collector gathers and whether it
-    /// owns them (a `var` collector). Overloads that disagree leave the
-    /// convention unknown, which gathers none.
-    pub(super) fn gathered_arguments<'a>(&self, name: &str, overflow: &'a [usize]) -> Gathered<'a> {
-        self.owned_collectors
-            .get(name)
-            .map_or(Gathered::NONE, |owning| Gathered {
-                positions: overflow,
-                owning: *owning,
-            })
-    }
-
     /// Record an expression whose value nothing takes ownership of: a
     /// temporary a callee only borrows, or a discarded statement expression.
     /// A linear one is abandoned there ([`Self::record_linear_temporary`]).

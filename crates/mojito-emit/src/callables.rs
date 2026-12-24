@@ -20,8 +20,7 @@
 //! its function type ([`Emitter::place_value_operands`]): by the function
 //! whose defaults the type holds
 //! ([`mojito_types::types::FuncTy::defaults`]), whatever function the value
-//! is, else by the type's own parameters. A call of a `*args` callee
-//! (`call_value.variadic`) is refused.
+//! is, else by the type's own parameters.
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -76,7 +75,7 @@ struct ValueCallee {
 /// What a call of a value records beside its callee: the function the
 /// check resolved it to, whether it returns a reference, and a generic
 /// callee's binders, its instantiated contract, and the arguments bound to
-/// them.
+/// them, and the position its `*args` collector is passed at.
 #[derive(Default)]
 struct ValueCall<'c> {
     resolved: Option<&'c str>,
@@ -85,6 +84,7 @@ struct ValueCall<'c> {
     contract: Option<Ty>,
     arguments: Vec<TyArg>,
     param_args: Vec<PayloadParamArg>,
+    spread: Option<usize>,
 }
 
 impl Emitter<'_> {
@@ -419,25 +419,25 @@ impl Emitter<'_> {
         let roots = self.transfer_roots(expression, node, called_on, &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
-        let target = self.value_target(ctx, node, &callee.ty)?;
+        let target = self.value_target(ctx, node, &callee.ty, filled.collector_position())?;
         let mut built = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        if let Some(shape) = shape.as_ref().filter(|_| filled.collects()) {
-            self.written_collectors(
+        let collector = match shape.as_ref().filter(|_| filled.collects()) {
+            Some(shape) => self.written_collectors(
                 ctx,
                 (&written, &operands),
                 (keywords, &mut built),
                 (&filled, shape, &bindings),
                 (&location, 0),
-            )?;
-        }
+            )?,
+            None => None,
+        };
         let operands = std::iter::once(callee.value)
             .chain(filled.operands(&operands, &built))
             .collect();
         let captures = self.call_captures(ctx, expression, node, &written)?;
-        self.call_op(
+        self.collecting_call_op(
             ctx,
-            target,
-            operands,
+            (target, operands, collector),
             (dest, ty),
             CallTail {
                 edge: edge.as_ref(),
@@ -449,12 +449,11 @@ impl Emitter<'_> {
 
     /// The order a call through a value of `shape`, its function type's when
     /// it is one, passes its `positional` operands and its `keywords`' in,
-    /// with the collector of its `**kwargs`, as the lowering's fill places
-    /// them: against `declared`, the function whose defaults the type
+    /// with the collectors of its `*args` and `**kwargs`, as the lowering's
+    /// fill places them: against `declared`, the function whose defaults the type
     /// holds, each argument the call leaves out filled under `bindings`,
     /// an instance method's receiver passed first; else against the type
-    /// itself, which leaves none out. A call of a `*args` callee
-    /// (`call_value.variadic`) is refused.
+    /// itself, which leaves none out.
     fn place_value_operands(
         &self,
         (shape, declared): (Option<&CallShape<'_>>, Option<&FunctionDeclaration>),
@@ -469,9 +468,6 @@ impl Emitter<'_> {
                 self.refuse("call_value.keywords")
             };
         };
-        if shape.variadic.is_some() {
-            return self.refuse("call_value.variadic");
-        }
         if let Some(declaration) = declared {
             let leading = usize::from(declaration.has_receiver);
             let Some(positional) = positional.checked_sub(leading) else {
@@ -509,12 +505,14 @@ impl Emitter<'_> {
     /// What call `node` of a value of type `callee_ty` calls, as the
     /// lowering's `bound_call_from_indirect` decides it: the `__call__`
     /// requirement of a `def(...)` bound the check resolved to it, else the
-    /// function value itself.
+    /// function value itself, its `*args` collector passed as operand
+    /// `spread`.
     fn value_target(
         &self,
         ctx: &Context,
         node: &CheckedExpr,
         callee_ty: &Ty,
+        spread: Option<usize>,
     ) -> Result<CallTarget, EmitError> {
         let (CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. }) = &node.op
         else {
@@ -531,6 +529,7 @@ impl Emitter<'_> {
             contract,
             arguments: arguments.unwrap_or_default(),
             param_args: unnamed_param_args(param_args),
+            spread,
         };
         self.call_target(ctx, callee_ty, call)
     }
@@ -546,7 +545,7 @@ impl Emitter<'_> {
         let instantiated_args = import_ty_args(ctx, &call.arguments).map_err(failed)?;
         let param_decls =
             import_generator(ctx, &call.decls, NoneType::get(ctx).into()).map_err(failed)?;
-        let spread = import_spread(None).map_err(failed)?;
+        let spread = import_spread(call.spread).map_err(failed)?;
         if let Some(requirement) = called_bound_requirement(callee_ty, call.resolved) {
             return Ok(CallTarget::Bound(MethodCallAttr {
                 method: "__call__".to_string(),

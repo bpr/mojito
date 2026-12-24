@@ -637,8 +637,6 @@ pub(super) struct DeclarationInterface {
     #[serde(with = "keyless")]
     def_results: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
-    owned_collectors: Vec<(String, bool)>,
-    #[serde(with = "keyless")]
     collector_names: Vec<(String, String)>,
     /// The explicit-destruction obligation of a struct whose self-type is
     /// not `Deinitable`; a projected struct's is its lowered declaration's.
@@ -859,12 +857,6 @@ impl Checker {
             def_results
         );
         export_map!(
-            self.owned_collectors,
-            builtin.owned_collectors,
-            Table::OwnedCollectors,
-            owned_collectors
-        );
-        export_map!(
             self.collector_names,
             builtin.collector_names,
             Table::CollectorNames,
@@ -994,10 +986,6 @@ impl Checker {
             });
         self.module_def_results
             .attach(installed, Table::DefResults, |record| &record.def_results);
-        self.owned_collectors
-            .attach(installed, Table::OwnedCollectors, |record| {
-                &record.owned_collectors
-            });
         self.collector_names
             .attach(installed, Table::CollectorNames, |record| {
                 &record.collector_names
@@ -1385,7 +1373,7 @@ impl DeclarationInterface {
     }
 
     /// Each column of names the encoded residue leaves to the directory.
-    fn key_columns(&mut self) -> [(KeyColumn, Vec<&mut String>); 19] {
+    fn key_columns(&mut self) -> [(KeyColumn, Vec<&mut String>); 18] {
         fn keys<V>(entries: &mut [(String, V)]) -> Vec<&mut String> {
             entries.iter_mut().map(|(key, _)| key).collect()
         }
@@ -1416,10 +1404,6 @@ impl DeclarationInterface {
             (
                 KeyColumn::Table(Table::DefResults),
                 keys(&mut self.def_results),
-            ),
-            (
-                KeyColumn::Table(Table::OwnedCollectors),
-                keys(&mut self.owned_collectors),
             ),
             (
                 KeyColumn::Table(Table::CollectorNames),
@@ -1479,7 +1463,6 @@ impl DeclarationInterface {
         by_name(&mut self.comptime_applied);
         by_name(&mut self.folded_builtins);
         by_name(&mut self.def_results);
-        by_name(&mut self.owned_collectors);
         by_name(&mut self.collector_names);
         by_name(&mut self.explicit_destroy);
         by_name(&mut self.comptime_dtypes);
@@ -1837,57 +1820,34 @@ impl ProjectedBinding {
             )
         });
         let params = declaration.value_types();
-        let names = declaration.param_names.clone();
-        let ret = declaration.ret_ty.clone();
-        let required = declaration.required.clone();
-        let variadic = declaration.variadic.clone();
-        let kw_variadic = declaration.kw_variadic.clone();
-        let error = declaration.error_ty.clone();
-        let conventions = declaration.param_conventions.clone();
+        let func = FuncTy {
+            environment: self.environment,
+            names: declaration.param_names.clone(),
+            ret: declaration.ret_ty.clone(),
+            required: declaration.required.clone(),
+            variadic: declaration.variadic.clone(),
+            variadic_convention: declaration.variadic_convention,
+            kw_variadic: declaration.kw_variadic.clone(),
+            positional_only: declaration.positional_only,
+            keyword_only: FuncTy::keyword_only_start(declaration.keyword_only, params.len()),
+            params,
+            raises: declaration.raises,
+            error: declaration.error_ty.clone(),
+            conventions: declaration.param_conventions.clone(),
+            ref_params: self.ref_params,
+            ref_return: self.ref_return,
+            transfers,
+            defaults: None,
+        };
         if self.generic {
             TyKind::GenericFunc(Box::new(GenericFuncTy {
                 decls: declaration.param_decls.clone(),
-                func: FuncTy {
-                    environment: self.environment,
-                    params,
-                    names,
-                    ret,
-                    required,
-                    variadic,
-                    kw_variadic,
-                    positional_only: declaration.positional_only,
-                    keyword_only: declaration.keyword_only,
-                    raises: declaration.raises,
-                    error,
-                    conventions,
-                    ref_params: self.ref_params,
-                    ref_return: self.ref_return,
-                    transfers,
-                    defaults: None,
-                },
+                func,
             }))
-            .into()
         } else {
-            TyKind::Func(Box::new(FuncTy {
-                environment: self.environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                kw_variadic,
-                positional_only: declaration.positional_only,
-                keyword_only: declaration.keyword_only,
-                raises: declaration.raises,
-                error,
-                conventions,
-                ref_params: self.ref_params,
-                ref_return: self.ref_return,
-                transfers,
-                defaults: None,
-            }))
-            .into()
+            TyKind::Func(Box::new(func))
         }
+        .into()
     }
 }
 

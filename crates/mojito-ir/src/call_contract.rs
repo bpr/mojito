@@ -152,8 +152,7 @@ impl<'c> From<&'c FuncTy> for ParameterContract<'c> {
             types: &function.params,
             conventions: &function.conventions,
             collector,
-            collector_convention: collector
-                .and_then(|slot| function.conventions.get(slot).copied().flatten()),
+            collector_convention: function.variadic_convention,
             keyword_collector: function.kw_variadic.is_some(),
             layout: function.call_layout(),
         }
@@ -403,6 +402,7 @@ mod tests {
             ret: Ty::none(),
             required: Vec::new(),
             variadic: None,
+            variadic_convention: None,
             kw_variadic: None,
             positional_only: None,
             keyword_only: None,
@@ -482,6 +482,7 @@ mod tests {
             ret: Ty::none(),
             required: Vec::new(),
             variadic: None,
+            variadic_convention: None,
             kw_variadic: None,
             positional_only: None,
             keyword_only: None,

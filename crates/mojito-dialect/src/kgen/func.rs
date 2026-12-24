@@ -79,8 +79,9 @@ pub struct FnEffects {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadConvention {
     /// No spelled convention, which upstream's parser resolves to `imm` or
-    /// `imm_mem` by the argument's register-passability. A collector's
-    /// convention, which MIR does not keep, is this one too.
+    /// `imm_mem` by the argument's register-passability. A keyword
+    /// collector's convention, which a MIR function type does not keep, is
+    /// this one too.
     Unspelled,
     /// `imm`, spelled.
     Imm,
@@ -158,6 +159,9 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
     if func.error.is_some() && !func.raises {
         return input_err_noloc!("a function type's error type comes with `raises`");
     }
+    if func.variadic.is_none() && func.variadic_convention.is_some() {
+        return input_err_noloc!("a positional collector's convention comes with a collector");
+    }
     let passing = |index: usize| {
         if func.positional_only.is_some_and(|at| index < at) {
             PassingKind::Pos
@@ -192,7 +196,7 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
             push(
                 import_type(ctx, ty)?,
                 collector(VariadicKind::PosVararg),
-                PayloadConvention::Unspelled,
+                PayloadConvention::import(func.variadic_convention),
             );
         }
         if index == count {
@@ -284,6 +288,7 @@ pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Re
         ret: export_type(ctx, params, *ret)?,
         required: Vec::new(),
         variadic: None,
+        variadic_convention: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
@@ -304,8 +309,7 @@ pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Re
         }
         let collector = pog.name.is_empty()
             && pog.passing == PassingKind::PosOrKw
-            && pog.default == PogDefault::Absent
-            && *convention == PayloadConvention::Unspelled;
+            && pog.default == PogDefault::Absent;
         match pog.variadic {
             VariadicKind::NotVararg if pog.passing == PassingKind::Implicit => {
                 if pog.name != ERROR_ARG
@@ -356,8 +360,13 @@ pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Re
             {
                 variadic_at = Some(out.params.len());
                 out.variadic = Some(ty);
+                out.variadic_convention = convention.export()?;
             }
-            VariadicKind::KwVararg if collector && out.kw_variadic.is_none() => {
+            VariadicKind::KwVararg
+                if collector
+                    && *convention == PayloadConvention::Unspelled
+                    && out.kw_variadic.is_none() =>
+            {
                 out.kw_variadic = Some(ty);
             }
             variadic => {

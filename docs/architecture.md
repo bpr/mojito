@@ -6846,6 +6846,15 @@ the emitter bind a call through a value against that function
 every type a body names (`types::EraseDefaults`), so no pass, dialect type, or
 MIR text holds one.
 
+The type of a function taking `*args` holds the collector's element type and
+its convention (`FuncTy::{variadic, variadic_convention}`), as upstream's
+holds a convention per argument: a `var *xs` function and a `*xs` one do not
+assign to one another, and every rule about the arguments a call gathers
+reads the convention off the callee's type, never by the callee's name. The
+keyword-only marker a declaration's collector always sets is dropped from the
+type when no parameter follows it (`FuncTy::keyword_only_start`), since
+upstream's type marks keyword-only arguments and there is none to mark.
+
 A source function type also retains a `var **kwargs: T` parameter as
 the checked `kw_variadic` collector rather than flattening it into the ordinary
 parameter vector, so indirect calls preserve structural keyword binding.
@@ -11460,8 +11469,8 @@ beside it is rejected, as at the pin
 (`mojito_ast::call::bind_keyword_forward`). The VM and Pliron bind that
 operand to the collector's slot whole, an owned argument, and the verifier rejects a call of a
 keyword-collecting callee that passes none at its slot. A call through a
-function value or a `def(...)` bound is filled by its function type
-(`collect_through_contract`), and the emitter builds the same ops
+function value or a `def(...)` bound is filled by its function type, its
+`*args` collector included (`collect_through_contract`), and the emitter builds the same ops
 (`mojito_ir::collectors::{keyword_collector_type, collected_keywords}`).
 `mut`, `ref`, and memory-only `read` parameters bind the address their
 operand is, as upstream's callee binds the `!lit.ref` its `lit.call` passes;

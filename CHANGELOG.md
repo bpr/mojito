@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A function taking `*args` can now be held in a variable and called through
+  it, on the VM and natively, as at the pin: `var f = total` over
+  `def total(*xs: Int)`, then `f(1, 2, 3)`. Keyword-only arguments, defaults,
+  `**kwargs`, and an owned `var *xs` work through it too. Before, holding
+  such a function failed before the program ran (R3474).
+
+- A `def f(var *xs: T)` no longer assigns to a variable declared from a
+  `def g(*xs: T)`, as at the pin: how a collector takes its arguments is
+  part of the function's type, and a diagnostic now shows it
+  (`def(var *Int) thin -> Int`) (R3474).
+
+- The emitter (`mojito-emit`) now builds a call of a function value that
+  gathers `*args` (R3474).
+
 - `var g = first; g = second; g()` now takes the default `first` declares,
   as at the pin: a function value's type holds the defaults of the function
   the variable was declared from. Before, a computed default failed at the

@@ -340,10 +340,10 @@ fn fill_blocks(
         } else {
             collect_through_contract(
                 &mut instruction,
-                &[],
+                (&[], &[]),
                 function,
-                caller.declarations,
-                &mut filled,
+                caller,
+                (&mut filled, &mut postlude),
             );
         }
         if let Some(call) = crate::mir::instruction_subscript_call(&instruction)
@@ -415,10 +415,10 @@ fn fill_call(
     let Some((mut site, callee)) = Site::of(&instruction, record, function, caller) else {
         let placed = collect_through_contract(
             &mut instruction,
-            &record.keywords,
+            (&record.keywords, &record.unpacked),
             function,
-            caller.declarations,
-            prelude,
+            caller,
+            (prelude, postlude),
         );
         if !placed && !is_struct_named_copy(&instruction, record, caller.declarations) {
             invariant_errors.push(format!(
@@ -612,33 +612,35 @@ fn collect_contract_arguments(
     );
 }
 
-/// Build the keyword collector of a call through a function value whose
-/// type holds no defaults, through a `def(...)` bound's
-/// `__call__`, or that the check named no callee for, from the call shape
-/// of the value's function type, as [`build_keyword_collector`] builds a
-/// declared callee's, and place the
-/// call's last operands, the keyword arguments `keywords` names, in that
-/// shape's layout. Return whether the call passes no keyword operand any
+/// Build the collectors of a call through a function value whose type
+/// holds no defaults, through a `def(...)` bound's `__call__`, or that the
+/// check named no callee for, from the call shape of the value's function
+/// type, as [`build_keyword_collector`] and [`build_collector`] build a
+/// declared callee's.
+///
+/// The call's last operands, the keyword arguments `keywords` names, are
+/// placed in that shape's layout, and the operands at `unpacked` are packs
+/// the call unpacks. Return whether the call passes no keyword operand any
 /// longer.
 fn collect_through_contract(
     instruction: &mut MirInstr,
-    keywords: &[String],
+    (keywords, unpacked): (&[String], &[usize]),
     function: &mut MirFunction,
-    declarations: &MirDeclarations,
-    prelude: &mut OpBuilder,
+    caller: &Caller<'_>,
+    (prelude, postlude): (&mut OpBuilder, &mut Vec<MirInstr>),
 ) -> bool {
     let (MirInstr::CallIndirect {
         dest,
         callee,
         args,
-        spread: None,
+        spread,
         ..
     }
     | MirInstr::MethodCall {
         dest,
         recv: callee,
         args,
-        spread: None,
+        spread,
         ..
     }) = &*instruction
     else {
@@ -661,7 +663,7 @@ fn collect_through_contract(
     let Some(contract) = callable_contract(instantiated.as_ref().unwrap_or(ty)) else {
         return keywords.is_empty();
     };
-    if contract.kw_variadic.is_none() && keywords.is_empty() {
+    if contract.variadic.is_none() && contract.kw_variadic.is_none() && keywords.is_empty() {
         return true;
     }
     let Some((positional, kwargs)) = args
@@ -684,7 +686,7 @@ fn collect_through_contract(
             .zip(kwargs.iter().copied())
             .collect(),
         bindings: DefaultBindings::default(),
-        spread: None,
+        spread: *spread,
         receiver: None,
     };
     let location = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
@@ -692,11 +694,20 @@ fn collect_through_contract(
         &mut site,
         &shape,
         function,
-        declarations,
+        caller.declarations,
         location.as_ref(),
         prelude,
     )
     .is_ok_and(|built| built);
+    build_collector(
+        &mut site,
+        &shape,
+        unpacked,
+        caller,
+        function,
+        location.as_ref(),
+        (prelude, postlude),
+    );
     let placed = place_positionally(&mut site, &shape).is_ok();
     if placed || built {
         site.store(instruction, &[]);

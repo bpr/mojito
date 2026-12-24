@@ -735,11 +735,6 @@ pub struct Checker {
     /// decides it, never the binding's `TyKind::Ref` type
     /// ([`Self::lookup_ref_binding`]).
     ref_bindings: HashSet<mojito_types::origin::OwnerId>,
-    /// Whether each function's positional collector is `var`, by name, for
-    /// the ownership a forwarded pack must match (`TyKind::GenericFunc` carries
-    /// the regular conventions only). A name whose overloads disagree is
-    /// absent.
-    owned_collectors: declaration_table::DeclarationTable<bool>,
     /// Each function's positional collector's parameter name, by function
     /// name, for the argument exclusivity rule's diagnostics. A name whose
     /// overloads disagree is absent.
@@ -1225,7 +1220,6 @@ impl Checker {
             reference_binders: HashSet::new(),
             owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
-            owned_collectors: declaration_table::DeclarationTable::default(),
             collector_names: declaration_table::DeclarationTable::default(),
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
@@ -5118,6 +5112,7 @@ mod dependent_callable_signature_tests {
                 ret: Ty::none(),
                 required: vec![true],
                 variadic: None,
+                variadic_convention: None,
                 kw_variadic: None,
                 positional_only: None,
                 keyword_only: None,

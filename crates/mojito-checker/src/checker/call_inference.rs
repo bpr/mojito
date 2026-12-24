@@ -1578,6 +1578,7 @@ impl Checker {
             ret,
             required,
             variadic,
+            variadic_convention,
             kw_variadic,
             positional_only,
             keyword_only,
@@ -1612,6 +1613,7 @@ impl Checker {
                     ret,
                     required,
                     variadic,
+                    variadic_convention,
                     kw_variadic,
                     positional_only,
                     keyword_only,
@@ -1636,6 +1638,7 @@ impl Checker {
                     ret,
                     required,
                     variadic,
+                    variadic_convention,
                     kw_variadic,
                     positional_only,
                     keyword_only,
@@ -1738,7 +1741,7 @@ impl Checker {
             }
             None => Vec::new(),
         };
-        self.check_owned_collector(name, &overflow, args)?;
+        self.check_owned_collector((name, variadic_convention), &overflow, args)?;
         if let Some(elem) = kw_collector {
             for index in kw_overflow {
                 let expression = &kwargs[index].value;
@@ -1795,7 +1798,7 @@ impl Checker {
             kwargs,
             &|ty: &Ty| Ok(ty.clone()),
         )?;
-        let collected = self.collected_arguments(name, collected);
+        let collected = self.collected_arguments((name, variadic_convention), collected);
         self.check_free_call_aliasing(
             &self.free_callee(name, &names, &declared, &params, Some(&collected)),
             &effective_conventions,
@@ -1809,12 +1812,12 @@ impl Checker {
             &slots,
             &effective_conventions,
             &self.declared_slots(&conventions, &addressed, &params),
-            self.gathered_arguments(name, &overflow),
+            Gathered::of_convention(variadic_convention, &overflow),
         );
         self.record_argument_borrows(
             &slots,
             &effective_conventions,
-            self.gathered_arguments(name, &overflow),
+            Gathered::of_convention(variadic_convention, &overflow),
             args,
             kwargs,
             None,
@@ -1829,9 +1832,12 @@ impl Checker {
                 &conventions,
                 &effective_conventions,
             ),
-            gathered_at_elements(variadic.as_ref(), &overflow, (&[], &[]), |element| {
-                Ok(element.clone())
-            }),
+            (
+                gathered_at_elements(variadic.as_ref(), &overflow, (&[], &[]), |element| {
+                    Ok(element.clone())
+                }),
+                variadic_convention,
+            ),
             (&[], &[]),
             (&ret, return_ref.as_ref(), error.as_ref()),
         );
@@ -1881,6 +1887,7 @@ impl Checker {
                     names,
                     required,
                     variadic,
+                    variadic_convention,
                     kw_variadic,
                     positional_only,
                     keyword_only,
@@ -1931,12 +1938,6 @@ impl Checker {
             matched.positional_overflow,
             matched.keyword_overflow,
         );
-        let collector = || {
-            self.collector_names
-                .get(name)
-                .map_or("args", String::as_str)
-                .to_string()
-        };
         let mut use_params = Vec::new();
         let mut use_names = Vec::new();
         let mut arg_tys = Vec::new();
@@ -1969,14 +1970,14 @@ impl Checker {
         if let Some(elem) = variadic.as_ref() {
             for &p in &overflow {
                 use_params.push(elem.clone());
-                use_names.push(collector());
+                use_names.push(self.collector_name(name).to_string());
                 let actual = match Self::unpacked_at(&forwards, spread_binding, p) {
                     Some(unpacked) => self.bind_unpacked_pack(
                         name,
                         &args[p],
                         unpacked,
                         elem,
-                        self.owned_collectors.get(name).copied(),
+                        Some(*variadic_convention == Some(ArgConvention::Var)),
                     )?,
                     None => self.solving_argument_ty(&args[p], elem, decls, &explicit.subst)?,
                 };
@@ -2095,7 +2096,8 @@ impl Checker {
                 )?;
             }
         }
-        self.check_owned_collector(name, &overflow, args)?;
+        let collector = (name, *variadic_convention);
+        self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
         let (ref_params, ref_return) = closed_call_ref_sigs(
             (ref_params, ref_return.as_deref()),
@@ -2127,8 +2129,9 @@ impl Checker {
             .iter()
             .map(|parameter| resolve(parameter).unwrap_or_else(|_| parameter.clone()))
             .collect();
+        let elements = variadic.as_ref();
         let collected =
-            self.generic_collected_arguments(name, variadic.as_ref(), &overflow, args, resolve);
+            self.generic_collected_arguments(collector, elements, &overflow, args, resolve);
         self.check_free_call_aliasing(
             &self.free_callee(name, names, params, &bound, Some(&collected)),
             &effective_conventions,
@@ -2138,7 +2141,7 @@ impl Checker {
             kwargs,
         )?;
         let facts = self.declared_slots(conventions, params, &bound);
-        let gathered = self.gathered_arguments(name, &overflow);
+        let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
@@ -2152,7 +2155,10 @@ impl Checker {
         self.stash_direct_call(
             (span, name),
             (&slots, params, &bound, conventions, &effective_conventions),
-            gathered_at_elements(variadic.as_ref(), &overflow, (decls, &tyargs), resolve),
+            (
+                gathered_at_elements(elements, &overflow, (decls, &tyargs), resolve),
+                *variadic_convention,
+            ),
             (binders, &declared),
             (&referent, return_ref.as_ref(), error.as_ref()),
         );
@@ -3011,15 +3017,16 @@ impl Checker {
         }
     }
 
-    /// [`Self::check_consuming_collected`] for the free callee `name`.
+    /// [`Self::check_consuming_collected`] for the free callee `name`, whose
+    /// collector takes its arguments under `convention`.
     fn check_owned_collector(
         &self,
-        name: &str,
+        (name, convention): (&str, Option<ArgConvention>),
         overflow: &[usize],
         args: &[Expr],
     ) -> Result<(), TypeError> {
         self.check_consuming_collected(
-            self.owned_collectors.get(name) == Some(&true),
+            convention == Some(ArgConvention::Var),
             overflow,
             args,
             &format!("'{name}'"),

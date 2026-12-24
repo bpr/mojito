@@ -470,6 +470,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 ret,
                 required,
                 variadic,
+                variadic_convention,
                 kw_variadic,
                 positional_only,
                 keyword_only,
@@ -491,6 +492,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                     .as_ref()
                     .map(|t| substitute_ty(t, bindings))
                     .transpose()?,
+                variadic_convention: *variadic_convention,
                 kw_variadic: kw_variadic
                     .as_ref()
                     .map(|t| substitute_ty(t, bindings))

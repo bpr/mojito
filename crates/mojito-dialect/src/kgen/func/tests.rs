@@ -39,6 +39,7 @@ fn func(params: usize) -> FuncTy {
         ret: Ty::int(),
         required: vec![true; params],
         variadic: None,
+        variadic_convention: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
@@ -283,6 +284,10 @@ fn samples(params: &ParamContext) -> Vec<Ty> {
         bare(|func| func.environment = CallableEnvironment::Default),
         bare(|func| func.raises = true),
         bare(|func| func.variadic = Some(Ty::int())),
+        bare(|func| {
+            func.variadic = Some(Ty::int());
+            func.variadic_convention = Some(ArgConvention::Var);
+        }),
         bare(|func| func.kw_variadic = Some(Ty::int())),
         bare(|func| func.keyword_only = Some(0)),
         bare(|func| {
@@ -409,6 +414,9 @@ fn shapes_export_would_not_give_back_are_refused() {
     refused(with(|func| {
         func.positional_only = Some(2);
         func.keyword_only = Some(1);
+    }));
+    refused(with(|func| {
+        func.variadic_convention = Some(ArgConvention::Var)
     }));
     refused(with(|func| func.error = Some(Ty::error())));
     let decl = |mutate: fn(&mut ParamDecl)| -> Ty {

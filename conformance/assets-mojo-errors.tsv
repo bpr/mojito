@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1541
+# swept-count	1543
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1530,6 +1530,8 @@ assets/type_error/value_param_typed_by_type_param_trait.mojo	compile-reject	agre
 assets/type_error/var_bound_to_type_bracket.mojo	compile-reject	agree	error: dynamic type values not permitted yet; try creating a 'comptime' instead of a 'var'
 assets/type_error/variadic_constructor_element_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/variadic_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'show' call
+assets/type_error/variadic_function_value_convention.mojo	compile-reject	agree	error: cannot implicitly convert 'def own(var *xs: Int) thin -> Int' value to 'def(*xs: Int) thin -> Int' in assignment
+assets/type_error/variadic_function_value_owned_copy.mojo	compile-reject	agree	error: value of type 'M' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/variadic_list_not_copyable.mojo	compile-reject	agree	error: value of type 'VariadicList[Int, False]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/variadic_pack_all_conforms_to_false.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type 'Bag[Int, Opaque]' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
 assets/type_error/variadic_pack_origin_ref_return_escapes.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(a)' vs 'origin_of(args.origin)'

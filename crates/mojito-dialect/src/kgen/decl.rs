@@ -119,11 +119,13 @@ pub fn import_declaration(
             declaration.lowered_name
         );
     }
-    // A collector trailing every parameter marks the end of the list, which
-    // the function type spells as no keyword-only parameter.
-    let keyword_only = declaration
-        .keyword_only
-        .filter(|at| declaration.variadic.is_none() || *at < count);
+    // A bare marker no parameter follows stays, for the function type's
+    // import to refuse.
+    let keyword_only = if declaration.variadic.is_some() {
+        FuncTy::keyword_only_start(declaration.keyword_only, count)
+    } else {
+        declaration.keyword_only
+    };
     if !declaration.has_receiver && declaration.receiver_convention.is_some() {
         return input_err_noloc!(
             "declaration `{}` has a receiver convention and no receiver",
@@ -138,6 +140,7 @@ pub fn import_declaration(
         ret: declaration.ret_ty.clone(),
         required: Vec::new(),
         variadic: declaration.variadic.clone(),
+        variadic_convention: declaration.variadic_convention,
         kw_variadic: declaration.kw_variadic.clone(),
         positional_only: declaration.positional_only.map(|at| at + receiver),
         keyword_only: keyword_only.map(|at| at + receiver),
@@ -184,9 +187,6 @@ pub fn import_declaration(
         .zip(body.metadata.conventions.iter_mut())
     {
         match pog.variadic {
-            VariadicKind::PosVararg => {
-                *convention = PayloadConvention::import(declaration.variadic_convention);
-            }
             VariadicKind::KwVararg => {
                 *convention = PayloadConvention::import(declaration.kw_variadic_convention);
             }
@@ -199,7 +199,7 @@ pub fn import_declaration(
                 }
                 regular += 1;
             }
-            VariadicKind::NotVararg | VariadicKind::PackVararg => {}
+            VariadicKind::NotVararg | VariadicKind::PosVararg | VariadicKind::PackVararg => {}
         }
     }
     body.metadata.effects.refresult = declaration.returns_reference;
@@ -275,6 +275,7 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
         ret: Ty::none(),
         required: Vec::new(),
         variadic: None,
+        variadic_convention: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
@@ -360,7 +361,6 @@ pub fn export_declaration(
         body.values = FunctionType::get(ctx, inputs, vec![result]).into();
     }
     let mut defaults = Vec::new();
-    let mut variadic_convention = None;
     let mut kw_variadic_convention = None;
     for (pog, convention) in body
         .args
@@ -369,10 +369,6 @@ pub fn export_declaration(
         .zip(body.metadata.conventions.iter_mut())
     {
         match pog.variadic {
-            VariadicKind::PosVararg => {
-                variadic_convention =
-                    std::mem::replace(convention, PayloadConvention::Unspelled).export()?;
-            }
             VariadicKind::KwVararg => {
                 kw_variadic_convention =
                     std::mem::replace(convention, PayloadConvention::Unspelled).export()?;
@@ -393,7 +389,7 @@ pub fn export_declaration(
                     }
                 });
             }
-            VariadicKind::NotVararg | VariadicKind::PackVararg => {}
+            VariadicKind::NotVararg | VariadicKind::PosVararg | VariadicKind::PackVararg => {}
         }
     }
     let mut func = export_func(ctx, params, &body)?;
@@ -451,7 +447,7 @@ pub fn export_declaration(
         defaults,
         variadic_index: func.variadic.as_ref().and(keyword_only),
         variadic: func.variadic,
-        variadic_convention,
+        variadic_convention: func.variadic_convention,
         kw_variadic: func.kw_variadic,
         kw_variadic_convention,
         positional_only: func.positional_only,

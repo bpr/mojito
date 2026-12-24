@@ -64,7 +64,7 @@ impl<'a> From<&'a FuncTy> for CallShape<'a> {
             positional_only: contract.positional_only,
             keyword_only: contract.keyword_only,
             variadic: contract.variadic.as_ref(),
-            variadic_convention: None,
+            variadic_convention: contract.variadic_convention,
             kw_variadic: contract.kw_variadic.as_ref(),
             param_decls: Cow::Borrowed(&[]),
             layout: contract.call_layout(),

@@ -6256,6 +6256,19 @@ fn emits_keywords_through_function_values() {
     );
 }
 
+/// A call through a function value gathers the arguments its type's
+/// collectors take.
+#[test]
+fn emits_collectors_through_function_values() {
+    emits_as_lowered(
+        include_str!("../assets/ok/variadic_function_value.mojo"),
+        &[
+            "held", "assigned", "borrowed", "owned", "keywords", "defaults", "caught", "members",
+            "generic", "chosen", "closures", "main",
+        ],
+    );
+}
+
 #[test]
 fn emits_nested_functions() {
     let source = r"

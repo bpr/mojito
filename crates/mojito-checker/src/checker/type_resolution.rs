@@ -652,9 +652,10 @@ impl Checker {
             .iter()
             .map(|parameter| self.ty_from_anno(&parameter.ty))
             .collect::<Result<Vec<_>, _>>()?;
-        let variadic = function_params
+        let collector = function_params
             .iter()
-            .find(|parameter| parameter.kind == mojito_ast::ast::ParamKind::Variadic)
+            .find(|parameter| parameter.kind == mojito_ast::ast::ParamKind::Variadic);
+        let variadic = collector
             .map(|parameter| self.ty_from_anno(&parameter.ty))
             .transpose()?;
         let kw_variadic = function_params
@@ -682,6 +683,7 @@ impl Checker {
             ret: return_type,
             required: vec![true; regular.len()],
             variadic,
+            variadic_convention: collector.and_then(|parameter| parameter.convention),
             kw_variadic,
             positional_only: None,
             keyword_only: None,

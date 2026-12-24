@@ -6192,19 +6192,13 @@ impl Checker {
         }
     }
 
-    /// Note a function's positional collector as it is declared (`None` when
-    /// it has no collector): its parameter name and whether it is `var`.
-    /// Overloads of one name that disagree leave the name unrecorded.
-    pub(super) fn record_positional_collector(
-        &mut self,
-        name: &str,
-        collector: Option<(&str, bool)>,
-    ) {
-        let Some((parameter, owned)) = collector else {
-            return;
-        };
-        record_agreed(&mut self.owned_collectors, name, owned);
-        record_agreed(&mut self.collector_names, name, parameter.to_string());
+    /// Note the parameter name of a function's positional collector as the
+    /// function is declared (`None` when it has no collector). Overloads of
+    /// one name that disagree leave the name unrecorded.
+    pub(super) fn record_positional_collector(&mut self, name: &str, collector: Option<&str>) {
+        if let Some(parameter) = collector {
+            record_agreed(&mut self.collector_names, name, parameter.to_string());
+        }
     }
 
     /// A callee with no pack collector cannot take a forwarded pack: the

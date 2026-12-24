@@ -225,7 +225,6 @@ pub enum InterfaceTable {
     /// A builtin callable's folded body, under its symbol.
     FoldedBuiltins,
     DefResults,
-    OwnedCollectors,
     CollectorNames,
     DeclaredStructs,
     NestedOriginsReadOnlyFunctions,
@@ -254,7 +253,6 @@ impl InterfaceTable {
         Self::ComptimeApplied,
         Self::FoldedBuiltins,
         Self::DefResults,
-        Self::OwnedCollectors,
         Self::CollectorNames,
         Self::DeclaredStructs,
         Self::NestedOriginsReadOnlyFunctions,
