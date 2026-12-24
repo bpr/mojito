@@ -2658,7 +2658,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   RegisteredPass}` register them by name for `mojito opt` and the golden
   cases in dialect text under `tests/dialect_passes`
   (`tests/dialect_pass_test.rs`), which `print::{parse_module,
-  named_text}` read and print,
+  named_text}` read and print, as a unit test reads a clean case of
+  `tests/dialect_verifier` (`print::tests::verifier_case`),
   `transforms::on_each_function` nests one on each `kgen.generator` and
   `kgen.func`, `cse::CsePass` is MLIR's `CSE` on one of them,
   `trivial_types::TrivialTypes` is the analysis of which types' values it

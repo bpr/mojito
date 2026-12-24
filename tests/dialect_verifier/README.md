@@ -21,6 +21,15 @@ symbol uses.
 cargo nextest run --test dialect_pass_test dialect_verifier
 ```
 
+`mojito opt CASE.mlir` gives the same verdict with no test binary: it prints a
+clean case back, and reports a refused one's `.error` after
+`opt error: the module does not verify: `.
+
+A unit test of an op's Rust interface, such as its effects or how a call splits
+its operands, reads a clean case with `print::tests::verifier_case`
+(`crates/mojito-dialect/src/print.rs`). `inventory::DIALECT_OPS` names the
+refused cases of each op.
+
 ## Adding a case
 
 Each rule has a clean module and a refused one. The refused one is the clean
@@ -39,3 +48,13 @@ function it is about, so the two differ in what the rule reads alone.
    names the refused cases made from it and any edit the clean one has.
 4. Edit a copy for each refused case, and read its report: it must be the
    rule's, not that of an earlier check the edit also broke.
+
+### A rule of one op
+
+A rule that reads one op alone, such as its operand count or a type of its
+result, needs no program. Its case is written by hand, as upstream's are: a
+function `f` with values of the types the op takes, the op, and a return. It
+has no `.mojo` beside it. Several ops may share a clean module
+(`kgen/aggregate.mlir`), and a refused one keeps only the op it is about.
+Passing the clean module through `mojito opt -` makes it canonical. A rule
+that asks a declaration still starts from a program.

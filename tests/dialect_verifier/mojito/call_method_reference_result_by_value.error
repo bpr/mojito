@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+method-call reference ABI does not match its destination type: a `refresult` call returns a `!lit.ref`

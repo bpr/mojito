@@ -1506,16 +1506,17 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   root slot is a trailing operand, as `mojito.loans_establish` names its
   slots. Upstream has no counterpart: `CheckLifetimes` reads the
   closure's `captureOrigins`.
-- **Import refuses** a raise edge whose slot is a variable
-  (`lower-memory`'s input) or not a pointer to its error type, a callee
-  no declaration declares, a witness of a requirement its trait does
-  not declare, and a method or witness call whose reference result is
-  not its destination's type.
+- **An error slot holds the callee's error** (R3517), as upstream's
+  `verifyCallOp` compares the `__error__` input with the others. A call of a
+  declared callee, a `def(...)` bound, or a function value is refused when
+  its slot is of another type. Whether a call raises at all is not compared
+  with its callee (R3537).
 
 Each op's verifier is upstream's where upstream has one, with MIR's
 structure (`crates/mojito-mir/src/mir/verify/calls.rs`), and each op
-requires its gap attribute. Each rule has a malformed-op test in
-`kgen/call/tests.rs`, CA1 and CA2 in `mojito/call/tests.rs`:
+requires its gap attribute. Each rule has a refused case,
+`tests/dialect_verifier/{kgen,mojito}/call_*`, CA1 and CA2 a test in
+`mojito/call/tests.rs`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1524,7 +1525,7 @@ requires its gap attribute. Each rule has a malformed-op test in
 | K3 | `kgen.call` | no compile-time argument is the `origin_unbound` placeholder |
 | K4 | module | each callee is a generator the module defines, typed by that generator's `funcTypeGenerator`, or a function its linked package declares, typed by the generator that declaration signs (`verify_symbol_uses`, MLIR's symbol-use check through the defining symbol table) |
 | K5 | `kgen.call` | a nongeneric call carries no compile-time value argument |
-| R1 | each | the raise flag is typed as a condition, the error slot a `!kgen.pointer`, and the results the flag and value |
+| R1 | each | the raise flag is typed as a condition, the error slot a `!kgen.pointer` or a variable's slot holding the error type the callee declares, and the results the flag and value |
 | R2 | each | a raising call's flag reaches an error region (an `hlcf.if` on it, or the block's last op), and nothing between reads a result before it |
 | I1 | `kgen.call_indirect` | the callee is a `!kgen.func` or a `!kgen.generator` over one |
 | I2 | `kgen.call_indirect` | a generic callee's call carries its instantiated `!kgen.func` and every compile-time argument |
@@ -1540,11 +1541,10 @@ requires its gap attribute. Each rule has a malformed-op test in
 | CA1 | each | a `mojito_captures` records at least one access |
 | CA2 | each | each captured-owner access's root operand is a slot |
 
-`mir::verify` keeps what MIR's types decide: operand binding against the
-callee's parameters, by-address arguments, `types_compatible`,
-`owner_arguments`, and that a call raises when its callee does. The
-dialect compares nothing by identity until the callee is typed by its
-instantiation (R3085).
+`kgen/call/verify.rs` holds the rest of the callee's signature over the op:
+operand binding, by-address arguments, and the operand, result, and error
+types, compared by `types_compatible`. Nothing is compared by identity
+until the callee is typed by its instantiation (R3085).
 
 On 2026-12-11, `dialect_census --calls` cut each of the 18,186 bodies of
 the 2085 counted fixtures down to its calls and region ops
@@ -1636,13 +1636,11 @@ R3053 landed MIR's constant family (`crates/mojito-dialect`:
 - **Effects** (decision 4). `kgen.param_constant`, `kgen.source_loc`, and
   `mojito.literal_materialize` declare none, as upstream's `Pure` ops;
   `kgen.is_run_in_comptime_interpreter` and `mojito.store_to_mem` do.
-- **Import refuses** a literal materialized into a register its target
-  does not type (R1958), since export reads the target from the result;
-  the corpus holds none.
 
 Each op verifies upstream's rule where upstream has one, and MIR's
-(`verify/instr.rs`) otherwise. Each rule has a malformed-op test in
-`kgen/constant/tests.rs`:
+(`verify/instr.rs`) otherwise. Each rule has a refused case,
+`tests/dialect_verifier/kgen/{param_constant,is_run_in_comptime_interpreter,source_loc}_*`
+and `tests/dialect_verifier/mojito/{store_to_mem,literal_materialize}_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1849,7 +1847,7 @@ MIR's intrinsic `Variant` storage is, where upstream's
 - **Payload types** compare as MIR's `verify::accessible_as` does, as
   the memory ops' element types do.
 
-Each rule has a malformed-op test in `kgen/variant/tests.rs`:
+Each rule has a refused case, `tests/dialect_verifier/{kgen,mojito}/variant_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1903,15 +1901,14 @@ R3055 landed MIR's aggregate family (`crates/mojito-dialect`:
   its `lit.struct_decl`, or else the linked package's declaration, as
   MIR's `struct_instance` resolves the declaration (the shared
   `struct_instance_in`) and checks its fields.
-  A closure still holding its captured places, `lower-memory`'s input, is
-  refused on import.
 
 Each op verifies upstream's rule where upstream has one, and MIR's
 (`verify/instr.rs`: `verify_struct_creation`, `verify_struct_extract`,
 `verify_struct_concat`, `verify_load_indirect`, the `closure.make` rule)
 otherwise. A struct over a pack or a list still open is judged by the
 instance that closes it, as MIR's verifier judges one. Each rule has a
-malformed-op test in `kgen/aggregate/tests.rs`:
+refused case, `tests/dialect_verifier/kgen/struct_*` and
+`tests/dialect_verifier/mojito/{field_get,closure_make}_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -2290,7 +2287,7 @@ initializer's `#kgen.get_witness`, with no receiver (§Calls).
 - **Effects.** A rebind is pure and dead when unread. An assertion fails
   the instance, so it is kept.
 
-Each rule has a malformed-op test in `kgen/comptime/tests.rs`:
+Each rule has a refused case, `tests/dialect_verifier/kgen/{rebind,param_assert}_*`:
 
 | Rule | Op | Check |
 |---|---|---|

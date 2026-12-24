@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_load_indirect`'s result kgen.struct <(lit.struct <"Bool" []>)> is not the struct of its operand's pointees

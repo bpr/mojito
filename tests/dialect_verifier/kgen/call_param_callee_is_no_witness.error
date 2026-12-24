@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.call_param` requires a `kgen.get_witness` callee

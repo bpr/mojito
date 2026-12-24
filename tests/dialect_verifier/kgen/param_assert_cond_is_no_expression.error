@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.param_assert` carries a `kgen.param_expr` `cond`

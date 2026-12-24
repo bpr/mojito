@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_create` builds `S`, which neither the module nor a package it links declares

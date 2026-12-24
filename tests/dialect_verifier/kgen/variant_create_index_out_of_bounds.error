@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.variant_create`'s index 2 is out of bounds of 2 alternatives

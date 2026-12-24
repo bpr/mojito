@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.call_param` spreads argument 2 but passes 0 arguments

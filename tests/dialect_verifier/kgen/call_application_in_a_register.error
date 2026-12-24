@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a call's compile-time arguments are attributes; `g` carries 1 run-time registers

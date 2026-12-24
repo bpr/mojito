@@ -170,9 +170,33 @@ const fn in_text(location: &Location) -> bool {
 pub(crate) mod tests {
     use pliron::builtin::ops::ModuleOp;
     use pliron::context::Context;
+    use pliron::op::Op;
+    use pliron::operation::verify_operation;
     use pliron::printable::Printable;
 
-    use super::named_text;
+    use super::{named_text, parse_module};
+    use crate::kgen::call::verify_symbol_uses;
+
+    /// The clean case `name`, `<dialect>/<case>`, of
+    /// `tests/dialect_verifier/`, read into a fresh context and verified as
+    /// that directory's runner verifies it.
+    pub(crate) fn verifier_case(name: &str) -> (Context, ModuleOp) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/dialect_verifier")
+            .join(format!("{name}.mlir"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let module = parse_module(&mut ctx, &text)
+            .and_then(|module| {
+                verify_operation(module.get_operation(), &ctx)?;
+                verify_symbol_uses(&ctx, module, &|_| None)?;
+                Ok(module)
+            })
+            .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)));
+        (ctx, module)
+    }
 
     /// Check that `module` prints ([`named_text`]) as the golden `name`
     /// under `dir`, a directory of the crate's sources, holds:

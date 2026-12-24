@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3537**.
+Next free ID: **R3538**.
 
 ## Ordered Work
 
@@ -1347,20 +1347,21 @@ tests are the `waist-w4c-op-tests` track.
 
 Track: `waist-w4c-op-tests`.
 
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i's last part: 29
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i's last part:
 test files of `crates/mojito-dialect/src` build a `MirProgram`, import it,
-and export it again. Each op is written with its constructor instead, or as
-dialect text read by `print::parse_module`, and every refusal keeps its test.
+and export it again. Each module is dialect text instead, as upstream's op
+tests are (`kgen-ops.mlir`, `kgen-errors.mlir`), in the form R3517
+(2026-12-24) gave the `kgen` ops' tests:
 
-- [ ] **R3517 The tests of the `kgen` ops build them from MIR**
-
-  Slice W4.11i8 of `docs/pliron-backend-pivot-plan.md`. 115 tests, in
-  `kgen/{aggregate,call,comptime,constant,variant}/tests.rs`.
-  - The other dialects' tests share the helpers of `kgen/call/tests.rs`
-    (`body`, `crosses`, `first`, `invalid`, `module`, `program`, `refused`).
-    Write their successors over ops first, beside the old ones.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+- A refusal of an op or a symbol use is a case of `tests/dialect_verifier/`
+  with an `.error` file, and `DIALECT_OPS` (`inventory.rs`) names it.
+- A round trip is a clean case there.
+- A test of an op's Rust interface, such as its effects, reads a clean case
+  with `print::tests::verifier_case`.
+- A refusal of the import alone goes with the import. Check first that an op
+  or a symbol use holds its rule.
+- `tests/dialect_verifier/README.md` ("A rule of one op") says how to write a
+  case.
 
 - [ ] **R3518 The tests of the `pop` ops build them from MIR**
 
@@ -1373,7 +1374,11 @@ dialect text read by `print::parse_module`, and every refusal keeps its test.
 
   Slice W4.11i10 of `docs/pliron-backend-pivot-plan.md`. 63 tests, in
   `lit/{ownership,pack,structs,traits,var}/tests.rs` and
-  `mojito/{call,lifecycle}/tests.rs`.
+  `mojito/{call,lifecycle}/tests.rs`, and those of
+  `mojito/{loan,slot}/tests.rs`.
+  - `lit/var/tests.rs` holds a second set of MIR helpers (`crosses`,
+    `module`, `refused`, `slotted`, `nominal`, `declaring_members`), which
+    the other files here and `transforms/` share.
   - Depends on R3517, for the helpers.
   - Model: Opus, Not Planned.
 
@@ -1386,8 +1391,8 @@ dialect text read by `print::parse_module`, and every refusal keeps its test.
   `transforms/{canonicalize,check_lifetimes,cse,lower_lit_ops,lower_lit_types,symbol_uses}`.
   - A pass test that compares a whole function is a golden case under
     `tests/dialect_passes/`.
-  - Delete the helpers of `kgen/call/tests.rs` that build MIR once no test
-    calls them.
+  - Delete the helpers of `kgen/call/tests.rs` and `lit/var/tests.rs` that
+    build MIR once no test calls them.
   - Depends on R3517, R3518, R3519.
   - Model: Opus, Not Planned.
 
@@ -14919,6 +14924,33 @@ follow-ups the landed producer stages filed come last.
     declaration too, so `verify_symbol_uses` checks it against the callee
     `kgen.func`'s `mojito_declaration`, not its concrete signature (R3203).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3537 No verifier checks that a call raises exactly when its callee
+  does**
+
+  Upstream's `verifyCallOp` compares the count of a call's operands with its
+  callee's signature, whose `__error__` input a raising callee has, so a call
+  that passes an error slot to a callee that does not raise is refused. The
+  dialects' verifier (`Call::verify_declared`, `kgen/call/verify.rs`) checks
+  the slot's type alone, and checks the count for a function value only.
+  - Probe: refuse a call whose slot and `declaration.raises` disagree and
+    run the raising fixtures. The sites below are what a debug census of 224
+    programs found (2026-12-24).
+  - Probe: a `kgen.call_param` of `__next__`, `__iadd__`, `__mul__`,
+    `__int__`, `__float__`, or `__len__` raises where its witness is signed
+    as not raising (13,952 reports). R3083 records the contract.
+  - Probe: a `kgen.call` of `Ones.__next__`, `Loose.__iadd__`, a lambda, or a
+    closure's `__call__` keeps its flag where the callee does not raise and
+    answers a bound that does (22 reports).
+  - Probe: `apply` and `Box.__init__`
+    (`assets/ok/callable_error_type_inference.mojo`) are called without a
+    flag where `raises E` binds `E` to `Never`, and the signature still
+    raises (50 reports).
+  - Lever: drop the flag, its slot, and its error region where the
+    elaborator resolves a witness to a callee that does not raise.
+  - Found while landing R3517 (2026-12-24).
+  - Depends on R3083.
   - Model: Opus, Not Planned.
 
 - [ ] **R3528 A load, a store, a binding, and a field step compare types

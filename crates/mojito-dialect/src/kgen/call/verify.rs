@@ -194,6 +194,7 @@ pub(super) fn verify_call_param(
     let declared = SignedTypes {
         inputs: declaration.value_types().iter().map(over_self).collect(),
         result: over_self(&declaration.ret_ty),
+        error: declaration.error_ty.as_ref().map(over_self),
     };
     call.verify_declared(
         &declaration,
@@ -489,8 +490,9 @@ impl<'a> Call<'a> {
 
     /// `operands`, the arguments after a receiver, bind the inputs of
     /// `declaration`, one per input in order, a collector's taken whole at
-    /// its slot, and they and the result have the types `declared` gives,
-    /// the result a reference when `returns_reference`.
+    /// its slot, and they, the result, and the error slot of a call that
+    /// passes one have the types `declared` gives, the result a reference
+    /// when `returns_reference`.
     fn verify_declared(
         &self,
         declaration: &FunctionDeclaration,
@@ -518,8 +520,13 @@ impl<'a> Call<'a> {
                 operands.len()
             ));
         };
-        let SignedTypes { inputs, result } = self.at_owner_instance(operands, &bound, declared)?;
+        let SignedTypes {
+            inputs,
+            result,
+            error,
+        } = self.at_owner_instance(operands, &bound, declared)?;
         self.verify_operand_types(operands, &bound, &inputs, &declaration.param_conventions)?;
+        self.verify_error_slot(error.as_ref(), "callee")?;
         self.verify_result(returns_reference, &result)
     }
 
@@ -530,25 +537,14 @@ impl<'a> Call<'a> {
         let Some(signature) = contract.callable() else {
             return Ok(());
         };
-        let error = self
-            .operands
-            .error_slot
-            .map(|slot| self.error_type(slot))
-            .transpose()?;
-        if signature.raises != error.is_some() {
+        if signature.raises != self.operands.error_slot.is_some() {
             return self.refuse(if signature.raises {
                 "has no raise flag, but its callable contract raises"
             } else {
                 "has a raise flag, but its callable contract does not raise"
             });
         }
-        if let (Some(found), Some(expected)) = (&error, &signature.error)
-            && !types_compatible(found, expected)
-        {
-            return self.refuse(&format!(
-                "writes its error to a slot of {found}, but its callable contract raises {expected}"
-            ));
-        }
+        self.verify_error_slot(signature.error.as_ref(), "callable contract")?;
         let operands = &self.operands.arguments;
         self.verify_spread(operands, spread)?;
         let Some(bound) = signature_operand_parameters(signature, operands.len(), spread) else {
@@ -638,6 +634,22 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
+    /// The slot a raising call writes its error to, the `__error__` input
+    /// upstream's `verifyCallOp` compares with the others, holds the error
+    /// type `expected` that its `raiser` declares.
+    fn verify_error_slot(&self, expected: Option<&Ty>, raiser: &str) -> Result<()> {
+        let (Some(slot), Some(expected)) = (self.operands.error_slot, expected) else {
+            return Ok(());
+        };
+        let found = self.error_type(slot)?;
+        if types_compatible(&found, expected) {
+            return Ok(());
+        }
+        self.refuse(&format!(
+            "writes its error to a slot of {found}, but its {raiser} raises {expected}"
+        ))
+    }
+
     /// Upstream's `verifyCallResults`: the call's value is `expected`, or a
     /// reference to it when the callee returns one. A call that passes its
     /// result's storage returns `None` ([`RaiseEdgeInterface`]).
@@ -701,7 +713,7 @@ impl<'a> Call<'a> {
         export_type(self.ctx, self.params, error.unwrap_or(ty))
     }
 
-    /// The types `declared` of a struct member's inputs and result, over
+    /// The types `declared` of a struct member's inputs, result, and error, over
     /// its struct's own binders, at the instance an operand or the result
     /// of the struct's type carries, as upstream's callee is typed by the
     /// signature its owner's arguments instantiate: a `Counter[length]`
@@ -739,11 +751,7 @@ impl<'a> Call<'a> {
             if let Some((decls, arguments)) =
                 instance.and_then(|(_, arguments)| self_binders(own, arguments))
             {
-                let mut types = declared.inputs.clone();
-                types.push(declared.result.clone());
-                let applied = struct_instance_types(&decls, &arguments, &types)
-                    .and_then(|mut inputs| inputs.pop().map(|result| (inputs, result)))
-                    .map(|(inputs, result)| SignedTypes { inputs, result });
+                let applied = declared.at_instance(&decls, &arguments);
                 return Ok(applied.unwrap_or(declared));
             }
         }
@@ -751,10 +759,12 @@ impl<'a> Call<'a> {
     }
 }
 
-/// The types a callee's signature gives its inputs' values and its result.
+/// The types a callee's signature gives its inputs' values, its result, and
+/// the error it raises, if it names one.
 struct SignedTypes {
     inputs: Vec<Ty>,
     result: Ty,
+    error: Option<Ty>,
 }
 
 impl SignedTypes {
@@ -762,7 +772,22 @@ impl SignedTypes {
         Self {
             inputs: declaration.value_types(),
             result: declaration.ret_ty.clone(),
+            error: declaration.error_ty.clone(),
         }
+    }
+
+    /// Each type at the instance of the binders `decls` that `arguments`
+    /// close.
+    fn at_instance(&self, decls: &[ParamDecl], arguments: &[TyArg]) -> Option<Self> {
+        let mut types = self.inputs.clone();
+        types.push(self.result.clone());
+        types.extend(self.error.clone());
+        let mut types = struct_instance_types(decls, arguments, &types)?.into_iter();
+        Some(Self {
+            inputs: types.by_ref().take(self.inputs.len()).collect(),
+            result: types.next()?,
+            error: types.next(),
+        })
     }
 }
 

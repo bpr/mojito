@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.source_loc` yields a `Tuple[index, index, !kgen.string]`, not lit.struct <"Triple$mono$Tindex$Tindex$Tstring" [Ty(mojito.index ), Ty(mojito.index ), Ty(kgen.string )]>

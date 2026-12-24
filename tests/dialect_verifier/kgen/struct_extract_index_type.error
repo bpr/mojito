@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_extract`'s `index` is an `index`, not kgen.simd <Known(1), Known(bool)>

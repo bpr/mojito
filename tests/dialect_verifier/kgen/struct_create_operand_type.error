@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_create`'s operand 0 is a lit.struct <"Bool" []>, not element 0 of kgen.struct <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Bool" []>)>

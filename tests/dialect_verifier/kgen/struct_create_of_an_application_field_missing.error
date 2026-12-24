@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_create` passes 1 operands for the 2 fields of `S[Int]`

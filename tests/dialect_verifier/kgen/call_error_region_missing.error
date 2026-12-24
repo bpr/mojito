@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+raising `kgen.call` has no error region on its flag

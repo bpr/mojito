@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_create`'s operand 0 is a lit.struct <"Bool" []>, not field 0 of `S`

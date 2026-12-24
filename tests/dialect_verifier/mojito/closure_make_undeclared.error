@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.closure_make` names `h`, which neither the module nor a package it links defines

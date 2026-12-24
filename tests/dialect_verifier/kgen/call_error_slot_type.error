@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.call` of `h` writes its error to a slot of Error, but its callee raises Bool

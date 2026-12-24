@@ -251,17 +251,19 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`call`",
         entry: "R3052",
         malformed_tests: &[
-            "kgen::call::tests::a_call_without_a_function_symbol_callee_is_refused",
-            "kgen::call::tests::a_call_short_of_its_compile_time_arguments_is_refused",
-            "kgen::call::tests::a_call_with_an_unbound_origin_argument_is_refused",
-            "kgen::call::tests::a_call_with_two_results_and_no_slot_is_refused",
-            "kgen::call::tests::a_spread_past_the_arguments_is_refused",
-            "kgen::call::tests::a_compile_time_register_on_a_call_is_refused",
-            "kgen::call::tests::a_raise_flag_of_int_type_is_refused",
-            "kgen::call::tests::a_raising_call_without_its_error_region_is_refused",
-            "kgen::call::tests::a_result_read_before_the_error_region_is_refused",
-            "kgen::call::tests::a_callee_unlike_its_generator_is_refused",
-            "kgen::call::tests::a_callee_the_module_neither_defines_nor_links_is_refused",
+            "tests/dialect_verifier/kgen/call_callee_is_no_symbol",
+            "tests/dialect_verifier/kgen/call_application_missing",
+            "tests/dialect_verifier/kgen/call_origin_argument_unbound",
+            "tests/dialect_verifier/kgen/call_error_slot_missing",
+            "tests/dialect_verifier/kgen/call_spread_past_its_arguments",
+            "tests/dialect_verifier/kgen/call_application_in_a_register",
+            "tests/dialect_verifier/kgen/call_raise_flag_type",
+            "tests/dialect_verifier/kgen/call_error_slot_by_value",
+            "tests/dialect_verifier/kgen/call_error_slot_type",
+            "tests/dialect_verifier/kgen/call_error_region_missing",
+            "tests/dialect_verifier/kgen/call_result_read_before_its_error_region",
+            "tests/dialect_verifier/kgen/call_signature_unlike_its_generator",
+            "tests/dialect_verifier/kgen/call_undeclared",
             "mojito::call::tests::a_malformed_captures_is_refused",
         ],
     },
@@ -270,9 +272,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`call.indirect`",
         entry: "R3052",
         malformed_tests: &[
-            "kgen::call::tests::an_indirect_call_of_an_int_is_refused",
-            "kgen::call::tests::a_generic_indirect_call_without_its_contract_is_refused",
-            "kgen::call::tests::indirect_parameter_metadata_unlike_the_callee_is_refused",
+            "tests/dialect_verifier/kgen/call_indirect_of_a_struct",
+            "tests/dialect_verifier/kgen/call_indirect_instantiated_contract_missing",
+            "tests/dialect_verifier/kgen/call_indirect_parameters",
         ],
     },
     DialectOp {
@@ -280,12 +282,12 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`call.param`",
         entry: "R3087",
         malformed_tests: &[
-            "kgen::call::tests::a_witness_call_of_a_function_symbol_is_refused",
-            "kgen::call::tests::a_witness_typed_by_no_generator_is_refused",
-            "kgen::call::tests::a_witness_call_reference_result_of_a_value_type_is_refused",
-            "kgen::call::tests::a_witness_call_copy_adapter_off_next_is_refused",
-            "kgen::call::tests::a_receiverless_witness_call_of_a_method_is_refused",
-            "kgen::call::tests::a_witness_call_spread_past_the_arguments_is_refused",
+            "tests/dialect_verifier/kgen/call_param_callee_is_no_witness",
+            "tests/dialect_verifier/kgen/call_param_witness_typed_by_no_generator",
+            "tests/dialect_verifier/kgen/call_param_reference_result_by_value",
+            "tests/dialect_verifier/kgen/call_param_adapter_off_next",
+            "tests/dialect_verifier/kgen/call_param_receiver_missing",
+            "tests/dialect_verifier/kgen/call_param_spread_past_its_arguments",
         ],
     },
     DialectOp {
@@ -293,9 +295,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`call.method`",
         entry: "R3052",
         malformed_tests: &[
-            "kgen::call::tests::a_reference_result_of_a_value_type_is_refused",
-            "kgen::call::tests::a_copy_adapter_off_next_is_refused",
-            "kgen::call::tests::an_unresolved_spread_is_refused",
+            "tests/dialect_verifier/mojito/call_method_reference_result_by_value",
+            "tests/dialect_verifier/mojito/call_method_adapter_off_next",
+            "tests/dialect_verifier/mojito/call_method_unresolved_spread",
         ],
     },
     DialectOp {
@@ -303,10 +305,12 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`const`",
         entry: "R3053",
         malformed_tests: &[
-            "kgen::constant::tests::a_constant_without_a_value_is_refused",
-            "kgen::constant::tests::a_constant_typed_apart_from_its_value_is_refused",
-            "kgen::constant::tests::a_kgen_string_or_an_index_read_at_another_type_is_refused",
-            "kgen::constant::tests::a_name_list_gap_off_a_string_list_is_refused",
+            "tests/dialect_verifier/kgen/param_constant_value_is_no_expression",
+            "tests/dialect_verifier/kgen/param_constant_result_type",
+            "tests/dialect_verifier/kgen/param_constant_string_result_type",
+            "tests/dialect_verifier/kgen/param_constant_index_result_type",
+            "tests/dialect_verifier/kgen/param_constant_generator_result_type",
+            "tests/dialect_verifier/kgen/param_constant_name_list_of_no_strings",
         ],
     },
     DialectOp {
@@ -314,8 +318,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`literal.materialize`",
         entry: "R3053",
         malformed_tests: &[
-            "kgen::constant::tests::a_literal_materialized_outside_a_simd_storage_is_refused",
-            "kgen::constant::tests::a_materialization_of_no_literal_is_refused",
+            "tests/dialect_verifier/mojito/literal_materialize_to_a_struct",
+            "tests/dialect_verifier/mojito/literal_materialize_of_no_literal",
         ],
     },
     DialectOp {
@@ -323,8 +327,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`store_to_mem`",
         entry: "R3053",
         malformed_tests: &[
-            "kgen::constant::tests::a_store_to_memory_not_yielding_a_reference_is_refused",
-            "kgen::constant::tests::a_store_to_memory_of_another_referent_is_refused",
+            "tests/dialect_verifier/mojito/store_to_mem_into_no_reference",
+            "tests/dialect_verifier/mojito/store_to_mem_referent_type",
         ],
     },
     DialectOp {
@@ -332,7 +336,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`is_run_in_comptime_interpreter`",
         entry: "R3053",
         malformed_tests: &[
-            "kgen::constant::tests::an_interpreter_test_not_typed_as_a_condition_is_refused",
+            "tests/dialect_verifier/kgen/is_run_in_comptime_interpreter_result_type",
         ],
     },
     DialectOp {
@@ -340,10 +344,12 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`kgen.source_loc`",
         entry: "R3053",
         malformed_tests: &[
-            "kgen::constant::tests::a_source_location_without_an_inline_count_is_refused",
-            "kgen::constant::tests::a_source_location_counting_in_another_type_is_refused",
-            "kgen::constant::tests::a_source_location_without_its_sites_is_refused",
-            "kgen::constant::tests::a_source_location_not_yielding_its_tuple_is_refused",
+            "tests/dialect_verifier/kgen/source_loc_inline_count_missing",
+            "tests/dialect_verifier/kgen/source_loc_inline_count_type",
+            "tests/dialect_verifier/kgen/source_loc_sites_missing",
+            "tests/dialect_verifier/kgen/source_loc_inlined_frames_missing",
+            "tests/dialect_verifier/kgen/source_loc_result_type",
+            "tests/dialect_verifier/kgen/source_loc_result_of_another_struct",
         ],
     },
     DialectOp {
@@ -467,10 +473,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`variant.make`",
         entry: "R3202",
         malformed_tests: &[
-            "kgen::variant::tests::a_create_of_no_variant_is_refused",
-            "kgen::variant::tests::a_create_without_its_index_is_refused",
-            "kgen::variant::tests::a_create_past_the_alternatives_is_refused",
-            "kgen::variant::tests::a_create_of_another_payload_is_refused",
+            "tests/dialect_verifier/kgen/variant_create_of_no_variant",
+            "tests/dialect_verifier/kgen/variant_create_index_missing",
+            "tests/dialect_verifier/kgen/variant_create_index_out_of_bounds",
+            "tests/dialect_verifier/kgen/variant_create_operand_type",
         ],
     },
     DialectOp {
@@ -478,8 +484,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`variant.is`",
         entry: "R3202",
         malformed_tests: &[
-            "kgen::variant::tests::a_test_of_no_variant_is_refused",
-            "kgen::variant::tests::a_test_yielding_no_condition_is_refused",
+            "tests/dialect_verifier/kgen/variant_is_of_no_variant",
+            "tests/dialect_verifier/kgen/variant_is_index_missing",
+            "tests/dialect_verifier/kgen/variant_is_index_out_of_bounds",
+            "tests/dialect_verifier/kgen/variant_is_result_type",
         ],
     },
     DialectOp {
@@ -487,8 +495,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`variant.get`",
         entry: "R3202",
         malformed_tests: &[
-            "kgen::variant::tests::a_get_of_no_variant_is_refused",
-            "kgen::variant::tests::a_get_of_another_payload_is_refused",
+            "tests/dialect_verifier/kgen/variant_get_of_no_variant",
+            "tests/dialect_verifier/kgen/variant_get_index_missing",
+            "tests/dialect_verifier/kgen/variant_get_index_out_of_bounds",
+            "tests/dialect_verifier/kgen/variant_get_result_type",
         ],
     },
     DialectOp {
@@ -496,8 +506,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`variant.take`",
         entry: "R3202",
         malformed_tests: &[
-            "kgen::variant::tests::a_take_of_no_variant_is_refused",
-            "kgen::variant::tests::a_take_past_the_alternatives_is_refused",
+            "tests/dialect_verifier/mojito/variant_take_of_no_variant",
+            "tests/dialect_verifier/mojito/variant_take_index_missing",
+            "tests/dialect_verifier/mojito/variant_take_index_out_of_bounds",
+            "tests/dialect_verifier/mojito/variant_take_result_type",
         ],
     },
     DialectOp {
@@ -505,8 +517,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`variant.copy`",
         entry: "R3202",
         malformed_tests: &[
-            "kgen::variant::tests::a_copy_of_no_variant_is_refused",
-            "kgen::variant::tests::a_copy_into_another_type_is_refused",
+            "tests/dialect_verifier/mojito/variant_copy_of_no_variant",
+            "tests/dialect_verifier/mojito/variant_copy_index_missing",
+            "tests/dialect_verifier/mojito/variant_copy_index_out_of_bounds",
+            "tests/dialect_verifier/mojito/variant_copy_result_type",
         ],
     },
     DialectOp {
@@ -532,13 +546,13 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`struct.create`, and `tuple.make` with its `mojito.tuple_make`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::a_create_of_no_struct_is_refused",
-            "kgen::aggregate::tests::a_create_of_too_few_operands_is_refused",
-            "kgen::aggregate::tests::a_create_of_another_type_is_refused",
-            "kgen::aggregate::tests::a_nominal_create_of_too_few_operands_is_refused",
-            "kgen::aggregate::tests::a_nominal_create_of_another_type_is_refused",
-            "kgen::aggregate::tests::a_template_create_checks_its_count_alone",
-            "kgen::aggregate::tests::a_create_of_an_undeclared_struct_is_refused",
+            "tests/dialect_verifier/kgen/struct_create_of_no_struct",
+            "tests/dialect_verifier/kgen/struct_create_operand_missing",
+            "tests/dialect_verifier/kgen/struct_create_operand_type",
+            "tests/dialect_verifier/kgen/struct_create_field_missing",
+            "tests/dialect_verifier/kgen/struct_create_field_type",
+            "tests/dialect_verifier/kgen/struct_create_of_an_application_field_missing",
+            "tests/dialect_verifier/kgen/struct_create_undeclared",
         ],
     },
     DialectOp {
@@ -546,11 +560,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`struct.extract`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::an_extract_of_no_literal_struct_is_refused",
-            "kgen::aggregate::tests::an_extract_without_its_index_is_refused",
-            "kgen::aggregate::tests::an_extract_at_a_bool_is_refused",
-            "kgen::aggregate::tests::an_extract_out_of_bounds_is_refused",
-            "kgen::aggregate::tests::an_extract_of_another_type_is_refused",
+            "tests/dialect_verifier/kgen/struct_extract_of_no_struct",
+            "tests/dialect_verifier/kgen/struct_extract_index_missing",
+            "tests/dialect_verifier/kgen/struct_extract_index_type",
+            "tests/dialect_verifier/kgen/struct_extract_index_out_of_bounds",
+            "tests/dialect_verifier/kgen/struct_extract_result_type",
         ],
     },
     DialectOp {
@@ -558,10 +572,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`kgen.struct.concat`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::a_concat_of_nothing_is_refused",
-            "kgen::aggregate::tests::a_concat_of_no_literal_struct_is_refused",
-            "kgen::aggregate::tests::a_concat_into_another_struct_is_refused",
-            "kgen::aggregate::tests::a_concat_into_no_literal_struct_is_refused",
+            "tests/dialect_verifier/kgen/struct_concat_of_nothing",
+            "tests/dialect_verifier/kgen/struct_concat_of_no_struct",
+            "tests/dialect_verifier/kgen/struct_concat_result_type",
+            "tests/dialect_verifier/kgen/struct_concat_into_no_struct",
         ],
     },
     DialectOp {
@@ -569,9 +583,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`kgen.struct.load_indirect`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::a_load_indirect_of_no_struct_is_refused",
-            "kgen::aggregate::tests::a_load_indirect_of_no_pointers_is_refused",
-            "kgen::aggregate::tests::a_load_indirect_of_another_type_is_refused",
+            "tests/dialect_verifier/kgen/struct_load_indirect_of_no_struct",
+            "tests/dialect_verifier/kgen/struct_load_indirect_of_no_pointers",
+            "tests/dialect_verifier/kgen/struct_load_indirect_result_type",
         ],
     },
     DialectOp {
@@ -579,8 +593,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`field.get`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::a_field_read_without_its_name_is_refused",
-            "kgen::aggregate::tests::a_field_read_of_no_struct_is_refused",
+            "tests/dialect_verifier/mojito/field_get_name_missing",
+            "tests/dialect_verifier/mojito/field_get_of_no_struct",
         ],
     },
     DialectOp {
@@ -588,10 +602,10 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`closure.make`",
         entry: "R3055",
         malformed_tests: &[
-            "kgen::aggregate::tests::a_closure_without_its_callee_is_refused",
-            "kgen::aggregate::tests::a_closure_yielding_no_callable_is_refused",
-            "kgen::aggregate::tests::a_closure_capturing_a_value_is_refused",
-            "kgen::aggregate::tests::a_closure_of_an_unknown_function_is_refused",
+            "tests/dialect_verifier/mojito/closure_make_callee_missing",
+            "tests/dialect_verifier/mojito/closure_make_into_no_callable",
+            "tests/dialect_verifier/mojito/closure_make_capture_by_value",
+            "tests/dialect_verifier/mojito/closure_make_undeclared",
         ],
     },
     DialectOp {
@@ -934,17 +948,17 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         name: "kgen.rebind",
         form: "`value.rebind`",
         entry: "R3060",
-        malformed_tests: &["kgen::comptime::tests::a_rebind_of_two_operands_is_refused"],
+        malformed_tests: &["tests/dialect_verifier/kgen/rebind_operand_extra"],
     },
     DialectOp {
         name: "kgen.param_assert",
         form: "`comptime.assert`",
         entry: "R3060",
         malformed_tests: &[
-            "kgen::comptime::tests::an_assertion_of_no_expression_is_refused",
-            "kgen::comptime::tests::an_assertion_of_an_int_is_refused",
-            "kgen::comptime::tests::a_message_of_another_attribute_is_refused",
-            "kgen::comptime::tests::a_message_of_an_int_is_refused",
+            "tests/dialect_verifier/kgen/param_assert_cond_is_no_expression",
+            "tests/dialect_verifier/kgen/param_assert_cond_type",
+            "tests/dialect_verifier/kgen/param_assert_message_is_no_expression",
+            "tests/dialect_verifier/kgen/param_assert_message_type",
         ],
     },
     DialectOp {
@@ -1233,8 +1247,11 @@ pub struct DialectOp {
     pub form: &'static str,
     /// The roadmap entry that added it.
     pub entry: &'static str,
-    /// The tests that refuse its malformed shapes, each by its path from
-    /// the crate root (`pop::memory::tests::a_load_of_another_type_is_refused`).
+    /// The tests that refuse its malformed shapes, each a case with an
+    /// `.error` file by its path from the workspace root
+    /// (`tests/dialect_verifier/kgen/variant_get_index_missing`), or a
+    /// `#[test] fn` by its path from the crate root
+    /// (`pop::memory::tests::a_load_of_another_type_is_refused`).
     /// Only an op no Mojito dialect declares, which carries no Mojito
     /// rule, names none.
     pub malformed_tests: &'static [&'static str],
@@ -1610,10 +1627,11 @@ mod tests {
     }
 
     /// Each op of a Mojito dialect names a malformed-op test, and each
-    /// test an op names is a `#[test] fn` of the module its path names.
+    /// test an op names is a refused case of `tests/dialect_verifier/` or a
+    /// `#[test] fn` of the module its path names.
     #[test]
     fn every_op_names_its_malformed_op_tests() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for op in DIALECT_OPS {
             assert_eq!(
                 op.malformed_tests.is_empty(),
@@ -1624,8 +1642,8 @@ mod tests {
             );
             for path in op.malformed_tests {
                 assert!(
-                    is_test_fn(&src, path),
-                    "{} names `{path}`, no `#[test] fn` of the crate",
+                    is_malformed_test(root, path),
+                    "{} names `{path}`, no refused case and no `#[test] fn` of the crate",
                     op.name
                 );
             }
@@ -1725,6 +1743,19 @@ mod tests {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         })
+    }
+
+    /// Whether `path` is a refused case of the workspace `tests/`, a
+    /// `.mlir` with its `.error`, or a test of the crate at `root`
+    /// ([`is_test_fn`]).
+    fn is_malformed_test(root: &std::path::Path, path: &str) -> bool {
+        if !path.starts_with("tests/dialect_verifier/") {
+            return is_test_fn(&root.join("src"), path);
+        }
+        let case = root.join("../..").join(path);
+        ["mlir", "error"]
+            .iter()
+            .all(|extension| case.with_extension(extension).is_file())
     }
 
     /// Whether `path`, `module::…::name` from the crate root under `src`,

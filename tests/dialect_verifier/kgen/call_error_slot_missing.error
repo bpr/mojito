@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.call` has 0 operands, too few for its 0 leading, 0 compile-time register, 1 error slot, and 0 captured root operands
