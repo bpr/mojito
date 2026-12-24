@@ -36,6 +36,7 @@
 //! writes and reads a program's serialized artifact. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
 //! [`fold`] is what an op folds to, as upstream's ops declare it.
+//! [`package`] holds an imported package's bodies in a context of its own.
 //! [`transforms`] holds the passes that run over the concrete program's
 //! module before it lowers. [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
 //! `unrealized_conversion_cast` and the pass that removes it, which the
@@ -64,6 +65,7 @@ pub mod location;
 pub mod lowering_detail;
 pub mod measure;
 pub mod mojito;
+pub mod package;
 pub mod pop;
 pub mod print;
 pub mod reconcile_unrealized_casts;

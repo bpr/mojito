@@ -5,7 +5,7 @@
 //! overload set.
 
 use mojito_dialect::header::GeneratorHeader;
-use mojito_mir::mir::text::package::PackageBodies;
+use mojito_dialect::package::PackageBodies;
 use mojito_symbol::symbol::{CallableCandidate, CallableLookup, OV_SEP};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -57,7 +57,7 @@ impl<'a> Headers<'a> {
         if let Some(header) = self.imported.borrow().get(name) {
             return Some(header.clone());
         }
-        let header = GeneratorHeader::of_package_body(self.package?, name)?;
+        let header = self.package?.header(name).ok()??;
         self.imported
             .borrow_mut()
             .insert(name.to_string(), header.clone());

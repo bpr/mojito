@@ -14,7 +14,6 @@ mojito-ir = { path = "../mojito-ir" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
-postcard.workspace = true
 serde.workspace = true
 
 [lints]

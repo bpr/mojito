@@ -206,7 +206,10 @@ impl CompiledProgram {
         };
         self.complete.get_or_init(|| {
             let mut complete = elaborated.clone();
-            complete.functions.extend(package.bodies.all());
+            match package.bodies.all() {
+                Ok(bodies) => complete.functions.extend_from_slice(bodies),
+                Err(errors) => complete.invariant_errors.extend_from_slice(errors),
+            }
             // A `_REMOVED_ARG` clone a package body's finish made has no
             // record in the package: its declaration joins the program's.
             for (name, _) in &complete.functions[elaborated.functions.len()..] {
@@ -404,8 +407,10 @@ impl CompiledProgram {
         Ok(self.artifact.get_or_init(|| {
             let mut artifact = self.elaborated_mir().clone();
             for name in &concrete.imported {
-                if let Some(function) = package.bodies.get(name) {
-                    artifact.functions.push((name.clone(), function.clone()));
+                match package.bodies.export(name) {
+                    Ok(Some(function)) => artifact.functions.push((name.clone(), function)),
+                    Ok(None) => {}
+                    Err(error) => artifact.invariant_errors.push(error),
                 }
                 // A `_REMOVED_ARG` clone a package body's finish made has
                 // no record in the package: its declaration goes with it.
@@ -416,7 +421,7 @@ impl CompiledProgram {
                 }
                 artifact
                     .invariant_errors
-                    .extend_from_slice(package.bodies.findings(name));
+                    .extend(package.bodies.findings(name));
             }
             // An own body no entry reaches still names the clones it
             // calls, whose generators the elaboration never asked for.
@@ -532,19 +537,13 @@ impl CompiledProgram {
     /// A refusal of `lower-lit` or of a pass, or the verifier's findings
     /// after one, naming it.
     fn elaborable_module(&self) -> Result<ProgramModule, Vec<String>> {
-        use crate::dialect::transforms::pre_elaboration::{
-            PackageInputs, PipelineInputs, package_successors, run_pipeline,
-        };
+        use crate::dialect::transforms::pre_elaboration::{PipelineInputs, run_pipeline};
         let ProgramModule { mut ctx, module } = self.lit_lowered_module()?;
         if self.pre_elaboration {
             let _passes = timing::span("pre_elaboration");
             let inputs = PipelineInputs {
                 exports: &self.exports,
-                package: self.package.as_deref().map(|package| PackageInputs {
-                    bodies: &package.bodies,
-                    successors: &package_successors,
-                    locate: &crate::locations::package_locate,
-                }),
+                package: self.package.as_deref().map(|package| &package.bodies),
             };
             let findings = run_pipeline(&mut ctx, module, &inputs)
                 .map_err(|error| vec![error.disp(&ctx).to_string()])?;
@@ -1477,7 +1476,7 @@ fn emit_and_check(
 /// The findings of MIR's verifier over `module`, exported for it, in debug
 /// builds, beside the dialects' verifier after each pass; none in release
 /// builds. It holds rules no op's verifier does yet (R3502).
-fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
+pub(crate) fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
     if !cfg!(debug_assertions) {
         return Vec::new();
     }

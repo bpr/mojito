@@ -32,6 +32,9 @@
 //! from, and the
 //! indexes every phase looks a name up in; an importer reads it in place
 //! ([`DeclarationDirectory`]).
+//!
+//! The file that holds them, and the package's units beside them, is
+//! [`read_package`]'s and [`write_package`]'s.
 
 use crate::checked::{CallThroughEffect, TransferEffect};
 use crate::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
@@ -46,6 +49,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Mutex, OnceLock};
+
+pub use file::{
+    PACKAGE_FORMAT, Package, PackageError, PackageHeader, PackageUnit, PackageView, read_package,
+    write_package,
+};
+
+mod file;
 
 /// A package file's bytes: mapped from the file, or owned when the package
 /// was just built.

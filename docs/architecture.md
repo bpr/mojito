@@ -71,8 +71,8 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 (`Replacement`: a call's binding, or the move of a closure storage's
 binders), and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. The dialects take from `mojito-mir` only what
-its seams import and export (a package body's in `pre_elaboration`,
-`print`, `measure`, `inventory`), which R3500 to R3510 delete. The root,
+its seams import and export (`print`, `measure`, `inventory`, and the
+export of a package body a consumer inspects), which R3501 to R3510 delete. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -266,7 +266,7 @@ accessor and each computed once:
 | Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, `import-mojo`, tests |
 | Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
 | Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the two rows below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
-| Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
+| Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every finished package body joined, each exported from the package's ops (`PackageBodies::all`); the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`FinishedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (`artifact_mir()`, tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
 | Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
@@ -312,7 +312,8 @@ import (every compilation that links the bundled library):
        (finish_concrete) -> VM
 ```
 
-- **The package file** (`mir::text::package`) is a header followed by
+- **The package file** (`checked_package::{write_package, read_package}`,
+  `crates/mojito-checked/src/package/file.rs`) is a header followed by
   bytecode records, as upstream's package is bytecode throughout. The
   header holds the package's identity (package, compiler build identity,
   library root) and the byte range of the
@@ -376,7 +377,8 @@ import (every compilation that links the bundled library):
   its checked program (`CheckedUnit::program`, `CheckedProgram::installed`,
   over the package's own overload sets and constants, rebuilding no
   arena and no syntax: the installed program holds the unit's nodes alone,
-  which HIR and MIR walk), lowers it (`mir::emit_package_unit`), and then inserts drops, as
+  which HIR and the emitter walk), emits it into the package's context
+  (`emission::emit_package_unit`), and then inserts drops, as
   upstream's importer lowers its semantic control flow and runs its
   lifetime pass on a body it materializes.
 - **A declaration's record** (`checked::package`) holds the declaration
@@ -527,7 +529,7 @@ import (every compilation that links the bundled library):
   (`mir::verify`), and the elaborator's reach through it is
   `MonoErrorKind::Decode`, which outranks the miss's own symptom. A
   package body's materialization has a view of its own: its unit's
-  lowering, its finish, and its verify each note what they reach, into
+  emission, its finish, and its verify each note what they reach, into
   that body's verdict (`PackageBodies::reached`, led into
   `PackageBodies::findings`), and the elaborator refuses a body whose
   verdict names one as `MonoErrorKind::Decode`, naming the body.
@@ -698,11 +700,11 @@ does the elaborator's input: `lower-lit` lowers memory, as upstream's
 emitter's own module, whose drops `check-lifetimes` elaborated as the program
 compiled (`pre_elaboration::lower_lit_module`, in
 `CompiledProgram::lit_lowered_module`), and the pre-elaboration pipeline then
-runs on the same module. The package seam, at the start of each body's finish
-(`finish_package_body`, or `lower_package_body` with the pipeline off),
-imports the emitter's body keeping its slots (`import_parametric_program`),
-elaborates its drops, and lowers it (`pre_elaboration::lower_lit_pipeline`). `lower_artifact_module` lowers a module artifact in place, whose bodies come
-with their drops elaborated. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
+runs on the same module. The package seam elaborates the drops of the
+emitter's generator, in a module of its own, and lowers it
+(`pre_elaboration::lower_lit_pipeline`) the first time a cycle walk or a
+finish reads the body. `lower_artifact_module` lowers a module artifact in
+place, whose bodies come with their drops elaborated. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
 slots, untouched by those passes, until the concrete pipelines lower each
@@ -5844,7 +5846,7 @@ Main entry points:
 mojito_emit::emit_program(ctx: &mut Context, input: ..) -> EmittedProgram
 emission::emit_declared_program(ctx, checked: &CheckedProgram, declared: Declared)
 emission::emitted_program(checked: &CheckedProgram) -> MirProgram
-emission::emit_package_unit(unit: &UnitProgram, declarations: &MirDeclarations)
+emission::emit_package_unit(ctx: &mut Context, unit: &UnitProgram, declarations: &Declarations)
 ```
 
 Compilation declares the program first (`declare_program`, crate
@@ -9830,7 +9832,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Each splice pushes a `mir::FreshSplice` onto the caller's
   `MirFunction::fresh_splices`, which `mem-2-reg` clears and which is not
   encoded, so a package callee read at its own first run
-  (`PackageBodies::staged`) brings its own. A record names registers the
+  (`PackageCallee::fresh`) brings its own. A record names registers the
   body's count does not count (`register_bound`): nothing counts a body's
   registers while one lives. The dialects' `inline-parametric` keeps the
   same record, `FreshSplice<Value>`, pass-local over the values of the
@@ -9969,12 +9971,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the same rule (`extend_source_locations`). A callee on a cycle of followed calls is
   never inlined: at the program seam the cycles are the strongly connected
   components of the program's followed calls, and at the package seam
-  `PackageBodies::on_cycle` decides one from each body's edges after its
+  `HeldBodies::on_cycle` decides one from each body's edges after its
   drop elaboration and `lower-lit`, memoized by row. Nor is a callee whose followed calls reach such a cycle
   (`Cycles::Reached`), as the pin keeps a `nodebug` callee that calls one
   (R924): `bottom_up_order`'s reaching set marks each component that is
   cyclic or calls into a marked one as it pops, and at the package seam
-  `PackageBodies::reaches_cycle` walks the pass's own followed calls.
+  `HeldBodies::reaches_cycle` walks the pass's own followed calls.
   `remove-unused-params` still refuses only a callee on a cycle.
 - **`sroa` runs before each round's `mem-2-reg`** (`transforms::sroa`,
   `crates/mojito-dialect/src/transforms/sroa.rs`, R928, R2868), upstream's `SROA.cpp`. A struct
@@ -10473,7 +10475,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   included; a callee on a cycle through another body keeps its calls, as
   upstream's `with_cycle_2`'s do, while a self-recursive one's calls are
   rewritten, as its `hanoi`'s are
-  (`PackageBodies::on_cycle_through_another`). `inline-parametric` splices
+  (`HeldBodies::on_cycle_through_another`). `inline-parametric` splices
   a call of a clone that removed a method's receiver, binding the
   method's struct parameters to the receiver type the call spells. A call
   no rewrite fits still names the generator: for it the elaborator
@@ -10542,9 +10544,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   callee's generator without its removed arguments, as upstream inlines
   the rewritten call, passing no operand for them, and erases what only
   computed one. At the package seam a body whose finish
-  reaches itself again lies on a cycle (`PackageBodies::finishing_body`):
+  reaches itself again lies on a cycle (`HeldBodies::finishing_body`):
   a call a pass's rewrite added (a folded witness, a spliced callee's own
-  rewrite) is in no body `PackageBodies::on_cycle` walks,
+  rewrite) is in no body `HeldBodies::on_cycle` walks,
   and where MLIR's inliner refreshes its components for such a call, the
   lazy package seam answers the reentry as a cycle.
   An instance takes a struct type whose argument names a removed
@@ -10600,58 +10602,68 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   exported or imported between;
   each pass reads the linked package's struct declarations through the
   context that loaded it (`dialect::kgen::module::load_package`).
-  An imported package's bodies finish through the same list: the root's
-  finishing hook (`package::finish_package_body`, a
-  `mir::text::package::BodyFinish`) runs
-  `dialect::transforms::pre_elaboration::finish_package_body` as each body
-  is first materialized, importing the body as the emitter left it,
-  keeping its slots, and elaborating its drops and lowering it with
-  `lower_lit_pipeline` first; with the pipeline off,
-  `package::lower_package_body` runs drop elaboration and `lower-lit`
-  alone. A package cycle walk reads each body's edges after its drop
-  elaboration and `lower-lit` too
+  An imported package's bodies are ops too, held by
+  `dialect::package::PackageBodies` from their emission on: a unit's
+  generators are emitted into the package's context when one of its
+  functions is first reached, each is lowered as the one generator of a
+  module of its own, and `pre_elaboration::finish_package_body` (the
+  package's `BodyFinish`) runs the same list over it when a caller first
+  reads it; with the pipeline off, `lower_package_body` leaves it as
+  `lower-lit` did. A program clones each finished generator it reaches into
+  its own module (`GeneratorModule::materialize`,
+  `PackageBodies::clone_into`), as upstream materializes a package's
+  generator on its first use, and a body's finish clones the callees it
+  splices within the package's context. A package cycle walk reads each
+  body's edges after its drop elaboration and `lower-lit` too
   (`package_successors`), as upstream's call graph is read on the module
-  `LowerLIT` left. The body is the one generator of a module in a `Context`
-  of its own, since a context is per compile and not `Sync` while the
-  package's bodies are process-wide; its sites are placed against the
-  files on disk (`locations::package_locate`), as every import of a
-  package callee places them. Its call-graph passes run in package-caller
-  mode (`SeamCaller::PackageBody`, MIR's `Callees` without a program):
+  `LowerLIT` left.
+  The package has one context of its own, behind a lock, since it is shared
+  by every compilation of the process while a program's context is one
+  compilation's (upstream materializes into the program's own, R3522). Every
+  emission and finish runs under the lock, and none asks for it again: a
+  finish is given `HeldBodies`, the view of the package the lock holder
+  has, and never `PackageBodies`. A question that may finish another body
+  takes `&mut Context`, so a pass asks it before it walks, or between two
+  bodies (`PackageCallees::prepare`), and a nested finish restores the
+  package's declarations as the outer one had them loaded. A body's sites are
+  placed against the files on disk (`locations::package_locate`). Its
+  call-graph passes run in package-caller
+  mode (`SeamCaller::PackageBody`):
   `remove-unused-params` reads its package callees' staged removals in its
   census and hands over the `_REMOVED_ARG` clone the first
   argument-removing run made, its declaration registered with the
   package (`RemoveUnusedParamsRun::seed`), and `inline-parametric` records
-  the package callees' removed parameters after a splice. Each stage is
-  exported back to MIR's form, an `inline-parametric` stage with its
-  splices' records by register (`InlineParametricRun::fresh_registers`,
-  taken before the run erases any) and MIR's count of its registers, until
-  W5.2 holds them as ops. The pipeline runs once per generator,
+  the package callees' removed parameters after a splice. Each stage is a
+  clone of the generator, an `inline-parametric` stage with its splices'
+  records over the clone's values, found by register
+  (`InlineParametricRun::fresh_registers`, taken before the run erases any),
+  and MIR's count of its registers (`StagedBody`). The pipeline runs once per generator,
   never per instance. At the program seam a call-graph pass runs over the
   program's generators in the bottom-up order of the strongly connected
   components of the calls it follows (`ProgramGraph`), each callee
   rewritten before its callers; a callee the program does not define comes
   from the imported package across a `PackageSeam`, finished on first use,
   its cycle memo keyed by
-  `mojito_dialect::transforms::pre_elaboration::package_successors`. The finishing hook is given the package's bodies, so a
+  `mojito_dialect::transforms::pre_elaboration::package_successors`. A finish is given the package's bodies, so a
   package body's callees come from the same package; a package
   body never calls a program body, so no cycle crosses the seam.
   Upstream's pass manager runs each pass over every generator before it
   runs the next, so a caller's pass reads its callee as the callee's own
   run of that pass left it. A package body is finished whole before any
-  caller reads it, so its finish (`run_pipeline`, a
-  `mir::text::package::FinishedPipeline`) records, by `PIPELINE` index,
+  caller reads it, so its finish (a `dialect::package::FinishedPipeline`)
+  records, by `PIPELINE` index,
   the body after each call-graph pass that reads bodies whole
   (`CallGraphPass::reads_bodies`, `inline-parametric`), dropping one no
   later pass changed, and its removals after each other one
-  (`remove-unused-params`). `Callees::body` reads a package callee at the
-  running pass's index (`PackageBodies::staged`), and
-  `Callees::unit_removals` its removals (`PackageBodies::staged_removals`),
+  (`remove-unused-params`). `PackageCallees` reads a package callee, and its
+  removals, at the running pass's index (`PackageBodies::generators_at`,
+  `HeldBodies::generators_at` inside a finish),
   so a program body's first `inline-parametric` splices a package callee
   holding its own first run's splices uncleaned, as it splices a program
-  callee (R3011). The elaborator, CTFE, and the verifier read the finished
-  body (`PackageBodies::get`). Finishing
+  callee (R3011). The elaborator and CTFE read the finished body
+  (`PackageBodies::{clone_into, header}`). Finishing
   a package body runs every call-graph pass, so a package callee's cycle
-  check (`PackageBodies::on_cycle`, memoized by row) follows the calls any
+  check (`HeldBodies::on_cycle`, memoized by row) follows the calls any
   `PIPELINE` call-graph pass follows in each body after its drop
   elaboration and `lower-lit`: a cycle mixing two passes' edges
   would otherwise re-enter a body still being finished.
@@ -10667,12 +10679,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   pass (`run_pipeline`, `finish_package_body`), each finding naming the
   pass, into `invariant_errors` or the package body's verdict
   (`PackageBodies::findings`), which the elaborator refuses when it
-  materializes the body; a refusal of a package body's import, pass, or
-  export is a finding too, and leaves the body as it came. A program seam's
+  materializes the body; a refusal of a package body's lowering or pass is
+  a finding too, and leaves the body unfinished. A program seam's
   finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
   rules no op's verifier does yet (R3502), reads an export of the program's
   module in debug builds alone, after emission and after the pipeline
-  (`compiler::debug_verified`), and `elaborated_mir()` verifies in every
+  (`compiler::debug_verified`), and one of each finished package body in debug
+  builds, and `elaborated_mir()` verifies in every
   build.
 - **Pass tests.** `mojito_dialect::transforms::pass_named` looks a pass up
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`

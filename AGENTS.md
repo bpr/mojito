@@ -28,10 +28,11 @@ build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
 the concrete program both the VM and the native lowering consume, and the VM
 remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
-that every pass up to the elaborator runs on in place. MIR is what a package
-body and an artifact are exported to and imported from, until the
-`waist-w4c` tracks of the roadmap delete it. The serialized
-backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
+that every pass up to the elaborator runs on in place, and an imported
+package's bodies are such ops in the package's own context, cloned into a
+program that reaches them. MIR is what an artifact is exported to and
+imported from, until the `waist-w4c` tracks of the roadmap delete it. The
+serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
 elaborates as `run` does. MIR text artifacts are no longer read.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would

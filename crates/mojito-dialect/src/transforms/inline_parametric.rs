@@ -66,7 +66,7 @@
 //! The module's own generators alone are walked. A callee the module does
 //! not define is read across the package seam ([`PackageSeam`]) as its own
 //! finish staged it at the running pass, under the package-callee rule
-//! (`PackageCallees::body`): imported into the module when the walk first
+//! (`PackageCallees::body`): added to the module when the walk first
 //! reaches it, with MIR's count of its registers and the records of the
 //! splices its own run made, and erased when the run ends. A module holding
 //! one package body a finish runs the pipeline over
@@ -125,7 +125,7 @@ use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
 use crate::transforms::inlining_utils::{
     FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
-    recorded_removed_params,
+    recorded_removed_params, unrecorded_callees,
 };
 use crate::transforms::instantiation::{Instanced, instance};
 use crate::transforms::lifecycle_calls::is_destroy_index;
@@ -224,8 +224,9 @@ pub struct InlineParametricRun {
     /// long, the run.
     pub fresh: HashMap<String, Vec<FreshSplice<Value>>>,
     /// The same records by the registers their values are named after,
-    /// taken before the run erased any of them: what a package body's
-    /// stage carries for a caller's splice of it to price.
+    /// taken before the run replaced any of them: a value it replaced since
+    /// is named after the same register, which a copy of the generator, a
+    /// package body's stage, still holds.
     pub fresh_registers: HashMap<String, Vec<FreshSplice<Reg>>>,
     /// MIR's count of the registers of each generator the run spliced into,
     /// by its symbol: a caller's splice of it numbers its values past it.
@@ -239,7 +240,7 @@ pub struct InlineParametricRun {
 /// # Errors
 ///
 /// A body or declaration that does not export, and a package callee's
-/// staged body that does not import.
+/// staged body that does not clone.
 pub fn inline_parametric(
     ctx: &mut Context,
     module: ModuleOp,
@@ -361,7 +362,7 @@ impl<'a> Walk<'a> {
             return Ok(false);
         }
         // A record may name a value the walk erased since: no register
-        // stands for it, as none does in the body a caller imports.
+        // stands for it.
         let live: HashMap<Value, u32> = named_values(ctx, function)
             .into_iter()
             .map(|(reg, value)| (value, reg))
@@ -399,20 +400,24 @@ impl<'a> Walk<'a> {
         // The record reads the program's own callees alone at the program
         // seam, and a package body's package callees as their own runs left
         // them (`PackageCallees::staged_removals`).
-        record_lowered_callees(ctx, function, &|symbol| match self.package.caller() {
-            SeamCaller::Program => self
-                .program_readable(symbol)
-                .map(|callee| recorded_removed_params(ctx, self.graph.functions[callee].1)),
-            SeamCaller::PackageBody { .. } => {
-                if self.graph.rows.contains_key(symbol) {
-                    return None;
-                }
-                let (_, params) = self
-                    .package
-                    .staged_removals(&self.graph.declarations, symbol)?;
-                Some(params.iter().map(record_param).collect())
+        let mut callees = unrecorded_callees(ctx, function);
+        if matches!(self.package.caller(), SeamCaller::PackageBody { .. }) {
+            callees.retain(|symbol| !self.graph.rows.contains_key(symbol));
+            for symbol in &callees {
+                self.package.prepare(ctx, &self.graph.declarations, symbol);
             }
-        });
+        }
+        record_lowered_callees(ctx, function, callees, &|symbol| {
+            Ok(match self.package.caller() {
+                SeamCaller::Program => self
+                    .program_readable(symbol)
+                    .map(|callee| recorded_removed_params(ctx, self.graph.functions[callee].1)),
+                SeamCaller::PackageBody { .. } => self
+                    .package
+                    .staged_removals(symbol)?
+                    .map(|(_, params)| params.iter().map(record_param).collect()),
+            })
+        })?;
         self.call_resolved_methods(ctx, function, &mut next)?;
         name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;
         fold_inlined_scopes(ctx, function);

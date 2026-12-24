@@ -106,10 +106,10 @@ The arrangement upstream's order implies is already in place:
 - every body is checked once, with its parameters symbolic;
 - ownership is checked and drops are inserted on the parametric MIR, before
   the elaborator (`CompiledProgram::elaborated_mir`, `src/compiler.rs`);
-- an imported package body is lowered when the elaborator first reaches it,
-  and its drops are inserted then, through the package's finishing hook
-  (`PackageBodies::finishing`, set in `src/package.rs`), once per body and
-  not once per instance;
+- an imported package body is emitted when the elaborator first reaches it,
+  and its drops are inserted then, before the package's finish
+  (`dialect::package::BodyFinish`, set in `src/package.rs`), once per body
+  and not once per instance;
 - the elaborator instantiates only what a worklist from the entry roots
   reaches.
 
@@ -121,8 +121,8 @@ The program seam now runs the dialects' copy of the pipeline on the
 program's `kgen.generator` ops, imported right after `lower-lit`
 (`CompiledProgram::lit_lowered_mir`), as upstream builds it after
 `LowerLIT` (R3262), and the package seam runs the same copy on each
-package body as it is first materialized, in a context of its own (R3358,
-W2.5b of `docs/pliron-backend-pivot-plan.md`). MIR's copy has no production
+package body as it is first materialized, in the package's one context
+(R3358 and R3500, W2.5b and W4.11b of `docs/pliron-backend-pivot-plan.md`). MIR's copy has no production
 caller left.
 
 ## Measure first

@@ -89,41 +89,44 @@ pub fn emitted_program(checked: &CheckedProgram) -> MirProgram {
     }
 }
 
-/// Emit a package's checked `unit` alone, as its importer does when it
-/// first reaches one of the unit's functions: each function it lowers to,
-/// read against the package's own `declarations`, as MIR.
+/// Emit a package's checked `unit` alone into `ctx`, whose dialects are
+/// registered: the detached generator of each function it places.
+///
+/// Its importer does so when it first reaches one of the unit's functions
+/// ([`crate::dialect::package::UnitEmission`]). The unit is read against the
+/// package's own `declarations`, its sites placed against the files on disk
+/// ([`crate::locations::package_locate`]).
 ///
 /// # Errors
 ///
 /// Every body of the unit that was not emitted, in words.
 pub fn emit_package_unit(
+    ctx: &mut Context,
     unit: &UnitProgram,
     declarations: &MirDeclarations,
-) -> Result<Vec<(String, MirFunction)>, String> {
+) -> Result<Vec<(String, Ptr<Operation>)>, String> {
     let lowering = unit
         .unit()
         .ok_or_else(|| "the unit's nodes are not of its kind".to_string())?;
-    let ctx = &mut Context::new();
-    crate::dialect::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
     let input = EmitInput {
         checked: unit.program(),
         declarations,
-        locate: &|_| None,
+        locate: &crate::locations::package_locate,
     };
     let mut functions = Vec::new();
     let mut errors = Vec::new();
     for (name, body) in emit_unit(ctx, &input, lowering) {
-        match body
-            .map_err(|error| error.to_string())
-            .and_then(|op| exported(ctx, op))
-        {
-            Ok(function) => functions.push((name, function)),
-            Err(error) => errors.push(error),
+        match body {
+            Ok(op) => functions.push((name, op)),
+            Err(error) => errors.push(error.to_string()),
         }
     }
     if errors.is_empty() {
         Ok(functions)
     } else {
+        for (_, op) in functions {
+            Operation::erase(op, ctx);
+        }
         Err(errors.join("; "))
     }
 }
@@ -151,11 +154,4 @@ fn exported_bodies(
                 .map_err(|error| error.disp(ctx).to_string())
         })
         .collect()
-}
-
-/// The body `op` exports to.
-fn exported(ctx: &Context, op: Ptr<Operation>) -> Result<MirFunction, String> {
-    export_body(ctx, &ExportContext::default(), op)
-        .map(|(_, function, _)| function)
-        .map_err(|error| error.disp(ctx).to_string())
 }

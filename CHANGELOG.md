@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An imported package's bodies are now held and finished as the ops the
+  emitter built, in one context per package, and a program clones each it
+  reaches, as upstream materializes a package's generators. They were kept as
+  MIR and imported again by each user. `run` of a small program is about a
+  fifth faster (R3500).
+
+- The package container moved from `mojito::mir::text::package` to
+  `mojito::checked_package`, and `PackageBodies` to
+  `mojito::dialect::package`. `read_package` no longer takes a lowering, and
+  `write_package` takes the library's declarations and functions in place of
+  a `MirProgram` (R3500).
+
 - `Compiler::import_source` returns the module of ops the emitter built from a
   source, and `CompiledProgram::module_at` a compiled program's module at a
   later `ModuleStage`. The tests of what is emitted are now Mojo programs with

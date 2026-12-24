@@ -295,7 +295,7 @@ impl<'a> Walk<'a> {
             }
             let Some(slots) = self
                 .package
-                .clone_removals(&self.declarations, &caller, name)
+                .clone_removals(ctx, &self.declarations, &caller, name)
             else {
                 continue;
             };
@@ -340,33 +340,41 @@ impl<'a> Walk<'a> {
     /// Record the unused arguments and unread parameters of the function
     /// at `row`, the module initializer aside; returns whether its record
     /// changed.
-    fn run(&self, ctx: &Context, row: usize) -> Result<bool> {
+    fn run(&mut self, ctx: &mut Context, row: usize) -> Result<bool> {
         let (name, op) = self.functions[row].clone();
         if name == MODULE_INITIALIZER {
             return Ok(false);
         }
         let forwarded = call_targets(ctx, op);
+        self.prepare(ctx, &name, &forwarded);
         // A call of a callee the module holds the clone of names it, so it
         // passes every argument the callee declares.
-        let argument_removals: BTreeMap<&str, Vec<u32>> = forwarded
-            .iter()
-            .filter(|target| !self.cloned(target))
-            .filter_map(|target| {
-                self.unit_removals(ctx, target)
-                    .filter(|(args, _)| !args.is_empty())
-                    .map(|(args, _)| (target.as_str(), args))
-            })
-            .collect();
+        let mut argument_removals: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+        for target in &forwarded {
+            if self.cloned(target)? {
+                continue;
+            }
+            if let Some((args, _)) = self.unit_removals(ctx, target)?
+                && !args.is_empty()
+            {
+                argument_removals.insert(target, args);
+            }
+        }
         let arguments = |callee: &str| argument_removals.get(callee).map(Vec::as_slice);
         let mut removed_args =
             identify_unused_arguments(ctx, op, &self.callees, &self.types, &arguments)?;
         // Every direct call names the clone without the arguments the
         // generator's record holds: the record keeps them.
         let (recorded_args, _) = body_removals(ctx, op);
-        if self.cloned(&name) && !recorded_args.is_empty() {
+        if self.cloned(&name)? && !recorded_args.is_empty() {
             removed_args = recorded_args;
         }
-        let census = self.census(ctx, (&name, op), &removed_args, &arguments)?;
+        let census = loop {
+            match self.census(ctx, (&name, op), &removed_args, &arguments)? {
+                Ok(census) => break census,
+                Err(unprepared) => self.prepare(ctx, &name, &unprepared),
+            }
+        };
         let mut record = op
             .deref(ctx)
             .attributes
@@ -410,20 +418,21 @@ impl<'a> Walk<'a> {
     /// The compile-time parameters the function op `op`, which `name` names,
     /// never reads once the arguments `removed_args` are gone, beside the
     /// callees whose removals that relied on; nothing for a function MIR
-    /// does not declare.
+    /// does not declare. The callees it reads that were not prepared
+    /// ([`Self::prepare`]), if any, are the inner error.
     fn census<'r>(
         &self,
         ctx: &Context,
         (name, op): (&str, Ptr<Operation>),
         removed_args: &[u32],
         arguments: &dyn Fn(&str) -> Option<&'r [u32]>,
-    ) -> Result<Census> {
+    ) -> Result<std::result::Result<Census, BTreeSet<String>>> {
         let signature = Signature::of(ctx, op)?;
         let declaration = export_function_declaration(ctx, self.types.params(), op, &signature)?;
         let (Some(declaration), Some(entry)) =
             (&declaration, region_blocks(ctx, op).first().copied())
         else {
-            return Ok(Census::default());
+            return Ok(Ok(Census::default()));
         };
         let body = Body {
             ctx,
@@ -437,17 +446,27 @@ impl<'a> Walk<'a> {
         };
         let reduced = ReducedBody::of(&body, entry, removed_args, arguments)?;
         let reads = reduced.named_bodies(self.declarations.function(name))?;
-        let unit: HashMap<&str, (Vec<u32>, Vec<ParamId>)> = reads
+        let read: BTreeSet<&String> = reads
             .targets
             .iter()
             .chain(&reads.called)
             .chain(&reads.valued)
             .chain(&reads.lifted)
-            .filter_map(|target| {
-                self.unit_removals(ctx, target)
-                    .map(|removals| (target.as_str(), removals))
-            })
             .collect();
+        let unprepared: BTreeSet<String> = read
+            .iter()
+            .filter(|target| !self.prepared(target))
+            .map(|target| (*target).clone())
+            .collect();
+        if !unprepared.is_empty() {
+            return Ok(Err(unprepared));
+        }
+        let mut unit: HashMap<&str, (Vec<u32>, Vec<ParamId>)> = HashMap::new();
+        for target in read {
+            if let Some(removals) = self.unit_removals(ctx, target)? {
+                unit.insert(target, removals);
+            }
+        }
         // A nested body a closure or function value names keeps its full
         // generator beside the reduced one its direct calls name, which
         // reads every binder.
@@ -508,11 +527,11 @@ impl<'a> Walk<'a> {
                 })
                 .collect()
         };
-        Ok(Census {
+        Ok(Ok(Census {
             unread,
             parameter_callees: discounted,
             argument_callees,
-        })
+        }))
     }
 
     /// Add the clone of the function at `row` without the arguments its
@@ -627,22 +646,43 @@ impl<'a> Walk<'a> {
         Ok(Some(made))
     }
 
+    /// Finish each of `names` that is a package callee of the package body
+    /// `caller`, so [`Self::cloned`] and [`Self::unit_removals`] answer for
+    /// it from a shared context. A program's seam asks neither across it.
+    fn prepare(&mut self, ctx: &mut Context, caller: &str, names: &BTreeSet<String>) {
+        for name in names {
+            if self.prepared(name) {
+                continue;
+            }
+            self.package.prepare(ctx, &self.declarations, name);
+            self.package
+                .prepare_clone(ctx, &self.declarations, (caller, name));
+        }
+    }
+
+    /// Whether [`Self::unit_removals`] answers for `name`: any but a package
+    /// callee of a package body [`Self::prepare`] was not given.
+    fn prepared(&self, name: &str) -> bool {
+        self.package.caller() == SeamCaller::Program
+            || self.rows.contains_key(name)
+            || self.package.prepared(name)
+    }
+
     /// Whether every direct call of `name` names its clone without its unused
     /// arguments: at a program's seam when the module holds the clone, and in a
     /// package body's finish for the body once its finish made its clone, and
     /// for a package callee whose calls [`Self::rewrite_package_calls`]
     /// rewrites.
-    fn cloned(&self, name: &str) -> bool {
+    fn cloned(&self, name: &str) -> Result<bool> {
         match self.package.caller() {
-            SeamCaller::Program => self.rows.contains_key(&removed_argument_symbol(name)),
-            SeamCaller::PackageBody { cloned } => match self.rows.get(name) {
-                Some(_) => cloned,
-                None => self.functions.iter().any(|(caller, _)| {
-                    self.package
-                        .clone_removals(&self.declarations, caller, name)
-                        .is_some()
-                }),
-            },
+            SeamCaller::Program => Ok(self.rows.contains_key(&removed_argument_symbol(name))),
+            SeamCaller::PackageBody { cloned } => {
+                if self.rows.contains_key(name) {
+                    Ok(cloned)
+                } else {
+                    self.package.calls_clone(name)
+                }
+            }
         }
     }
 
@@ -652,18 +692,18 @@ impl<'a> Walk<'a> {
     /// body's finish a package callee as its own run of the pass at this index
     /// left it ([`PackageCallees::staged_removals`]), never the body being
     /// finished.
-    fn unit_removals(&self, ctx: &Context, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)> {
+    fn unit_removals(&self, ctx: &Context, name: &str) -> Result<Option<(Vec<u32>, Vec<ParamId>)>> {
         match self.package.caller() {
-            SeamCaller::Program => {
-                let &row = self.rows.get(name)?;
-                (self.followed.contains(&row) && !self.cyclic.contains(&row))
-                    .then(|| body_removals(ctx, self.functions[row].1))
-            }
+            SeamCaller::Program => Ok(self
+                .rows
+                .get(name)
+                .filter(|row| self.followed.contains(row) && !self.cyclic.contains(row))
+                .map(|&row| body_removals(ctx, self.functions[row].1))),
             SeamCaller::PackageBody { .. } => {
                 if self.rows.contains_key(name) {
-                    return None;
+                    return Ok(None);
                 }
-                self.package.staged_removals(&self.declarations, name)
+                Ok(self.package.staged_removals(name)?.cloned())
             }
         }
     }

@@ -281,7 +281,7 @@ the list in view.
 | Exported signature: runtime parameters, conventions, result, raise contract | `MirFunctionDeclaration` |
 | Binders, bounds, binder constraints | `param_decls`, serialized |
 | Member availability clauses | `MirFunctionDeclaration.availability`, serialized |
-| Bodies, ownership-checked, before drop elaboration | MIR text, one record per body in the package container (`mir::text::package`); the importer inserts drops as it decodes one |
+| Bodies, ownership-checked, before drop elaboration | One checked record per lowering unit in the package container (`checked_package`); the importer emits a unit as `kgen.generator` ops and inserts drops when it first reaches a body |
 | Struct layout inputs: fields over binders | `MirStructDeclaration.fields` |
 | A struct's conformances, with their conditions | `MirStructDeclaration.declared`, and its lifecycle rows in `MirStructDeclaration.conformances`; any other conformance is decided from them when a clause asks it |
 | Trait declarations: requirements and defaults | Names and parents (`MirDeclarations.traits`, a package's in its trait's record). An importer reads requirements and defaults from the library's source |

@@ -3870,7 +3870,7 @@ artifact {
 
 ## Package Container
 
-A compiled package (`mir::text::package`) holds one checked record per
+A compiled package (`checked_package`) holds one checked record per
 lowering unit, one record per library declaration, and one module table
 holding each module's link record, one file per package. The bundled library's is the
 only producer today (`src/package.rs`). No part of a package is MIR text:
@@ -4055,11 +4055,11 @@ mojito-package 82
   unit once per process when the elaborator first reaches one of its
   functions (`PackageBodies`): it installs the unit's tables as its
   checked program over the package's own overload sets and constants
-  (`CheckedProgram::installed`, with no arena rebuilt), lowers it to MIR,
-  closes its register types against the package's declarations, then
+  (`CheckedProgram::installed`, with no arena rebuilt), emits it as
+  `kgen.generator` ops against the package's declarations, then
   inserts the reached body's drops and verifies it. The build refuses a package whose
-  units, read back and lowered alone, give any function other than the
-  library's whole-program lowering.
+  units, read back and emitted alone, give any function other than the
+  library's whole-program emission.
 - A link module record is opaque to the container: it is the linker's
   (`module::package::PackageModule`), `postcard` bytecode of the dotted
   names of the loads its link asked for and its export and namespace

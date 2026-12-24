@@ -2,7 +2,7 @@
 
 Status: verified against the pinned build `mojo-2026092105` on 2026-10-10,
 while landing R582. Settles which stage of a function body Mojito's `std`
-package should store (`crates/mojito-mir/src/mir/text/package.rs`).
+package should store (`crates/mojito-checked/src/package/file.rs`).
 
 ## Finding
 
@@ -62,9 +62,9 @@ Mojito matches it: `src/package.rs::build` runs the check and the ownership
 check, and writes each body as the check left it, one record per lowering
 unit (its checked nodes, each carrying its own type and attributes, and
 its declaration-site facts, `mojito_checked::unit::CheckedUnit`);
-`PackageBodies::get` installs a body's unit as its checked program, lowers
-it (HIR CFG, MIR), and inserts its drops when the elaborator first reaches
-it. No part of a unit is syntax: a declaration's op holds its symbol and
+`PackageBodies` installs a body's unit as its checked program, emits it as
+`kgen.generator` ops in the package's own context, and inserts its drops
+when the elaborator first reaches it (R3500, 2026-12-24). No part of a unit is syntax: a declaration's op holds its symbol and
 its checked signature, as upstream's function op holds its resolved
 function type (R630, 2026-10-13), and the importer rebuilds no statement
 syntax from the nodes (R650, 2026-10-13).

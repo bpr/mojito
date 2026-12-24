@@ -32,8 +32,8 @@
 //! The shared specializer reads no body: a callee's removed parameters and
 //! arguments, and its receiver's type when its call holds none (the shared
 //! `receiver_pattern`), are its generator's header
-//! ([`mojito_dialect::header`]), read off the op, or off the package body
-//! the generator will be imported from.
+//! ([`mojito_dialect::header`]), read off the op, or off the package's
+//! generator the program will clone.
 //!
 //! An instance binding parameters is cloned like any other, then each
 //! parameter use on the cloned ops is closed under its bindings by the
@@ -244,6 +244,7 @@ use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     PayloadErrorSlot,
 };
+use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::builtin::attributes::TypeAttr;
 use mojito_dialect::pliron::builtin::op_interfaces::{
@@ -282,7 +283,6 @@ use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
-use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     Const, DestroyLowering, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint,
     is_destroy_requirement,
@@ -3431,7 +3431,7 @@ fn undecodable_declarations(declarations: &MirDeclarations) -> Option<MonoError>
 /// decode, which outranks the symptoms its miss caused, then its finish's
 /// and the verifier's findings.
 fn package_body_failure(bodies: &PackageBodies, template: &str) -> Option<MonoError> {
-    let failure = |kind, findings: &[String]| {
+    let failure = |kind, findings: Vec<String>| {
         (!findings.is_empty()).then(|| MonoError {
             kind,
             function: Some(template.to_string()),

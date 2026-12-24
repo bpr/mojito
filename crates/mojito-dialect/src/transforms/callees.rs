@@ -16,7 +16,6 @@ use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterfa
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
-use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
@@ -24,6 +23,7 @@ use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
+use pliron::{input_err, input_err_noloc};
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
@@ -32,7 +32,6 @@ use mojito_ir::MirWitness;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_order::{BottomUp, bottom_up};
 use mojito_ir::inline_cost::FreshSplice;
-use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_declarations, export_function_declaration};
 use crate::fold::FoldAdaptor;
@@ -42,6 +41,7 @@ use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::lit::traits::requirement_declaration;
 use crate::mojito::call::{CallMethodOp, OptionalConvention};
 use crate::mojito::memory::passes_address_at;
+use crate::package::Removals;
 use crate::transforms::callee_reads::followed_callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
@@ -79,8 +79,8 @@ impl Callees {
     }
 
     /// Answer the function op `op` too, by the MIR symbol it carries, unless
-    /// a function op already answers it: a package callee a pass imported
-    /// into the module ([`PackageCallees::body`]).
+    /// a function op already answers it: a package callee a pass added
+    /// to the module ([`PackageCallees::body`]).
     ///
     /// # Errors
     ///
@@ -187,26 +187,35 @@ impl ProgramGraph {
 
 /// The generators of a linked package, each as its own finish staged it at
 /// the running pass's place in the pipeline.
+///
+/// Each question may emit or finish a body to answer, which a finish does in
+/// the context its pass runs in, `ctx`. A program's pass runs in another
+/// context than the package's, which it only adds a generator to.
 pub trait PackageGenerators {
-    /// Whether the package holds the function `name` and this thread is
-    /// not finishing it.
-    fn holds(&self, name: &str) -> bool;
+    /// Whether the package holds the function `name` and no running finish
+    /// is finishing it.
+    fn holds(&self, ctx: &mut Context, name: &str) -> bool;
 
     /// Whether `name` lies on a cycle of the package's calls.
-    fn on_cycle(&self, name: &str) -> bool;
+    fn on_cycle(&self, ctx: &mut Context, name: &str) -> bool;
 
     /// Whether `name` lies on a cycle of the package's calls through
     /// another body.
-    fn on_cycle_through_another(&self, name: &str) -> bool;
+    fn on_cycle_through_another(&self, ctx: &mut Context, name: &str) -> bool;
 
     /// Whether `name` lies on a cycle or reaches one through the callees
     /// `follows` accepts, those of the pass `pass`.
-    fn reaches_cycle(&self, name: &str, pass: &'static str, follows: &dyn Fn(&str) -> bool)
-    -> bool;
+    fn reaches_cycle(
+        &self,
+        ctx: &mut Context,
+        name: &str,
+        pass: &'static str,
+        follows: &dyn Fn(&str) -> bool,
+    ) -> bool;
 
     /// The arguments and compile-time parameters `name` removed; `None`
-    /// when its unit does not lower.
-    fn removals(&self, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)>;
+    /// when its unit is not emitted.
+    fn removals(&self, ctx: &mut Context, name: &str) -> Option<Removals>;
 
     /// Add the generator of `name`, so `declarations` declare it, at the
     /// end of `module`; `None` when the package holds no lowered body for
@@ -214,7 +223,8 @@ pub trait PackageGenerators {
     ///
     /// # Errors
     ///
-    /// A staged body that does not import.
+    /// A staged body that does not clone, or that `declarations` do not
+    /// declare.
     fn materialize(
         &self,
         ctx: &mut Context,
@@ -425,6 +435,11 @@ pub(crate) struct PackageCallees<'a> {
     /// the pass reads its body.
     read: HashMap<String, Option<usize>>,
     imported: Vec<PackageCallee>,
+    /// The removals of each callee [`Self::prepare`] was asked for.
+    staged: HashMap<String, Option<Removals>>,
+    /// Whether each callee [`Self::prepare_clone`] was asked for is called
+    /// by its clone.
+    cloned: HashMap<String, bool>,
 }
 
 impl<'a> PackageCallees<'a> {
@@ -444,19 +459,21 @@ impl<'a> PackageCallees<'a> {
             cycles,
             read: HashMap::new(),
             imported: Vec::new(),
+            staged: HashMap::new(),
+            cloned: HashMap::new(),
         }
     }
 
     /// The index of the package callee `name`'s import, which the module does
-    /// not define, when the pass reads its body at the program seam: one this
-    /// thread is not finishing, the package holds, the pass follows, and its
+    /// not define, when the pass reads its body at the program seam: one no
+    /// running finish is finishing, the package holds, the pass follows, and its
     /// cycle rule admits, its body as its own run of the pass at the running
     /// pass's index left it, lowered. It is imported at `module`'s end the
     /// first time it is asked for.
     ///
     /// # Errors
     ///
-    /// A staged body that does not import.
+    /// As [`PackageGenerators::materialize`].
     pub(crate) fn body(
         &mut self,
         ctx: &mut Context,
@@ -467,7 +484,7 @@ impl<'a> PackageCallees<'a> {
         if let Some(&read) = self.read.get(name) {
             return Ok(read);
         }
-        let callee = match self.readable(declarations, name) {
+        let callee = match self.readable(ctx, declarations, name) {
             Some(generators) => generators.materialize(ctx, module, declarations, name)?,
             None => None,
         };
@@ -494,16 +511,68 @@ impl<'a> PackageCallees<'a> {
         self.seam.map(|seam| seam.generators)
     }
 
+    /// Ask for the removals [`Self::staged_removals`] answers of the package
+    /// callee `name`, which the module does not define: a reader holding its
+    /// context shared cannot finish a body to answer.
+    pub(crate) fn prepare(&mut self, ctx: &mut Context, declarations: &Declarations, name: &str) {
+        if self.staged.contains_key(name) {
+            return;
+        }
+        let removals = self
+            .readable(ctx, declarations, name)
+            .and_then(|package| package.removals(ctx, name));
+        self.staged.insert(name.to_string(), removals);
+    }
+
+    /// Ask for what [`Self::calls_clone`] answers of the package callee
+    /// `name` in `caller`, the one function of the module.
+    pub(crate) fn prepare_clone(
+        &mut self,
+        ctx: &mut Context,
+        declarations: &Declarations,
+        (caller, name): (&str, &str),
+    ) {
+        if self.cloned.contains_key(name) {
+            return;
+        }
+        let cloned = self
+            .clone_removals(ctx, declarations, caller, name)
+            .is_some();
+        self.cloned.insert(name.to_string(), cloned);
+    }
+
+    /// Whether [`Self::prepare`] was asked for the package callee `name`.
+    pub(crate) fn prepared(&self, name: &str) -> bool {
+        self.staged.contains_key(name)
+    }
+
     /// The removed arguments and parameters of the package callee `name`,
     /// which the module does not define, as its own run of the pass at the
     /// running pass's index left them, when the pass reads it
     /// ([`Self::body`]'s rule).
-    pub(crate) fn staged_removals(
-        &self,
-        declarations: &Declarations,
-        name: &str,
-    ) -> Option<(Vec<u32>, Vec<ParamId>)> {
-        self.readable(declarations, name)?.removals(name)
+    ///
+    /// # Errors
+    ///
+    /// A callee [`Self::prepare`] was not asked for: reading none of its
+    /// removals would keep what the pass removes.
+    pub(crate) fn staged_removals(&self, name: &str) -> Result<Option<&Removals>> {
+        self.staged.get(name).map_or_else(
+            || input_err_noloc!("`{}` reads the removals of `{name}` unprepared", self.pass),
+            |removals| Ok(removals.as_ref()),
+        )
+    }
+
+    /// Whether direct calls of the package callee `name` name its clone
+    /// ([`Self::clone_removals`]).
+    ///
+    /// # Errors
+    ///
+    /// A callee [`Self::prepare_clone`] was not asked for.
+    pub(crate) fn calls_clone(&self, name: &str) -> Result<bool> {
+        self.cloned.get(name).copied().map_or_else(
+            || input_err_noloc!("`{}` reads the clone of `{name}` unprepared", self.pass),
+            Ok,
+        )
     }
 
     /// The import at `at` ([`Self::body`]).
@@ -516,27 +585,28 @@ impl<'a> PackageCallees<'a> {
     /// instead: its removals as its own run of the pass at the running pass's
     /// index left them, when they hold an argument.
     ///
-    /// `None` for one of `caller`'s own clone family, one this thread is
-    /// finishing, one the package does not hold, one the pass does not
+    /// `None` for one of `caller`'s own clone family, one being finished,
+    /// one the package does not hold, one the pass does not
     /// follow, and one on a cycle through another body.
     pub(crate) fn clone_removals(
         &self,
+        ctx: &mut Context,
         declarations: &Declarations,
         caller: &str,
         name: &str,
     ) -> Option<Vec<u32>> {
         let package = self.generators()?;
         if removed_argument_generator(name) == removed_argument_generator(caller)
-            || !package.holds(name)
+            || !package.holds(ctx, name)
             || !declarations
                 .function(name)
                 .is_some_and(|declaration| (self.follows)(declaration, declarations))
-            || package.on_cycle_through_another(name)
+            || package.on_cycle_through_another(ctx, name)
         {
             return None;
         }
         package
-            .removals(name)
+            .removals(ctx, name)
             .map(|(args, _)| args)
             .filter(|args| !args.is_empty())
     }
@@ -548,11 +618,12 @@ impl<'a> PackageCallees<'a> {
         }
     }
 
-    /// The package, when the pass reads its callee `name`: one this
-    /// thread is not finishing, the package holds, the pass follows, and
+    /// The package, when the pass reads its callee `name`: one no
+    /// running finish is finishing, the package holds, the pass follows, and
     /// its cycle rule admits.
     fn readable(
         &self,
+        ctx: &mut Context,
         declarations: &Declarations,
         name: &str,
     ) -> Option<&'a dyn PackageGenerators> {
@@ -562,15 +633,39 @@ impl<'a> PackageCallees<'a> {
                 .function(callee)
                 .is_some_and(|declaration| (self.follows)(declaration, declarations))
         };
-        if !package.holds(name) || !follows(name) {
+        if !package.holds(ctx, name) || !follows(name) {
             return None;
         }
         let refused = match self.cycles {
-            PackageCycles::Reached => package.reaches_cycle(name, self.pass, &follows),
-            PackageCycles::Refused => package.on_cycle(name),
+            PackageCycles::Reached => package.reaches_cycle(ctx, name, self.pass, &follows),
+            PackageCycles::Refused => package.on_cycle(ctx, name),
         };
         (!refused).then_some(package)
     }
+}
+
+/// Add `op`, the detached generator of the package function `name`, at the
+/// end of `module`, named apart from the module's symbols.
+///
+/// # Errors
+///
+/// When `declarations`, through which the module's program reads the
+/// package, declare no `name`.
+pub(crate) fn define_callee(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &Declarations,
+    (name, op): (&str, Ptr<Operation>),
+) -> Result<()> {
+    if declarations.function(name).is_none() {
+        return input_err_noloc!("the linked package declares no `{name}`");
+    }
+    let symbol = unique_identifier(ctx, module, name);
+    if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
+        generator.set_symbol_name(ctx, symbol);
+    }
+    op.insert_at_back(module.get_body(ctx, 0), ctx);
+    Ok(())
 }
 
 /// An identifier for `symbol` no function op of `module` holds: a

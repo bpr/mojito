@@ -475,7 +475,6 @@ pub fn quote(value: &str) -> String {
     output
 }
 
-pub mod package;
 mod write;
 
 /// Verify `program` as [`disassemble`] does and print it with `print`,

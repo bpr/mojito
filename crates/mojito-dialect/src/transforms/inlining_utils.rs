@@ -109,7 +109,7 @@ use mojito_ir::splice::{
 };
 use mojito_ir::{Const, SourcePoint};
 use mojito_types::types::{Ty, TyKind, erase_origins};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;
 use super::inline_cost::{SplicedCallee, fresh_splice};
@@ -1776,46 +1776,51 @@ pub fn recorded_removed_params(ctx: &Context, callee: Ptr<Operation>) -> Vec<Pay
         .map_or_else(Vec::new, |body| body.removed_params.clone())
 }
 
-/// Record in the `mojito.body` of `function` the removed parameters of
-/// each function it calls that it records none for and whose removals
-/// `removals` gives.
-///
-/// A splice is followed by it: the inlined bodies call their callees as the
-/// callees did.
-pub fn record_lowered_callees(
-    ctx: &Context,
-    function: Ptr<Operation>,
-    removals: &dyn Fn(&str) -> Option<Vec<PayloadParamId>>,
-) {
-    let recorded: Vec<String> = function
+/// Each function a `kgen.call` of `function` calls whose removed parameters
+/// its `mojito.body` records none for, once, in the order it calls them.
+pub fn unrecorded_callees(ctx: &Context, function: Ptr<Operation>) -> Vec<String> {
+    let mut seen: HashSet<String> = function
         .deref(ctx)
         .attributes
         .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .map_or_else(Vec::new, |body| {
+        .map_or_else(HashSet::new, |body| {
             body.callee_removed_params
                 .iter()
                 .map(|entry| entry.callee.clone())
                 .collect()
         });
+    nested_ops(ctx, function)
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<CallOp>(op, ctx)?.callee(ctx))
+        .map(|callee| callee.symbol)
+        .filter(|symbol| seen.insert(symbol.clone()))
+        .collect()
+}
+
+/// Record in the `mojito.body` of `function` the removed parameters of
+/// each of `callees`, those [`unrecorded_callees`] lists, whose removals
+/// `removals` gives.
+///
+/// A splice is followed by it: the inlined bodies call their callees as the
+/// callees did.
+///
+/// # Errors
+///
+/// A callee whose removals do not read.
+pub fn record_lowered_callees(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    callees: Vec<String>,
+    removals: &dyn Fn(&str) -> Result<Option<Vec<PayloadParamId>>>,
+) -> Result<()> {
     let mut added: Vec<CalleeParams> = Vec::new();
-    for op in nested_ops(ctx, function) {
-        let Some(symbol) = Operation::get_op::<CallOp>(op, ctx).and_then(|call| call.callee(ctx))
-        else {
-            continue;
-        };
-        let symbol = symbol.symbol;
-        if recorded.contains(&symbol) || added.iter().any(|entry| entry.callee == symbol) {
-            continue;
+    for callee in callees {
+        if let Some(params) = removals(&callee)? {
+            added.push(CalleeParams { callee, params });
         }
-        let Some(params) = removals(&symbol) else {
-            continue;
-        };
-        added.push(CalleeParams {
-            callee: symbol,
-            params,
-        });
     }
     record_callee_params(ctx, function, &added);
+    Ok(())
 }
 
 /// Add each of `from` to the `callee_removed_params` of `function`'s

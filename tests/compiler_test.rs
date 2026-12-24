@@ -3995,11 +3995,8 @@ fn an_importer_answers_no_package_struct_conformance_again() {
 #[test]
 fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     use mojito::checked_package::{
-        DeclarationRecords, DeclaringModules, InterfaceTable, PackagedModule,
-    };
-    use mojito::emission::emit_package_unit;
-    use mojito::mir::text::package::{
-        LibraryRoot, PackageBytes, PackageHeader, read_package, write_package,
+        DeclarationRecords, DeclaringModules, InterfaceTable, LibraryRoot, PackageBytes,
+        PackageHeader, PackagedModule, read_package, write_package,
     };
     let source = "def main():\n    var xs: List[Int] = [1]\n    print(len(xs))\n";
     let entry = std::path::Path::new("/probe/main.mojo");
@@ -4012,10 +4009,10 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     // A package's bodies are its units, which only a package build makes
     // (`package::packaged_units`): this one holds its struct and trait
     // declarations and its module table alone.
-    let mut program = compiled.drop_elaborated_mir().clone();
-    program.functions.clear();
-    program.declarations.functions.clear();
-    let program = &program;
+    let mut declarations = compiled.declarations().clone();
+    declarations.functions.clear();
+    let declarations = &declarations;
+    let functions = std::collections::BTreeMap::new();
     // Every declaration's record, opened as a package build's check opens
     // it: under its declaring module, holding the traits it declares. Each
     // module's row holds a link record the container does not read.
@@ -4034,12 +4031,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
                 .collect(),
             ..DeclarationRecords::default()
         };
-        for name in program
-            .declarations
-            .traits
-            .iter()
-            .map(|declared| &declared.name)
-        {
+        for name in declarations.traits.iter().map(|declared| &declared.name) {
             let declaration = declaring.declaration_of(name).expect("a declared trait");
             records
                 .declarations
@@ -4052,13 +4044,13 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
                 .push((InterfaceTable::Traits, name.clone()));
         }
         records.declaring = declaring;
-        for declaration in &program.declarations.structs {
+        for declaration in &declarations.structs {
             records.place_struct(declaration.clone()).expect("placed");
         }
-        for declaration in &program.declarations.functions {
+        for declaration in &declarations.functions {
             records.place_function(declaration.clone()).expect("placed");
         }
-        for declaration in &program.declarations.traits {
+        for declaration in &declarations.traits {
             records.place_trait(declaration.clone()).expect("placed");
         }
         records
@@ -4074,9 +4066,11 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         canonical: String::new(),
     };
     let modules = records().modules;
-    let bytes = write_package(&header, &root, program, &[], || Ok(records())).expect("write");
-    let package =
-        read_package(PackageBytes::Owned(bytes.clone()), &root, emit_package_unit).expect("read");
+    let bytes = write_package(&header, &root, (declarations, &functions), &[], || {
+        Ok(records())
+    })
+    .expect("write");
+    let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
     assert!(!modules.is_empty());
     assert_eq!(package.declarations.modules().len(), modules.len());
     for (position, (read, written)) in package.declarations.modules().zip(&modules).enumerate() {
@@ -4090,28 +4084,23 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         );
     }
     assert_eq!(package.header, header);
-    assert_eq!(package.bodies.materialized(), 0, "bodies decode on demand");
     assert_eq!(
         package.declarations.decoded(),
         0,
         "declarations decode on demand"
     );
-    let again = mojito::mir::MirProgram {
-        functions: package.bodies.all(),
-        declarations: mojito::mir::MirDeclarations::of_package(std::sync::Arc::clone(
-            &package.declarations,
-        ))
-        .materialized(),
-        invariant_errors: Vec::new(),
-    };
-    assert!(package.bodies.failures().is_empty());
+    let again = mojito::declarations::Declarations::of_package(std::sync::Arc::clone(
+        &package.declarations,
+    ))
+    .materialized();
     assert!(package.declarations.failures().is_empty());
     assert_eq!(
-        write_package(&header, &root, &again, &[], || Ok(records())).expect("rewrite"),
+        write_package(&header, &root, (&again, &functions), &[], || Ok(records()))
+            .expect("rewrite"),
         bytes
     );
     let truncated = bytes[..bytes.len() - 4].to_vec();
-    assert!(read_package(PackageBytes::Owned(truncated), &root, emit_package_unit).is_err());
+    assert!(read_package(PackageBytes::Owned(truncated), &root).is_err());
 }
 
 #[test]
@@ -4360,7 +4349,10 @@ fn a_package_body_calls_its_callees_clone() {
     let package = program.imported_package().expect("std");
     let bodies = &package.bodies;
     for (name, _) in bodies.functions_prefixed("StringLiteral.split") {
-        let body = bodies.get(name).expect("the body finishes");
+        let body = bodies
+            .export(name)
+            .expect("the body exports")
+            .expect("the body finishes");
         assert!(bodies.findings(name).is_empty(), "{name} verifies");
         let calls = calls_in(&body.body);
         assert!(
@@ -4379,7 +4371,7 @@ fn a_package_body_calls_its_callees_clone() {
     }
     let clone = "IntLiteral.__neg__$REMOVED$ARG";
     assert!(bodies.contains(clone), "the package holds the clone");
-    assert!(bodies.get(clone).is_some() && bodies.findings(clone).is_empty());
+    assert!(matches!(bodies.header(clone), Ok(Some(_))) && bodies.findings(clone).is_empty());
     assert!(
         !package
             .declarations

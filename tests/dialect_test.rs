@@ -1245,7 +1245,7 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
 }
 
 /// The package bodies `path`'s elaboration could reach from `roots`,
-/// each imported into the program's module of generators when first
+/// each cloned into the program's module of generators when first
 /// reached, as upstream materializes a package's generator on its first
 /// use: the module verifies, and it exports to the program with those
 /// bodies joined to it.
@@ -1317,7 +1317,7 @@ fn materializes_on_demand(
     for name in &reached {
         joined
             .functions
-            .push((name.clone(), bodies.get(name).unwrap().clone()));
+            .push((name.clone(), bodies.export(name).unwrap().unwrap()));
     }
     assert_eq!(
         disassemble(&exported).unwrap(),
@@ -1352,7 +1352,7 @@ fn a_package_clone_materializes_beside_its_callees() {
 }
 
 /// A name the module holds is its own op, a name the package has no body
-/// for materializes nothing, and a package body imports once.
+/// for materializes nothing, and a package body is cloned once.
 #[test]
 fn a_package_body_materializes_once() {
     use mojito::dialect::import::GeneratorModule;
@@ -1383,14 +1383,6 @@ fn a_package_body_materializes_once() {
     assert_eq!(
         module.materialize(&mut ctx, bodies, name).unwrap(),
         Some(op)
-    );
-    let error = module
-        .import_package_body(&mut ctx, name, bodies.get(name).unwrap())
-        .unwrap_err();
-    assert!(
-        error.err.to_string().contains("already holds"),
-        "{}",
-        error.err
     );
 }
 

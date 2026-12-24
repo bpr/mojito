@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3522**.
+Next free ID: **R3523**.
 
 ## Ordered Work
 
@@ -432,7 +432,7 @@ the `pmir` track, staged in
     (`crates/mojito-dialect/src/transforms/inline_parametric.rs`), given a
     record of what the callee's own run refused. `PackageCallees::staged`
     (`transforms/callees.rs`) reads a package callee as its own first run
-    left it (`PackageBodies::staged`), but no record of what that run
+    left it (`PackageBodies::generators_at`, `crates/mojito-dialect/src/package.rs`), but no record of what that run
     refused.
   - Pin it with an `assets/type_error` fixture through R2108's trace.
   - Depends on R3011 (a package body's first-run state).
@@ -1336,28 +1336,11 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
 the `waist-w4b` tracks. Since R3286 (2026-12-23) the emitter
 (`crates/mojito-emit`) builds every body `run` and the package hold, and the
 MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
-in the module the emitter built until they run. MIR is left as the form a
-package body and an artifact cross in, and as what the MIR verifier reads.
+in the module the emitter built until they run, and since R3500
+(2026-12-24) a package's bodies are ops in the package's own context. MIR is
+left as the form an artifact crosses in, and as what the MIR verifier reads.
 These entries take it out of the pipeline, and the `waist-w4c-retire` track
 deletes it. The `waist` track's intro holds the stage's rules.
-
-- [ ] **R3500 A package body is held and finished as MIR, where upstream's
-  package holds ops**
-
-  Slice W4.11b of `docs/pliron-backend-pivot-plan.md`. `PackageBodies`
-  holds each library body the emitter built as its MIR export, and each
-  user imports it again.
-  - Sites: `pre_elaboration`'s package pipeline and its
-    `import_package_callee` call, `GeneratorModule::import_package_body`,
-    `GeneratorHeader::of_package_body`, `BodyFinish`, and the finished
-    bodies `src/package.rs` keeps between compilations.
-  - A finished body outlives its context today because it is plain data.
-    Keep one context for the package's bodies, or clone a body into the
-    program's context as `materialize` does.
-  - The precompiled package keeps holding checked syntax until R3288.
-  - Done when no package body is a `MirFunction`.
-  - Depends on R3499.
-  - Model: Opus, Planned.
 
 - [ ] **R3501 The elaborator writes a constant's construction as MIR
   instructions and imports them**
@@ -1481,8 +1464,6 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - `tests/compiler_test.rs`: 37 functions, most reading `concrete_mir()` for
     instance names, counts, and entries, which the elaborated module holds
     (`CompiledProgram::module_at`).
-    `a_package_reads_back_to_the_bytes_it_was_written_as` reads the package's
-    own format and is R3500's.
   - `tests/symbol_test.rs`, `tests/overload_rejection_test.rs`, and
     `tests/checker_test.rs` call `lower_program` for names and declarations,
     which the emitted module and `emit::declare_program` answer.
@@ -1492,7 +1473,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
     and prints each body for the MIR verifier.
   - `tests/lowered_memory/`, which one test of `tests/artifact_exec_test.rs`
     uses, builds MIR. Write its module in dialect text.
-  - Done when none of these names `mojito::mir`, but for the package test.
+  - Done when none of these names `mojito::mir`.
   - Depends on R3502, since `checked_body` verifies through MIR until then.
   - Model: Opus, Planned.
 
@@ -1718,10 +1699,27 @@ intro holds the stage's rules.
     one, in place of the checked syntax units.
   - Done when `benchmarks/compile/hello.mojo` reads only the bodies it
     reaches, in no more time than today.
-  - The package's finished stages (`FinishedPipeline`) become ops then,
-    held in the context that loads the body (R3358).
+  - The finished stages (`dialect::package::FinishedPipeline`) are ops since
+    R3500.
   - Depends on R3288 (W5.1).
   - Model: Opus, Not Planned.
+
+- [ ] **R3522 A package's bodies are finished in a context of their own,
+  where upstream materializes them into the program's**
+
+  Since R3500 the package's one context holds its bodies as ops
+  (`dialect::package::PackageBodies`), and a program clones each it reaches
+  into its own.
+  - Hold them in the program's context, and clone within it.
+  - The elaborator asks for a callee's header where it holds no context
+    (`Headers::get`, from `Specializer::{removed_params, reduces,
+    removes_receiver}`). Make a header a `Blocker`, or pass the context down.
+  - Finishing the whole package takes about 10 s in release, which each
+    caller of `drop_elaborated_mir` would then pay. R3514 and R3515 remove
+    them.
+  - Done when a compile has one context.
+  - Depends on R3514, R3515.
+  - Model: Opus, Planned.
 
 - [ ] **R3290 Two package formats are written and read**
 
@@ -15873,7 +15871,7 @@ follow-ups the landed producer stages filed come last.
   - Readers once R3103 and R3105 land:
     `transforms/remove_unused_params.rs` (`mojito-dialect`),
     `mir/unused_args.rs`, `verify/scope.rs`, `native/mono/infer.rs`,
-    `unroll.rs`, and `text/package.rs`; each is to be shown not to need
+    and `unroll.rs`; each is to be shown not to need
     the field.
   - Lever: delete `MirFunction::removed_args` and `BodyAttr::removed_args`.
   - Found landing R3121 (2026-12-14).

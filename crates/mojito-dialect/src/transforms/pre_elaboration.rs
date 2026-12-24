@@ -11,25 +11,30 @@
 //! `'static` passes.
 //!
 //! An imported package's body is finished by the same list as it is first
-//! materialized ([`finish_package_body`]), in a context of its own, since
-//! the package's bodies outlive any one compile's context: the body is a
-//! module's one generator, its call-graph passes read its package callees
-//! as their own finishes staged them, and each stage a caller's pass reads
-//! by the same index is exported back to MIR's form, which the package
-//! holds.
+//! materialized ([`finish_package_body`]), in place in the package's one
+//! context ([`crate::package`]), since the package's bodies outlive any one
+//! compile's: the body is a module's one generator, its call-graph passes
+//! read its package callees as their own finishes staged them, and each
+//! stage a caller's pass reads by the same index is a clone of the
+//! generator there.
 //!
 //! A program's module runs [`check_lit_pipeline`], upstream's
 //! `buildCheckLITPipeline`, as `Compiler` compiles it, then `lower-lit`
 //! ([`lower_lit_module`]) and the list, all in place on the module the
-//! emitter built. A package body, checked when the library was built, is
-//! imported keeping its slots and runs [`lower_lit_pipeline`] at the start
-//! of its finish ([`lower_package_body`] when the pipeline is off).
+//! emitter built. A package body, checked when the library was built, runs
+//! [`lower_lit_pipeline`] on the ops the emitter built it as, then its
+//! finish ([`lower_package_body`] when the pipeline is off).
+
+use std::collections::HashMap;
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
 use pliron::irbuild::IRStatus;
+use pliron::irbuild::cloning::{IrMapping, clone_operation};
+use pliron::irbuild::listener::DummyListener;
+use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -37,27 +42,25 @@ use pliron::operation::verify_operation;
 use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 use pliron::result::Result;
+use pliron::value::Value;
 
 use super::callee_reads::followed_callees;
-use super::callees::{PackageCallee, PackageGenerators, PackageSeam, SeamCaller};
+use super::callees::{PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::inline_parametric::{self, inline_parametric};
 use super::pass_named;
 use super::remove_unused_params::{self, remove_unused_params};
-use crate::export::{body_removals, export_body, export_program};
-use crate::import;
+use crate::export::body_removals;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{GeneratorOp, Signature};
-use crate::location::Locate;
+use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
+use crate::rewriter::{named_register_bound, named_values};
 use crate::types::ExportContext;
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
+use mojito_ir::inline_cost::FreshSplice;
 use mojito_ir::parameter_rules::has_parameters;
-use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
-use mojito_mir::mir::{MirFunction, MirProgram, trim_registers};
-use mojito_types::param_expr::ParamId;
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,74 +128,46 @@ pub const PIPELINE: &[PreElaborationPass] = &[
 pub struct PipelineInputs<'a> {
     /// The symbols the program exports beside its entry roots.
     pub exports: &'a [String],
-    /// The bodies of the package the module links, as the package seam
-    /// finishes them, and the callees a package cycle walk follows.
-    pub package: Option<PackageInputs<'a>>,
+    /// The bodies of the package the module links, whose callees the
+    /// call-graph passes read across the package seam.
+    pub package: Option<&'a PackageBodies>,
 }
 
-/// The package seam [`run_pipeline`]'s call-graph passes read across.
-#[derive(Clone, Copy)]
-pub struct PackageInputs<'a> {
-    pub bodies: &'a PackageBodies,
-    /// The callees of a package body's drop-elaborated body, read after
-    /// `lower-lit`, a package cycle walk follows: those some pipeline
-    /// call-graph pass follows ([`package_successors`]), which keys the
-    /// package's cycle memo alike whoever asks.
-    pub successors: &'a dyn Fn(&str, &MirFunction, &Declarations) -> Vec<String>,
-    /// Where a package body's sites are placed, as the package's
-    /// `kgen.source_loc` ops report them wherever they are imported.
-    pub locate: Locate<'a>,
-}
-
-/// The callees of a package body that a package cycle walk follows
-/// (`PackageBodies::on_cycle`).
+/// The callees a package cycle walk follows of the package body `caller`,
+/// whose generator `function` [`lower_lit_pipeline`] left.
 ///
-/// They are read from `function`, the body as the emitter left it,
-/// after its drop elaboration and `lower-lit` ([`lower_lit_pipeline`]), as
-/// upstream's call graph is read on the module `LowerLIT` left: a
+/// Upstream's call graph is read on the module `LowerLIT` left too: a
 /// destructor a death calls is an edge, and a lifecycle member `lower-lit`
 /// forwards or folds away is none.
 ///
 /// They are those a call-graph pass of [`PIPELINE`] follows, a callee with
 /// parameters for `remove-unused-params` and an always-inline one for
-/// `inline-parametric`. A body the pipeline refuses answers with none,
-/// and its finish reports the refusal.
-///
-/// The package's cycle memo is keyed by it, so every seam asks alike.
+/// `inline-parametric`. A body whose declarations do not read answers with
+/// none, and its finish reports the refusal.
 pub fn package_successors(
-    caller: &str,
-    function: &MirFunction,
+    ctx: &Context,
+    (caller, function): (&str, Ptr<Operation>),
     declarations: &Declarations,
 ) -> Vec<String> {
-    let ctx = &mut Context::new();
-    let lowered = crate::register(ctx)
-        .and_then(|()| lit_lowered_body(ctx, (caller, function), declarations, &|_| None))
-        .ok()
-        .and_then(std::result::Result::ok)
-        .and_then(|module| generator(ctx, module, caller).ok());
     let followed = |callee: &str| {
         declarations.function(callee).is_some_and(|declaration| {
             has_parameters(declaration, declarations)
                 || inline_parametric::follows(declaration, declarations)
         })
     };
-    lowered
-        .and_then(|op| {
-            let params = ExportContext::default();
-            followed_callees(ctx, &params, (caller, op), declarations, followed).ok()
-        })
-        .unwrap_or_default()
+    let params = ExportContext::default();
+    followed_callees(ctx, &params, (caller, function), declarations, followed)
+        .map_or_else(|_| Vec::new(), |callees| callees.into_iter().collect())
 }
 
-/// Run [`PIPELINE`] over the package body `name`, `function`, from the
-/// pass at index `from`.
+/// Run [`PIPELINE`] over the package body `name`, the one generator of
+/// `module`, from the pass at index `from`: the package's finish
+/// ([`crate::package::BodyFinish`]).
 ///
-/// `from` is zero for a body, as the emitter left it, which
-/// [`lower_lit_pipeline`] elaborates and lowers first; and one past the
-/// run that made it for a `_REMOVED_ARG` clone, whose seed that run's
-/// module had lowered.
-/// The body is the one generator of a module of its own, declared by the
-/// package's `declarations`.
+/// `from` is zero for a body as [`lower_lit_pipeline`] left it, and one past
+/// the run that made it for a `_REMOVED_ARG` clone. The module links the
+/// package as the context has it loaded, and its call-graph passes read
+/// `bodies`.
 ///
 /// It records the stages the package seam reads, by pass index: the
 /// body after each `inline-parametric` when a pass changed it since the
@@ -203,82 +178,44 @@ pub fn package_successors(
 /// later pass changed is the finished body. `eliminate-dead-symbols` has
 /// nothing to do: a body is finished only when a caller reaches it.
 ///
-/// In debug builds the module is verified after each pass. A refusal of the
-/// import, a pass, or the export, and a verifier finding, go to `findings`,
-/// naming the stage, and the body is left as it came.
+/// In debug builds the module is verified after each pass. A pass's refusal,
+/// and a verifier finding, go to `findings`, naming the stage, and leave the
+/// body unfinished.
 pub fn finish_package_body(
-    (name, function): (&str, MirFunction),
-    declarations: &Declarations,
-    package: PackageInputs<'_>,
+    ctx: &mut Context,
+    (name, module): (&str, ModuleOp),
+    bodies: HeldBodies<'_>,
     from: usize,
     findings: &mut Vec<String>,
-) -> FinishedPipeline {
-    let ctx = &mut Context::new();
-    let finished = crate::register(ctx)
-        .and_then(|()| finish(ctx, (name, &function), declarations, (package, from)));
-    match finished {
-        Ok(Finish::Done(finished)) => *finished,
+) -> Option<FinishedPipeline> {
+    match finish(ctx, (name, module), (bodies, from)) {
+        Ok(Finish::Done(finished)) => Some(*finished),
         Ok(Finish::Found(finding)) => {
             findings.push(finding);
-            unfinished(function)
+            None
         }
         Err(error) => {
             findings.push(format!(
                 "the package body's pre-elaboration refused: {}",
                 error.disp(ctx)
             ));
-            unfinished(function)
+            None
         }
     }
 }
 
-/// The package seam's finish when the pre-elaboration pipeline is off.
+/// The package's finish when the pre-elaboration pipeline is off: a body is
+/// finished as [`lower_lit_pipeline`] left it, running no pipeline pass.
 ///
-/// It elaborates the drops of the package body `name`, `function`, as the
-/// the emitter left it, and lowers it with `lower-lit`
-/// ([`lower_lit_pipeline`]), running no pipeline pass.
-///
-/// A refusal of the import, the drop elaboration, `lower-lit`, or the
-/// export, and a verifier finding, go to `findings`, and the body is left
-/// as it came.
+/// A `_REMOVED_ARG` clone is made by the pipeline only, so `from` is zero.
 pub fn lower_package_body(
-    (name, function): (&str, MirFunction),
-    declarations: &Declarations,
-    locate: Locate<'_>,
-    findings: &mut Vec<String>,
-) -> FinishedPipeline {
-    let ctx = &mut Context::new();
-    let lowered = crate::register(ctx)
-        .and_then(|()| lit_lowered_body(ctx, (name, &function), declarations, locate));
-    match lowered {
-        Ok(Ok(module)) => match exported(ctx, module, (name, declarations)) {
-            Ok(mut lowered) => {
-                trim_registers(&mut lowered);
-                FinishedPipeline {
-                    function: lowered,
-                    ..FinishedPipeline::default()
-                }
-            }
-            Err(error) => {
-                findings.push(format!(
-                    "the package body's `lower-lit` export refused: {}",
-                    error.disp(ctx)
-                ));
-                unfinished(function)
-            }
-        },
-        Ok(Err(finding)) => {
-            findings.push(finding);
-            unfinished(function)
-        }
-        Err(error) => {
-            findings.push(format!(
-                "the package body's `lower-lit` refused: {}",
-                error.disp(ctx)
-            ));
-            unfinished(function)
-        }
-    }
+    _ctx: &mut Context,
+    _body: (&str, ModuleOp),
+    _bodies: HeldBodies<'_>,
+    _from: usize,
+    _findings: &mut Vec<String>,
+) -> Option<FinishedPipeline> {
+    Some(FinishedPipeline::default())
 }
 
 /// Upstream's `buildCheckLITPipeline` over the generators of `module`, the
@@ -318,8 +255,7 @@ pub fn check_lit_pipeline(
 /// Upstream's `buildLowerLITPipeline` over the generators of `module`, a
 /// package body's, whose ownership the library's build has checked.
 ///
-/// The parametric import ([`import::import_parametric_program`]) made them
-/// from the emitter's bodies, declared by `declarations`. The pipeline is
+/// They are as the emitter built them, declared by `declarations`. The pipeline is
 /// [`check_lit_pipeline`] with no check: `lower-semantic-cf`, then
 /// `CheckLifetimes`' drop elaboration
 /// ([`crate::transforms::check_lifetimes::elaborate_drops`]), timed as
@@ -438,98 +374,14 @@ pub fn run_pipeline(
     Ok(findings)
 }
 
-/// The package body `name`, `function`, as the emitter left it,
-/// imported as the one generator of a module of its own keeping its slots,
-/// whose drops [`lower_lit_pipeline`] then elaborates and which it lowers;
-/// a verifier finding after it is returned as the inner error.
-fn lit_lowered_body(
-    ctx: &mut Context,
-    (name, function): (&str, &MirFunction),
-    declarations: &Declarations,
-    locate: Locate<'_>,
-) -> Result<std::result::Result<ModuleOp, String>> {
-    let mut input = function.clone();
-    input.fresh_splices.clear();
-    let program = MirProgram {
-        functions: vec![(name.to_string(), input)],
-        declarations: declarations.clone(),
-        invariant_errors: Vec::new(),
-    };
-    let module = import::import_parametric_program(ctx, &program, locate)?;
-    let mut findings = lower_lit_pipeline(ctx, module, declarations)?;
-    Ok(if findings.is_empty() {
-        Ok(module)
-    } else {
-        Err(findings.remove(0))
-    })
-}
-
-/// A linked package's bodies as their own runs of the [`PIPELINE`] pass at
-/// `stage` left them.
-struct StagedGenerators<'a> {
-    package: PackageInputs<'a>,
-    stage: usize,
-}
-
-impl PackageGenerators for StagedGenerators<'_> {
-    fn holds(&self, name: &str) -> bool {
-        !self.package.bodies.finishing_body(name) && self.package.bodies.contains(name)
+/// The generator of the package body `name` in its `module`.
+pub(crate) fn generator(ctx: &Context, module: ModuleOp, name: &str) -> Result<Ptr<Operation>> {
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        if Operation::is_op::<GeneratorOp>(op, ctx) && Signature::of(ctx, op)?.symbol == name {
+            return Ok(op);
+        }
     }
-
-    fn on_cycle(&self, name: &str) -> bool {
-        self.package.bodies.on_cycle(name, self.package.successors)
-    }
-
-    fn on_cycle_through_another(&self, name: &str) -> bool {
-        self.package
-            .bodies
-            .on_cycle_through_another(name, self.package.successors)
-    }
-
-    fn reaches_cycle(
-        &self,
-        name: &str,
-        pass: &'static str,
-        follows: &dyn Fn(&str) -> bool,
-    ) -> bool {
-        self.package
-            .bodies
-            .reaches_cycle(name, pass, self.package.successors, follows)
-    }
-
-    fn removals(&self, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)> {
-        self.package
-            .bodies
-            .staged_removals(name, self.stage)
-            .map(|(args, params)| (args.to_vec(), params.to_vec()))
-    }
-
-    fn materialize(
-        &self,
-        ctx: &mut Context,
-        module: ModuleOp,
-        declarations: &Declarations,
-        name: &str,
-    ) -> Result<Option<PackageCallee>> {
-        self.package
-            .bodies
-            .staged(name, self.stage)
-            .filter(|staged| staged.is_lowered())
-            .map(|staged| {
-                import::import_package_callee(
-                    ctx,
-                    module,
-                    declarations,
-                    (name, staged),
-                    self.package.locate,
-                )
-            })
-            .transpose()
-    }
-
-    fn declare_clone(&self, declaration: FunctionDeclaration) {
-        self.package.bodies.register_clone(declaration);
-    }
+    input_err_noloc!("the package body's module holds no generator `{name}`")
 }
 
 /// How [`finish`] ended short of a refusal.
@@ -542,47 +394,21 @@ enum Finish {
 /// [`finish_package_body`]'s run, short of reporting a refusal.
 fn finish(
     ctx: &mut Context,
-    (name, function): (&str, &MirFunction),
-    declarations: &Declarations,
-    (package, from): (PackageInputs<'_>, usize),
+    (name, module): (&str, ModuleOp),
+    (bodies, from): (HeldBodies<'_>, usize),
 ) -> Result<Finish> {
     let (mut stages, mut removals) = (Vec::new(), Vec::new());
     if let Some(made) = from.checked_sub(1) {
-        removals.push((
-            made,
-            Removals {
-                args: function.removed_args.clone(),
-                params: function.removed_params.clone(),
-            },
-        ));
+        let seed = generator(ctx, module, name)?;
+        removals.push((made, body_removals(ctx, seed)));
     }
-    let module = if from == 0 {
-        match lit_lowered_body(ctx, (name, function), declarations, package.locate)? {
-            Ok(module) => module,
-            Err(finding) => return Ok(Finish::Found(finding)),
-        }
-    } else {
-        // A clone's seed was exported after `lower-lit` ran on its
-        // generator's module.
-        let mut input = function.clone();
-        // A seed's records of its generator's splices are read by no pass
-        // before the next `mem-2-reg`, which drops them.
-        input.fresh_splices.clear();
-        trim_registers(&mut input);
-        let program = MirProgram {
-            functions: vec![(name.to_string(), input)],
-            declarations: declarations.clone(),
-            invariant_errors: Vec::new(),
-        };
-        import::import_program(ctx, &program, package.locate)?
-    };
     let mut clone = None;
     // Whether a pass changed the body since the last stage recorded, and
     // whether that stage holds records of its splices, which the next
     // `mem-2-reg` drops, changing the body a caller reads.
     let (mut changed, mut recorded) = (true, false);
     for (stage, pass) in PIPELINE.iter().enumerate().skip(from) {
-        let generators = StagedGenerators { package, stage };
+        let generators = bodies.generators_at(stage);
         let seam = PackageSeam {
             generators: &generators,
             caller: SeamCaller::PackageBody {
@@ -609,25 +435,25 @@ fn finish(
                 let run = remove_unused_params(ctx, module, None, Some(seam))?;
                 changed |= run.changed;
                 if let Some(made) = run.clone {
-                    let seed = export_body(ctx, &ExportContext::default(), made);
-                    Operation::erase(made, ctx);
-                    let (_, seed, _) = seed?;
-                    clone = Some((stage, seed));
+                    made.unlink(ctx);
+                    clone = Some((stage, made));
                 }
-                let (args, params) = body_removals(ctx, generator(ctx, module, name)?);
-                removals.push((stage, Removals { args, params }));
+                let op = generator(ctx, module, name)?;
+                removals.push((stage, body_removals(ctx, op)));
             }
             PreElaborationPass::InlineParametric => {
                 let mut run = inline_parametric(ctx, module, None, Some(seam))?;
                 changed |= run.changed;
                 if changed {
-                    let mut body = exported(ctx, module, (name, declarations))?;
-                    body.fresh_splices = run.fresh_registers.remove(name).unwrap_or_default();
-                    recorded = !body.fresh_splices.is_empty();
-                    if let Some(&count) = run.registers.get(name) {
-                        body.n_regs = body.n_regs.max(count);
-                    }
-                    stages.push((stage, Some(body)));
+                    let op = generator(ctx, module, name)?;
+                    let staged = staged_body(
+                        ctx,
+                        op,
+                        &run.fresh_registers.remove(name).unwrap_or_default(),
+                        run.registers.get(name).copied(),
+                    );
+                    recorded = !staged.fresh.is_empty();
+                    stages.push((stage, Some(staged)));
                     changed = false;
                 }
             }
@@ -644,47 +470,46 @@ fn finish(
             }
         }
     }
-    if !changed && let Some((_, last)) = stages.last_mut() {
-        *last = None;
+    if !changed
+        && let Some((_, last)) = stages.last_mut()
+        && let Some(staged) = last.take()
+    {
+        Operation::erase(staged.op, ctx);
     }
-    let mut function = exported(ctx, module, (name, declarations))?;
-    trim_registers(&mut function);
     Ok(Finish::Done(Box::new(FinishedPipeline {
-        function,
         bodies: stages,
         removals,
         clone,
     })))
 }
 
-/// The body `name` of the package body's `module`, exported.
-fn exported(
-    ctx: &Context,
-    module: ModuleOp,
-    (name, declarations): (&str, &Declarations),
-) -> Result<MirFunction> {
-    let imported = declarations.imported.clone();
-    let program = export_program(ctx, &ExportContext::default(), module, &|_| {
-        imported.clone()
-    })?;
-    match program
-        .functions
-        .into_iter()
-        .find(|(symbol, _)| symbol == name)
-    {
-        Some((_, function)) => Ok(function),
-        None => input_err_noloc!("the package body's module exports no `{name}`"),
+/// The generator `op` as `inline-parametric` left it, copied, with the
+/// records `fresh` of the run's splices into it, less the registers no value
+/// is named after since, and MIR's count of its registers: `registers`, the
+/// run's count when it spliced, or that of the registers it names.
+fn staged_body(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    fresh: &[FreshSplice],
+    registers: Option<u32>,
+) -> StagedBody {
+    let staged = clone_operation(
+        op,
+        ctx,
+        &mut IRRewriter::<DummyListener>::default(),
+        &mut IrMapping::new(),
+    );
+    let values: HashMap<u32, Value> = named_values(ctx, staged).into_iter().collect();
+    StagedBody {
+        op: staged,
+        registers: named_register_bound(ctx, staged)
+            .max(registers)
+            .unwrap_or(0),
+        fresh: fresh
+            .iter()
+            .map(|record| record.filter_map_registers(|reg| values.get(&reg.0).copied()))
+            .collect(),
     }
-}
-
-/// The generator of the package body `name` in its `module`.
-fn generator(ctx: &Context, module: ModuleOp, name: &str) -> Result<Ptr<Operation>> {
-    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
-        if Operation::is_op::<GeneratorOp>(op, ctx) && Signature::of(ctx, op)?.symbol == name {
-            return Ok(op);
-        }
-    }
-    input_err_noloc!("the package body's module holds no generator `{name}`")
 }
 
 /// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) over
@@ -713,14 +538,6 @@ fn verified(ctx: &Context, module: ModuleOp, step: &str) -> Vec<String> {
         .collect()
 }
 
-/// The body a refused finish leaves: as it came, with no stage.
-fn unfinished(function: MirFunction) -> FinishedPipeline {
-    FinishedPipeline {
-        function,
-        ..FinishedPipeline::default()
-    }
-}
-
 /// Run `pass`, the pipeline's pass at `stage`, over `module`.
 fn run_pass(
     ctx: &mut Context,
@@ -729,9 +546,7 @@ fn run_pass(
     stage: usize,
     pass: PreElaborationPass,
 ) -> Result<()> {
-    let generators = inputs
-        .package
-        .map(|package| StagedGenerators { package, stage });
+    let generators = inputs.package.map(|package| package.generators_at(stage));
     let seam = generators.as_ref().map(|generators| PackageSeam {
         generators,
         caller: SeamCaller::Program,
@@ -766,6 +581,7 @@ fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::export_declarations;
 
     #[test]
     fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
@@ -775,23 +591,17 @@ mod tests {
         let ctx = &mut Context::new();
         crate::register(ctx).expect("the dialects register");
         let module = crate::print::parse_module(ctx, input).expect("the case parses");
-        let program = export_program(ctx, &ExportContext::default(), module, &|_| None)
-            .expect("the case exports");
-        let declarations = &program.declarations;
-        let lowered = |name: &str| {
-            program
-                .functions
-                .iter()
-                .find(|(function, _)| function == name)
-                .map(|(_, function)| function.clone())
-                .expect("the case holds the function")
+        let declarations = &export_declarations(ctx, &ExportContext::default(), module, &|_| None)
+            .expect("the case's declarations read");
+        let findings = lower_lit_pipeline(ctx, module, declarations).expect("the case lowers");
+        assert!(findings.is_empty(), "{findings:?}");
+        let successors = |name: &str| {
+            let op = generator(ctx, module, name).expect("the case holds the function");
+            package_successors(ctx, (name, op), declarations)
         };
         let deinit = "S.__deinit__".to_string();
-        // `touch`'s lowered body names no destructor: its drop of `s` does.
-        assert!(package_successors("touch", &lowered("touch"), declarations).contains(&deinit));
-        assert!(
-            package_successors(&deinit, &lowered(&deinit), declarations)
-                .contains(&"touch".to_string())
-        );
+        // `touch`'s body names no destructor: its drop of `s` does.
+        assert!(successors("touch").contains(&deinit));
+        assert!(successors(&deinit).contains(&"touch".to_string()));
     }
 }

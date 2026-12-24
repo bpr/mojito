@@ -4,9 +4,9 @@
 //! Upstream's symbol table finds a callee's `kgen.generator` and reads its
 //! attributes and its signature. A package's is found so before its region
 //! is there, since MLIR's bytecode reader loads an isolated op's region
-//! only when it is materialized. A [`GeneratorHeader`] is that part: read
-//! off the op, or, for a package body no generator stands for yet, off the
-//! body its generator will be imported from.
+//! only when it is materialized. A [`GeneratorHeader`] is that part, read
+//! off the op: the program's own, or the one the package's context holds
+//! ([`crate::package::PackageBodies::header`]) before the program clones it.
 
 use std::rc::Rc;
 
@@ -19,8 +19,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 
 use mojito_checked::declarations::entry_parameter_ty;
-use mojito_mir::mir::body_slot_ty;
-use mojito_mir::mir::text::package::PackageBodies;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
@@ -69,18 +67,6 @@ impl GeneratorHeader {
             removed_params: removed_params.into(),
             removed_args: removed_args.into(),
         }))
-    }
-
-    /// The header of the generator the package body `name` of `bodies` will
-    /// be imported as ([`crate::import::GeneratorModule::materialize`]);
-    /// `None` when `bodies` hold none.
-    pub fn of_package_body(bodies: &PackageBodies, name: &str) -> Option<Self> {
-        bodies.get(name).map(|function| Self {
-            n_params: function.n_params,
-            receiver: body_slot_ty(function, 0),
-            removed_params: function.removed_params.as_slice().into(),
-            removed_args: function.removed_args.as_slice().into(),
-        })
     }
 }
 

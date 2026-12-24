@@ -30,9 +30,9 @@ use infer::ReceiverCall;
 pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     ConcreteMir, Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirOp, MirProgram, MirStructDeclaration, Reg, Signature,

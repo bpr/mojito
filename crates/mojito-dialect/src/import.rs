@@ -145,7 +145,6 @@ use mojito_ir::{
     Const, ErrorSlot, MirCaptureAccess, MirPlace, MirRefinedBound, MirWitness, Proj, Raises, Reg,
 };
 use mojito_mir::mir::text::instruction_mnemonic;
-use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{LoweredMir, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::ct::ScalarConversion;
@@ -222,6 +221,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_SYMBOL, BodyAttr, CalleeArgs, CalleeParams, PayloadErrorSlot, PayloadParamId,
     TryErrorSlotsAttr,
 };
+use crate::package::PackageBodies;
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
     AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, import_syncscope, set_access_ordering,
@@ -243,8 +243,8 @@ use crate::pop::simd::{
     ShuffleOp, SimdSelectOp, SplatOp, import_mask,
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
-use crate::rewriter::{named_values, nested_ops};
-use crate::transforms::callees::{PackageCallee, unique_identifier, witness_signature};
+use crate::rewriter::nested_ops;
+use crate::transforms::callees::witness_signature;
 use crate::transforms::remove_unused_params::clone_without_removed_arguments;
 use crate::types::{ExportContext, import_ty_args, import_type, read};
 
@@ -311,7 +311,7 @@ pub fn import_concrete_program(
 /// A program's module of `kgen.generator` ops ([`import_program`]) that
 /// takes one more generator after it is built.
 ///
-/// Each body of the package it links is imported at the module's end
+/// Each body of the package it links is cloned to the module's end
 /// when the elaboration first reaches it ([`Self::materialize`]), as
 /// upstream materializes a package's generator on its first use.
 ///
@@ -575,14 +575,17 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// The function op standing for `name`: the module's own, or, the
-    /// first time the elaboration reaches it, the body `bodies` holds for
-    /// it, imported at the module's end ([`Self::import_package_body`]).
-    /// `None` when neither the module nor the package holds a body for it.
+    /// first time the elaboration reaches it, the generator `bodies` hold
+    /// for it, cloned into the module's context at its end, carrying the
+    /// package's declaration, as upstream materializes a package's generator
+    /// into the program's module on its first use. `None` when neither the
+    /// module nor the package holds a body for it.
     ///
     /// # Errors
     ///
     /// When the package body failed its verification, which
-    /// [`PackageBodies::findings`] reports, or does not import.
+    /// [`PackageBodies::findings`] reports, or does not clone, and when the
+    /// module links no package or the package declares no `name`.
     pub fn materialize(
         &mut self,
         ctx: &mut Context,
@@ -592,53 +595,21 @@ impl<'a> GeneratorModule<'a> {
         if let Some(op) = self.function(name) {
             return Ok(Some(op));
         }
-        let Some(function) = bodies.get(name) else {
+        let Some(op) = bodies.clone_into(ctx, name)? else {
             return Ok(None);
         };
         if let Some(finding) = bodies.findings(name).first() {
             return input_err_noloc!("the package body `{name}` does not verify: {finding}");
         }
-        self.import_package_body(ctx, name, function).map(Some)
-    }
-
-    /// Import the body `function` of the linked package's function `name`
-    /// at the module's end, a `kgen.generator` carrying the package's
-    /// declaration of it.
-    ///
-    /// # Errors
-    ///
-    /// When the module links no package, or already holds `name`, or the
-    /// package declares no `name`; and every refusal of a body's import.
-    pub fn import_package_body(
-        &mut self,
-        ctx: &mut Context,
-        name: &str,
-        function: &MirFunction,
-    ) -> Result<Ptr<Operation>> {
         if self.declarations.imported.is_none() {
-            return input_err_noloc!(
-                "a module linking no package imports no package body `{name}`"
-            );
+            return input_err_noloc!("a module linking no package takes no package body `{name}`");
         }
-        if self.symbols.contains_key(name) {
-            return input_err_noloc!("the module already holds `{name}`");
-        }
-        let Some(declaration) = self.declarations.function(name) else {
+        if self.declarations.function(name).is_none() {
             return input_err_noloc!("the linked package declares no `{name}`");
-        };
-        let op = import_function(
-            ctx,
-            self.crossing,
-            &mut self.legalizer,
-            &mut self.callees,
-            name,
-            function,
-            Some(declaration),
-        )?;
+        }
+        self.define(ctx, name, op);
         self.place(ctx, op)?;
-        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-        self.symbols.insert(name.to_string(), op);
-        Ok(op)
+        Ok(Some(op))
     }
 
     /// The generator `name` without the arguments its run of
@@ -707,8 +678,8 @@ impl<'a> GeneratorModule<'a> {
     /// The module standing for `program`, as `crossing` says: its traits,
     /// its structs, a function op for each body, then one for each
     /// declaration without a body. A body of its package the program holds,
-    /// as a whole program does, carries the package's declaration, as
-    /// [`Self::import_package_body`] gives it.
+    /// as a whole program does, carries the package's declaration, as a
+    /// materialized one does ([`Self::materialize`]).
     fn build(
         ctx: &mut Context,
         program: &'a MirProgram,
@@ -881,72 +852,6 @@ pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
     replacement.set_name(ctx, result.given_name(ctx));
     result.replace_all_uses_with(ctx, &replacement);
     Operation::erase(op, ctx);
-}
-
-/// Import `staged`, the package function `name`'s body as a call-graph
-/// pass reads it at the package seam, at the end of `module`.
-///
-/// The body is MIR's `PackageBodies::staged`, imported as a
-/// `kgen.generator` carrying the package's declaration of it, named apart
-/// from the module's symbols, with MIR's count of its registers and the
-/// records of the splices its own run of the pass made, read over its
-/// values.
-///
-/// A staged body keeps the count its own run left, past the registers it
-/// names, and those records, which a finished body has not: a splice of it
-/// numbers the caller's values past that count, and its price reads the
-/// records.
-///
-/// # Errors
-///
-/// When `declarations` declare no `name`, and every refusal of a body's
-/// import.
-pub fn import_package_callee(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-    (name, staged): (&str, &MirFunction),
-    locate: Locate<'_>,
-) -> Result<PackageCallee> {
-    let Some(declaration) = declarations.function(name) else {
-        return input_err_noloc!("the linked package declares no `{name}`");
-    };
-    let mut function = staged.clone();
-    let records = std::mem::take(&mut function.fresh_splices);
-    let registers = function.n_regs;
-    mojito_mir::mir::trim_registers(&mut function);
-    let crossing = Crossing {
-        locate,
-        shadow: Shadow::Elaborated,
-    };
-    let mut callees = Callees {
-        declarations,
-        signatures: HashMap::new(),
-    };
-    let op = import_function(
-        ctx,
-        crossing,
-        &mut Legaliser::default(),
-        &mut callees,
-        name,
-        &function,
-        Some(declaration),
-    )?;
-    let symbol = unique_identifier(ctx, module, name);
-    if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
-        generator.set_symbol_name(ctx, symbol);
-    }
-    op.insert_at_back(module.get_body(ctx, 0), ctx);
-    let values: HashMap<u32, Value> = named_values(ctx, op).into_iter().collect();
-    let fresh = records
-        .iter()
-        .map(|record| record.filter_map_registers(|reg| values.get(&reg.0).copied()))
-        .collect();
-    Ok(PackageCallee {
-        op,
-        registers,
-        fresh,
-    })
 }
 
 /// The reference to `place`'s storage from `root`, the slot its root is,

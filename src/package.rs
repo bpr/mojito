@@ -2,7 +2,7 @@
 //!
 //! The library's bodies are checked, emitted, and ownership-verified once
 //! per compiler build, and kept as checked in one `std` package file
-//! (`mir::text::package`), one record per emission unit. Every compilation
+//! ([`crate::checked_package`]), one record per emission unit. Every compilation
 //! after that imports it instead of reading the library again, as upstream
 //! imports its precompiled `std.mojoc`: its link reads each library
 //! module's record (`module::package`), and it emits a body's unit and
@@ -19,20 +19,35 @@
 //! precompile`, and refuses to compile without it. A development build
 //! writes the package to `target/mojito-cache` the first time it needs it.
 
-use crate::checked_package::PackagedModule;
-use crate::compiler::{Compiler, CompilerError};
-use crate::emission::emit_package_unit;
-use crate::lang_items::{LangItem, LangMethod};
-use crate::mir::MirProgram;
-use crate::mir::text::package::{
-    FinishedPipeline, LibraryRoot, PackageBodies, PackageBytes, PackageDeclarations, PackageHeader,
-    read_package, same_body, write_package,
+use crate::checked_package::{
+    LibraryRoot, PackageBytes, PackageDeclarations, PackageHeader, PackagedModule, read_package,
+    write_package,
 };
+use crate::compiler::{Compiler, CompilerError, debug_verified};
+use crate::dialect::header::body_size;
+use crate::dialect::kgen::call::verify_symbol_uses;
+use crate::dialect::kgen::ops::{GeneratorOp, Signature};
+use crate::dialect::package::PackageBodies;
+use crate::dialect::pliron::builtin::op_interfaces::{
+    SingleBlockRegionInterface, SymbolOpInterface,
+};
+use crate::dialect::pliron::builtin::ops::ModuleOp;
+use crate::dialect::pliron::context::{Context, Ptr};
+use crate::dialect::pliron::irbuild::cloning::IrMapping;
+use crate::dialect::pliron::irbuild::equivalence::{EqResult, IgnoreConfig, operation_eq};
+use crate::dialect::pliron::linked_list::ContainsLinkedList;
+use crate::dialect::pliron::op::Op;
+use crate::dialect::pliron::operation::{Operation, verify_operation};
+use crate::dialect::pliron::printable::Printable;
+use crate::dialect::transforms::pre_elaboration::{finish_package_body, lower_package_body};
+use crate::emission::{emit_declared_program, emit_package_unit};
+use crate::lang_items::{LangItem, LangMethod};
+use crate::locations::package_locate;
 use crate::module::{
     LinkOptions, ModuleError, bundled_root, installed_prefix, link_source_recording,
 };
 use crate::module_package::{ModuleIdentity, PackageModules};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -178,57 +193,9 @@ pub fn installed_package(prefix: &Path) -> PathBuf {
 /// installed package's failure as its file and the reason.
 type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 
-/// The package seam's finishing hook: the dialects' drop elaboration,
-/// `lower-lit`, and pre-elaboration pipeline over a body as the
-/// emitter left it, from the pass at index `from`, with the stages it
-/// recorded
-/// ([`crate::dialect::transforms::pre_elaboration::finish_package_body`]).
-///
-/// Its call-graph passes read the package's other bodies as their own
-/// finishes staged them, and the walks of the package's cycles follow the
-/// callees [`crate::dialect::transforms::pre_elaboration::package_successors`] names. Its sites
-/// are placed against the files on disk ([`crate::locations::package_locate`]).
-pub(crate) fn finish_package_body(
-    name: &str,
-    function: crate::mir::MirFunction,
-    declarations: &crate::mir::MirDeclarations,
-    bodies: &PackageBodies,
-    from: usize,
-    findings: &mut Vec<String>,
-) -> FinishedPipeline {
-    crate::dialect::transforms::pre_elaboration::finish_package_body(
-        (name, function),
-        declarations,
-        crate::dialect::transforms::pre_elaboration::PackageInputs {
-            bodies,
-            successors: &crate::dialect::transforms::pre_elaboration::package_successors,
-            locate: &crate::locations::package_locate,
-        },
-        from,
-        findings,
-    )
-}
-
-/// The package seam's finishing hook with the pre-elaboration pipeline
-/// off: the dialects' drop elaboration and `lower-lit` over a body as the
-/// emitter left it
-/// ([`crate::dialect::transforms::pre_elaboration::lower_package_body`]).
-/// A `_REMOVED_ARG` clone is made by the pipeline only, so `from` is zero.
-pub(crate) fn lower_package_body(
-    name: &str,
-    function: crate::mir::MirFunction,
-    declarations: &crate::mir::MirDeclarations,
-    _bodies: &PackageBodies,
-    _from: usize,
-    findings: &mut Vec<String>,
-) -> FinishedPipeline {
-    crate::dialect::transforms::pre_elaboration::lower_package_body(
-        (name, function),
-        declarations,
-        &crate::locations::package_locate,
-        findings,
-    )
-}
+/// The generator of each function a package's unit places, by name, or why
+/// the unit is not emitted.
+type EmittedUnit = Result<HashMap<String, Ptr<Operation>>, String>;
 
 /// The header of this build's `std` package.
 fn std_header() -> PackageHeader {
@@ -321,8 +288,7 @@ fn import(
     root: &LibraryRoot,
     pre_elaboration: bool,
 ) -> Result<ImportedPackage, String> {
-    let package =
-        read_package(bytes, root, emit_package_unit).map_err(|error| error.to_string())?;
+    let package = read_package(bytes, root).map_err(|error| error.to_string())?;
     if package.header != *header {
         return Err(format!(
             "the package was built by compiler `{}`, not this one",
@@ -349,12 +315,16 @@ fn import(
         checked: Arc::new(crate::checker::DeclarationInterfaces::new(Arc::clone(
             &package.declarations,
         ))),
-        declarations: package.declarations,
-        bodies: package.bodies.finishing(if pre_elaboration {
-            finish_package_body
-        } else {
-            lower_package_body
-        }),
+        declarations: Arc::clone(&package.declarations),
+        bodies: PackageBodies::new(
+            package,
+            emit_package_unit,
+            if pre_elaboration {
+                finish_package_body
+            } else {
+                lower_package_body
+            },
+        )?,
     })
 }
 
@@ -395,13 +365,10 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
         )]));
     }
     let (compiled, interfaces) = Compiler::default().compile_for_package(&linked)?;
-    if let Some(method) = LangMethod::ALL.iter().find(|method| {
-        compiled
-            .mir()
-            .declarations
-            .function(method.symbol())
-            .is_none()
-    }) {
+    if let Some(method) = LangMethod::ALL
+        .iter()
+        .find(|method| compiled.declarations().function(method.symbol()).is_none())
+    {
         return Err(CompilerError::Verify(vec![format!(
             "the standard library lowers no `{}`, the lang method '{}.{}'",
             method.symbol(),
@@ -426,44 +393,37 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
         })
         .collect::<Result<Vec<_>, String>>()
         .map_err(|error| CompilerError::Verify(vec![error]))?;
-    let lowered = compiled.mir();
-    let mut program = MirProgram {
-        functions: Vec::new(),
-        declarations: lowered.declarations.clone(),
-        invariant_errors: lowered.invariant_errors.clone(),
-    };
-    for (name, function) in &lowered.functions {
-        if name == "__toplevel__" {
-            // Mojo runs no module initializer; the library declares none.
-            if !function.body.instrs.is_empty() {
-                return Err(CompilerError::Verify(vec![
-                    "the standard library initializes a module at run time".to_string(),
-                ]));
-            }
-            continue;
-        }
-        if !lifted_name_is_stable(name, lowered) {
-            return Err(CompilerError::Verify(vec![format!(
-                "the standard library lifts `{name}` from no function it packages"
-            )]));
-        }
-        program.functions.push((name.clone(), function.clone()));
-    }
+    let declarations = compiled.declarations();
+    let mut ctx = Context::new();
+    let library_bodies = library_bodies(&mut ctx, &compiled).map_err(CompilerError::Verify)?;
+    let functions: BTreeMap<String, usize> = library_bodies
+        .iter()
+        .map(|(name, body)| {
+            let entry = body.body(&ctx);
+            (name.clone(), entry.deref(&ctx).get_num_arguments())
+        })
+        .collect();
     let units = packaged_units(&compiled).map_err(|error| CompilerError::Verify(vec![error]))?;
     // The checker encodes its residues inside the package's type encoding,
     // so they refer to the package's type section as its other records do.
     let records = || {
         interfaces.records(
             modules,
-            program.declarations.structs.clone(),
-            program.declarations.functions.clone(),
-            program.declarations.traits.clone(),
+            declarations.structs.clone(),
+            declarations.functions.clone(),
+            declarations.traits.clone(),
         )
     };
-    let bytes = write_package(header, &library, &program, &units, records)
-        .map_err(|error| CompilerError::Verify(vec![error.to_string()]))?;
+    let bytes = write_package(
+        header,
+        &library,
+        (declarations, &functions),
+        &units,
+        records,
+    )
+    .map_err(|error| CompilerError::Verify(vec![error.to_string()]))?;
     refuse_install_paths(&bytes, &library)?;
-    refuse_unequal_units(&bytes, &program, &library)?;
+    refuse_unequal_units(&mut ctx, &bytes, &library_bodies, &library)?;
     Ok(bytes)
 }
 
@@ -499,32 +459,135 @@ fn packaged_units(
         .collect())
 }
 
+/// The library `compiled`, emitted into `ctx`: the generator of each function
+/// its package holds, by name.
+///
+/// The dialects' verifier reads the emitted module, and in debug builds MIR's
+/// does too.
+///
+/// # Errors
+///
+/// A body that is not emitted, a verifier's finding, a module initializer
+/// that runs anything, and a lifted function no importer could name as the
+/// package's own ([`lifted_name_is_stable`]).
+fn library_bodies(
+    ctx: &mut Context,
+    compiled: &crate::compiler::CompiledProgram,
+) -> Result<BTreeMap<String, GeneratorOp>, Vec<String>> {
+    let emitted = emit_declared_program(
+        ctx,
+        compiled.checked(),
+        compiled.declarations(),
+        &package_locate,
+    )?;
+    let module: ModuleOp = emitted.module;
+    verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .map_err(|error| vec![error.disp(ctx).to_string()])?;
+    let findings = debug_verified(ctx, module);
+    if !findings.is_empty() {
+        return Err(findings);
+    }
+    let mut bodies = BTreeMap::new();
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
+            continue;
+        };
+        let name = Signature::of(ctx, op)
+            .map_err(|error| vec![error.disp(ctx).to_string()])?
+            .symbol;
+        if name == "__toplevel__" {
+            // Mojo runs no module initializer; the library declares none.
+            if body_size(ctx, op).0 != 0 {
+                return Err(vec![
+                    "the standard library initializes a module at run time".to_string(),
+                ]);
+            }
+            continue;
+        }
+        bodies.insert(name, generator);
+    }
+    if let Some(name) = bodies
+        .keys()
+        .find(|name| !lifted_name_is_stable(name, &|function| bodies.contains_key(function)))
+    {
+        return Err(vec![format!(
+            "the standard library lifts `{name}` from no function it packages"
+        )]);
+    }
+    Ok(bodies)
+}
+
 /// Refuse the package `bytes` unless each of its units, emitted alone as
 /// an importer emits it, gives every function it places exactly as the
-/// library's `program` holds it, so importing the package changes no body.
+/// library's emission in `ctx`, `library_bodies`, holds it, so importing the
+/// package changes no body.
 fn refuse_unequal_units(
+    ctx: &mut Context,
     bytes: &[u8],
-    program: &MirProgram,
+    library_bodies: &BTreeMap<String, GeneratorOp>,
     root: &LibraryRoot,
 ) -> Result<(), CompilerError> {
-    let package = read_package(PackageBytes::Owned(bytes.to_vec()), root, emit_package_unit)
+    let package = read_package(PackageBytes::Owned(bytes.to_vec()), root)
         .map_err(|error| CompilerError::Verify(vec![error.to_string()]))?;
-    let findings: Vec<String> = program
-        .functions
-        .iter()
-        .filter_map(|(name, function)| match package.bodies.lowered(name) {
-            Err(error) => Some(format!("the unit of `{name}` does not lower: {error}")),
-            Ok(lowered) if !same_body(&lowered, function) => Some(format!(
-                "the unit of `{name}` lowers to another body than the library's"
-            )),
-            Ok(_) => None,
-        })
-        .collect();
+    // Each unit's functions, by where its record starts.
+    let mut units: HashMap<Option<usize>, EmittedUnit> = HashMap::new();
+    let mut findings = Vec::new();
+    for (row, (name, _)) in package.declarations.bodies().enumerate() {
+        let start = package
+            .declarations
+            .body_range(row)
+            .map(|range| range.start);
+        let unit = units.entry(start).or_insert_with(|| {
+            let unit = package.unit(row)?;
+            let functions = emit_package_unit(ctx, &unit.program, &unit.declarations)?;
+            let undecodable = unit.reached.messages(&package.declarations);
+            if undecodable.is_empty() {
+                Ok(functions.into_iter().collect())
+            } else {
+                Err(undecodable.join("; "))
+            }
+        });
+        let finding = match unit {
+            Err(error) => Some(format!("the unit of `{name}` is not emitted: {error}")),
+            Ok(functions) => match (functions.get(name), library_bodies.get(name)) {
+                (Some(&unit), Some(&library)) if equal_generators(ctx, unit, library) => None,
+                (Some(_), Some(_)) => Some(format!(
+                    "the unit of `{name}` is emitted as another body than the library's"
+                )),
+                _ => Some(format!("the unit of `{name}` does not place it")),
+            },
+        };
+        findings.extend(finding);
+    }
     if findings.is_empty() {
         Ok(())
     } else {
         Err(CompilerError::Verify(findings))
     }
+}
+
+/// Whether the detached generator `unit` is `library`, a generator of a
+/// module, but for its name there: op for op, their locations and the
+/// registers their values are named after included.
+fn equal_generators(ctx: &mut Context, unit: Ptr<Operation>, library: GeneratorOp) -> bool {
+    const COMPARED: IgnoreConfig = IgnoreConfig {
+        ignore_loc: false,
+        ignore_attr: |_, _| false,
+    };
+    // The module legalizes each name apart from its others.
+    let symbol = library.get_symbol_name(ctx);
+    let Some(generator) = Operation::get_op::<GeneratorOp>(unit, ctx) else {
+        return false;
+    };
+    generator.set_symbol_name(ctx, symbol);
+    operation_eq(
+        ctx,
+        &mut IrMapping::new(),
+        unit,
+        library.get_operation(),
+        &COMPARED,
+    ) == EqResult::Eq
 }
 
 /// Whether `name` stays the package's own in every importer.
@@ -537,15 +600,10 @@ fn refuse_unequal_units(
 /// while its owner is a function the package holds, never the module
 /// initializer. A body nested in a lifted function (a lambda in a
 /// `comptime` initializer, `$comptime$<function>$c<k>$$lambda$<n>`) is as
-/// stable as the packaged function enclosing it.
-fn lifted_name_is_stable(name: &str, program: &MirProgram) -> bool {
+/// stable as the packaged function enclosing it. `packaged` answers whether
+/// the package holds a function.
+fn lifted_name_is_stable(name: &str, packaged: &dyn Fn(&str) -> bool) -> bool {
     use crate::symbol::LiftedOwner;
-    let packaged = |owner: &str| {
-        program
-            .functions
-            .iter()
-            .any(|(function, _)| function == owner)
-    };
     match crate::symbol::lifted_owner(name) {
         None | Some(LiftedOwner::Constant(_) | LiftedOwner::Default { .. }) => true,
         Some(LiftedOwner::Numbered(owner)) => {
@@ -556,7 +614,7 @@ fn lifted_name_is_stable(name: &str, program: &MirProgram) -> bool {
                     })
                     .skip(1)
                     .find(|outer| packaged(outer))
-                    .is_some_and(|outer| lifted_name_is_stable(outer, program)))
+                    .is_some_and(|outer| lifted_name_is_stable(outer, packaged)))
         }
     }
 }
@@ -624,7 +682,14 @@ fn prune(cache: &Path, current: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::MirDeclarations;
+    use crate::checked_package::{DeclarationRecords, PACKAGE_FORMAT, Package};
+    use crate::declarations::Declarations;
+    use crate::dialect::export::mir_ordered_ops;
+    use crate::dialect::kgen::aggregate::StructCreateOp;
+    use crate::dialect::kgen::constant::SourceLocOp;
+    use crate::dialect::mojito::aggregate::FieldGetOp;
+    use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
+    use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
 
     /// A package `header` names, of the library under `/a/stdlib`, holding
     /// one empty module.
@@ -633,14 +698,10 @@ mod tests {
         write_package(
             header,
             &library("/a/stdlib"),
-            &MirProgram {
-                functions: Vec::new(),
-                declarations: MirDeclarations::default(),
-                invariant_errors: Vec::new(),
-            },
+            (&Declarations::default(), &BTreeMap::new()),
             &[],
             || {
-                Ok(crate::mir::text::package::DeclarationRecords {
+                Ok(DeclarationRecords {
                     modules: vec![PackagedModule {
                         name: "std.x".to_string(),
                         canonical: path.clone(),
@@ -693,40 +754,19 @@ mod tests {
 
     #[test]
     fn only_owner_named_lifted_functions_are_packaged() {
-        let program = MirProgram {
-            functions: vec![(
-                "List.f".to_string(),
-                crate::mir::MirFunction {
-                    body: crate::mir::MirBlock::default(),
-                    n_regs: 0,
-                    n_vars: 0,
-                    var_names: Vec::new(),
-                    n_params: 0,
-                    ref_bindings: std::collections::BTreeSet::new(),
-                    var_tys: std::collections::HashMap::new(),
-                    error_slot: None,
-                    entry_regs: Vec::new(),
-                    spans: crate::mir::SpanTable::default(),
-                    reg_types: std::collections::HashMap::new(),
-                    removed_params: Vec::new(),
-                    callee_removed_params: Vec::new(),
-                    callee_removed_args: Vec::new(),
-                    removed_args: Vec::new(),
-                    fresh_splices: Vec::new(),
-                },
-            )],
-            declarations: MirDeclarations::default(),
-            invariant_errors: Vec::new(),
-        };
-        assert!(lifted_name_is_stable("List.f", &program));
+        let packaged = |function: &str| function == "List.f";
+        assert!(lifted_name_is_stable("List.f", &packaged));
         assert!(lifted_name_is_stable(
             "$comptime$__module$std$io$stdout$module",
-            &program
+            &packaged
         ));
-        assert!(lifted_name_is_stable("$comptime$List.f$0", &program));
-        assert!(lifted_name_is_stable("$comptime$List.f$c0", &program));
-        assert!(!lifted_name_is_stable("$comptime$L$12", &program));
-        assert!(!lifted_name_is_stable("$comptime$__toplevel__$0", &program));
+        assert!(lifted_name_is_stable("$comptime$List.f$0", &packaged));
+        assert!(lifted_name_is_stable("$comptime$List.f$c0", &packaged));
+        assert!(!lifted_name_is_stable("$comptime$L$12", &packaged));
+        assert!(!lifted_name_is_stable(
+            "$comptime$__toplevel__$0",
+            &packaged
+        ));
     }
 
     #[test]
@@ -902,25 +942,17 @@ mod tests {
 
     #[test]
     fn a_package_body_reads_at_its_first_inline_parametric_run_as_that_run_left_it() {
-        fn reads_a_made_struct(block: &crate::mir::MirBlock) -> bool {
-            use crate::mir::MirInstr;
-            let made: Vec<_> = block
-                .instrs
-                .iter()
-                .filter_map(|instruction| match &**instruction {
-                    MirInstr::MakeStruct { dest, .. } => Some(*dest),
-                    _ => None,
-                })
-                .collect();
-            block.instrs.iter().any(|instruction| {
-                matches!(&**instruction, MirInstr::GetField { base, .. } if made.contains(base))
+        fn reads_a_made_struct(ctx: &Context, body: Ptr<Operation>) -> bool {
+            mir_ordered_ops(ctx, body).into_iter().any(|op| {
+                Operation::is_op::<FieldGetOp>(op, ctx)
+                    && op
+                        .deref(ctx)
+                        .get_operand(0)
+                        .defining_op()
+                        .is_some_and(|made| Operation::is_op::<StructCreateOp>(made, ctx))
             })
         }
-        let bodies = bundled_bodies().finishing(super::finish_package_body);
-        let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
-            .iter()
-            .position(|pass| pass.name() == "inline-parametric")
-            .expect("the pipeline runs `inline-parametric`");
+        let bodies = bundled_bodies(finish_package_body);
         let (name, _) = bodies
             .functions_prefixed("SIMD.__eq__")
             .next()
@@ -928,12 +960,12 @@ mod tests {
         // Its first run splices `Bool.__init__`, whose made struct the
         // caller reads straight back out; the next round's cleanup folds
         // the read.
-        let first = bodies.staged(name, stage).expect("the body finishes");
-        assert!(!first.fresh_splices.is_empty(), "{name}");
-        assert!(reads_a_made_struct(&first.body), "{name}");
-        let finished = bodies.get(name).expect("the body finishes");
-        assert!(finished.fresh_splices.is_empty(), "{name}");
-        assert!(!reads_a_made_struct(&finished.body), "{name}");
+        let mut ctx = dialect_context();
+        let first = at_first_inline_parametric(&mut ctx, &bodies, name);
+        assert!(!first.fresh.is_empty(), "{name}");
+        assert!(reads_a_made_struct(&ctx, first.op), "{name}");
+        let finished = finished_body(&mut ctx, &bodies, name);
+        assert!(!reads_a_made_struct(&ctx, finished), "{name}");
     }
 
     /// `source_location()`'s `kgen.source_loc` counts `inlineCount = 0`, and
@@ -943,49 +975,47 @@ mod tests {
     /// finished body.
     #[test]
     fn a_package_body_keeps_a_source_location_no_inlining_reached() {
-        fn locates(block: &crate::mir::MirBlock) -> bool {
-            block.instrs.iter().any(|instruction| {
-                matches!(&**instruction, crate::mir::MirInstr::SourceLoc { .. })
-                    || crate::mir::instruction_regions(instruction)
-                        .into_iter()
-                        .any(locates)
-            })
+        fn locates(ctx: &Context, body: Ptr<Operation>) -> bool {
+            mir_ordered_ops(ctx, body)
+                .into_iter()
+                .any(|op| Operation::is_op::<SourceLocOp>(op, ctx))
         }
-        let bodies = bundled_bodies().finishing(super::finish_package_body);
-        let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
-            .iter()
-            .position(|pass| pass.name() == "inline-parametric")
-            .expect("the pipeline runs `inline-parametric`");
+        let bodies = bundled_bodies(finish_package_body);
         let (name, _) = bodies
             .functions_prefixed("__module$std$reflection$location$source_location")
             .next()
             .expect("the package defines `source_location`");
         assert!(bodies.findings(name).is_empty(), "{name}");
-        let staged = bodies.staged(name, stage).expect("the body finishes");
-        assert!(locates(&staged.body), "{name}");
-        let finished = bodies.get(name).expect("the body finishes");
-        assert!(locates(&finished.body), "{name}");
+        let mut ctx = dialect_context();
+        let staged = at_first_inline_parametric(&mut ctx, &bodies, name);
+        assert!(locates(&ctx, staged.op), "{name}");
+        let finished = finished_body(&mut ctx, &bodies, name);
+        assert!(locates(&ctx, finished), "{name}");
     }
 
     #[test]
     fn a_package_declaration_that_does_not_decode_fails_only_a_program_reaching_it() {
         let (package, entry) = undecodable_declaration("List");
+        let bodies = bodies_of(package, finish_package_body);
         let reaching = Compiler::default()
             .compile_source(
                 "def main():\n    var xs: List[Int] = [1]\n    print(len(xs))\n",
                 Path::new("main.mojo"),
             )
             .expect("compiles");
-        let error = elaborate_linked(&reaching, &package).expect_err("a reached record fails");
+        let error = elaborate_linked(&reaching, &bodies).expect_err("a reached record fails");
         assert_eq!(error.kind, crate::native::mono::MonoErrorKind::Decode);
         assert!(error.construct.contains("`List`"), "{error}");
-        assert!(matches!(package.declarations.decode(entry), Some(Err(_))));
+        assert!(matches!(
+            bodies.package().declarations.decode(entry),
+            Some(Err(_))
+        ));
         // The failed record stays in the shared package; a program that
         // does not reach it is not refused for it.
         let unreaching = Compiler::default()
             .compile_source("def main():\n    var x = 1\n", Path::new("main.mojo"))
             .expect("compiles");
-        assert!(elaborate_linked(&unreaching, &package).is_ok());
+        assert!(elaborate_linked(&unreaching, &bodies).is_ok());
         let execution = Compiler::default()
             .compile_source(
                 "def main():\n    var xs: List[Int] = [1]\n    print(len(xs))\n",
@@ -999,7 +1029,15 @@ mod tests {
     #[test]
     fn a_package_body_whose_lowering_reaches_an_undecodable_declaration_names_it() {
         let (package, _) = undecodable_declaration("List");
-        let bodies = package.bodies.finishing(super::finish_package_body);
+        let row = package
+            .declarations
+            .body_row("List.__len__")
+            .expect("the package holds the body");
+        let unit = package.unit(row).expect("the unit decodes");
+        let _ = emit_package_unit(&mut dialect_context(), &unit.program, &unit.declarations);
+        let reached = unit.reached.messages(&package.declarations);
+        assert!(reached[0].contains("`List`"), "{reached:?}");
+        let bodies = bodies_of(package, finish_package_body);
         let undecodable = "package declaration `List` does not decode";
         // `List.__len__` verifies clean without its struct's parameters;
         // `List.clear` carries the symptoms too.
@@ -1007,10 +1045,6 @@ mod tests {
             assert!(bodies.reached(name)[0].contains(undecodable), "{name}");
             assert!(bodies.findings(name)[0].contains(undecodable), "{name}");
         }
-        let error = bodies
-            .lowered("List.__len__")
-            .expect_err("its lowering reached `List`");
-        assert!(error.contains("`List`"), "{error}");
         // A body reaching no `List` is not charged with another body's
         // reach.
         let unreaching = "__module$std$algorithms$next_pow2";
@@ -1022,7 +1056,7 @@ mod tests {
     fn the_elaboration_refuses_a_package_body_whose_materialization_reached_an_undecodable_declaration()
      {
         let (package, _) = undecodable_declaration("List");
-        let bodies = package.bodies.finishing(super::finish_package_body);
+        let bodies = bodies_of(package, finish_package_body);
         // The program's own view links the process's clean package, so only
         // a body's verdict names the record.
         let compiled = Compiler::default()
@@ -1039,7 +1073,7 @@ mod tests {
 
     /// A private copy of the bundled package whose declaration record
     /// `name` does not decode, and that record's entry.
-    fn undecodable_declaration(name: &str) -> (crate::mir::text::package::Package, usize) {
+    fn undecodable_declaration(name: &str) -> (Package, usize) {
         bundled_std_package(true)
             .expect("the installed package reads")
             .expect("the bundled library packages");
@@ -1047,14 +1081,14 @@ mod tests {
         let mut bytes = std::fs::read(&path).expect("the package is cached");
         let root = bundled_root().expect("a bundled library").join("stdlib");
         let root = LibraryRoot::new(&root);
-        let clean = read_package(PackageBytes::Owned(bytes.clone()), &root, emit_package_unit)
+        let clean = read_package(PackageBytes::Owned(bytes.clone()), &root)
             .expect("the cached package reads");
         let directory = clean.declarations.directory();
         let (entry, declaration) = (0..directory.declaration_count())
             .filter_map(|entry| Some((entry, directory.declaration(entry)?)))
             .find(|(_, declaration)| declaration.name == name)
             .expect("the package declares the record");
-        let header = crate::mir::text::package::PACKAGE_FORMAT.len() + 1;
+        let header = PACKAGE_FORMAT.len() + 1;
         let length = u64::from_le_bytes(
             bytes[header..header + 8]
                 .try_into()
@@ -1063,44 +1097,46 @@ mod tests {
         let start = header + 8 + usize::try_from(length).expect("a length");
         let lowered = start + declaration.record.start;
         bytes[lowered..lowered + declaration.residue].fill(0xFF);
-        let package = read_package(PackageBytes::Owned(bytes), &root, emit_package_unit)
-            .expect("the corrupted package reads");
+        let package =
+            read_package(PackageBytes::Owned(bytes), &root).expect("the corrupted package reads");
         (package, entry)
     }
 
-    /// Elaborate `compiled` against `package`, its declarations and bodies
-    /// alike, through a view of the package's declarations of its own.
+    /// Elaborate `compiled` against the package of `bodies`, its declarations
+    /// and bodies alike, through a view of the package's declarations of its
+    /// own.
     fn elaborate_linked(
         compiled: &crate::compiler::CompiledProgram,
-        package: &crate::mir::text::package::Package,
+        bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
         let mut mir = compiled.elaborated_mir().clone();
-        crate::declarations::link_declarations(&mut mir.declarations, &package.declarations);
-        elaborate_importing(&mir, &package.bodies)
+        crate::declarations::link_declarations(
+            &mut mir.declarations,
+            &bodies.package().declarations,
+        );
+        elaborate_importing(&mir, bodies)
     }
 
     /// A private copy of the bundled package whose every body, finished as
     /// the importer finishes it, carries one verifier finding.
     fn failing_bodies() -> PackageBodies {
         fn failing(
-            name: &str,
-            function: crate::mir::MirFunction,
-            declarations: &MirDeclarations,
-            bodies: &PackageBodies,
+            ctx: &mut Context,
+            (name, module): (&str, ModuleOp),
+            bodies: HeldBodies<'_>,
             from: usize,
             findings: &mut Vec<String>,
-        ) -> crate::mir::text::package::FinishedPipeline {
-            let finished =
-                super::finish_package_body(name, function, declarations, bodies, from, findings);
+        ) -> Option<FinishedPipeline> {
+            let finished = finish_package_body(ctx, (name, module), bodies, from, findings);
             findings.push(format!("probe finding in `{name}`"));
             finished
         }
-        bundled_bodies().finishing(failing)
+        bundled_bodies(failing)
     }
 
-    /// A private copy of the bundled package's bodies, which finish as
-    /// nothing until given their hooks.
-    fn bundled_bodies() -> PackageBodies {
+    /// A private copy of the bundled package's bodies, each finished by
+    /// `finish`.
+    fn bundled_bodies(finish: BodyFinish) -> PackageBodies {
         bundled_std_package(true)
             .expect("the installed package reads")
             .expect("the bundled library packages");
@@ -1109,9 +1145,47 @@ mod tests {
             .and_then(|file| PackageBytes::map(&file))
             .expect("the package is cached");
         let root = bundled_root().expect("a bundled library").join("stdlib");
-        read_package(bytes, &LibraryRoot::new(&root), emit_package_unit)
-            .expect("the cached package reads")
-            .bodies
+        let package =
+            read_package(bytes, &LibraryRoot::new(&root)).expect("the cached package reads");
+        bodies_of(package, finish)
+    }
+
+    fn bodies_of(package: Package, finish: BodyFinish) -> PackageBodies {
+        PackageBodies::new(package, emit_package_unit, finish).expect("the dialects register")
+    }
+
+    fn dialect_context() -> Context {
+        let mut ctx = Context::new();
+        crate::dialect::register(&mut ctx).expect("the dialects register");
+        ctx
+    }
+
+    /// The body of `name` as a caller's first `inline-parametric` reads it,
+    /// in a module of its own in `ctx`.
+    fn at_first_inline_parametric(
+        ctx: &mut Context,
+        bodies: &PackageBodies,
+        name: &str,
+    ) -> PackageCallee {
+        let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
+            .iter()
+            .position(|pass| pass.name() == "inline-parametric")
+            .expect("the pipeline runs `inline-parametric`");
+        let module = ModuleOp::new(ctx, "caller".try_into().expect("an identifier"));
+        let declarations = Declarations::of_package(Arc::clone(&bodies.package().declarations));
+        bodies
+            .generators_at(stage)
+            .materialize(ctx, module, &declarations, name)
+            .unwrap_or_else(|error| panic!("`{name}` clones: {}", error.disp(ctx)))
+            .expect("the body finishes")
+    }
+
+    /// The finished body of `name`, cloned into `ctx`.
+    fn finished_body(ctx: &mut Context, bodies: &PackageBodies, name: &str) -> Ptr<Operation> {
+        bodies
+            .clone_into(ctx, name)
+            .unwrap_or_else(|error| panic!("`{name}` clones: {}", error.disp(ctx)))
+            .expect("the body finishes")
     }
 
     fn elaborate_against(
@@ -1127,8 +1201,7 @@ mod tests {
         mir: &crate::mir::MirProgram,
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
-        let mut ctx = crate::dialect::pliron::context::Context::new();
-        crate::dialect::register(&mut ctx).expect("the dialects register");
+        let mut ctx = dialect_context();
         crate::native::elaborate::elaborate(
             &mut ctx,
             &|_| None,

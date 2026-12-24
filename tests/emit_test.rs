@@ -53,6 +53,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
+use mojito::checked_package::Package;
 use mojito::compiler::CompiledProgram;
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::{export_body, mir_ordered_ops};
@@ -70,7 +71,6 @@ use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
 use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
 use mojito::mir::text::disassemble_functions;
-use mojito::mir::text::package::PackageBodies;
 use mojito::mir::{MirFunction, MirProgram};
 use mojito::token::SourceSpan;
 
@@ -8895,7 +8895,7 @@ fn library_bodies_emit() {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(&row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if let Err(error) = emit_package_unit(&package.bodies, row) {
+                    if let Err(error) = emit_package_unit(package.bodies.package(), row) {
                         let name = package.declarations.body_name(row);
                         wrong
                             .lock()
@@ -8912,8 +8912,8 @@ fn library_bodies_emit() {
 
 /// Emit every function of the package unit placing the function at `row`,
 /// which is among them.
-fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<(), String> {
-    let unit = bodies.unit(row)?;
+fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
+    let unit = package.unit(row)?;
     let input = EmitInput {
         checked: unit.program.program(),
         declarations: &unit.declarations,
