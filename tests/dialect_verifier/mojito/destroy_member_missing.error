@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.destroy` of a Mem names none, but its __deinit__ is `Mem.__deinit__`

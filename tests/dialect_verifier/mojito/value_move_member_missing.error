@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.value_move` of a Mem names none, but its __moveinit__ is `Mem.__moveinit__`

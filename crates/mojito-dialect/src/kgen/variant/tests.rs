@@ -17,24 +17,24 @@ use mojito_types::types::{Ty, TyKind, VariantIndex};
 
 use super::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use crate::effects::MemoryEffectsInterface;
-use crate::kgen::call::tests::{
-    body, crosses, declaration, effects_cross, first, invalid, module, program,
-};
+use crate::kgen::call::tests::{body, crosses, effects_cross, first, invalid, module, program};
 use crate::kgen::memory::ATTR_KEY_INDEX;
+use crate::lit::var::tests::{declaring_members, nominal};
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
 use crate::types::import_type;
 
 #[test]
 fn every_variant_value_form_round_trips() {
-    crosses(&every_form(None));
-    effects_cross(&every_form(None));
+    crosses(&every_form());
+    effects_cross(&every_form());
 }
 
-/// A construction and a copy naming their constructor keep it.
+/// A construction and a copy naming the constructor their payload's struct
+/// records keep it.
 #[test]
 fn a_named_constructor_round_trips() {
-    crosses(&every_form(Some("member")));
-    effects_cross(&every_form(Some("member")));
+    crosses(&named_form());
+    effects_cross(&named_form());
 }
 
 /// Each op declares its core row's effects: the test and the take
@@ -42,7 +42,7 @@ fn a_named_constructor_round_trips() {
 /// when they name a constructor.
 #[test]
 fn each_op_declares_its_core_rows_effects() {
-    let (ctx, plain) = module(&every_form(None));
+    let (ctx, plain) = module(&every_form());
     let root = plain.get_operation();
     let declared = |op: Option<Ptr<Operation>>| {
         let op = Operation::get_op_dyn(op.unwrap(), &ctx);
@@ -77,7 +77,7 @@ fn each_op_declares_its_core_rows_effects() {
     assert_eq!(create(&ctx, root).effects(&ctx), Effects::PURE);
     assert!(!create(&ctx, root).has_side_effects(&ctx));
     assert_eq!(copy(&ctx, root).effects(&ctx), Effects::READS);
-    let (ctx, named) = module(&every_form(Some("member")));
+    let (ctx, named) = module(&named_form());
     let root = named.get_operation();
     assert_eq!(
         create(&ctx, root).effects(&ctx),
@@ -93,7 +93,7 @@ fn each_op_declares_its_core_rows_effects() {
 /// VC1.
 #[test]
 fn a_create_of_no_variant_is_refused() {
-    let (ctx, module) = edited::<VariantCreateOp>(&every_form(None), |ctx, op| {
+    let (ctx, module) = edited::<VariantCreateOp>(&every_form(), |ctx, op| {
         retype_result(ctx, op, &Ty::int());
     });
     invalid(
@@ -106,14 +106,14 @@ fn a_create_of_no_variant_is_refused() {
 /// VC2.
 #[test]
 fn a_create_without_its_index_is_refused() {
-    let (ctx, module) = edited::<VariantCreateOp>(&every_form(None), drop_index);
+    let (ctx, module) = edited::<VariantCreateOp>(&every_form(), drop_index);
     invalid(&ctx, module, "`kgen.variant_create` carries its `index`");
 }
 
 /// VC3.
 #[test]
 fn a_create_past_the_alternatives_is_refused() {
-    let program = variants(&[(5, variant())], vec![make(5, 0, 2, None)]);
+    let program = variants(&[(5, variant())], vec![make(5, 0, 2)]);
     let (ctx, module) = module(&program);
     invalid(&ctx, module, "index 2 is out of bounds of 2 alternatives");
 }
@@ -121,7 +121,7 @@ fn a_create_past_the_alternatives_is_refused() {
 /// VC4: upstream's rule that the operand is the selected alternative.
 #[test]
 fn a_create_of_another_payload_is_refused() {
-    let program = variants(&[(5, variant())], vec![make(5, 1, 0, None)]);
+    let program = variants(&[(5, variant())], vec![make(5, 1, 0)]);
     let (ctx, module) = module(&program);
     invalid(
         &ctx,
@@ -141,7 +141,7 @@ fn a_test_of_no_variant_is_refused() {
 /// VI3.
 #[test]
 fn a_test_yielding_no_condition_is_refused() {
-    let (ctx, module) = edited::<VariantIsOp>(&every_form(None), |ctx, op| {
+    let (ctx, module) = edited::<VariantIsOp>(&every_form(), |ctx, op| {
         retype_result(ctx, op, &Ty::int());
     });
     invalid(&ctx, module, "`kgen.variant_is` yields a condition");
@@ -158,7 +158,7 @@ fn a_get_of_no_variant_is_refused() {
 /// VG4: upstream's rule that the result is the selected alternative.
 #[test]
 fn a_get_of_another_payload_is_refused() {
-    let (ctx, module) = edited::<VariantGetOp>(&every_form(None), |ctx, op| {
+    let (ctx, module) = edited::<VariantGetOp>(&every_form(), |ctx, op| {
         retype_result(ctx, op, &Ty::bool());
     });
     invalid(
@@ -183,7 +183,7 @@ fn a_take_of_no_variant_is_refused() {
 /// VK3.
 #[test]
 fn a_take_past_the_alternatives_is_refused() {
-    let (ctx, module) = edited::<VariantTakeOp>(&every_form(None), |ctx, op| {
+    let (ctx, module) = edited::<VariantTakeOp>(&every_form(), |ctx, op| {
         let index = crate::pop::memory::index_attr(ctx, 2);
         op.deref_mut(ctx)
             .attributes
@@ -195,7 +195,7 @@ fn a_take_past_the_alternatives_is_refused() {
 /// VY1.
 #[test]
 fn a_copy_of_no_variant_is_refused() {
-    let program = variants(&[(5, Ty::int())], vec![copy(5, 0, 0, None)]);
+    let program = variants(&[(5, Ty::int())], vec![copy(5, 0, 0)]);
     let (ctx, module) = module(&program);
     invalid(
         &ctx,
@@ -207,7 +207,7 @@ fn a_copy_of_no_variant_is_refused() {
 /// VY3.
 #[test]
 fn a_copy_into_another_type_is_refused() {
-    let (ctx, module) = edited::<VariantCopyOp>(&every_form(None), |ctx, op| {
+    let (ctx, module) = edited::<VariantCopyOp>(&every_form(), |ctx, op| {
         let other: Ty = TyKind::Variant(vec![Ty::bool(), Ty::int()]).into();
         retype_result(ctx, op, &other);
     });
@@ -215,10 +215,10 @@ fn a_copy_into_another_type_is_refused() {
 }
 
 /// Every variant value form: a construction of `%r0`, a test and a
-/// checked read of `%r2`, a copy of it, and a take of the copy, the
-/// construction and the copy naming `member` when it is given.
-fn every_form(member: Option<&str>) -> MirProgram {
-    let mut program = variants(
+/// checked read of `%r2`, a copy of it, and a take of the copy, none
+/// naming a member, since an `Int`'s copy and move run none.
+fn every_form() -> MirProgram {
+    variants(
         &[
             (5, variant()),
             (6, Ty::bool()),
@@ -227,20 +227,42 @@ fn every_form(member: Option<&str>) -> MirProgram {
             (9, Ty::int()),
         ],
         vec![
-            make(5, 0, 0, member),
+            make(5, 0, 0),
             is(6, 2, 1),
             get(7, 2, 0),
-            copy(8, 2, 0, member),
+            copy(8, 2, 0),
             take(9, 8, 0),
         ],
+    )
+}
+
+/// `f(%r0: Int, %r1: S, %r2: Variant[S, Bool]) -> Int`, holding a
+/// construction of `%r1` and a copy of `%r2`, each naming the member that
+/// `S` records.
+fn named_form() -> MirProgram {
+    let alternatives = vec![nominal(), Ty::bool()];
+    let variant = Ty::new(TyKind::Variant(alternatives.clone()));
+    let body = body(
+        &[(0, Ty::int()), (1, nominal()), (2, variant.clone())],
+        &[(3, variant.clone()), (4, variant)],
+        vec![
+            MirInstr::MakeVariant {
+                dest: Reg(3),
+                alternatives,
+                index: VariantIndex::Known(0),
+                value: Reg(1),
+                constructor: Some(SymbolRef::new("S.__moveinit__")),
+            },
+            MirInstr::VariantCopy {
+                dest: Reg(4),
+                variant: Reg(2),
+                index: VariantIndex::Known(0),
+                constructor: Some(SymbolRef::new("S.__copyinit__")),
+            },
+        ],
+        MirTerm::Return(Some(Reg(0))),
     );
-    if let Some(member) = member {
-        program
-            .declarations
-            .functions
-            .push(declaration(member, &[Ty::int()], Ty::int()));
-    }
-    program
+    declaring_members(program(body, Vec::new()), &["__copyinit__", "__moveinit__"])
 }
 
 /// `f(%r0: Int, %r1: Bool, %r2: Variant[Int, Bool]) -> Int` over
@@ -282,13 +304,13 @@ fn variant() -> Ty {
     TyKind::Variant(vec![Ty::int(), Ty::bool()]).into()
 }
 
-fn make(dest: u32, value: u32, index: usize, member: Option<&str>) -> MirInstr {
+fn make(dest: u32, value: u32, index: usize) -> MirInstr {
     MirInstr::MakeVariant {
         dest: Reg(dest),
         alternatives: vec![Ty::int(), Ty::bool()],
         index: VariantIndex::Known(index),
         value: Reg(value),
-        constructor: member.map(SymbolRef::new),
+        constructor: None,
     }
 }
 
@@ -316,11 +338,11 @@ fn take(dest: u32, variant: u32, index: usize) -> MirInstr {
     }
 }
 
-fn copy(dest: u32, variant: u32, index: usize, member: Option<&str>) -> MirInstr {
+fn copy(dest: u32, variant: u32, index: usize) -> MirInstr {
     MirInstr::VariantCopy {
         dest: Reg(dest),
         variant: Reg(variant),
         index: VariantIndex::Known(index),
-        constructor: member.map(SymbolRef::new),
+        constructor: None,
     }
 }

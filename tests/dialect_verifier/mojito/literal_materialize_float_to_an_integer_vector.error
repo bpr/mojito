@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.literal_materialize` converts a lit.struct <"FloatLiteral" [Val(<pop.float_literal  | Constant(PopFloatLiteral("1/2"))>)]> to a kgen.simd <Known(4), Known(int32)>, whose lane cannot hold one

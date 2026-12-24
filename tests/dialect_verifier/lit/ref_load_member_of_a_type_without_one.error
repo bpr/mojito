@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <771, 772, Absent>>["var_use.mojo": line: 36, column: 12], fused<mojito.span <771, 772, Some(0)>>["var_use.mojo": line: 36, column: 12]]] Compilation error: verification failed.
+`lit.ref_load` of a Reg names `Mem.__copyinit__`, but its __copyinit__ is none

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <469, 475, Absent>>["closure_make.mojo": line: 17, column: 13], fused<mojito.span <469, 475, Absent>>["closure_make.mojo": line: 17, column: 13]]] Compilation error: verification failed.
+`mojito.closure_make` of `closes$nested` binds compile-time arguments of a callee that declares none

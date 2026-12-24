@@ -26,6 +26,7 @@ use mojito_ir::call_bindings::{
     addressed_operand, call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
 use mojito_ir::fold as rules;
+use mojito_ir::type_facts::types_compatible;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -35,6 +36,7 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterf
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
 use crate::pop::memory::address_element;
+use crate::types::{ExportContext, export_type};
 
 /// `mojito.pointer_convert`: its operand's address retyped among a
 /// `Pointer`, a `!kgen.pointer`, and a `!lit.ref` of one element, as MIR's
@@ -80,6 +82,9 @@ impl FoldInterface for PointerConvertOp {
     }
 }
 
+/// The conversion is among the three address types, stands for no
+/// `lit.ref.to_pointer`, and keeps the element and a known address space.
+/// Origins are not compared: a `!kgen.pointer` has none.
 impl Verify for PointerConvertOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let from = self.get_operand(ctx).get_type(ctx);
@@ -97,6 +102,30 @@ impl Verify for PointerConvertOp {
                 self.loc(ctx),
                 "`mojito.pointer_convert` from {} to its pointer is `lit.ref_to_pointer`",
                 from.disp(ctx)
+            );
+        }
+        let params = ExportContext::default();
+        let (found, made) = (
+            export_type(ctx, &params, from)?,
+            export_type(ctx, &params, to)?,
+        );
+        let (Some((from_element, from_space)), Some((to_element, to_space))) =
+            (found.kind().address_parts(), made.kind().address_parts())
+        else {
+            return Ok(());
+        };
+        if !types_compatible(from_element, to_element) {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.pointer_convert` from {found} to {made} changes the element type"
+            );
+        }
+        if let (Some(from), Some(to)) = (from_space.known(), to_space.known())
+            && from != to
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.pointer_convert` from {found} to {made} changes the address space"
             );
         }
         Ok(())

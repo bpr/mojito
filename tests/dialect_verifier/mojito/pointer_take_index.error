@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1344, 1395, Absent>>["lifecycle.mojo": line: 55, column: 40], fused<mojito.span <1344, 1395, Absent>>["lifecycle.mojo": line: 55, column: 40]]] Compilation error: verification failed.
+`mojito.pointer_take` reads at a Pointer[Mem, MutUntrackedOrigin], not an Int

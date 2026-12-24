@@ -37,6 +37,7 @@ use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::StructCreateOp;
+use crate::kgen::call::verify::verify_closure;
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, PointerType, StructType};
 use crate::lit::types::{RefType, StructType as NominalStructType};
@@ -222,13 +223,13 @@ impl SideEffects for ClosureMakeOp {
 }
 
 /// MIR's `closure.make` rule, over the types: the op names its function,
-/// yields a callable, and captures addresses. Whether the function is the
-/// module's is [`crate::kgen::call::verify_symbol_uses`]'s.
+/// yields a callable, and captures addresses, which its function's signature
+/// takes ([`verify_closure`]). Whether the function is the module's is [`crate::kgen::call::verify_symbol_uses`]'s.
 impl Verify for ClosureMakeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.callee(ctx).is_none() {
+        let Some(callee) = self.callee(ctx) else {
             return verify_err!(self.loc(ctx), "`mojito.closure_make` carries its `callee`");
-        }
+        };
         let result = self.result_type(ctx);
         if read::<FuncType>(ctx, result).is_none() && read::<GeneratorType>(ctx, result).is_none() {
             return verify_err!(
@@ -247,6 +248,6 @@ impl Verify for ClosureMakeOp {
                 );
             }
         }
-        Ok(())
+        verify_closure(ctx, *self, &callee)
     }
 }

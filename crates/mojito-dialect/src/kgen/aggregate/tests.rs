@@ -26,7 +26,6 @@ use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr, verify_symbol_uses};
 use crate::kgen::constant::{bool_scalar, import_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::{ATTR_KEY_FIELD, ClosureMakeOp, FieldGetOp};
-use crate::types::import_type;
 
 fn address(element: Ty) -> Ty {
     Ty::kgen_pointer(element, AddressSpaceSlot::Known(0))
@@ -518,11 +517,10 @@ fn a_closure_capturing_a_value_is_refused() {
 #[test]
 fn a_closure_of_an_unknown_function_is_refused() {
     let (ctx, module) = edited::<ClosureMakeOp>(&every_form(), |ctx, op| {
-        let signature = import_type(ctx, &closure()).unwrap();
+        let closure = Operation::get_op::<ClosureMakeOp>(op, ctx).unwrap();
         let callee = FuncSymbolAttr {
             symbol: "h".to_string(),
-            arguments: Vec::new(),
-            signature,
+            ..closure.callee(ctx).unwrap()
         };
         op.deref_mut(ctx)
             .attributes

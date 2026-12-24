@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.storage_get` reads at a Tuple[Reg, Int], not an Int

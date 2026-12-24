@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1274, 1275, Absent>>["lifecycle.mojo": line: 51, column: 9], fused<mojito.span <1274, 1275, Absent>>["lifecycle.mojo": line: 51, column: 9]]] Compilation error: verification failed.
+`mojito.pointer_destroy` takes a mutable pointer to a Reg, not a ref[origin@388] Mem

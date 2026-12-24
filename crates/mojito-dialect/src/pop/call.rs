@@ -35,6 +35,7 @@ use pliron::verify_err;
 use mojito_ir::Const;
 use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
+use mojito_types::ffi;
 
 use super::memory::index_attr;
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -135,15 +136,44 @@ impl SideEffects for ExternalCallOp {
 
 /// Upstream's `AttrOfType<KGEN_StringType>` callee, a closed name (EC1),
 /// and its `Optional<AnyType>` result (EC2).
+///
+/// The callee is one of [`ffi::CALLEES`], at its prototype's arity, and
+/// yields a value when its prototype returns one. The table is
+/// Mojito's own: upstream's `ExternalCallOp::verify` lets the linker decide
+/// the symbol.
 impl Verify for ExternalCallOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.callee(ctx).is_err() {
+        let Ok(symbol) = self.callee(ctx) else {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.external_call` names its callee by a `!kgen.string` `func`"
             );
+        };
+        verify_optional_result(self, ctx)?;
+        let Some(row) = ffi::callee(&symbol) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.external_call` of `{symbol}`, which is not in the libc table"
+            );
+        };
+        let (count, results) = {
+            let operation = self.get_operation().deref(ctx);
+            (operation.get_num_operands(), operation.get_num_results())
+        };
+        let (min, max) = row.arity();
+        if !(min..=max).contains(&count) {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.external_call` of `{symbol}` passes {count} arguments"
+            );
         }
-        verify_optional_result(self, ctx)
+        if (row.ret == ffi::CType::Void) != (results == 0) {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.external_call` of `{symbol}` yields {results} results, unlike its prototype"
+            );
+        }
+        Ok(())
     }
 }
 

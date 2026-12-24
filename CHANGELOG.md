@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' verifiers now hold a literal's conversion, a pointer
+  conversion, a pointer load, a storage read, a closure's captures, and an
+  external call to what each op says of itself, and each copy, move, death,
+  and use to the lifecycle member its type's declaration records, as
+  upstream's op verifiers and `FuncSymbolAttr::verifySymbolUses` do. Only
+  the MIR verifier did (R3527, `tests/dialect_verifier/`).
+
 - The dialects' verifiers now hold a load, a store, a binding, a place's
   steps, a reference made of a place, and a loan to the slot and the storage
   they name, where upstream's op verifiers and

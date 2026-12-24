@@ -6375,13 +6375,13 @@ member's `Self` is its receiver's value type (`bind_trait_self`); a
 binder has one source, so `bind_type` and `bind_value` keep the first
 binding. Elaborated MIR carries none.
 
-A rule over ops sits where upstream has it. An op's own verifier compares
-what its operands, results, and attributes say: a call against the signature
-of the callee it names (`kgen/call/verify.rs`, upstream's `verifyCallOp`,
-shared by `kgen.call`, `kgen.call_indirect`, `kgen.call_param`, and
+A rule over ops sits where upstream has it. An op's own verifier compares what
+its operands, results, and attributes say: a call against the signature of the
+callee it names (`kgen/call/verify.rs`, upstream's `verifyCallOp`, shared by
+`kgen.call`, `kgen.call_indirect`, `kgen.call_param`, and
 `mojito.call_method`), and an `hlcf.return` against its function's result.
-What only a declaration of the module or its package decides is a symbol
-use's (`kgen::call::verify_symbol_uses`, upstream's
+What only a declaration of the module or its package decides is a symbol use's
+(`kgen::call::verify_symbol_uses`, upstream's
 `FuncSymbolAttr::verifySymbolUses`): whether an argument or a receiver is
 passed by address, which requirement a witness names, and what a method call
 binds. The same split holds the ops over a place (`mojito/slot/verify.rs`):
@@ -6391,13 +6391,19 @@ or an alternative's step with what its reference refers to, and
 symbol uses, which knows the function's slots and the declared fields, checks
 a field step (upstream's `RefStructGEROp::verifySymbolUses`), the types a
 place records, the slot it goes through, and that a `mojito.ref_make` or a
-loan gains no permission. `check-lifetimes` holds what a value's end decides. In debug builds
-both verifiers run after every pass. A value-returning body whose end is
-never reached ends in `hlcf.unreachable`, and a `return` that names no value
-returns the function's named result, inside a `try` as elsewhere. Types
-compare by `mojito_ir::type_facts::types_compatible`, where upstream's are
-equal (R3085). The rules MIR's verifier still holds alone are R3527's,
-R3524's, and R3525's.
+loan gains no permission. A value op holds what its own types say: the lane a
+literal converts to, the element and address space a `mojito.pointer_convert`
+keeps, the element a pointer load ends, the storage a `mojito.storage_get`
+reads, the captures a `mojito.closure_make` binds of its callee, and the
+prototype a `pop.external_call` names. Which copy, move, or destructor a site
+runs is its type's declaration's, so the walk over symbol uses compares the
+member it names with the one recorded (`mojito/lifecycle/verify.rs`).
+`check-lifetimes` holds what a value's end decides. In debug builds both
+verifiers run after every pass. A value-returning body whose end is never
+reached ends in `hlcf.unreachable`, and a `return` that names no value returns
+the function's named result, inside a `try` as elsewhere. Types compare by
+`mojito_ir::type_facts::types_compatible`, where upstream's are equal (R3085).
+The rules MIR's verifier still holds alone are R3524's and R3525's.
 
 `mir::verify` is the semantic verifier over MIR, of a parametric body's export
 in debug builds and of the concrete program. From MIR plus
@@ -10709,8 +10715,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   materializes the body; a refusal of a package body's lowering or pass is
   a finding too, and leaves the body unfinished. A program seam's
   finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
-  rules no op's verifier does yet (R3527, R3524, R3525), reads an export of the program's
-  module in debug builds alone, after emission and after the pipeline
+  rules no op's verifier does yet (R3524, R3525), reads an export of the
+  program's module in debug builds alone, after emission and after the pipeline
   (`compiler::debug_verified`), and one of each finished package body in debug
   builds, and `elaborated_mir()` verifies in every
   build.

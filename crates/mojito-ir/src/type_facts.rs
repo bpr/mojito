@@ -9,11 +9,13 @@
 //! [`reference_capability`]), and what LLVM translation rejects
 //! ([`is_untranslatable`], [`llvm_index_finding`]).
 
-use crate::value::Const;
+use crate::value::{Const, MirIntrinsicSubscript};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::{FuncTy, Ty, TyArg, TyKind, has_no_llvm_type, tuple_elements};
+use mojito_types::types::{
+    FuncTy, Ty, TyArg, TyKind, has_no_llvm_type, literal_struct_elements, tuple_elements,
+};
 
 /// The reference a value holds: what it addresses, and whether it may be
 /// written through ([`reference_capability`]).
@@ -567,6 +569,31 @@ pub fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
         }
         pointer if let Some((element, _)) = pointer.pointer_layout() => Some(vec![element.clone()]),
         other => tuple_elements(other).map(|elements| elements.into_iter().cloned().collect()),
+    }
+}
+
+/// The element types a read of the `intrinsic` storage of type `base` may have.
+///
+/// A `!lit.ref.pack` yields the references it holds. `None` when `base` is no
+/// such storage. An elaborated `*args` is the tuple its call site collected,
+/// and an empty one keeps no element type.
+pub fn storage_element_types(intrinsic: MirIntrinsicSubscript, base: &Ty) -> Option<Vec<Ty>> {
+    match (intrinsic, base.kind()) {
+        (MirIntrinsicSubscript::TupleStorage, TyKind::RuntimePack(elements)) => {
+            Some(elements.clone())
+        }
+        (MirIntrinsicSubscript::TupleStorage, _) => literal_struct_elements(base).or_else(|| {
+            tuple_elements(base).map(|elements| elements.into_iter().cloned().collect())
+        }),
+        (MirIntrinsicSubscript::VariadicStorage, TyKind::VariadicPack(element))
+        | (MirIntrinsicSubscript::ComptimeList, TyKind::ComptimeList(element)) => {
+            Some(vec![element.clone()])
+        }
+        (
+            MirIntrinsicSubscript::VariadicStorage,
+            TyKind::Tuple(elements) | TyKind::RuntimePack(elements),
+        ) => Some(elements.clone()),
+        _ => None,
     }
 }
 

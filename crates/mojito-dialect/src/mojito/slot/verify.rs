@@ -34,13 +34,14 @@ use pliron::verify_err;
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_ir::type_facts::{
     ReferenceCapability, ReferencePermission, contains_runtime_pack, indexed_place_element_types,
-    reference_capability, reference_record, types_compatible,
+    reference_capability, reference_record, storage_element_types, types_compatible,
 };
 use mojito_types::types::{Ty, TyKind};
 
 use super::{
-    ATTR_KEY_MOJITO_SLOTS, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr,
-    VarStoreAttr, carried_place, is_place_step, is_slot, place_root, referent,
+    ATTR_KEY_MOJITO_SLOTS, PayloadIntrinsic, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp,
+    SlotsAttr, StorageGetOp, VarStoreAttr, carried_place, is_place_step, is_slot, place_root,
+    referent,
 };
 use crate::export::slot_values;
 use crate::hlcf::interfaces::op_name;
@@ -50,6 +51,7 @@ use crate::kgen::ops::{FuncOp, GeneratorOp, Signature as OpSignature};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
 use crate::mojito::call::CallMethodOp;
+use crate::mojito::lifecycle::verify::verify_member_use;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::types::{ExportContext, export_type};
@@ -259,7 +261,8 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 /// They say which field a step names and its type at its struct's
 /// arguments, what a `mojito.place` and a `mojito.loans` record of their
 /// places, what a `mojito.ref_make` may refer to and whether it may be
-/// written through, and that no `RuntimePack` leaves a signature.
+/// written through, which member a copy, a move, or a death runs
+/// ([`verify_member_use`]), and that no `RuntimePack` leaves a signature.
 pub fn verify_place_uses(
     ctx: &Context,
     params: &ExportContext,
@@ -355,6 +358,48 @@ pub(super) fn verify_projected_step(
                 Some(declared) => step.verify_result(&format!("alternative {index}"), declared),
             }
         }
+    }
+}
+
+/// `op` reads its `intrinsic` storage: its base is that storage, its index
+/// an `Int`, and its result an element, or a reference element's referent.
+pub(super) fn verify_storage_read(
+    ctx: &Context,
+    op: StorageGetOp,
+    intrinsic: PayloadIntrinsic,
+) -> Result<()> {
+    let params = ExportContext::default();
+    let operation = op.get_operation();
+    let ty = |value: Value| export_type(ctx, &params, value.get_type(ctx));
+    let (base, index) = {
+        let operation = operation.deref(ctx);
+        (operation.get_operand(0), operation.get_operand(1))
+    };
+    let (base, index, result) = (ty(base)?, ty(index)?, ty(op.get_result(ctx))?);
+    if index != Ty::int() {
+        return refuse(ctx, operation, &format!("reads at a {index}, not an Int"));
+    }
+    let Some(elements) = storage_element_types(intrinsic.export(), &base) else {
+        return refuse(
+            ctx,
+            operation,
+            &format!("reads a {base}, which is no {intrinsic:?}"),
+        );
+    };
+    let holds = elements.is_empty()
+        || elements.iter().any(|element| {
+            types_compatible(&result, element)
+                || reference_record(element)
+                    .is_some_and(|reference| types_compatible(&result, &reference.referent))
+        });
+    if holds {
+        Ok(())
+    } else {
+        refuse(
+            ctx,
+            operation,
+            &format!("reads a {result}, no element of a {base}"),
+        )
     }
 }
 
@@ -576,6 +621,7 @@ impl Body<'_> {
                 for inner in block.deref(ctx).iter(ctx) {
                     self.verify_results(inner, packs)?;
                     self.verify_op(inner)?;
+                    verify_member_use(ctx, self.params, self.declarations, inner)?;
                     self.verify_beneath(inner, packs)?;
                 }
             }

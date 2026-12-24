@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.storage_get` reads a Tuple[Reg, Int], which is no ComptimeList

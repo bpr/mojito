@@ -26,9 +26,9 @@ fn parse(source: &str) -> Result<Vec<mojito::ast::Stmt>, String> {
 use mojito::ast::ArgConvention;
 use mojito::mir::{
     Const, ErrorSlot, FuncRef, LoopLabel, MirBlock, MirCase, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirHandler, MirInstr, MirIntrinsicSubscript, MirParamArg, MirPlace,
-    MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration,
-    TraitRequirement, TryLabel, UseMode,
+    MirFunctionDeclaration, MirHandler, MirInstr, MirParamArg, MirPlace, MirProgram,
+    MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration, TraitRequirement,
+    TryLabel, UseMode,
 };
 use mojito::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito::types::DependentType;
@@ -178,24 +178,6 @@ fn accessor_call<'p>(
         .expect("the function calls the accessor")
 }
 
-#[test]
-fn consuming_nominal_element_read_has_complete_dispatch_metadata() {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(
-            include_str!("../conformance/fixtures/owned_nominal_element_copy.mojo"),
-            Path::new("owned_nominal_element_copy.mojo"),
-        )
-        .expect("compile owned nominal element copy");
-    let mir = compiled.mir().clone();
-    assert!(
-        mir.invariant_errors.is_empty(),
-        "{:?}",
-        mir.invariant_errors
-    );
-    assert_eq!(verify(&mir), Vec::<String>::new());
-}
-
 fn value_parameter(name: &str, ty: Ty) -> ParamDecl {
     ParamDecl::Value {
         id: mojito::param_expr::ParamId::new(&format!("$test:{name}"), 0),
@@ -284,103 +266,6 @@ fn verifier_rejects_untyped_registers() {
         &[],
     );
     expect_finding(&program(f), "untyped register r0");
-}
-
-/// The literal-materialization findings of `literal`, typed `found`,
-/// converted at the `!kgen.simd` storage of `target`.
-fn storage_materialization_findings(literal: Const, found: Ty, target: &Ty) -> Vec<String> {
-    let storage = mojito::types::storage_ty(target);
-    let f = function(
-        block(
-            vec![
-                MirInstr::Const {
-                    dest: Reg(0),
-                    k: literal,
-                },
-                MirInstr::MaterializeLiteral {
-                    dest: Reg(1),
-                    value: Reg(0),
-                    target: storage.clone(),
-                },
-            ],
-            MirTerm::Return(None),
-        ),
-        2,
-        &[(0, found), (1, storage)],
-    );
-    verify(&program(f))
-        .into_iter()
-        .filter(|error| error.contains("materializ"))
-        .collect()
-}
-
-#[test]
-fn verifier_checks_a_literal_materialized_at_its_storage() {
-    // `#pop<float_literal_convert>` is typed at the whole `!kgen.simd`
-    // storage, a vector's as a scalar's.
-    let float =
-        || Const::FloatLiteral(mojito::FloatLiteral::parse_decimal("0.5").expect("decimal"));
-    let float_ty =
-        || Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into()));
-    let lanes = |width| mojito::types::canonical_simd_ty(mojito::ast::Dtype::Float32, width);
-    for width in [1, 4] {
-        assert_eq!(
-            storage_materialization_findings(float(), float_ty(), &lanes(width)),
-            Vec::<String>::new()
-        );
-    }
-    let int_lanes = mojito::types::canonical_simd_ty(mojito::ast::Dtype::Int32, 4);
-    let truncating = storage_materialization_findings(float(), float_ty(), &int_lanes);
-    assert!(
-        truncating
-            .iter()
-            .any(|error| error.contains("cannot materialize")),
-        "{truncating:?}"
-    );
-    // An integer literal converts into a `bool` vector, each lane whether
-    // it is nonzero, as `#pop.int_literal_convert` does.
-    let mask = mojito::types::canonical_simd_ty(mojito::ast::Dtype::Bool, 4);
-    assert_eq!(
-        storage_materialization_findings(
-            Const::IntLiteral(mojito::IntLiteral::from(1)),
-            Ty::int_literal_of(&0.into()),
-            &mask,
-        ),
-        Vec::<String>::new()
-    );
-    let int = storage_materialization_findings(float(), float_ty(), &Ty::int());
-    assert!(
-        int.iter().any(|error| error.contains("cannot materialize")),
-        "{int:?}"
-    );
-}
-
-#[test]
-fn verifier_rejects_a_literal_materialized_at_a_struct() {
-    // Upstream's literal conversion is typed at the `!pop.simd` storage;
-    // the `Int` is a `struct.create` over it.
-    let f = function(
-        block(
-            vec![
-                MirInstr::Const {
-                    dest: Reg(0),
-                    k: Const::IntLiteral(mojito::IntLiteral::from(1)),
-                },
-                MirInstr::MaterializeLiteral {
-                    dest: Reg(1),
-                    value: Reg(0),
-                    target: Ty::int(),
-                },
-            ],
-            MirTerm::Return(None),
-        ),
-        2,
-        &[(0, Ty::int_literal_of(&0.into())), (1, Ty::int())],
-    );
-    expect_finding(
-        &program(f),
-        "literal materialization targets Int, not a `!kgen.simd` storage",
-    );
 }
 
 fn function_named<'p>(program: &'p mut MirProgram, name: &str) -> &'p mut MirFunction {
@@ -481,42 +366,6 @@ fn verifier_rejects_a_subscript_that_names_an_accessor() {
         4,
         true,
         "keeps the subscript `index.multi_set` of `Access.__setitem__",
-    );
-}
-
-#[test]
-fn verifier_rejects_missing_and_mistyped_intrinsic_subscripts() {
-    // A lane read is `simd.extract`; a compile-time list subscript of the
-    // vector, or one naming no dispatch, is rejected.
-    let lane_read_as = |intrinsic: Option<MirIntrinsicSubscript>| {
-        let mut mir = lower_linked_source(
-            "def main():\n    var lanes = SIMD[DType.int, 2](1, 2)\n    print(Int(mlir_value=__mlir_op.`pop.simd.extractelement`(lanes._mlir_value, Int(0)._mlir_value)))\n",
-        );
-        let instruction = mir
-            .functions
-            .iter_mut()
-            .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-            .find(|instruction| matches!(instruction, MirInstr::SimdExtract { .. }))
-            .expect("SIMD lane read lowered");
-        let MirInstr::SimdExtract { dest, value, index } = *instruction else {
-            unreachable!();
-        };
-        *instruction = MirInstr::Index {
-            dest,
-            base: value,
-            index,
-            call: None,
-            intrinsic,
-        };
-        mir
-    };
-    expect_finding(
-        &lane_read_as(Some(MirIntrinsicSubscript::ComptimeList)),
-        "ComptimeList is incompatible with checked base type",
-    );
-    expect_finding(
-        &lane_read_as(None),
-        "index operation must carry exactly one",
     );
 }
 
@@ -713,25 +562,6 @@ fn verifier_rejects_unprotected_raising_accessor_calls() {
         .filter(|error| error.contains("unprotected raising call"))
         .count();
     assert_eq!(unprotected, 4, "{errors:?}");
-}
-
-#[test]
-fn verifier_rejects_an_undeclared_lifted_closure_target() {
-    let f = function(
-        block(
-            vec![MirInstr::MakeClosure {
-                dest: Reg(0),
-                function: SymbolRef::new("missing$nested".to_string()),
-                captured: Vec::new(),
-                captures: Vec::new(),
-                arguments: Vec::new(),
-            }],
-            MirTerm::Return(None),
-        ),
-        1,
-        &[(0, Ty::int())],
-    );
-    expect_finding(&program(f), "undeclared lifted function 'missing$nested'");
 }
 
 #[test]

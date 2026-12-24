@@ -522,16 +522,17 @@ impl StorageGetOp {
     }
 }
 
-/// SG1: the read names the storage it reads.
+/// SG1: the read names the storage it reads. Its base is that storage, its
+/// index an `Int`, and its result an element ([`verify::verify_storage_read`]).
 impl Verify for StorageGetOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.intrinsic(ctx).is_none() {
+        let Some(intrinsic) = self.intrinsic(ctx) else {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.storage_get` names the storage it reads"
             );
-        }
-        Ok(())
+        };
+        verify::verify_storage_read(ctx, *self, intrinsic)
     }
 }
 

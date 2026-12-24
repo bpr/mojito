@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1172, 1175, Absent>>["lifecycle.mojo": line: 45, column: 14], fused<mojito.span <1172, 1175, Absent>>["lifecycle.mojo": line: 45, column: 14]]] Compilation error: verification failed.
+`mojito.value_copy` of a Mem names `Mem.__moveinit__`, but its __copyinit__ is `Mem.__copyinit__`

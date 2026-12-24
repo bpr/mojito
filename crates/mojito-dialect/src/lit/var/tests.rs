@@ -84,6 +84,27 @@ pub fn declaring_nominal(mut program: MirProgram) -> MirProgram {
     program
 }
 
+/// `program` declaring [`nominal`]'s struct, which records each lifecycle
+/// member of `members`, and that member.
+pub fn declaring_members(program: MirProgram, members: &[&str]) -> MirProgram {
+    let mut program = declaring_nominal(program);
+    let declarations = &mut program.declarations;
+    let structure = declarations.structs.last_mut().expect("the struct");
+    for member in members {
+        let symbol = format!("S.{member}");
+        structure.record_member(member, &symbol);
+        let result = if *member == "__deinit__" {
+            Ty::none()
+        } else {
+            nominal()
+        };
+        declarations
+            .functions
+            .push(declaration(&symbol, &[nominal()], result));
+    }
+    program
+}
+
 /// `f` keeping the slots `slots`, each a name and a type, its first
 /// `params` of them parameters, over the registers `defined`, holding
 /// `instrs`, returning `%r0`, an `Int`.
@@ -461,11 +482,10 @@ fn a_forwarding_use_round_trips() {
     crosses(&program);
 }
 
-/// A use naming its constructor keeps it. MIR's verifier checks the name
-/// against its struct's member table, which this body's struct has not.
+/// A use naming its constructor, the one its struct records, keeps it.
 #[test]
 fn a_use_naming_its_constructor_round_trips() {
-    let mut program = slotted(
+    let program = slotted(
         1,
         &[("p", nominal())],
         &[(0, Ty::int()), (1, nominal())],
@@ -479,8 +499,7 @@ fn a_use_naming_its_constructor_round_trips() {
             int(0, 1),
         ],
     );
-    let copyinit = declaration("S.__copyinit__", &[nominal()], nominal());
-    program.declarations.functions.push(copyinit);
+    let program = declaring_members(program, &["__copyinit__"]);
     round_trip_parametric(&program, &unplaced, &|_| None).unwrap_or_else(|error| panic!("{error}"));
 }
 

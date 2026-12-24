@@ -78,7 +78,7 @@ from.
 (`print::parse_module`), checks its version, verifies it as above, and
 exports it to the program it stands for (`export_program`, no package),
 which is verified as MIR, whose verifier holds rules no op's verifier does
-yet (R3527). Text that begins with `mojito-mir ` is format 1 and is refused
+yet (R3524, R3525). Text that begins with `mojito-mir ` is format 1 and is refused
 by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,
@@ -98,7 +98,8 @@ Pliron bytecode would win it back; that waits on a Pliron release.
 
 `tests/snapshots/artifacts/*.mlir` are the frozen format 1 artifacts,
 written at minors 1.0 to 1.291, as the last build that read them converted
-them. Three are real compiles trimmed to the bodies their entries reach
-(`frozen_*`). `frozen_artifacts_and_their_new_forms_run_alike`
-(`tests/artifact_exec_test.rs`) reads each, writes its module form, reads
-that back, and requires the same program and the same run.
+them. `tests/artifact_exec_test.rs` runs them, and
+`tests/mir_disassembler_test.rs` reads `simd_declaration.mlir`. A rule
+added to the dialects' verifiers holds them too, so one that breaks it is
+repaired to what a compiler writes, as `vm_aggregate_ops.mlir` was when its
+struct recorded none of the members its ops name.

@@ -1358,46 +1358,6 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3527 A value, a capture, or a named member typed unlike what its op
-  says verifies**
-
-  Slice W4.11d2b of `docs/pliron-backend-pivot-plan.md`. Only MIR's verifier
-  holds these rules, in `mir/verify/{instr, intrinsics}.rs`. Upstream's are
-  in each op's `verify`, or in its symbol uses where a declaration decides.
-  The plan of R3523 (Table B) gives each rule its op and its site, and found
-  no program that breaks one.
-  - `mojito.storage_get`: the index is an `Int`, the base is the storage its
-    intrinsic names, and the result is an element of it.
-  - `mojito.literal_materialize`: the lane can hold the literal.
-  - `mojito.pointer_convert`: the element is kept, and so is a known address
-    space.
-  - `mojito.pointer_take`, `mojito.pointer_destroy`: the pointer is mutable
-    and points to the recorded element, the index is an `Int`, and the
-    result is the element.
-  - `mojito.operator_call` takes no bare numeric literal beside a typed
-    operand.
-  - `mojito.closure_make` captures as many values as its callee binds, each
-    of its parameter's type and by a capturing convention, and has
-    compile-time arguments only where its callee declares parameters.
-  - `pop.external_call` names a symbol of the external table, at its arity,
-    and yields a result when its callee does. The table is Mojito's own, not
-    upstream's rule.
-  - `mojito.destroy`, `mojito.drop_reg`, `mojito.pointer_destroy`,
-    `mojito.value_copy`, `mojito.value_move`, `kgen.variant_create`,
-    `mojito.variant_copy`, and a `mojito.var_use`: each names the member its
-    type's declaration records, and none where it records none.
-  - The walk over declarations belongs beside `verify_place_uses`
-    (`mojito/slot/verify.rs`).
-  - Each rule gets a clean and a refused case under
-    `tests/dialect_verifier/`, and its test in `tests/verify_test.rs` goes:
-    `verifier_checks_a_literal_materialized_at_its_storage`,
-    `verifier_rejects_a_literal_materialized_at_a_struct`,
-    `verifier_rejects_missing_and_mistyped_intrinsic_subscripts`,
-    `verifier_rejects_an_undeclared_lifted_closure_target`, and
-    `consuming_nominal_element_read_has_complete_dispatch_metadata`.
-  - Depends on R3523.
-  - Model: Opus, Planned.
-
 - [ ] **R3524 No pass checks the parameters a body names**
 
   Slice W4.11d3 of `docs/pliron-backend-pivot-plan.md`. Upstream's
@@ -1431,8 +1391,8 @@ deletes it. The `waist` track's intro holds the stage's rules.
 - [ ] **R3525 A debug build exports the module to MIR only to verify it**
 
   Slice W4.11d4 of `docs/pliron-backend-pivot-plan.md`. What is left to MIR's
-  verifier once R3527 and R3524 land is that an owned register ends once,
-  which upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
+  verifier once R3524 lands is that an owned register ends once, which
+  upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
   - Probe: `check-lifetimes` accepts a doubled `mojito.drop_reg`. Track
     owned registers in `check_lifetimes/moves.rs`, by `RegisterEnds`.
   - Probe: a read of an owned register after its end.
@@ -1442,7 +1402,7 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Then delete `debug_verified` (`src/compiler.rs`) and its calls, the
     package's included, and what is left of `tests/verify_test.rs` but for
     the rules R3503 needs.
-  - Depends on R3523, R3527, R3524.
+  - Depends on R3524.
   - Model: Opus, Planned.
 
 - [ ] **R3503 The elaborator exports each instance and the finished program
@@ -1593,8 +1553,7 @@ dialect text read by `print::parse_module`, and every refusal keeps its test.
   - The other dialects' tests share the helpers of `kgen/call/tests.rs`
     (`body`, `crosses`, `first`, `invalid`, `module`, `program`, `refused`).
     Write their successors over ops first, beside the old ones.
-  - Depends on R3523 and R3527, which decide the rules an op's verifier
-    holds.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3518 The tests of the `pop` ops build them from MIR**

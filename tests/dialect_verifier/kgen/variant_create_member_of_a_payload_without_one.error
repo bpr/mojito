@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <612, 628, Absent>>["_enum.mojo": line: 19, column: 49], fused<mojito.span <612, 628, Absent>>["_enum.mojo": line: 19, column: 49]]] Compilation error: verification failed.
+`kgen.variant_create` of a Int names `Mem.__moveinit__`, but its __moveinit__ is none

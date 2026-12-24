@@ -41,7 +41,7 @@ use mojito_ir::callable_contract::{
     instantiate_generic_callable_contract, validate_dependent_bindings_in,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::types::{ParamDecl, Ty, TyArg, tuple_elements};
+use mojito_types::types::{ParamDecl, Ty, TyArg};
 use std::collections::{HashMap, HashSet};
 
 pub fn verify(program: &MirProgram) -> Vec<String> {
@@ -110,6 +110,7 @@ use loans::verify_loan_instruction;
 pub use lowered::verify_lowered;
 use mojito_ir::type_facts::{
     ReferencePermission, contains_runtime_pack, indexed_place_element_types, reference_capability,
+    storage_element_types,
 };
 pub use mojito_ir::type_facts::{
     accessible_as, atomic_holds, contains_type_param, erased_instance_of, erased_struct_agrees,

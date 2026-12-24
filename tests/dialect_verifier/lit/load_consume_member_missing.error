@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <705, 707, Absent>>["var_use.mojo": line: 31, column: 13], fused<mojito.span <705, 707, Some(0)>>["var_use.mojo": line: 31, column: 13]]] Compilation error: verification failed.
+`lit.load_consume` of a Mem names none, but its __moveinit__ is `Mem.__moveinit__`

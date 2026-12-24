@@ -14,6 +14,7 @@
 //! the symbol use decides which. Types are compared by
 //! [`types_compatible`], where upstream's are equal.
 
+use pliron::builtin::op_interfaces::OneResultInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
@@ -67,6 +68,7 @@ use crate::kgen::ops::{Signature, signature_func};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::lit::traits::requirement_declaration;
+use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
     OptionalConvention, PayloadParamArg, PayloadResultAdapter, export_param_args, name_of,
@@ -255,6 +257,63 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
             ),
         _ => call.verify_contract(contract, spread),
     }
+}
+
+/// A `mojito.closure_make` captures the leading parameters of its `callee`
+/// its result's function type does not take, each by its value or its
+/// address and by a convention that borrows it, and binds compile-time
+/// arguments only of a callee that declares parameters. An instance keeps
+/// its template's signature and binds none, so none is no finding.
+pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr) -> Result<()> {
+    let params = ExportContext::default();
+    let declaration = signed_declaration(ctx, &params, &callee.symbol, callee.signature)?;
+    let refuse = |finding: String| {
+        verify_err!(
+            op.loc(ctx),
+            "`mojito.closure_make` of `{}` {finding}",
+            callee.symbol
+        )
+    };
+    if !callee.arguments.is_empty() && declaration.param_decls.is_empty() {
+        return refuse("binds compile-time arguments of a callee that declares none".to_string());
+    }
+    let operation = op.get_operation().deref(ctx);
+    let result = export_type(ctx, &params, op.get_result(ctx).get_type(ctx))?;
+    let taken = result.callable().map_or(0, |func| func.params.len());
+    let captured = operation.get_num_operands();
+    let declared = declaration.param_types.len() + usize::from(declaration.has_receiver);
+    if captured + taken != declared {
+        return refuse(format!(
+            "captures {captured} values and takes {taken}, but its callee has {declared} parameters"
+        ));
+    }
+    let borrows = |index: usize| {
+        !declaration.has_receiver
+            && (declaration.ref_params.get(index).copied().unwrap_or(false)
+                || matches!(
+                    declaration.param_conventions.get(index),
+                    Some(None | Some(ArgConvention::Imm))
+                ))
+    };
+    for (index, value) in operation.operands().enumerate() {
+        let Some(expected) = declaration.value_ty(index).filter(|_| borrows(index)) else {
+            return refuse(format!(
+                "captures the parameter {index} its callee does not borrow"
+            ));
+        };
+        let found = export_type(ctx, &params, value.get_type(ctx))?;
+        let addresses = types_compatible(&found, expected)
+            || found
+                .kind()
+                .address_parts()
+                .is_some_and(|(held, _)| types_compatible(held, expected));
+        if !addresses {
+            return refuse(format!(
+                "captures a {found} as its parameter {index}, a {expected}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Check each call beneath `module`, and each default a declaration of it

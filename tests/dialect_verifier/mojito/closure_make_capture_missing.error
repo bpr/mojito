@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <671, 677, Absent>>["closure_make.mojo": line: 31, column: 13], fused<mojito.span <671, 677, Absent>>["closure_make.mojo": line: 31, column: 13]]] Compilation error: verification failed.
+`mojito.closure_make` of `captures$nested` captures 0 values and takes 1, but its callee has 2 parameters

@@ -8,12 +8,13 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 
+use mojito_checked::checked::StructConformance;
 use mojito_ir::effects::Effects;
 use mojito_ir::{Reg, UseMode};
 use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, ref_pack_pointers};
+use mojito_types::types::{GenericConstraint, Ty, TyKind, ref_pack_pointers};
 
 use super::{
     ATTR_KEY_MOJITO_ELEMENT, DestroyOp, DropRegOp, PointerDestroyOp, PointerTakeOp, ValueCopyOp,
@@ -24,7 +25,7 @@ use crate::kgen::call::tests::{
     body, crosses, declaration, effects_cross, first, invalid, module, program, unplaced,
 };
 use crate::lit::ownership::tests::{edited_ownership, every_ownership_form, pointer};
-use crate::lit::var::tests::{declaring_nominal, int, slotted, use_var};
+use crate::lit::var::tests::{declaring_members, int, slotted, use_var};
 use crate::mojito::slot::ATTR_KEY_MOJITO_PLACE;
 use crate::mojito::variant::set_constructor;
 use crate::round_trip::round_trip_parametric;
@@ -196,12 +197,11 @@ fn a_named_lifecycle_op_in_a_lowered_body_is_refused() {
 }
 
 /// A copy, a move, and a death naming their members, as a body keeping
-/// its slots holds them before drop elaboration. MIR's verifier checks
-/// each name against its struct's member table, which this body's struct
-/// has not.
+/// its slots holds them before drop elaboration, each the one its struct
+/// records.
 #[test]
 fn named_lifecycle_sites_in_a_slot_body_round_trip() {
-    let mut program = slotted(
+    let program = slotted(
         1,
         &[("p", nominal())],
         &[
@@ -209,43 +209,44 @@ fn named_lifecycle_sites_in_a_slot_body_round_trip() {
             (1, nominal()),
             (2, nominal()),
             (3, nominal()),
-            (4, Ty::int()),
         ],
         vec![
-            use_var(1, 0, UseMode::Copy),
+            use_var(1, 0, UseMode::BorrowShared),
             copy(2, 1, Some("S.__copyinit__")),
             moved(3, 2, Some("S.__moveinit__")),
-            int(4, 2),
-            drop(4, Some("I.__deinit__")),
+            drop(3, Some("S.__deinit__")),
             int(0, 1),
         ],
     );
-    program.declarations.functions.extend([
-        declaration("S.__copyinit__", &[nominal()], nominal()),
-        declaration("S.__moveinit__", &[nominal()], nominal()),
-        declaration("I.__deinit__", &[Ty::int()], Ty::none()),
-    ]);
+    let members = ["__copyinit__", "__moveinit__", "__deinit__"];
+    let mut program = declaring_members(program, &members);
+    program.declarations.structs[0]
+        .declared
+        .push(StructConformance {
+            trait_name: "RegisterPassable".to_string(),
+            conditions: vec![GenericConstraint::Bool(true)],
+        });
     round_trip_parametric(&program, &unplaced, &|_| None).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A death and a take and a destroy through a pointer, each naming its
-/// destructor, as drop elaboration names them.
+/// A slot's death and a destroy through a pointer, each naming the
+/// destructor its struct records, as drop elaboration names them.
 #[test]
 fn named_deaths_round_trip() {
-    let mut program = declaring_nominal(every_ownership_form());
+    let mut program = declaring_members(every_ownership_form(), &["__deinit__"]);
     let named = || Some(SymbolRef::new("S.__deinit__"));
     for instruction in &mut program.functions[0].1.body.instrs {
         match &mut **instruction {
-            MirInstr::DropVar { destructor, .. }
-            | MirInstr::DropPlace { destructor, .. }
-            | MirInstr::PointerStorageDestroy { destructor, .. } => *destructor = named(),
+            MirInstr::PointerStorageDestroy { destructor, .. } => *destructor = named(),
+            ended @ MirInstr::MarkDestroyed { .. } => {
+                *ended = MirInstr::DropVar {
+                    var: 2,
+                    destructor: named(),
+                };
+            }
             _ => {}
         }
     }
-    program
-        .declarations
-        .functions
-        .push(declaration("S.__deinit__", &[nominal()], Ty::none()));
     round_trip_parametric(&program, &unplaced, &|_| None).unwrap_or_else(|error| panic!("{error}"));
 }
 

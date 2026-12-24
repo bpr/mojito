@@ -38,13 +38,14 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ir::effects::Effects;
+use mojito_ir::type_facts::contains_type_param;
 use mojito_types::types::Ty;
 
 use super::call::OptionalBound;
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::pop::scalar::{ScalarEffects, operator_folds};
-use crate::types::import_type;
+use crate::types::{ExportContext, export_type, import_type};
 
 pliron::dict_key!(
     /// The key of a `fastmathFlags` constant's form
@@ -238,7 +239,9 @@ impl SideEffects for OperatorCallOp {
     }
 }
 
-/// The op names a binary operator and the method it resolved to (OC1).
+/// The op names a binary operator and the method it resolved to (OC1). A
+/// literal beside any other operand converts first, but for one beside a
+/// type parameter, which may stand for a literal type.
 impl Verify for OperatorCallOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let Some(gap) = self.gap(ctx) else {
@@ -256,6 +259,21 @@ impl Verify for OperatorCallOp {
                 "`mojito.operator_call` names a binary operator and its resolved method, not `{}` and `{}`",
                 gap.operator,
                 gap.resolved
+            );
+        }
+        let params = ExportContext::default();
+        let operand = |index| {
+            let operand = self.get_operation().deref(ctx).get_operand(index);
+            export_type(ctx, &params, operand.get_type(ctx))
+        };
+        let (lhs, rhs) = (operand(0)?, operand(1)?);
+        if lhs.is_numeric_literal() != rhs.is_numeric_literal()
+            && !contains_type_param(&lhs)
+            && !contains_type_param(&rhs)
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.operator_call` takes a {lhs} and a {rhs}, and a literal converts first"
             );
         }
         Ok(())

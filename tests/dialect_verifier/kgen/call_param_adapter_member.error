@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1039, 1052, Absent>>["call_param.mojo": line: 54, column: 23], fused<mojito.span <1039, 1052, Absent>>["call_param.mojo": line: 54, column: 23], fused<mojito.span <1039, 1052, Absent>>["call_param.mojo": line: 54, column: 23]]] Compilation error: verification failed.
+`kgen.call_param` of a I.Element names `Reg.__copyinit__`, but its __copyinit__ is none

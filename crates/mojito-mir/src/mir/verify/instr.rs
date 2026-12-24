@@ -2414,33 +2414,6 @@ mod tests {
         );
     }
 
-    /// An external call defines a value exactly when its C callee returns
-    /// one: a `void` callee yields nothing.
-    #[test]
-    fn only_an_external_call_of_a_value_returning_callee_defines_one() {
-        let call = |symbol: &str, dest| MirInstr::ExternalCall {
-            dest,
-            symbol: symbol.into(),
-            args: vec![Reg(0)],
-        };
-        let types = || vec![pointer(Ty::int()), Ty::none_type(), Ty::int()];
-        assert!(findings(call("mjrt_free", None), types()).is_empty());
-        let found = findings(call("mjrt_free", Some(Reg(1))), types());
-        assert!(
-            found
-                .iter()
-                .any(|f| f.contains("defines a value its op does not yield")),
-            "{found:?}"
-        );
-        let found = findings(call("strlen", None), types());
-        assert!(
-            found
-                .iter()
-                .any(|f| f.contains("yields no value its op defines")),
-            "{found:?}"
-        );
-    }
-
     /// An LLVM intrinsic call with `_type=None` has no destination, so
     /// none is typed `None`.
     #[test]

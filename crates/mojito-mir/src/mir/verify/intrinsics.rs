@@ -31,61 +31,20 @@ pub(super) fn verify_intrinsic_index(
         ));
     }
 
-    let references: Vec<Ty>;
-    let result_candidates = match (intrinsic, base.map(Ty::kind)) {
-        (
-            MirIntrinsicSubscript::TupleStorage,
-            Some(TyKind::LitRefPack {
-                elements,
-                origin,
-                mutability,
-            }),
-        ) => {
-            references = elements
-                .iter()
-                .map(|element| {
-                    Ty::lit_ref(mojito_types::origin::RefTy {
-                        referent: element.clone(),
-                        origin: origin.clone(),
-                        mutability: mutability.clone(),
-                        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                    })
-                })
-                .collect();
-            Some(references.iter().collect::<Vec<_>>())
-        }
-        (
-            MirIntrinsicSubscript::TupleStorage,
-            Some(TyKind::Tuple(elements) | TyKind::RuntimePack(elements)),
-        ) => Some(elements.iter().collect::<Vec<_>>()),
-        (MirIntrinsicSubscript::TupleStorage, Some(base)) => tuple_elements(base),
-        (MirIntrinsicSubscript::VariadicStorage, Some(TyKind::VariadicPack(element))) => {
-            Some(vec![element])
-        }
-        // An elaborated pack is the tuple its call site collected: the
-        // elaborator rewrites the pack's type at the instance's arity and
-        // keeps the subscript. An empty instance keeps no element type to
-        // check against; its every read is out of range and traps.
-        (
-            MirIntrinsicSubscript::VariadicStorage,
-            Some(TyKind::Tuple(elements) | TyKind::RuntimePack(elements)),
-        ) => (!elements.is_empty()).then(|| elements.iter().collect::<Vec<_>>()),
-        (MirIntrinsicSubscript::ComptimeList, Some(TyKind::ComptimeList(element))) => {
-            Some(vec![element])
-        }
-        (_, Some(base)) => {
-            errors.push(format!(
-                "{prefix}: intrinsic {intrinsic:?} is incompatible with checked base type {base}"
-            ));
-            return;
-        }
-        (_, None) => return,
+    let Some(base) = base else {
+        return;
     };
-
-    if let (Some(dest), Some(candidates)) = (dest, result_candidates)
-        && !candidates.iter().any(|candidate| {
-            types_compatible(dest, candidate)
-                || matches!(candidate.kind(), TyKind::Ref(reference) if types_compatible(dest, &reference.referent))
+    let Some(elements) = storage_element_types(intrinsic, base) else {
+        errors.push(format!(
+            "{prefix}: intrinsic {intrinsic:?} is incompatible with checked base type {base}"
+        ));
+        return;
+    };
+    if let Some(dest) = dest
+        && !elements.is_empty()
+        && !elements.iter().any(|element| {
+            types_compatible(dest, element)
+                || matches!(element.kind(), TyKind::Ref(reference) if types_compatible(dest, &reference.referent))
         })
     {
         errors.push(format!(

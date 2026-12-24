@@ -41,6 +41,7 @@ use pliron::verify_err;
 use mojito_common::token::SourceSpan;
 use mojito_ir::SourcePoint;
 use mojito_ir::fold as rules;
+use mojito_types::types::{kgen_simd_slots, splats_to};
 
 use super::OptionalName;
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -51,7 +52,7 @@ use crate::kgen::types::SimdType;
 use crate::lit::types::{RefType, StructType};
 use crate::location::Locate;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::read;
+use crate::types::{ExportContext, export_type, read};
 
 pliron::dict_key!(
     /// The key of a `kgen.param_constant`'s [`ConstFormAttr`].
@@ -340,6 +341,9 @@ impl FoldInterface for LiteralMaterializeOp {
     }
 }
 
+/// The op converts a numeric literal to a `!kgen.simd` storage whose lane
+/// holds one: a float literal converts to no integer lane, and a lane that
+/// is still a parameter takes either.
 impl Verify for LiteralMaterializeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let target = self.get_result(ctx).get_type(ctx);
@@ -356,6 +360,20 @@ impl Verify for LiteralMaterializeOp {
                 self.loc(ctx),
                 "`mojito.literal_materialize` converts an `IntLiteral` or a `FloatLiteral`, not {}",
                 literal.disp(ctx)
+            );
+        }
+        let params = ExportContext::default();
+        let converts =
+            kgen_simd_slots(export_type(ctx, &params, target)?.kind()).is_some_and(|(lane, _)| {
+                export_type(ctx, &params, literal)
+                    .is_ok_and(|literal| splats_to(literal.kind(), &lane))
+            });
+        if !converts {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.literal_materialize` converts a {} to a {}, whose lane cannot hold one",
+                literal.disp(ctx),
+                target.disp(ctx)
             );
         }
         Ok(())

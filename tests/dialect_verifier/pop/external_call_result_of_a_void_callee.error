@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <431, 470, Absent>>["external_call.mojo": line: 13, column: 41]]] Compilation error: verification failed.
+`pop.external_call` of `mjrt_free` yields 1 results, unlike its prototype

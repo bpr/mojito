@@ -419,6 +419,7 @@ impl PointerTakeOp {
 }
 
 /// PT1 and PT2: the take carries its element, and sits in no lowered body.
+/// It is typed like the load of it ([`verify::verify_consumed`]).
 impl Verify for PointerTakeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_pointer_load(ctx, self.get_operation())
@@ -463,7 +464,7 @@ impl PointerDestroyOp {
 }
 
 /// PD1 and PD2: the destroy carries its element, and sits in no lowered
-/// body.
+/// body. It is typed like the death of it ([`verify::verify_consumed`]).
 impl Verify for PointerDestroyOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_pointer_load(ctx, self.get_operation())
@@ -533,20 +534,20 @@ fn verify_unnamed(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     Ok(())
 }
 
-/// The pointer load `op` carries its element, and sits in no lowered body,
-/// which `lower-lit` leaves none of.
+/// The pointer load `op` carries its element, which its types agree with,
+/// and sits in no lowered body, which `lower-lit` leaves none of.
 fn verify_pointer_load(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     let name = op_name(ctx, op);
-    if element(ctx, op).is_none() {
+    let Some(element) = element(ctx, op) else {
         return verify_err!(op.deref(ctx).loc(), "`{name}` carries its `mojito_element`");
-    }
+    };
     if in_lowered_body(ctx, op) {
         return verify_err!(
             op.deref(ctx).loc(),
             "`{name}` in a lowered body, which `lower-lit` lowers"
         );
     }
-    Ok(())
+    verify::verify_consumed(ctx, op, element)
 }
 
 /// The `mojito_element` `op` carries; `None` without one.
@@ -619,6 +620,8 @@ fn pack_pointers(ctx: &Context, found: TypeHandle, result: TypeHandle) -> bool {
         _ => false,
     }
 }
+
+pub(crate) mod verify;
 
 #[cfg(test)]
 mod tests;

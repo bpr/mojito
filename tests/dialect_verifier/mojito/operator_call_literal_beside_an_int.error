@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.operator_call` takes a IntLiteral[3] and a Int, and a literal converts first

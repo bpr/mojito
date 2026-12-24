@@ -814,7 +814,8 @@ impl Verify for CallParamOp {
 /// module's or the package's
 /// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held
 /// to its callee's declaration too ([`verify::verify_call_uses`]), and each
-/// place to its struct's and its function's
+/// place to its struct's and its function's, with each copy, move, and
+/// death to the member its type's struct records
 /// ([`crate::mojito::slot::verify::verify_place_uses`]).
 pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
     let block = module.get_body(ctx, 0);
@@ -1067,7 +1068,7 @@ fn collect_symbol_uses(
     }
 }
 
-mod verify;
+pub(crate) mod verify;
 
 #[cfg(test)]
 pub(crate) mod tests;

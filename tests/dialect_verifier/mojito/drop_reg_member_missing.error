@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.drop_reg` of a Reg names none, but its __deinit__ is `Reg.__deinit__`

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <575, 626, Absent>>["pointer_convert.mojo": line: 27, column: 40], fused<mojito.span <575, 626, Absent>>["pointer_convert.mojo": line: 27, column: 40]]] Compilation error: verification failed.
+`mojito.pointer_convert` from Pointer[Mem, MutUntrackedOrigin] to ref[MutUntrackedOrigin, AddressSpace.shared] Mem changes the address space

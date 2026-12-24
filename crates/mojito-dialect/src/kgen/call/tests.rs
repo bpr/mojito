@@ -45,6 +45,7 @@ use crate::import::import_program;
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp};
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::origin::OriginPayload;
+use crate::lit::var::tests::{declaring_members, nominal};
 use crate::mojito::OptionalName;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_PARAM, ATTR_KEY_MOJITO_METHOD_CALL, CallAttr,
@@ -542,7 +543,7 @@ fn every_method_field() -> MirProgram {
     if let MirInstr::MethodCall { result_adapter, .. } = &mut next {
         *result_adapter = Some(Box::new(MirResultAdapter {
             kind: CheckedResultAdapter::CopyIteratorReference,
-            constructor: Some(SymbolRef::new("Int.__copyinit__")),
+            constructor: Some(SymbolRef::new("S.__copyinit__")),
         }));
     }
     let mut rest = method_call(3, "put", "Int.put");
@@ -561,19 +562,15 @@ fn every_method_field() -> MirProgram {
         *param_decls = vec![value_param("Int.put")];
         *instantiated_args = vec![three()];
     }
-    let mut program = methods(
+    let program = methods(
         vec![by_reference, next, rest],
         &[
             (1, Ty::new(TyKind::Ref(reference()))),
-            (2, Ty::int()),
+            (2, nominal()),
             (3, Ty::int()),
         ],
     );
-    program
-        .declarations
-        .functions
-        .push(declaration("Int.__copyinit__", &[Ty::int()], Ty::int()));
-    program
+    declaring_members(program, &["__copyinit__"])
 }
 
 #[test]
