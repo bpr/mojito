@@ -1,14 +1,16 @@
 //! Tests for the canonical overload-symbol module (`src/symbol.rs`): the one
 //! owner of signature identity and `$ov$` lowered-name formatting. They pin the
-//! external spellings, prove the checker-recorded callee names the exact MIR
+//! external spellings, prove the checker-recorded callee names the exact emitted
 //! function (no drift between the two manglings), and scan the source tree so a
 //! hand-built overload symbol outside the module is caught.
 
+mod module_ops;
+
 use mojito::Ty;
+use mojito::declarations::Declarations;
 use mojito::symbol_ref::SymbolRef;
 use std::collections::HashSet;
 
-use mojito::mir::lower_program;
 use mojito::parse;
 
 /// `src` linked against the bundled standard library and elaborated, the
@@ -36,14 +38,21 @@ fn resolved_callables(
         .collect()
 }
 
-/// The lowered function names `lower_program` emits for `src`.
+/// The names of the functions the emitter emits for `src`.
 fn lowered_names(src: &str) -> HashSet<String> {
-    lower_program(&linked_program(src))
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+    emitted_names(&linked_program(src))
+}
+
+/// The names of the functions the emitter emits for `program`.
+fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
+    let checked = mojito::check_program(program).expect("type error");
+    module_ops::emitted_names(&checked).into_iter().collect()
+}
+
+/// The declarations of `program`.
+fn declared(program: &[mojito::Stmt]) -> Declarations {
+    let checked = mojito::check_program(program).expect("type error");
+    mojito::emit::declare_program(&checked, None).declarations
 }
 
 #[test]
@@ -188,14 +197,13 @@ fn overloaded_trait_requirements_get_qualified_names() {
          \x20       return b.copy()\n\
          \x20   def size(self) -> Int:\n\
          \x20       return 0\n";
-    let mir = lower_program(&linked_program(src)).expect("type error");
+    let declarations = declared(&linked_program(src));
     for symbol in [
         "Picker.pick$ov$T$Copyable",
         "Picker.pick$ov$T$Copyable$T$Copyable",
         "Picker.size",
     ] {
-        let declaration = mir
-            .declarations
+        let declaration = declarations
             .function(symbol)
             .unwrap_or_else(|| panic!("{symbol} declared"));
         assert!(
@@ -223,12 +231,11 @@ fn overloaded_struct_methods_own_distinct_binders_numbered_past_origins() {
          \x20       return a.copy()\n\
          \x20   def view[o: Origin, U: Copyable](self, a: U) -> U:\n\
          \x20       return a.copy()\n";
-    let mir = lower_program(&linked_program(src)).expect("type error");
+    let declarations = declared(&linked_program(src));
     let owners: Vec<String> = ["Box.pick$ov$T$Copyable", "Box.pick$ov$T$Copyable$Int"]
         .into_iter()
         .map(|symbol| {
-            let declaration = mir
-                .declarations
+            let declaration = declarations
                 .function(symbol)
                 .unwrap_or_else(|| panic!("{symbol} declared"));
             let [decl] = declaration.param_decls.as_slice() else {
@@ -335,11 +342,11 @@ fn nested_declaration_symbols_count_same_spelled_declarations() {
 }
 
 /// The drift regression: every callee the checker records for an overloaded
-/// call must name a function the MIR actually emits — including struct-typed,
+/// call must name a function the emitter actually emits — including struct-typed,
 /// generic, and `Self.T`-typed parameters, which previously mangled differently
 /// on the two sides (`pick$ov$Struct$Point` vs `pick$ov$Point`).
 #[test]
-fn checker_recorded_callees_name_real_mir_functions() {
+fn checker_recorded_callees_name_emitted_functions() {
     let src = "@fieldwise_init\nstruct Point:\n    var x: Int\n\
          @fieldwise_init\nstruct Pair[T: Movable & Deinitable]:\n    var a: Self.T\n    var b: Self.T\n\
          struct Box:\n    var n: Int\n\
@@ -358,12 +365,7 @@ fn checker_recorded_callees_name_real_mir_functions() {
          \x20   print(b.get(), b.get(Point(3)))\n";
     let program = linked_program(src);
     let targets = resolved_callables(&program);
-    let names: HashSet<String> = lower_program(&program)
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let names = emitted_names(&program);
     assert!(!targets.is_empty(), "expected recorded overload targets");
     // The program's own calls: the bundled library's are its package's.
     let own = targets
@@ -378,7 +380,7 @@ fn checker_recorded_callees_name_real_mir_functions() {
     for target in own {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -403,17 +405,12 @@ fn self_typed_overload_keys_agree_between_declaration_and_call() {
          \x20   print(p.merge(q), p.merge(5))\n";
     let program = linked_program(src);
     let targets = resolved_callables(&program);
-    let names: HashSet<String> = lower_program(&program)
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let names = emitted_names(&program);
     // Declaration side names the self-typed overload `$ov$Self`.
     assert!(names.contains("Pair.merge$ov$Self"), "{names:?}");
     assert!(names.contains("Pair.merge$ov$Int"), "{names:?}");
     // Call side records the same `$ov$Self` callee, and every recorded callee
-    // names a real MIR function (no declaration/call-site drift).
+    // names an emitted function (no declaration/call-site drift).
     assert!(
         targets.values().any(|t| t == "Pair.merge$ov$Self"),
         "expected a recorded `$ov$Self` call target; got: {targets:?}"
@@ -431,7 +428,7 @@ fn self_typed_overload_keys_agree_between_declaration_and_call() {
     for target in own {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -497,7 +494,7 @@ fn callable_bound_overload_keys_agree_between_declaration_and_call() {
     for target in &targets {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -537,7 +534,7 @@ fn struct_argument_overload_keys_agree_between_declaration_and_call() {
     for target in &own_call_targets(&program) {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -602,7 +599,7 @@ fn struct_alias_overload_keys_agree_between_declaration_and_call() {
     for target in &own_call_targets(&program) {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -613,18 +610,19 @@ fn overloaded_generic_binders_are_declaration_relative() {
     // signature is typed; the symbol its typed signature spells names the
     // declaration and owns no binder.
     for src in [STRUCT_ARGUMENT_PAIRS, STRUCT_ALIAS_OVERLOADS] {
-        let mir = lower_program(&linked_program(src)).expect("type error");
+        let declarations = declared(&linked_program(src));
         let mut overloads = 0;
-        for declaration in &mir.declarations.functions {
+        for declaration in &declarations.functions {
             let name = &declaration.lowered_name;
             for decl in &declaration.param_decls {
                 let owner = &*decl.id().owner;
                 // A declaration nested in an overload (a lambda an
-                // overloaded initializer's body lifts) is named under that
+                // overloaded initializer's body lifts, or the storage of a
+                // nested `def` it closes over) is named under that
                 // overload's symbol, which keeps it apart from its siblings'.
-                let nested = owner
-                    .split_once("$ov$")
-                    .is_some_and(|(_, rest)| rest.contains("$lambda$"));
+                let nested = owner.split_once("$ov$").is_some_and(|(_, rest)| {
+                    rest.contains("$lambda$") || mojito::symbol::is_closure_storage_name(rest)
+                });
                 assert!(
                     nested || !owner.contains("$ov$"),
                     "'{name}' has a binder owned by symbol '{owner}'"
@@ -690,7 +688,7 @@ fn overload_keys_carry_no_source_positions() {
 fn mlir_typed_overload_keys_agree_between_declaration_and_call() {
     // An overload over `__mlir_type.index` keys by the type the annotation
     // resolves to on both sides, so the recorded callee names the declared
-    // MIR function.
+    // emitted function.
     let src = "struct Index:\n\
          \x20   var _mlir_value: __mlir_type.index\n\
          \n    def __init__(out self, *, mlir_value: __mlir_type.index):\n\
@@ -702,12 +700,7 @@ fn mlir_typed_overload_keys_agree_between_declaration_and_call() {
          \x20   print(Int(mlir_value=a._mlir_value), Int(mlir_value=Index(5)._mlir_value))\n";
     let program = linked_program(src);
     let targets = resolved_callables(&program);
-    let names: HashSet<String> = lower_program(&program)
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let names = emitted_names(&program);
     assert!(
         targets
             .values()
@@ -727,7 +720,7 @@ fn mlir_typed_overload_keys_agree_between_declaration_and_call() {
     for target in own {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -742,12 +735,7 @@ fn type_of_parameter_overload_keys_agree_between_declaration_and_call() {
          \x20   print(pick(1, 2), pick(True, False))\n";
     let program = linked_program(src);
     let targets = resolved_callables(&program);
-    let names: HashSet<String> = lower_program(&program)
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let names = emitted_names(&program);
     assert!(names.contains("pick$ov$Int$Int"), "{names:?}");
     // The program's own calls: the bundled library's are its package's.
     let own = targets
@@ -762,7 +750,7 @@ fn type_of_parameter_overload_keys_agree_between_declaration_and_call() {
     for target in own {
         assert!(
             names.contains(target),
-            "checker target '{target}' names no MIR function; emitted: {names:?}"
+            "checker target '{target}' is not emitted; emitted: {names:?}"
         );
     }
 }
@@ -770,7 +758,7 @@ fn type_of_parameter_overload_keys_agree_between_declaration_and_call() {
 /// Repository hygiene: the `$ov$` spelling may exist only in the canonical
 /// symbol module. A new hand-built overload symbol anywhere else in the
 /// compiler sources (the facade's `src/` or any workspace crate under
-/// `crates/`) reintroduces the checker/MIR/VM drift this module exists to
+/// `crates/`) reintroduces the checker/emitter/VM drift this module exists to
 /// prevent. Comments are exempt: naming an overload symbol in prose documents
 /// what `mojito::symbol` produces, it does not build one.
 #[test]
@@ -1070,7 +1058,7 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
     mojito::ast::stamp_source(&mut unreached, "/library/b.mojo");
     library.extend(unreached);
     let declaring = DeclaringModules::of(&library).expect("one module per name");
-    let program = lower_program(&library).expect("type error");
+    let declarations = declared(&library);
     let mut records = DeclarationRecords {
         modules: ["a", "b"]
             .map(|name| PackagedModule {
@@ -1083,7 +1071,7 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
         declaring,
         ..DeclarationRecords::default()
     };
-    for declaration in program.declarations.functions {
+    for declaration in declarations.functions {
         if declaration.lowered_name.starts_with("pick") || declaration.lowered_name == "solo" {
             records.place_function(declaration).expect("placed");
         }
@@ -1145,9 +1133,8 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
         declaring: DeclaringModules::of(&library).expect("one module per name"),
         ..DeclarationRecords::default()
     };
-    let program = lower_program(&library).expect("type error");
-    let mut functions: Vec<_> = program
-        .declarations
+    let declarations = declared(&library);
+    let mut functions: Vec<_> = declarations
         .functions
         .into_iter()
         .filter(|declaration| declaration.lowered_name.starts_with("pick"))
@@ -1213,9 +1200,9 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
         declaring: DeclaringModules::of(&library).expect("one module per name"),
         ..DeclarationRecords::default()
     };
-    let program = lower_program(&library).expect("type error");
+    let declarations = declared(&library);
     let mut names = Vec::new();
-    for declaration in program.declarations.functions {
+    for declaration in declarations.functions {
         if declaration.lowered_name.starts_with(['f', 'g']) {
             names.push(declaration.lowered_name.clone());
             records.place_function(declaration).expect("placed");

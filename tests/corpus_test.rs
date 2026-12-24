@@ -11,7 +11,7 @@
 //!   `assets/README.md`).
 //! - `vm_ok::<name>` — the production `Compiler::default()` compile+execute
 //!   path over `assets/ok`.
-//! - `artifact::<name>` — the production run on concrete MIR against the
+//! - `artifact::<name>` — the production run against the
 //!   program's serialized artifact, loaded and elaborated, over `assets/ok`
 //!   and `assets/runtime_error`: the same output or error text. An
 //!   `input()` fixture is covered by the round-trip group alone, since
@@ -23,9 +23,9 @@
 //!   verifier finding in either run, the imported package's body findings
 //!   included. An `input()` fixture runs through the built binary with piped
 //!   stdin and `MOJITO_PRE_ELABORATION`.
-//! - `verify::<category>::<name>` — the production `Compiler`'s
-//!   drop-elaborated MIR (`elaborated_mir`), re-verified, over every
-//!   executable fixture category.
+//! - `verify::<category>::<name>` — the module the elaborator reads
+//!   (`CompiledProgram::module_at`), verified, over every executable
+//!   fixture category.
 //! - `roundtrip::<category>::<name>` — the module the emitter built of
 //!   every executable fixture, printed, parsed, and reprinted, which must
 //!   reproduce the text byte-for-byte.
@@ -49,9 +49,12 @@
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::dialect;
 use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::verify_operation;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::print::{named_text, parse_module};
-use mojito::{Compiler, CompilerError, OwnershipError};
+use mojito::dialect::transforms::verify_parameters::verify_parameters;
+use mojito::{Compiler, CompilerError, ModuleStage, OwnershipError};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -391,20 +394,14 @@ fn artifact_trials(trials: &mut Vec<Trial>) {
 
 /// What the VM observes of one production run with the pre-elaboration
 /// pipeline set to `run`: the output, printed before a trap as well, and the
-/// error text. A verifier finding in the program fails the trial; one in an
-/// imported package body the program reaches fails its elaboration.
+/// error text. A verifier finding in the program, or in an imported package
+/// body it reaches, fails its elaboration and the trial.
 fn pipeline_outcome(path: &Path, run: bool) -> Result<(String, Option<String>), Failed> {
     let setting = on_off(run);
     let compiled = Compiler::default()
         .with_pre_elaboration(run)
         .compile_path(path)
         .map_err(|error| fail(format!("compile (pipeline {setting}): {error}")))?;
-    let findings = &compiled.elaborated_mir().invariant_errors;
-    if !findings.is_empty() {
-        return Err(fail(format!(
-            "verifier findings (pipeline {setting}): {findings:?}"
-        )));
-    }
     let ran = catch_unwind(AssertUnwindSafe(|| {
         Compiler::default()
             .with_pre_elaboration(run)
@@ -556,14 +553,15 @@ fn verify_trials(trials: &mut Vec<Trial>) {
             total += 1;
             let name = format!("verify::{label}::{}", stem(&path));
             trials.push(Trial::test(name, move || {
-                // Drop elaboration must preserve every verification invariant
-                // the VM relies on: the executed program is the elaborated one.
-                let compiled = compile(&path)?;
-                let errors = &compiled.elaborated_mir().invariant_errors;
-                if !errors.is_empty() {
-                    return Err(fail(format!("{errors:?}")));
-                }
-                Ok(())
+                // Each pass up to the elaborator must preserve what the ops'
+                // verifiers check. The check after each pass runs in a debug
+                // build alone, so this one is explicit.
+                let (ctx, module) = compile(&path)?
+                    .module_at(ModuleStage::Elaborable)
+                    .map_err(|error| fail(error.to_string()))?;
+                verify_operation(module.get_operation(), &ctx)
+                    .and_then(|()| verify_parameters(&ctx, module))
+                    .map_err(|error| fail(error.disp(&ctx).to_string()))
             }));
         }
     }

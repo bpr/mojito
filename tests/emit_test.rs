@@ -1,5 +1,5 @@
 //! The emitter: each body it emits straight from the checked program
-//! exports, prints, and verifies in a module of its own. The
+//! verifies in the program's module. The
 //! frames are a top-level `def`'s, the module initializer's, a method's,
 //! an initializer's whose `out self` is passed in memory or returned, and
 //! a trait default's; the statements, bindings, `try` regions, and raises
@@ -47,7 +47,9 @@
 //! `std` package ([`library_bodies_emit`]). A program's bodies over the
 //! whole corpus are the corpus tests', whose compiles emit them.
 
-use std::collections::{BTreeMap, HashMap};
+mod module_ops;
+
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,8 +58,10 @@ use mojito::Compiler;
 use mojito::checked_package::Package;
 use mojito::compiler::{CompiledProgram, ImportedSource};
 use mojito::declaration::FunctionDeclaration;
-use mojito::dialect::export::{export_body, mir_ordered_ops};
+use mojito::dialect::export::mir_ordered_ops;
+use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::constant::ParamConstantOp;
+use mojito::dialect::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
 use mojito::dialect::lit::var::RefLoadOp;
 use mojito::dialect::location::{RegSpan, op_spans};
 use mojito::dialect::mojito::memory::PointerConvertOp;
@@ -68,12 +72,10 @@ use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
-use mojito::dialect::types::ExportContext;
-use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
-use mojito::mir::text::disassemble_functions;
-use mojito::mir::{MirFunction, MirProgram};
+use mojito::dialect::transforms::verify_parameters::verify_parameters;
+use mojito::emission::emit_declared_program;
+use mojito::emit::{EmitInput, EmittedProgram, emit_unit};
 use mojito::origin::OriginParamId;
-use mojito::token::SourceSpan;
 use mojito::types::ParamDecl;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
@@ -6473,11 +6475,8 @@ def thin() -> Int:
 def main():
     print(outer(1), held(), bracket(), thin())
 ";
-    let lambda = compile(source)
-        .mir()
-        .functions
-        .iter()
-        .map(|(name, _)| name.clone())
+    let lambda = emitted_names(&compile(source))
+        .into_iter()
         .find(|name| name.starts_with("thin$$lambda$"))
         .expect("the lambda is lifted");
     emits(
@@ -6834,50 +6833,6 @@ def main():
             "slotted$lent$__storage.lent",
         ],
     );
-}
-
-/// A closure's functions stand at its declaration's place, not where the
-/// walk evaluates it: a lambda a statement reads after two nested `def`s,
-/// lambdas an argument reaches before a compile-time argument's, and the
-/// closures nested in a closure.
-#[test]
-fn emits_functions_in_declaration_order() {
-    let source = r"
-def g[f: def() thin -> Int]() -> Int:
-    return f()
-
-def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:
-    return f(x)
-
-def outer[n: Int](k: Int) -> Int:
-    def ten() -> Int:
-        return n * 10
-
-    def cap(x: Int) {var k} -> Int:
-        def inner(y: Int) -> Int:
-            return y + n
-
-        return apply(lambda (y: Int) -> Int: y + 1, x) + inner(k)
-
-    var total = g[ten]() + g[lambda -> Int: n + 3]()
-    return total + apply(lambda (x: Int) -> Int: x + n, 2) + cap(1)
-
-def main():
-    print(outer[4](5))
-";
-    for source in [
-        source,
-        include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
-    ] {
-        let compiled = compile(source);
-        let lowered: Vec<&String> = compiled
-            .mir()
-            .functions
-            .iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(emitted_names(&compiled).iter().collect::<Vec<_>>(), lowered);
-    }
 }
 
 #[test]
@@ -7586,12 +7541,10 @@ def main():
     looped[2]()
     print(crossed[4](), temporary[5]())
 ";
-    let compiled = compile(source);
-    let thunks: Vec<&str> = compiled
-        .mir()
-        .functions
+    let names = emitted_names(&compile(source));
+    let thunks: Vec<&str> = names
         .iter()
-        .map(|(name, _)| name.as_str())
+        .map(String::as_str)
         .filter(|name| name.starts_with("$comptime$"))
         .collect();
     assert!(
@@ -9062,16 +9015,23 @@ fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
         .ok_or("the unit's nodes are not of its kind")?;
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let imported = unit.declarations.imported.clone();
+    load_package(
+        &mut ctx,
+        STD_PACKAGE,
+        imported.ok_or("the unit imports no package")?,
+    );
+    let module = ModuleOp::new(&mut ctx, "emitted".try_into().expect("an identifier"));
+    module.get_operation().deref_mut(&ctx).attributes.set(
+        ATTR_KEY_DEPENDENCIES.clone(),
+        LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
+    );
     for (name, body) in emit_unit(&mut ctx, &input, lowering) {
         let op = body.map_err(|error| format!("`{name}` is not emitted: {error}"))?;
-        let program = |function| MirProgram {
-            functions: vec![(name.clone(), function)],
-            declarations: unit.declarations.clone(),
-            invariant_errors: Vec::new(),
-        };
-        checked_body(&mut ctx, op, program)?;
+        loads_only_what_it_uses(&ctx, op)?;
+        op.insert_at_back(module.get_body(&ctx, 0), &ctx);
     }
-    Ok(())
+    verify(&ctx, module)
 }
 
 /// Each value the ops of `kind` in `main` produce is located at the text it
@@ -9113,11 +9073,8 @@ fn compile(source: &str) -> CompiledProgram {
 /// The members synthesized for the closure storages of `source`.
 fn storage_members(source: &str) -> Vec<String> {
     let compiled = compile(source);
-    compiled
-        .mir()
-        .functions
-        .iter()
-        .map(|(name, _)| name)
+    emitted_names(&compiled)
+        .into_iter()
         .filter(|name| {
             name.contains("$__storage.")
                 && compiled
@@ -9125,86 +9082,55 @@ fn storage_members(source: &str) -> Vec<String> {
                     .function(name)
                     .is_some_and(FunctionDeclaration::is_synthesized)
         })
-        .cloned()
         .collect()
 }
 
-/// Every function `compiled` lowers to, by name, as its units and then its
-/// module initializer emit them.
+/// The names of the functions `compiled` emits, in its module's order.
 fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
-    let locate = |span: &SourceSpan| compiled.source_point(span);
-    let input = EmitInput {
-        checked: compiled.checked(),
-        declarations: compiled.declarations(),
-        locate: &locate,
-    };
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let mut functions: Vec<_> = compiled
-        .checked()
-        .lowering_units()
-        .into_iter()
-        .flat_map(|unit| emit_unit(&mut ctx, &input, unit))
-        .collect();
-    functions.extend(emit_module_initializer(&mut ctx, &input));
-    functions.into_iter().map(|(name, _)| name).collect()
+    emitted(compiled).1.functions
 }
 
-/// Each of `bodies`, a function `source`'s lowering units or its module
-/// initializer lower to, emits, exports, prints, and verifies.
+/// `compiled` emitted, with the context that holds its module.
+fn emitted(compiled: &CompiledProgram) -> (Context, EmittedProgram) {
+    let mut ctx = Context::new();
+    let program = emit_declared_program(
+        &mut ctx,
+        compiled.checked(),
+        compiled.declarations(),
+        &|span| compiled.source_point(span),
+    )
+    .unwrap_or_else(|errors| panic!("not emitted: {errors:?}"));
+    (ctx, program)
+}
+
+/// `source` compiles and emits each of `bodies`, none loading a value
+/// nothing uses ([`reads_for_nothing`]), and its module verifies.
 fn emits(source: &str, bodies: &[&str]) {
-    let compiled = compile(source);
-    let locate = |span: &SourceSpan| compiled.source_point(span);
-    let input = EmitInput {
-        checked: compiled.checked(),
-        declarations: compiled.declarations(),
-        locate: &locate,
-    };
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let mut functions = emit_module_initializer(&mut ctx, &input);
-    for unit in compiled.checked().lowering_units() {
-        functions.extend(emit_unit(&mut ctx, &input, unit));
-    }
-    let mut functions: HashMap<String, Result<Ptr<Operation>, EmitError>> =
-        functions.into_iter().collect();
+    let (ctx, EmittedProgram { module, .. }) = emitted(&compile(source));
     for body in bodies {
-        let op = functions
-            .remove(*body)
-            .unwrap_or_else(|| panic!("no unit emits `{body}`"))
-            .unwrap_or_else(|error| panic!("`{body}` is not emitted: {error}"));
-        let program = |function| MirProgram {
-            functions: vec![((*body).to_string(), function)],
-            declarations: compiled.declarations().clone(),
-            invariant_errors: Vec::new(),
-        };
-        checked_body(&mut ctx, op, program).unwrap_or_else(|error| panic!("`{body}`: {error}"));
+        let op = module_ops::function(&ctx, module, body);
+        loads_only_what_it_uses(&ctx, op).unwrap_or_else(|error| panic!("`{body}`: {error}"));
     }
+    verify(&ctx, module).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Export the emitted generator `op`, print it among the declarations
-/// `program` gives it, which verifies it as MIR, and verify it as the one op
-/// of a module, which reads what the text leaves out: the generator's
-/// function type and the type of a `comptime for`'s binder. The body loads no
-/// value nothing uses ([`reads_for_nothing`]).
-fn checked_body(
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    program: impl FnOnce(MirFunction) -> MirProgram,
-) -> Result<(), String> {
-    let (_, function, _) = export_body(ctx, &ExportContext::default(), op)
-        .map_err(|error| format!("does not export: {}", error.disp(ctx)))?;
-    disassemble_functions(&program(function)).map_err(|error| error.to_string())?;
-    let unused = mir_ordered_ops(ctx, op)
-        .into_iter()
-        .find(|inner| reads_for_nothing(ctx, *inner));
-    if let Some(load) = unused {
-        return Err(format!("loads a value nothing uses: {}", load.disp(ctx)));
-    }
-    let module = ModuleOp::new(ctx, "emitted".try_into().expect("an identifier"));
-    op.insert_at_back(module.get_body(ctx, 0), ctx);
+/// Verify `module` and, over it, the parameters its bodies name and the
+/// symbols they call.
+fn verify(ctx: &Context, module: ModuleOp) -> Result<(), String> {
     verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_parameters(ctx, module))
         .map_err(|error| format!("does not verify: {}", error.disp(ctx)))
+}
+
+/// Refuse a load in the generator `op` of a value nothing uses
+/// ([`reads_for_nothing`]).
+fn loads_only_what_it_uses(ctx: &Context, op: Ptr<Operation>) -> Result<(), String> {
+    mir_ordered_ops(ctx, op)
+        .into_iter()
+        .find(|inner| reads_for_nothing(ctx, *inner))
+        .map_or(Ok(()), |load| {
+            Err(format!("loads a value nothing uses: {}", load.disp(ctx)))
+        })
 }
 
 /// Whether `op` loads a value nothing uses, where upstream's emitter loads an

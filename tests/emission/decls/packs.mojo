@@ -30,3 +30,18 @@ def collectors():
     var a = total(1, 2)
     var b = own(String("c"))
     show(1, "a")
+
+
+def sink[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:
+    return len(values)
+
+
+# A pack forwarded whole is one move of the pack, spread by the call: no
+# element is projected out of it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "relay"
+# CHECK: ^{{.*}}([[VALUES:[a-z0-9_]+]]: lit.ref <lit.struct <"VariadicPack"
+# CHECK-NEXT: [[PACK:[a-z0-9_]+]] = lit.load_consume ([[VALUES]])
+# CHECK-NEXT: [[RESULT:[a-z0-9_]+]] = kgen.call ([[PACK]]) [] [callee: kgen.func_symbol <"sink"{{.*}}mojito_call: mojito.call <Absent, Some(0), []>
+# CHECK-NEXT: hlcf.return [[RESULT]]
+def relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:
+    return sink(*values^)

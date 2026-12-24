@@ -360,14 +360,16 @@ the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with
 `# CHECK` lines matched against its ops at the point of the pipeline its
 `# RUN:` line names, run by `tests/emission_test.rs`
 (`tests/emission/README.md`). A new assertion on emitted or lowered ops is a
-case there, never an assertion on `MirInstr`.
+case there, never an assertion on `MirInstr`. A Rust test that asks what
+functions a program defines or calls reads its module through
+`tests/module_ops/mod.rs`.
 
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for
 snippet programs that keep executable statements at module scope): the VM
 runs concrete MIR only, and no test seam runs a checked program without
 the elaborator. The raw phase functions (`link`/`parse` → `elaborate` →
-`check_program` → `emission::emitted_program`) are for phase tests only, and
+`check_program` → `emission::emit_declared_program`) are for phase tests only, and
 a std-linked checker test checks through `Compiler::check_source`, against
 the cached package, never the whole library from source.
 - DO NOT generate narrative comments that merely restate what the code does.

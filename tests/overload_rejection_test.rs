@@ -8,10 +8,11 @@
 //! The rest of the suite pins correct-by-design behavior — including the deliberately
 //! literal-default ranking and the ambiguity rejections that remain after it.
 
+mod module_ops;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mojito::mir::lower_program;
 use mojito::{Compiler, ComptimeError, ModuleError, TypeError, check, elaborate, link};
 
 /// Parse `source` with the bundled library linked, since `print`, `Bool`,
@@ -84,15 +85,11 @@ fn compiled(source: &str) -> String {
     compiler.execute(&program).expect("runtime error").output
 }
 
-/// The lowered MIR function names for `source`, in emission order (duplicates
+/// The names of the functions `source` emits, in emission order (duplicates
 /// preserved — a repeated name is a symbol collision).
 fn lowered_names(source: &str) -> Vec<String> {
-    lower_program(&elaborate(parse(source).expect("parse error")).expect("elaborate"))
-        .expect("type error")
-        .functions
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+    let program = elaborate(parse(source).expect("parse error")).expect("elaborate");
+    module_ops::emitted_names(&mojito::check_program(&program).expect("type error"))
 }
 
 /// A throwaway directory for module-linking tests (same pattern as
@@ -328,7 +325,7 @@ fn rejects_def_sharing_a_struct_name() {
 #[test]
 fn generic_overloads_differing_only_in_bounds_get_distinct_symbols() {
     // Accepted as an overload set (bounds differ), but both candidates currently
-    // mangle to `f$ov$T`, so MIR emits two functions with one name and the VM
+    // mangle to `f$ov$T`, so the emitter emits two functions with one name and the VM
     // runs whichever comes first. Either the symbols must encode bounds or the
     // declaration must be rejected.
     let names = lowered_names(

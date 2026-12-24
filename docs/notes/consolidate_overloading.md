@@ -289,7 +289,7 @@ and lowered rather than hand-building AST):
 - `struct_and_generic_parameter_types_mangle_from_their_annotations` — pins
   `pick$ov$Point` and `pick$ov$Pair$Int` (the fixed spellings).
 - `nested_defs_lift_to_dollar_joined_names` — pins `outer$inner`.
-- `checker_recorded_callees_name_real_mir_functions` — **the drift
+- `checker_recorded_callees_name_emitted_functions` — **the drift
   regression**: for a program exercising struct/generic/`Self.T`/method
   overloads, every value in `resolve_overload_targets` must be a function name
   `lower_program` actually emits.

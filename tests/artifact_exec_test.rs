@@ -4,16 +4,10 @@
 //! each, which a compile's artifact need not.
 
 use mojito::dialect;
-use mojito::dialect::artifact::write_artifact;
-use mojito::dialect::import::import_parametric_program;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::print::{canonical_text, parse_module};
-use mojito::mir::MirProgram;
 use mojito::{ArtifactRunError, BackendKind, Compiler, run_artifact};
 use std::path::Path;
-
-#[path = "lowered_memory/mod.rs"]
-mod lowered_memory;
 
 const MINIMAL: &[u8] = include_bytes!("snapshots/artifacts/minimal.mlir");
 const CONTROL_FLOW: &[u8] = include_bytes!("snapshots/artifacts/control_flow.mlir");
@@ -187,6 +181,39 @@ fn vm_runs_memory_ops() {
         .unwrap_or_else(|error| panic!("{error:?}"));
     let freed = trap(&after_free, "after_free.mlir");
     assert!(freed.contains("use after Pointer deallocation"), "{freed}");
+}
+
+/// Lowered memory, as `lower-lit` leaves it: a stack allocated struct's
+/// fields stored and loaded through `kgen.struct_gep`, and the whole struct
+/// loaded; a stack allocated `Variant`'s tag stored through
+/// `pop.variant_discr_gep` and its payload through `pop.variant_bitcast`,
+/// then read by value. The division traps only when the parts sum to 48,
+/// and a tag of 0 is a tag mismatch.
+#[test]
+fn vm_runs_lowered_memory_ops() {
+    const LOWERED_MEMORY_OPS: &[u8] =
+        include_bytes!("snapshots/artifacts/vm_lowered_memory_ops.mlir");
+    let text = String::from_utf8_lossy(LOWERED_MEMORY_OPS);
+    let mutated = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    };
+    let off_by_one = mutated("Constant(Int(48))", "Constant(Int(47))");
+    let mismatch = mutated(
+        r#"Constant(Simd<uint32 [Int("1")]>)"#,
+        r#"Constant(Simd<uint32 [Int("0")]>)"#,
+    );
+    assert_eq!(
+        trap(&text, "vm_lowered_memory_ops.mlir"),
+        "Type error: integer division or modulo by zero"
+    );
+    run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let mismatched = trap(&mismatch, "mismatch.mlir");
+    assert!(
+        mismatched.starts_with("Type error: Variant holds "),
+        "{mismatched}"
+    );
 }
 
 /// Aggregates: a struct built of fields and read by value and through a
@@ -397,32 +424,6 @@ fn vm_runs_compile_time_evaluation() {
         .expect_err("the evaluation never ends")
         .to_string();
     assert!(error.contains("exceeded the VM CTFE fuel quota"), "{error}");
-}
-
-/// Upstream's lowered memory ops, which no lowering emits yet, run on the
-/// VM through the artifact path: allocation, field and variant GEPs,
-/// loads, and stores print what the source prints.
-#[test]
-fn lowered_memory_ops_execute_on_the_vm() {
-    let compiled = Compiler::default()
-        .compile_source(lowered_memory::SOURCE, Path::new("lowered_memory.mojo"))
-        .expect("compiles");
-    let program = lowered_memory::lowered(compiled.drop_elaborated_mir());
-    let mut ctx = Context::new();
-    dialect::register(&mut ctx).expect("the dialects register");
-    let module = import_parametric_program(
-        &mut ctx,
-        &MirProgram {
-            declarations: program.declarations.materialized(),
-            ..program
-        },
-        &|_| None,
-    )
-    .unwrap_or_else(|error| panic!("the lowered program imports: {}", error.err));
-    let text = write_artifact(&ctx, module).expect("the lowered program is written");
-    let execution = run_artifact(text.as_bytes(), "lowered_memory.mlir", BackendKind::Vm)
-        .expect("the lowered program runs");
-    assert_eq!(execution.output, lowered_memory::OUTPUT);
 }
 
 /// A value's register rides in its given name, so a text with the names

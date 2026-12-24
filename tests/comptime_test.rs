@@ -4,7 +4,6 @@
 //! the declaration's parameters symbolic before elaboration selects one, and
 //! `comptime for` unrolls with the loop variable substituted as a literal.
 
-use mojito::mir::BodySignature;
 use mojito::types::{Ty, TyKind};
 use mojito::{Compiler, CtValue, elaborate};
 
@@ -631,40 +630,6 @@ fn generic_comptime_aliases_survive_elaboration_unchanged() {
 fn generic_comptime_alias_expansion_runs_through_the_vm() {
     let src = "comptime Pair[T: Copyable & Movable]: AnyType = Tuple[T, T]\ncomptime Guard[n: Int]: AnyType where (n > 0, \"positive only\") = Int\n\ndef main():\n    var pair: Pair[Int] = (1, 2)\n    var guarded: Guard[3] = 7\n    print(pair[0] + guarded)\n";
     assert_eq!(run(src).unwrap(), "8\n");
-}
-
-#[test]
-fn whole_pack_forwarding_reaches_mir_as_one_tuple_move() {
-    let src = "def sink[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return len(values)\n\ndef relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return sink(*values^)\n\ndef main():\n    print(relay(42))\n";
-    let program = elaborate(parse(src).expect("parse")).expect("specialize");
-    let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::emitted_program(&checked);
-    let relay = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "relay")
-        .map(|(_, function)| function)
-        .expect("relay's template body");
-    let instructions = mojito::mir::nested_instructions(&relay.body);
-
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        mojito::mir::MirInstr::UseVar {
-            mode: mojito::mir::UseMode::Move,
-            ..
-        }
-    )));
-    assert!(
-        instructions
-            .iter()
-            .all(|instruction| !matches!(instruction, mojito::mir::MirInstr::MovePlace { .. })),
-        "forwarding must not synthesize indexed movable places"
-    );
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        mojito::mir::MirInstr::Call { func, args, spread: Some(0), .. }
-            if func.0 == "sink" && args.len() == 1
-    )));
 }
 
 #[test]
@@ -1642,8 +1607,8 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
     // trait's member `T.d`, a method of its trait over the trait's `Self`,
     // and the conformer's method is a member the check builds over the
     // default's resolved signature, one method call of the trait's member on
-    // its receiver, which binds the trait's `_Self`, holding none of the
-    // default's body.
+    // its receiver, which binds the trait's `_Self`.
+    // `tests/emission/decls/signatures.mojo` holds the wrapper's body.
     let src = "trait T:\n    def req(self) -> Int:\n        ...\n    def d(self, k: Int = 2) -> Int:\n        var doubled = self.req() * k\n        return doubled\n\n@fieldwise_init\nstruct S(T):\n    var x: Int\n    def req(self) -> Int:\n        return self.x\n";
     let prepared = mojito::comptime::prepare(parse(src).unwrap()).unwrap();
     // The bundled library's functions are linked beside the program; the
@@ -1732,28 +1697,14 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
         panic!("one trait member: {:?}", compiled.checked().trait_members());
     };
     assert_eq!((member.trait_name.as_str(), member.method_index), ("T", 1));
-    let mir = compiled.mir();
-    let declaration = mir
-        .declarations
+    let declarations = compiled.declarations();
+    let declaration = declarations
         .functions
         .iter()
         .find(|declaration| declaration.lowered_name == "T.d")
-        .expect("MIR declares the trait member");
+        .expect("the trait member is declared");
     assert_eq!(declaration.param_names, ["k"]);
     assert!(declaration.has_receiver, "the member is its trait's method");
-    let (_, wrapper_fn) = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "S.d")
-        .expect("MIR lowers the wrapper");
-    assert!(
-        wrapper_fn.body.instrs.iter().any(|instruction| matches!(
-            &**instruction,
-            mojito::mir::MirInstr::Call { func, .. } if func.0 == "T.d"
-        )),
-        "the wrapper's call is statically resolved to the member: {:#?}",
-        wrapper_fn.body.instrs
-    );
     // `_Self` is its trait's binder, enclosing the member, as upstream's
     // instance names it only in the enclosing-parameter suffix.
     assert!(
@@ -1761,10 +1712,9 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
         "the member declares no `_Self` of its own: {:?}",
         declaration.param_decls
     );
-    let trait_declaration = mir
-        .declarations
+    let trait_declaration = declarations
         .trait_declaration("T")
-        .expect("MIR declares the trait");
+        .expect("the trait is declared");
     assert_eq!(
         trait_declaration
             .param_decls
@@ -1780,8 +1730,9 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
 fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
     // Upstream's name resolution binds a default's `Self` to its trait's
     // `_Self` binder: the default keeps the source's `Self` in its body, and
-    // its checked signature, at its trait's method sites, types its
-    // receiver and its `Self` parameter at the binder.
+    // its checked signature, at its trait's method sites, types its `Self`
+    // parameter at the binder. `tests/emission/decls/signatures.mojo` holds
+    // its receiver.
     let src = "trait T:\n    comptime N: Int\n    def req(self) -> Int:\n        ...\n    def d(self, other: Self) -> Int:\n        return Self.N + self.req() + other.req()\n\n@fieldwise_init\nstruct S(T):\n    comptime N = 4\n    var x: Int\n    def req(self) -> Int:\n        return self.x\n\ndef main():\n    print(S(3).d(S(5)))\n";
     let compiler = Compiler::default();
     let compiled = compiler.compile_unlinked(src).unwrap();
@@ -1805,21 +1756,6 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
             })
             .is_none(),
         "the receiver is its trait's `Self`, no custom receiver"
-    );
-    let mir = compiled.mir();
-    let (_, function) = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "T.d")
-        .expect("MIR lowers the trait member");
-    let receiver = mir.declarations.signature("T.d").param_ty(0, function);
-    assert!(
-        matches!(
-            receiver.as_ref().map(mojito::types::Ty::kind),
-            Some(mojito::types::TyKind::Param { binder, .. })
-                if &*binder.name == "_Self" && &*binder.id.owner == "T"
-        ),
-        "the receiver is the trait's binder: {receiver:?}"
     );
     assert_eq!(
         checked.checked_type_at(&site(0)).map(ToString::to_string),

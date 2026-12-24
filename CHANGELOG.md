@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `mojito::mir::{lower_program, emitted_program}` and
+  `emission::emitted_program` are gone. A checked program's functions are the
+  ops of the module `emission::emit_declared_program` builds, and its
+  declarations are `emit::declare_program`'s. The front end's tests no longer
+  read MIR (R3513, `tests/module_ops/mod.rs`, `tests/emission/`).
+
 - An artifact is written and read as ops, and `emit-mir`, `import-mojo`,
   `exec`, and `opt` build no MIR (R3504). The bundled package is linked into
   the program's own module (`dialect::link`), and the reader takes the

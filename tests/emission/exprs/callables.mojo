@@ -178,3 +178,23 @@ def forwarded_through_a_parameter[
     F: def[f: def() thin -> Int]() thin -> Int, f: def() thin -> Int
 ]() -> Int:
     return F[f]()
+
+
+# A function parameter is read as a constant of its parameter, from no slot,
+# and is no argument of the function.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "called_parameter"
+# CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)
+# CHECK-NOT: lit.var_decl
+# CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"called_parameter", 0, "callback">)
+# CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = lit.ref_load ([[VALUE]])
+# CHECK-NEXT: kgen.call_indirect ([[CALLEE]], [[ARGUMENT]])
+def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
+    return callback(value)
+
+
+# A call through a `def(...)` bound takes the default the bound declares for
+# its parameter, not one an implementation declares.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contract_default"
+# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(<lit.struct <"SIMD" [{{[^|]*}}|{{[^|]*}}|{{[^|]*}}| Constant(Int(2))>)]
+def contract_default[F: def[n: Int = 2](Int) -> Int](f: F) -> Int:
+    return f(40)

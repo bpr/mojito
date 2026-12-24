@@ -81,23 +81,6 @@ which shrinks it changes no program's behavior. The passes it serves are in
 the `pmir` track, staged in
 [`docs/pre-elaboration-optimization-plan.md`](pre-elaboration-optimization-plan.md).
 
-- [ ] **R3296 Three instance-key tests look up a nested function under the name
-  it had before its unused arguments were removed, so they fail**
-
-  `fieldwise_constructions_leave_the_instance_key`,
-  `nested_generic_own_parameters_leave_the_instance_key`, and
-  `generic_struct_slots_leave_the_instance_key` (`tests/compiler_test.rs`)
-  each count 0 instances where they expect 1.
-  - Cause: `remove-unused-params` clones a function without its unused
-    arguments, and the elaborator instantiates and counts the clone, as
-    `plain_nested$inner$REMOVED$ARG`.
-  - Lever: spell the rows `plain_nested$inner` (two tests), `typed$inner`,
-    `outer_nested$inner`, and `copied_nested$inner` with the clone's
-    `$REMOVED$ARG` suffix. All three pass so spelled. The compiler is right.
-  - Found while landing R3292 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2895 An erased (`_REMOVED_ARG`) instance bound to two of its
   caller's instances keeps its erased struct type, so one operand still
   converts**
@@ -1339,7 +1322,9 @@ its own tests. A test of what the emitter builds is a case of
 `tests/emission/`, in the shape of upstream's `Mojo/test/mojo-parser`: a Mojo
 program with the ops it expects written beside it
 (`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
-deleted, were ported on 2026-12-24 (R3507, R3511, R3512). The dialect
+deleted, were ported on 2026-12-24 (R3507, R3511, R3512), and the front
+end's others that day (R3513). A test that asks what functions a program
+defines or calls reads its module (`tests/module_ops/mod.rs`). The dialect
 crate's own tests are the `waist-w4c-op-tests` track.
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
@@ -1354,25 +1339,6 @@ crate's own tests are the `waist-w4c-op-tests` track.
   - Found while landing R3524 (2026-12-24), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3513 The other front-end tests read a program through MIR**
-
-  Slice W4.11i4 of `docs/pliron-backend-pivot-plan.md`.
-  - `tests/compiler_test.rs`: 37 functions, most reading `concrete_mir()` for
-    instance names, counts, and entries, which the elaborated module holds
-    (`CompiledProgram::module_at`).
-  - `tests/symbol_test.rs`, `tests/overload_rejection_test.rs`, and
-    `tests/checker_test.rs` call `lower_program` for names and declarations,
-    which the emitted module and `emit::declare_program` answer.
-  - `tests/comptime_test.rs`, `tests/param_callable_value_test.rs`, and two
-    reads of `elaborated_mir().invariant_errors` in `tests/corpus_test.rs`.
-  - `tests/emit_test.rs` takes names from `mir()`, and `checked_body` exports
-    and prints each body for the MIR verifier.
-  - `tests/lowered_memory/`, which one test of `tests/artifact_exec_test.rs`
-    uses, builds MIR. Write its module in dialect text.
-  - Done when none of these names `mojito::mir`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3514 The native backend's integration tests compile from MIR**
 

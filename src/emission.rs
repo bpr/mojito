@@ -13,7 +13,7 @@ use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
 use crate::dialect::transforms::verify_parameters::verify_parameters;
 use crate::dialect::types::ExportContext;
-use crate::emit::{Declared, EmitInput, EmittedProgram, declare_program, emit_program, emit_unit};
+use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
 use crate::mir::{MirDeclarations, MirFunction, MirProgram};
 use crate::timing;
 use mojito_dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -73,23 +73,6 @@ pub fn exported_program(checked: &CheckedProgram, declarations: MirDeclarations)
         program.invariant_errors = crate::mir::verify::verify(&program);
     }
     program
-}
-
-/// The program `checked` emits to, importing no package, as MIR.
-pub fn emitted_program(checked: &CheckedProgram) -> MirProgram {
-    let Declared {
-        declarations,
-        invariant_errors,
-    } = declare_program(checked, None);
-    if invariant_errors.is_empty() {
-        exported_program(checked, declarations)
-    } else {
-        MirProgram {
-            functions: Vec::new(),
-            declarations,
-            invariant_errors,
-        }
-    }
 }
 
 /// Emit a package's checked `unit` alone into `ctx`, whose dialects are

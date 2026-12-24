@@ -10941,10 +10941,8 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    check_program_in(&library, &mut building).expect("the library checks");
-    let lowered = mojito::mir::lower_program(&library)
-        .expect("the library lowers")
-        .declarations;
+    let checked = check_program_in(&library, &mut building).expect("the library checks");
+    let lowered = mojito::emit::declare_program(&checked, None).declarations;
     let mut records = building
         .take_interfaces()
         .expect("the library exports")
@@ -10986,7 +10984,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
 /// overloaded `probe` requirement, one overload defaulted, after `edit`
 /// rewrites its lowered trait declarations.
 fn overloaded_requirement_records(
-    edit: impl FnOnce(&mut Vec<mojito::mir::TraitDeclaration>),
+    edit: impl FnOnce(&mut Vec<mojito::declaration::TraitDeclaration>),
 ) -> Result<mojito::checked_package::DeclarationRecords, String> {
     let library_path = "/library/probe.mojo";
     let mut library = parse(
@@ -10999,10 +10997,9 @@ fn overloaded_requirement_records(
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = mojito::checker::CheckContext::new();
     building.record_interfaces();
-    mojito::checker::check_program_in(&library, &mut building).expect("the library checks");
-    let mut lowered = mojito::mir::lower_program(&library)
-        .expect("the library lowers")
-        .declarations;
+    let checked =
+        mojito::checker::check_program_in(&library, &mut building).expect("the library checks");
+    let mut lowered = mojito::emit::declare_program(&checked, None).declarations;
     edit(&mut lowered.traits);
     building
         .take_interfaces()
@@ -11078,10 +11075,8 @@ fn an_installed_module_interface_checks_like_its_statements() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    check_program_in(&library, &mut building).expect("the library checks");
-    let lowered = mojito::mir::lower_program(&library)
-        .expect("the library lowers")
-        .declarations;
+    let checked = check_program_in(&library, &mut building).expect("the library checks");
+    let lowered = mojito::emit::declare_program(&checked, None).declarations;
     let records = building
         .take_interfaces()
         .expect("the library exports")

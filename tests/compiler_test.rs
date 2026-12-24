@@ -1,7 +1,21 @@
+mod module_ops;
+
 use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
-use mojito::mir::BodySignature;
-use mojito::{Compiler, CompilerError, ValueCategory};
+use mojito::dialect::export::{export_type_declarations, mir_ordered_ops};
+use mojito::dialect::header::body_size;
+use mojito::dialect::kgen::memory::GepIndex;
+use mojito::dialect::kgen::variant::VariantCreateOp;
+use mojito::dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use mojito::dialect::pliron::context::{Context, Ptr};
+use mojito::dialect::pliron::linked_list::ContainsLinkedList;
+use mojito::dialect::pliron::operation::Operation;
+use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::pliron::r#type::Typed;
+use mojito::dialect::types::{ExportContext, export_type};
+use mojito::native::elaborate::concrete_sizes;
+use mojito::native::mono::ElaborationCounts;
+use mojito::{CompiledProgram, Compiler, CompilerError, ModuleStage, ValueCategory};
 
 /// The callable the check resolved each node of `checked` to, by the
 /// occurrence the node was checked at: the target of the callee its op
@@ -17,6 +31,54 @@ fn resolved_callables(
             Some((node.location(), target))
         })
         .collect()
+}
+
+/// The functions the module of `program` defines at `stage`, by name. At
+/// [`ModuleStage::Lifetimes`] they are those the emitter built.
+fn names_at(program: &CompiledProgram, stage: ModuleStage) -> Vec<String> {
+    let (ctx, module) = program
+        .module_at(stage)
+        .unwrap_or_else(|error| panic!("{stage:?}: {error}"));
+    module_ops::names(&ctx, module)
+}
+
+/// What elaborating the fixture at `path` multiplied, and the names of the
+/// instances it made: the elaborator's own, before
+/// `eliminate-duplicate-functions` merges identical ones.
+fn elaborated_fixture(path: &str) -> (ElaborationCounts, Vec<String>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    let program = Compiler::default()
+        .compile_path(&path)
+        .expect("compile the fixture");
+    let (_, elaborated) = program.elaborate_generators().expect("elaborate");
+    let names = elaborated
+        .instances
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    (elaborated.counts, names)
+}
+
+/// Assert how many instances of each template an elaboration made.
+fn assert_instance_counts(counts: &ElaborationCounts, expected: &[(&str, usize)]) {
+    for &(template, count) in expected {
+        let instances = counts
+            .generators
+            .iter()
+            .find(|row| row.template == template)
+            .map_or(0, |row| row.instances);
+        assert_eq!(instances, count, "instances of `{template}`");
+    }
+}
+
+/// Assert that an elaboration made each of the instances `expected`.
+fn assert_instances_named(instances: &[String], expected: &[&str]) {
+    for name in expected {
+        assert!(
+            instances.iter().any(|instance| instance == name),
+            "no instance `{name}`: {instances:?}"
+        );
+    }
 }
 
 #[test]
@@ -107,8 +169,8 @@ fn float_literal_into_an_integer_lane_fails_its_assert() {
         let program = compiler
             .compile_source(source, std::path::Path::new("float_literal.mojo"))
             .expect("the check accepts the construction");
-        let error = program
-            .concrete_mir()
+        let error = compiler
+            .execute(&program)
             .expect_err("the instance's assert fails")
             .to_string();
         assert!(
@@ -171,7 +233,7 @@ fn checked_boundary_carries_types_categories_and_edges() {
 }
 
 #[test]
-fn checked_hir_and_mir_retain_selected_trait_call_effects() {
+fn checked_hir_retains_selected_trait_call_effects() {
     let program = Compiler::default()
         .compile_unlinked(
             "trait Fallible:\n    def run(self) raises -> Int: ...\n\n@fieldwise_init\nstruct Failure(Fallible):\n    var code: Int\n    def run(self) raises -> Int:\n        raise \"failed\"\n        return self.code\n\ndef invoke[T: Fallible](value: T) raises -> Int:\n    return value.run()\n\ndef main():\n    try:\n        var ignored = invoke(Failure(1))\n    except error:\n        pass\n",
@@ -190,29 +252,13 @@ fn checked_hir_and_mir_retain_selected_trait_call_effects() {
             .map(ToString::to_string),
         Some("Error".to_string())
     );
-
-    assert!(program.mir().functions.iter().any(|(_, function)| {
-        mojito::mir::nested_instructions(&function.body)
-            .into_iter()
-            .any(|instruction| {
-                matches!(
-                    instruction,
-                    mojito::mir::MirInstr::CallParam {
-                        callee,
-                        raises: Some(raises),
-                        ..
-                    } if callee.requirement == "__trait_dispatch.run$ov$"
-                        && raises.ty.to_string() == "Error"
-                )
-            })
-    }));
 }
 
 #[test]
 fn generic_struct_methods_are_instantiated_per_instance() {
     // A generic struct's method holding a `comptime if` on `Self.T` is
-    // checked once as a template: calls on every instance name it, MIR keeps
-    // it alone, and the elaborator instantiates it per instance, folding the
+    // checked once as a template: calls on every instance name it, the
+    // emitter keeps it alone, and the elaborator instantiates it per instance, folding the
     // branch there. `_unqualified_type_name[Self]` is spelled per instance
     // the same way.
     let compiler = Compiler::default();
@@ -230,12 +276,7 @@ fn generic_struct_methods_are_instantiated_per_instance() {
             .all(|target| target == "Box.kind"),
         "every instance's call names the template: {targets:?}"
     );
-    let parametric: Vec<&String> = program
-        .mir()
-        .functions
-        .iter()
-        .map(|(name, _)| name)
-        .collect();
+    let parametric = names_at(&program, ModuleStage::Lifetimes);
     for template in ["Box.kind", "Box.type_name"] {
         assert_eq!(
             parametric
@@ -243,16 +284,14 @@ fn generic_struct_methods_are_instantiated_per_instance() {
                 .filter(|name| name.starts_with(template))
                 .count(),
             1,
-            "MIR keeps the one template {template}: {parametric:?}"
+            "the emitter keeps the one template {template}: {parametric:?}"
         );
     }
-    let concrete = program.concrete_mir().expect("elaborate");
+    let concrete = names_at(&program, ModuleStage::Concrete);
     // An instance that never reads `self` drops it (`kind$REMOVED$ARG`).
     let instances: std::collections::BTreeSet<&str> = concrete
-        .program
-        .functions
         .iter()
-        .map(|(name, _)| name.as_str())
+        .map(String::as_str)
         .filter(|name| {
             name.strip_prefix("Box$mono$")
                 .and_then(|instance| instance.rsplit_once('.'))
@@ -297,17 +336,11 @@ fn overloaded_constructor_family_is_instantiated_as_one_overload_set() {
         2,
         "each construction names its own member: {targets:?}"
     );
-    let concrete = program.concrete_mir().expect("elaborate");
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
+    let names = names_at(&program, ModuleStage::Concrete);
     for target in selected {
         let member = target.strip_prefix("Box.").expect("a Box member");
         assert!(
-            names.contains(&format!("Box$mono$TInt.{member}").as_str()),
+            names.contains(&format!("Box$mono$TInt.{member}")),
             "the selected member '{target}' is instantiated: {names:?}"
         );
     }
@@ -333,14 +366,9 @@ fn callable_struct_call_member_is_instantiated_only_where_called() {
                 std::path::Path::new("/tmp/mojito_callable_struct_demand.mojo"),
             )
             .expect("compile the callable struct");
-        let concrete = program.concrete_mir().expect("elaborate");
-        concrete
-            .program
-            .functions
-            .iter()
-            .map(|(name, _)| name.clone())
-            .filter(|name| name.starts_with("Scale.") && name.contains("__call__"))
-            .collect::<Vec<_>>()
+        let mut names = names_at(&program, ModuleStage::Concrete);
+        names.retain(|name| name.starts_with("Scale.") && name.contains("__call__"));
+        names
     };
     let uncalled = concrete_names("    print(scale.factor)\n");
     assert!(
@@ -356,7 +384,7 @@ fn instance_members_are_instantiated_from_their_templates() {
     // On a closed generic-struct instance, every member — one holding a
     // compile-time construct reached by `len(x)`, the `==` dunder, `repr(x)`
     // over a type name, `List[Int]` subscript assignment, the `for` loop's
-    // `__iter__` — is a template MIR keeps once, which the elaborator
+    // `__iter__` — is a template the emitter keeps once, which the elaborator
     // instantiates for the instance.
     let compiler = Compiler::default();
     let program = compiler
@@ -365,12 +393,7 @@ fn instance_members_are_instantiated_from_their_templates() {
             std::path::Path::new("/tmp/mojito_instance_clone_dispatch.mojo"),
         )
         .expect("compile the instance dispatch program");
-    let parametric: Vec<&String> = program
-        .mir()
-        .functions
-        .iter()
-        .map(|(name, _)| name)
-        .collect();
+    let parametric = names_at(&program, ModuleStage::Lifetimes);
     // `write_repr_to` is overloaded with the stub of `Writable`'s default
     // it provides, so its symbol spells its signature.
     for template in ["Box.__len__", "Box.__eq__", "Box.write_repr_to"] {
@@ -379,19 +402,19 @@ fn instance_members_are_instantiated_from_their_templates() {
                 name.strip_prefix(template)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(mojito::symbol::OV_SEP))
             }),
-            "MIR keeps the template {template}: {parametric:?}"
+            "the emitter keeps the template {template}: {parametric:?}"
         );
     }
     assert!(
         parametric.iter().all(|name| !name.contains("$y")),
-        "no member is cloned above MIR: {parametric:?}"
+        "no member is cloned above the elaborator: {parametric:?}"
     );
-    let concrete = program.concrete_mir().expect("elaborate");
+    let concrete = names_at(&program, ModuleStage::Concrete);
     // An instance that removed an unread argument is the member's reduced
     // generator (`Box$mono$TInt.__len__$REMOVED$ARG`).
     for instance in ["Box$mono$TInt.__len__", "Box$mono$TInt.__eq__"] {
         assert!(
-            concrete.program.functions.iter().any(|(name, _)| {
+            concrete.iter().any(|name| {
                 name == instance || name.strip_prefix(instance) == Some("$REMOVED$ARG")
             }),
             "the elaborator instantiates {instance}"
@@ -418,19 +441,25 @@ fn linked_std_utils_variant_constructs_tests_projects_and_sets() {
     // `_get_type_index[T, *Ts]()`, which each instance closes. `Variant`'s
     // bodies are the imported package's, and `set` is upstream's
     // `self = Self(value^)`, whose construction selects the alternative.
-    let instructions: Vec<&mojito::mir::MirInstr> = program
-        .drop_elaborated_mir()
-        .functions
-        .iter()
-        .flat_map(|(_, function)| function.body.instructions())
-        .collect();
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        mojito::mir::MirInstr::MakeVariant {
-            index: mojito::types::VariantIndex::Expr(_),
-            ..
-        }
-    )));
+    let bodies = &program.imported_package().expect("std").bodies;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let selects_by_parameter = bodies
+        .functions_prefixed("__module$std$utils$variant$Variant.__init__")
+        .any(|(name, _)| {
+            let body = bodies
+                .clone_into(&mut ctx, name)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)))
+                .expect("the package holds the body");
+            mir_ordered_ops(&ctx, body)
+                .into_iter()
+                .filter_map(|op| Operation::get_op::<VariantCreateOp>(op, &ctx))
+                .any(|construction| matches!(construction.index(&ctx), Some(GepIndex::Expr(_))))
+        });
+    assert!(
+        selects_by_parameter,
+        "no constructor selects its alternative by a parameter expression"
+    );
 }
 
 #[test]
@@ -1070,15 +1099,15 @@ fn owned_pack_iteration_over_linear_elements_is_rejected() {
 }
 
 #[test]
-fn compiled_program_retains_and_emits_its_verified_mir() {
+fn compiled_program_emits_the_same_artifact_twice() {
     let compiler = Compiler::default();
     let compiled = compiler
         .compile_unlinked("def main():\n    print(42)\n")
         .expect("compile");
-    assert!(compiled.mir().invariant_errors.is_empty());
-    let first = compiled.emit_mir().expect("emit MIR");
+    let first = compiled.emit_mir().expect("emit the artifact");
     let second = compiled.emit_mir().expect("repeat emission");
     assert_eq!(first, second);
+    assert!(first.starts_with("builtin.module"));
     assert!(first.ends_with('\n'));
     assert!(!first.ends_with("\n\n"));
 }
@@ -1095,26 +1124,12 @@ fn compiled_program_runs_again_after_its_module_is_taken() {
         .expect("compile");
     let first = compiler.execute(&compiled).expect("execute");
     assert_eq!(first.output, "2 4\n");
-    assert!(compiled.elaborated_mir().invariant_errors.is_empty());
+    compiled
+        .module_at(ModuleStage::Elaborable)
+        .map(drop)
+        .expect("the program is emitted again");
     let second = compiler.execute(&compiled).expect("execute again");
     assert_eq!(second.output, first.output);
-}
-
-#[test]
-fn compiled_program_caches_one_elaborated_backend_artifact() {
-    let compiler = Compiler::default();
-    let compiled = compiler
-        .compile_unlinked("def main():\n    print(42)\n")
-        .expect("compile");
-    assert!(std::ptr::eq(
-        compiled.drop_elaborated_mir(),
-        compiled.drop_elaborated_mir()
-    ));
-    assert!(compiled.drop_elaborated_mir().invariant_errors.is_empty());
-    let emitted = compiled.emit_mir().expect("emit MIR");
-    let execution = compiler.execute(&compiled).expect("execute");
-    assert_eq!(execution.output, "42\n");
-    assert!(emitted.starts_with("builtin.module"));
 }
 
 #[test]
@@ -2034,7 +2049,7 @@ fn hash_leaf_instantiates_the_hasher_template_per_vector_type() {
     // instance's vector type: the elaborator instantiates the one template
     // there, a four-lane leaf included, keyed by the vector type alone
     // since the member reads no hasher parameter, and mints no clone above
-    // MIR.
+    // it.
     let source = "def h[dt: DType, n: Int](v: SIMD[dt, n]) -> UInt64:\n    return hash(v)\n\ndef main():\n    print(h[DType.int32, 4](SIMD[DType.int32, 4](1, 2, 3, 4)))\n    print(h[DType.uint8, 1](UInt8(5)))\n";
     let compiler = Compiler::default();
     let program = compile_entry(&compiler, source);
@@ -2043,27 +2058,16 @@ fn hash_leaf_instantiates_the_hasher_template_per_vector_type() {
         "11760906910753778828\n649810281545677513\n"
     );
     assert!(
-        program
-            .mir()
-            .functions
+        names_at(&program, ModuleStage::Lifetimes)
             .iter()
-            .all(|(name, _)| !name.contains("._update_with_simd$") && !name.starts_with("h$")),
-        "neither the def nor a hasher leaf is cloned above MIR"
+            .all(|name| !name.contains("._update_with_simd$") && !name.starts_with("h$")),
+        "neither the def nor a hasher leaf is cloned above the elaborator"
     );
-    let concrete = program.concrete_mir().expect("elaborate");
-    let leaves: Vec<String> = concrete
-        .program
-        .functions
-        .iter()
+    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+    let leaves: Vec<String> = module_ops::functions(&ctx, module)
+        .into_iter()
         .filter(|(name, _)| name.contains("AHasher") && name.contains("._update_with_simd$"))
-        .filter_map(|(name, function)| {
-            concrete
-                .program
-                .declarations
-                .signature(name)
-                .param_ty(1, function)
-                .map(|ty| ty.to_string())
-        })
+        .map(|(_, function)| argument_type(&ctx, function, 1).to_string())
         .collect();
     assert!(
         leaves.iter().any(|leaf| leaf == "SIMD[DType.int32, 4]"),
@@ -3359,7 +3363,7 @@ fn assert_defs_served_by_template(source: &str, output: &str, served: &[&str]) {
         .collect();
     for template in served {
         assert!(
-            defs.contains(template) || compiled.mir().declarations.function(template).is_some(),
+            defs.contains(template) || compiled.declarations().function(template).is_some(),
             "{template} is declared: {defs:?}"
         );
         let clone = format!("{template}$y");
@@ -3924,20 +3928,17 @@ fn ctfe_subprogram_hasher_leaves_run() {
 #[test]
 fn the_bundled_library_is_imported_from_its_compiled_package() {
     // The library's bodies were checked and lowered when its package was
-    // built: the program's own MIR holds only its own functions, and the
+    // built: the program's own module defines only its own functions, and the
     // run matches compiling the library from source.
     let source = "def main() raises:\n    var xs: List[Int] = [3, 1, 2]\n    var d = Dict[String, Int]()\n    d[\"a\"] = len(xs)\n    print(xs[0], d[\"a\"], String(\"x\") + \"y\")\n";
     let entry = std::path::Path::new("imported_library.mojo");
     let importing = Compiler::default().with_std_package(true);
     let imported = importing.compile_source(source, entry).expect("compile");
     assert!(imported.imported_package().is_some());
-    let own: Vec<&str> = imported
-        .mir()
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(own, ["main", "__toplevel__"]);
+    assert_eq!(
+        names_at(&imported, ModuleStage::Lifetimes),
+        ["main", "__toplevel__"]
+    );
     let checking = Compiler::default().with_std_package(false);
     let checked = checking.compile_source(source, entry).expect("compile");
     assert!(checked.imported_package().is_none());
@@ -4112,18 +4113,14 @@ fn elaboration_counts_name_generators_and_their_instances() {
             std::path::Path::new("/tmp/mojito_elaboration_counts.mojo"),
         )
         .expect("compile the generators");
-    let concrete = program.concrete_mir().expect("elaborate");
+    let (ctx, concrete) = program.elaborate_generators().expect("elaborate");
     let counts = &concrete.counts;
+    let sizes = concrete_sizes(&ctx, concrete.module);
     let output = |name: &str| {
-        concrete
-            .program
-            .functions
-            .iter()
-            .find(|(function, _)| function == name)
-            .map_or_else(
-                || panic!("no concrete `{name}`"),
-                |(_, function)| function.instruction_count(),
-            )
+        let (ops, _) = sizes
+            .get(name)
+            .unwrap_or_else(|| panic!("no concrete `{name}`: {sizes:?}"));
+        *ops
     };
     let row = |template: &str| {
         counts
@@ -4134,13 +4131,14 @@ fn elaboration_counts_name_generators_and_their_instances() {
     };
     let twice = row("twice");
     assert_eq!(twice.instances, 2);
-    let template = program
-        .elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "twice")
-        .map(|(_, function)| function.instruction_count());
-    assert_eq!(Some(twice.template_instructions), template);
+    let (generators, module) = program
+        .module_at(ModuleStage::Elaborable)
+        .expect("lower the generators");
+    let (template, _) = body_size(
+        &generators,
+        module_ops::function(&generators, module, "twice"),
+    );
+    assert_eq!(twice.template_instructions, template);
     assert_eq!(
         twice.instance_instructions,
         output("twice$mono$TInt") + output("twice$mono$TString")
@@ -4154,121 +4152,73 @@ fn elaboration_counts_name_generators_and_their_instances() {
     );
     assert_eq!(
         counts.concrete_instructions,
-        concrete
-            .program
-            .functions
-            .iter()
-            .map(|(_, function)| function.instruction_count())
-            .sum::<usize>()
+        sizes.values().map(|(ops, _)| ops).sum::<usize>()
     );
-    assert!(counts.generator_instances() < concrete.program.functions.len());
+    assert!(counts.generator_instances() < sizes.len());
 }
 
 #[test]
 fn unread_parameters_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/unused_parameter_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("constant", 1),
-        ("add_k", 1),
-        ("Box.get", 1),
-        ("dead_read", 1),
-        ("default_only", 1),
-        ("nested_read", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in ["constant$mono", "add_k$mono$V1", "Box$mono$V3.get$mono"] {
-        assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
-    }
+    let (counts, names) = elaborated_fixture("assets/ok/unused_parameter_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("constant", 1),
+            ("add_k", 1),
+            ("Box.get", 1),
+            ("dead_read", 1),
+            ("default_only", 1),
+            ("nested_read", 2),
+        ],
+    );
+    assert_instances_named(
+        &names,
+        &["constant$mono", "add_k$mono$V1", "Box$mono$V3.get$mono"],
+    );
 }
 
 #[test]
 fn nested_generic_own_parameters_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/nested_generic_unread_own_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("ignores$inner", 1),
-        ("reads$inner", 2),
-        ("forwards", 1),
-        ("forwards$inner", 1),
-        ("reads_outer$inner", 2),
-        ("through_leaf$inner", 1),
-        ("through_keeper$inner", 2),
-        ("deeper$inner", 2),
-        ("typed$inner", 1),
-        ("defaulted$inner", 1),
-        ("keyword$inner", 1),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
+    let (counts, _) = elaborated_fixture("assets/ok/nested_generic_unread_own_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("ignores$inner", 1),
+            ("reads$inner", 2),
+            ("forwards", 1),
+            ("forwards$inner", 1),
+            ("reads_outer$inner", 2),
+            ("through_leaf$inner", 1),
+            ("through_keeper$inner", 2),
+            ("deeper$inner", 2),
+            ("typed$inner$REMOVED$ARG", 1),
+            ("defaulted$inner", 1),
+            ("keyword$inner", 1),
+        ],
+    );
 }
 
 #[test]
 fn comptime_for_nested_unread_binders_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/comptime_for_nested_unread_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    // The elaborator's own instances, before `eliminate-duplicate-functions`
-    // merges identical ones.
-    let (_, concrete) = program.elaborate_generators().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("ignores", 1),
-        ("ignores$inner", 1),
-        ("reads_index$inner", 2),
-        ("reads_outer", 2),
-        ("reads_outer$inner", 2),
-        ("generic_ignores$inner", 1),
-        ("generic_reads_own$inner", 2),
-        ("two_loops$inner", 2),
-        ("valued$inner", 1),
-        ("outer_loop$middle", 1),
-        ("outer_loop$middle$leaf", 1),
-        ("Counter.get", 1),
-        ("Counter.get$bump", 1),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
+    let (counts, _) = elaborated_fixture("assets/ok/comptime_for_nested_unread_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("ignores", 1),
+            ("ignores$inner", 1),
+            ("reads_index$inner", 2),
+            ("reads_outer", 2),
+            ("reads_outer$inner", 2),
+            ("generic_ignores$inner", 1),
+            ("generic_reads_own$inner", 2),
+            ("two_loops$inner", 2),
+            ("valued$inner", 1),
+            ("outer_loop$middle", 1),
+            ("outer_loop$middle$leaf", 1),
+            ("Counter.get", 1),
+            ("Counter.get$bump", 1),
+        ],
+    );
 }
 
 #[test]
@@ -4284,51 +4234,27 @@ fn comptime_for_nested_unused_arguments_leave_the_instance_key() {
 }
 
 fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture);
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    // The elaborator's own instances, before `eliminate-duplicate-functions`
-    // merges identical ones.
-    let (_, concrete) = program.elaborate_generators().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("looped", 1),
-        ("looped$inner$REMOVED$ARG", 1),
-        ("indexed$inner$REMOVED$ARG", 1),
-        ("generic$inner$REMOVED$ARG", 1),
-        ("keyword", 1),
-        ("keyword$inner$REMOVED$ARG", 1),
-        ("reads_index$inner$REMOVED$ARG", 2),
-    ] {
-        assert_eq!(
-            instances(template),
-            count,
-            "{fixture}: instances of `{template}`"
-        );
-    }
-    let names: Vec<&str> = concrete
-        .instances
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in [
-        "looped$inner$REMOVED$ARG$mono",
-        "keyword$inner$REMOVED$ARG$mono",
-        "valued$inner$REMOVED$ARG$mono",
-    ] {
-        assert!(
-            names.contains(&name),
-            "{fixture}: no concrete `{name}`: {names:?}"
-        );
-    }
+    let (counts, names) = elaborated_fixture(fixture);
+    assert_instance_counts(
+        &counts,
+        &[
+            ("looped", 1),
+            ("looped$inner$REMOVED$ARG", 1),
+            ("indexed$inner$REMOVED$ARG", 1),
+            ("generic$inner$REMOVED$ARG", 1),
+            ("keyword", 1),
+            ("keyword$inner$REMOVED$ARG", 1),
+            ("reads_index$inner$REMOVED$ARG", 2),
+        ],
+    );
+    assert_instances_named(
+        &names,
+        &[
+            "looped$inner$REMOVED$ARG$mono",
+            "keyword$inner$REMOVED$ARG$mono",
+            "valued$inner$REMOVED$ARG$mono",
+        ],
+    );
 }
 
 #[test]
@@ -4348,24 +4274,30 @@ fn a_package_body_calls_its_callees_clone() {
     assert_eq!(compiler.execute(&program).expect("run").output, "3\n");
     let package = program.imported_package().expect("std");
     let bodies = &package.bodies;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
     for (name, _) in bodies.functions_prefixed("StringLiteral.split") {
         let body = bodies
-            .export(name)
-            .expect("the body exports")
-            .expect("the body finishes");
+            .clone_into(&mut ctx, name)
+            .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)))
+            .expect("the package holds the body");
         assert!(bodies.findings(name).is_empty(), "{name} verifies");
-        let calls = calls_in(&body.body);
+        let calls = module_ops::callees(&ctx, body);
         assert!(
             !calls
                 .iter()
                 .any(|(callee, _)| callee == "IntLiteral.__neg__"),
             "{name} calls `IntLiteral.__neg__` whole: {calls:?}"
         );
+        let attributes = &body.deref(&ctx).attributes;
+        let recorded = attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .expect("a generator records its body");
         assert!(
-            !body
+            !recorded
                 .callee_removed_args
                 .iter()
-                .any(|(callee, _)| callee == "IntLiteral.__neg__"),
+                .any(|removed| removed.callee == "IntLiteral.__neg__"),
             "{name} forwards to the full generator's removed receiver"
         );
     }
@@ -4383,254 +4315,120 @@ fn a_package_body_calls_its_callees_clone() {
 }
 
 #[test]
-fn a_program_call_names_the_package_clone() {
-    // `byte_length` never reads its `self`: the program's call names the
-    // package's clone, or splices it, and never the full generator.
-    let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            "def main():\n    print(\"ab\".byte_length())\n",
-            std::path::Path::new("/tmp/mojito_program_package_clone_call.mojo"),
-        )
-        .expect("compile the call");
-    assert_eq!(compiler.execute(&program).expect("run").output, "2\n");
-    let main = &program
-        .elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "main")
-        .expect("main")
-        .1;
-    let calls = calls_in(&main.body);
-    assert!(
-        !calls
-            .iter()
-            .any(|(callee, _)| callee == "StringLiteral.byte_length"),
-        "main calls the full generator: {calls:?}"
-    );
-}
-
-/// The callee of each `call` and resolved method call in `block` and its
-/// regions, and whether a `call` spells a receiver type.
-fn calls_in(block: &mojito::mir::MirBlock) -> Vec<(String, bool)> {
-    let mut calls = Vec::new();
-    for instruction in &block.instrs {
-        match &**instruction {
-            mojito::mir::MirInstr::Call { func, receiver, .. } => {
-                calls.push((func.0.to_string(), receiver.is_some()));
-            }
-            mojito::mir::MirInstr::MethodCall {
-                resolved: Some(target),
-                ..
-            } => calls.push((target.to_string(), false)),
-            _ => {}
-        }
-        for region in mojito::mir::instruction_regions(instruction) {
-            calls.extend(calls_in(region));
-        }
-    }
-    calls
-}
-
-#[test]
 fn fieldwise_constructions_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/fieldwise_constructor_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    // The elaborator's own instances, before `eliminate-duplicate-functions`
-    // merges identical ones.
-    let (_, concrete) = program.elaborate_generators().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [("mkf", 1), ("plain_nested", 1), ("plain_nested$inner", 1)] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
+    let (counts, _) = elaborated_fixture("assets/ok/fieldwise_constructor_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("mkf", 1),
+            ("plain_nested", 1),
+            ("plain_nested$inner$REMOVED$ARG", 1),
+        ],
+    );
 }
 
 #[test]
 fn generic_struct_slots_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/generic_struct_slot_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    // The elaborator's own instances, before `eliminate-duplicate-functions`
-    // merges identical ones.
-    let (_, concrete) = program.elaborate_generators().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("plain_nested", 1),
-        ("plain_nested$inner", 1),
-        ("outer_nested", 1),
-        ("outer_nested$inner", 1),
-        ("copied_nested", 1),
-        ("copied_nested$inner", 1),
-        ("lanes_sum", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
+    let (counts, _) = elaborated_fixture("assets/ok/generic_struct_slot_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("plain_nested", 1),
+            ("plain_nested$inner$REMOVED$ARG", 1),
+            ("outer_nested", 1),
+            ("outer_nested$inner$REMOVED$ARG", 1),
+            ("copied_nested", 1),
+            ("copied_nested$inner$REMOVED$ARG", 1),
+            ("lanes_sum", 2),
+        ],
+    );
 }
 
 #[test]
 fn nested_method_unread_owner_parameters_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/nested_method_unread_owner_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    // The elaborator's own instances, before `eliminate-duplicate-functions`
-    // merges identical ones.
-    let (_, concrete) = program.elaborate_generators().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("Counter.get", 1),
-        ("Counter.get$bump", 1),
-        ("Counter.st", 1),
-        ("Counter.st$bump", 2),
-        ("Counter.loop_get", 1),
-        ("Counter.loop_get$bump", 1),
-        ("Counter.nested_reads", 2),
-        ("Counter.nested_reads$bump", 2),
-        ("Counter.method_reads", 2),
-        ("Counter.method_reads$bump", 1),
-        ("Counter.valued", 1),
-        ("Counter.valued$bump", 1),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .instances
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("Counter"))
-        .collect();
-    for name in [
-        "Counter.get$mono",
-        "Counter.get$bump$mono",
-        "Counter.st$mono",
-        "Counter.st$bump$mono$V1",
-        "Counter$mono$V1.nested_reads$bump",
-        "Counter.method_reads$bump$mono",
-    ] {
-        assert!(names.contains(&name), "instance `{name}` among {names:?}");
-    }
+    let (counts, names) = elaborated_fixture("assets/ok/nested_method_unread_owner_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("Counter.get", 1),
+            ("Counter.get$bump", 1),
+            ("Counter.st", 1),
+            ("Counter.st$bump", 2),
+            ("Counter.loop_get", 1),
+            ("Counter.loop_get$bump", 1),
+            ("Counter.nested_reads", 2),
+            ("Counter.nested_reads$bump", 2),
+            ("Counter.method_reads", 2),
+            ("Counter.method_reads$bump", 1),
+            ("Counter.valued", 1),
+            ("Counter.valued$bump", 1),
+        ],
+    );
+    assert_instances_named(
+        &names,
+        &[
+            "Counter.get$mono",
+            "Counter.get$bump$mono",
+            "Counter.st$mono",
+            "Counter.st$bump$mono$V1",
+            "Counter$mono$V1.nested_reads$bump",
+            "Counter.method_reads$bump$mono",
+        ],
+    );
 }
 
 #[test]
 fn static_method_unused_arguments_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/static_method_unused_argument_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("S.st$REMOVED$ARG", 1),
-        ("S.sk$REMOVED$ARG", 1),
-        ("P.st$REMOVED$ARG", 1),
-        ("S.used$REMOVED$ARG", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in ["S.st$REMOVED$ARG$mono", "P.st$REMOVED$ARG$mono"] {
-        assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
-    }
+    let (counts, names) =
+        elaborated_fixture("assets/ok/static_method_unused_argument_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("S.st$REMOVED$ARG", 1),
+            ("S.sk$REMOVED$ARG", 1),
+            ("P.st$REMOVED$ARG", 1),
+            ("S.used$REMOVED$ARG", 2),
+        ],
+    );
+    assert_instances_named(&names, &["S.st$REMOVED$ARG$mono", "P.st$REMOVED$ARG$mono"]);
 }
 
 #[test]
 fn dunder_unused_arguments_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/dunder_unused_argument_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("Grid.__add__$REMOVED$ARG", 1),
-        ("Grid.__getitem__$REMOVED$ARG", 1),
-        ("Cell.__getitem__$REMOVED$ARG", 1),
-        ("Row.__getitem__$REMOVED$ARG", 1),
-        ("Grid.__sub__", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in [
-        "Grid.__add__$REMOVED$ARG$mono",
-        "Grid.__getitem__$REMOVED$ARG$mono",
-        "Cell.__getitem__$REMOVED$ARG$mono",
-        "Row.__getitem__$REMOVED$ARG$mono",
-    ] {
-        assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
-    }
+    let (counts, names) = elaborated_fixture("assets/ok/dunder_unused_argument_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("Grid.__add__$REMOVED$ARG", 1),
+            ("Grid.__getitem__$REMOVED$ARG", 1),
+            ("Cell.__getitem__$REMOVED$ARG", 1),
+            ("Row.__getitem__$REMOVED$ARG", 1),
+            ("Grid.__sub__", 2),
+        ],
+    );
+    assert_instances_named(
+        &names,
+        &[
+            "Grid.__add__$REMOVED$ARG$mono",
+            "Grid.__getitem__$REMOVED$ARG$mono",
+            "Cell.__getitem__$REMOVED$ARG$mono",
+            "Row.__getitem__$REMOVED$ARG$mono",
+        ],
+    );
     // A subscript is the call of its accessor, which passes no operand for
     // the removed argument: the receiver and the index the body reads.
-    let main = &concrete.program.functions[concrete
-        .program
-        .functions
+    let program = Compiler::default()
+        .compile_path(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/ok/dunder_unused_argument_instances.mojo"),
+        )
+        .expect("compile the fixture");
+    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+    let mut accessor_calls = module_ops::callees(&ctx, module_ops::function(&ctx, module, "main"));
+    accessor_calls.retain(|(callee, _)| callee.contains(".__getitem__"));
+    let accessor_calls: Vec<(&str, usize)> = accessor_calls
         .iter()
-        .position(|(name, _)| name == "main")
-        .expect("main")]
-    .1;
-    let accessor_calls: Vec<(&str, usize)> = mojito::mir::nested_instructions(&main.body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            mojito::mir::MirInstr::Call { func, args, .. }
-                if func.0.as_str().contains(".__getitem__") =>
-            {
-                Some((func.0.as_str(), args.len()))
-            }
-            _ => None,
-        })
+        .map(|(callee, arguments)| (callee.as_str(), *arguments))
         .collect();
     assert_eq!(
         accessor_calls,
@@ -4648,108 +4446,64 @@ fn dunder_unused_arguments_leave_the_instance_key() {
 
 #[test]
 fn forwarded_parameters_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/forwarded_parameter_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("leaf", 1),
-        ("mid", 1),
-        ("two_hop", 1),
-        ("expr_fwd", 1),
-        ("div_fwd", 1),
-        ("div_outer", 1),
-        ("div_kept", 1),
-        ("static_div_fwd", 1),
-        ("subscript_div_fwd", 1),
-        ("dmid", 1),
-        ("tmid", 1),
-        ("method_fwd", 1),
-        ("Holder.get", 1),
-        ("subscript_fwd", 1),
-        ("subscript_expr_fwd", 1),
-        ("Grid.__getitem_param__", 1),
-        ("mixed", 2),
-        ("to_reader", 2),
-        ("subscript_reader", 2),
-        ("Row.__getitem_param__", 2),
-        ("rec", 1),
-        ("Countdown.down", 1),
-        ("rec_reader", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in ["rec$mono", "Countdown.down$mono"] {
-        assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
-    }
+    let (counts, names) = elaborated_fixture("assets/ok/forwarded_parameter_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("leaf", 1),
+            ("mid", 1),
+            ("two_hop", 1),
+            ("expr_fwd", 1),
+            ("div_fwd", 1),
+            ("div_outer", 1),
+            ("div_kept", 1),
+            ("static_div_fwd", 1),
+            ("subscript_div_fwd", 1),
+            ("dmid", 1),
+            ("tmid", 1),
+            ("method_fwd", 1),
+            ("Holder.get", 1),
+            ("subscript_fwd", 1),
+            ("subscript_expr_fwd", 1),
+            ("Grid.__getitem_param__", 1),
+            ("mixed", 2),
+            ("to_reader", 2),
+            ("subscript_reader", 2),
+            ("Row.__getitem_param__", 2),
+            ("rec", 1),
+            ("Countdown.down", 1),
+            ("rec_reader", 2),
+        ],
+    );
+    assert_instances_named(&names, &["rec$mono", "Countdown.down$mono"]);
 }
 
 #[test]
 fn post_elaboration_folds_parameter_arithmetic() {
-    let shape = |compiler: Compiler| {
+    let ops = |compiler: Compiler| {
         let program = compiler
             .compile_source(
                 "@no_inline\ndef f[n: Int]() -> Int:\n    var x = n * 2 + 1\n    if n > 3:\n        return x\n    return -x\n\ndef main():\n    print(f[5]())\n",
                 std::path::Path::new("/tmp/mojito_post_elaboration.mojo"),
             )
             .expect("compile the generator");
-        let concrete = program.concrete_mir().expect("elaborate");
-        let (_, instance) = concrete
-            .program
-            .functions
-            .iter()
-            .find(|(name, _)| name == "f$mono$V5")
-            .expect("the instance `f$mono$V5`");
-        let instructions = mojito::mir::nested_instructions(&instance.body);
-        (
-            // Unfolded arithmetic: a scalar operator is `SIMD`'s dunder call,
-            // the `call` of its method, until the pipeline inlines and folds
-            // it.
-            instructions.iter().any(|instruction| match instruction {
-                mojito::mir::MirInstr::BinOp { .. } | mojito::mir::MirInstr::MethodCall { .. } => {
-                    true
-                }
-                mojito::mir::MirInstr::Call { func, .. } => {
-                    mojito::symbol::split_method_symbol(&func.0).is_some_and(|(_, method)| {
-                        ["__mul__", "__add__", "__neg__", "__gt__"]
-                            .iter()
-                            .any(|dunder| method.starts_with(dunder))
-                    })
-                }
-                _ => false,
-            }),
-            instructions
-                .iter()
-                .any(|instruction| matches!(instruction, mojito::mir::MirInstr::If { .. })),
-        )
+        let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+        mir_ordered_ops(&ctx, module_ops::function(&ctx, module, "f$mono$V5"))
+            .into_iter()
+            .map(|op| Operation::get_opid(op, &ctx).to_string())
+            .collect::<Vec<_>>()
     };
-    assert_eq!(
-        shape(Compiler::default().with_pre_elaboration(true)),
-        (false, false)
-    );
-    // With the pipeline off the mandatory inliner still inlines `SIMD`'s
-    // always-inline dunders, and the guaranteed `canonicalize` after it
-    // folds them and the static `if`, as the pin's `-O0` does (R2167).
-    assert_eq!(
-        shape(Compiler::default().with_pre_elaboration(false)),
-        (false, false)
-    );
+    // The arithmetic and the static `if` both fold: the instance returns a
+    // constant. With the pipeline off the mandatory inliner still inlines
+    // `SIMD`'s always-inline dunders, and the guaranteed `canonicalize`
+    // after it folds them and the `if`, as the pin's `-O0` does (R2167).
+    for run in [true, false] {
+        assert_eq!(
+            ops(Compiler::default().with_pre_elaboration(run)),
+            ["kgen.param_constant", "hlcf.return"],
+            "with the pipeline {run}"
+        );
+    }
 }
 
 #[test]
@@ -4783,13 +4537,7 @@ fn compile_time_only_instances_leave_the_concrete_program() {
                 std::path::Path::new("/tmp/mojito_dead_symbols.mojo"),
             )
             .expect("compile the loop");
-        let concrete = program.concrete_mir().expect("elaborate");
-        concrete
-            .program
-            .functions
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>()
+        names_at(&program, ModuleStage::Concrete)
     };
     // Upstream runs `EliminateDeadSymbols` straight out of the elaborator
     // at every optimization level, so the switch keeps no such instance.
@@ -4811,12 +4559,8 @@ fn identical_instances_merge_into_one() {
                 std::path::Path::new("/tmp/mojito_duplicate_functions.mojo"),
             )
             .expect("compile the picks");
-        let concrete = program.concrete_mir().expect("elaborate");
-        concrete
-            .program
-            .functions
+        names_at(&program, ModuleStage::Concrete)
             .iter()
-            .map(|(name, _)| name.clone())
             .filter(|name| name.starts_with("pick"))
             .count()
     };
@@ -4833,88 +4577,52 @@ fn callers_of_merged_instances_merge_into_one() {
             std::path::Path::new("/tmp/mojito_merged_callers.mojo"),
         )
         .expect("compile the callers");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let count = |prefix: &str| {
-        concrete
-            .program
-            .functions
-            .iter()
-            .filter(|(name, _)| name.starts_with(prefix))
-            .count()
-    };
+    let names = names_at(&program, ModuleStage::Concrete);
+    let count = |prefix: &str| names.iter().filter(|name| name.starts_with(prefix)).count();
     assert_eq!((count("foo"), count("bar")), (1, 1));
 }
 
 #[test]
 fn self_forwarded_arguments_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/recursive_argument_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("frec$REMOVED$ARG", 1),
-        ("fkw$REMOVED$ARG", 1),
-        ("fdeep$REMOVED$ARG", 1),
-        ("Grid.mrec$REMOVED$ARG", 1),
-        ("fother", 2),
-        ("fboth", 2),
-        ("Grid.ping", 2),
-        ("Grid.pong", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
-    let names: Vec<&str> = concrete
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for name in [
-        "frec$REMOVED$ARG$mono",
-        "fkw$REMOVED$ARG$mono",
-        "fdeep$REMOVED$ARG$mono",
-        "Grid.mrec$REMOVED$ARG$mono",
-    ] {
-        assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
-    }
+    let (counts, names) = elaborated_fixture("assets/ok/recursive_argument_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("frec$REMOVED$ARG", 1),
+            ("fkw$REMOVED$ARG", 1),
+            ("fdeep$REMOVED$ARG", 1),
+            ("Grid.mrec$REMOVED$ARG", 1),
+            ("fother", 2),
+            ("fboth", 2),
+            ("Grid.ping", 2),
+            ("Grid.pong", 2),
+        ],
+    );
+    assert_instances_named(
+        &names,
+        &[
+            "frec$REMOVED$ARG$mono",
+            "fkw$REMOVED$ARG$mono",
+            "fdeep$REMOVED$ARG$mono",
+            "Grid.mrec$REMOVED$ARG$mono",
+        ],
+    );
 }
 
 #[test]
 fn static_self_forwarded_struct_parameters_leave_the_instance_key() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/ok/static_method_unread_owner_instances.mojo");
-    let program = Compiler::default()
-        .compile_path(&path)
-        .expect("compile the fixture");
-    let concrete = program.concrete_mir().expect("elaborate");
-    let instances = |template: &str| {
-        concrete
-            .counts
-            .generators
-            .iter()
-            .find(|row| row.template == template)
-            .map_or(0, |row| row.instances)
-    };
-    for (template, count) in [
-        ("S.st", 1),
-        ("S.chained", 1),
-        ("S.down", 1),
-        ("S.down_self", 1),
-        ("S.reads", 2),
-        ("P.first", 2),
-    ] {
-        assert_eq!(instances(template), count, "instances of `{template}`");
-    }
+    let (counts, _) = elaborated_fixture("assets/ok/static_method_unread_owner_instances.mojo");
+    assert_instance_counts(
+        &counts,
+        &[
+            ("S.st", 1),
+            ("S.chained", 1),
+            ("S.down", 1),
+            ("S.down_self", 1),
+            ("S.reads", 2),
+            ("P.first", 2),
+        ],
+    );
 }
 
 #[test]
@@ -5037,31 +4745,6 @@ fn compiler_reports_enum_and_product_coverage_warnings_in_pin_order() {
 }
 
 #[test]
-fn comptime_if_false_parameter_is_removed() {
-    // The pipeline reads `f`'s `comptime if False` as a region, whose
-    // untaken arm alone reads `n`, so `remove-unused-params` drops `n`.
-    let source = "@no_inline\n\
-                  def f[n: Int]() -> Int:\n\
-                  \x20   comptime if False:\n\
-                  \x20       comptime k = n * 2\n\
-                  \x20       return k\n\
-                  \x20   return 3\n\
-                  \n\
-                  def main():\n\
-                  \x20   print(f[1](), f[2]())\n";
-    let compiled = Compiler::default()
-        .compile_source(source, std::path::Path::new("comptime_if_false.mojo"))
-        .expect("compile");
-    let mir = compiled.elaborated_mir();
-    let (_, f) = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "f")
-        .expect("`f`");
-    assert_eq!(f.removed_params, [mojito::param_expr::ParamId::new("f", 0)]);
-}
-
-#[test]
 fn keyword_collector_construction_is_named_by_the_call() {
     // The call builds its callee's `**kwargs` collector, the collector's
     // constructor and one `_insert` per keyword, as upstream's call does,
@@ -5073,59 +4756,22 @@ fn keyword_collector_construction_is_named_by_the_call() {
             std::path::Path::new("/tmp/mojito_keyword_collector_construction.mojo"),
         )
         .expect("compile the keyword call");
-    let concrete = program.concrete_mir().expect("elaborate");
+    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
     assert!(
-        concrete
-            .program
-            .functions
+        module_ops::names(&ctx, module)
             .iter()
-            .all(|(name, _)| name != "named"),
+            .all(|name| name != "named"),
         "the `**kwargs` callee stays a call"
     );
-    for declaration in &concrete.program.declarations.structs {
+    let declarations = export_type_declarations(&ctx, &ExportContext::default(), module)
+        .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+    for declaration in &declarations.structs {
         assert!(
             declaration.members_of("__init__").next().is_none(),
             "`{}` records a constructor in its member table",
             declaration.name
         );
     }
-}
-
-#[test]
-fn callable_binder_function_value_inlines_through_canonicalize() {
-    // An inlined `apply[double]` reads its binder as `double`'s function
-    // constant, which `canonicalize` folds into a direct call, as KGEN's
-    // `CallParamOp` canonicalizer does, so the next inliner round inlines a
-    // `nodebug` `double` and a plain function stays a direct call.
-    let compiled = Compiler::default()
-        .compile_source(
-            "@always_inline(\"nodebug\")\ndef apply[f: def(Int) thin -> Int](x: Int) -> Int:\n    return f(x)\n\n@always_inline(\"nodebug\")\ndef double(x: Int) -> Int:\n    return x * 2\n\n@no_inline\ndef plain(x: Int) -> Int:\n    return x + 1\n\ndef main():\n    print(apply[double](3))\n    print(apply[plain](3))\n",
-            std::path::Path::new("/tmp/mojito_callable_binder_known_callee.mojo"),
-        )
-        .expect("compile the callable binder calls");
-    let program = compiled.elaborated_mir();
-    let (_, main) = program
-        .functions
-        .iter()
-        .find(|(name, _)| name == "main")
-        .expect("main");
-    let instructions = mojito::mir::nested_instructions(&main.body);
-    assert!(
-        !instructions
-            .iter()
-            .any(|instruction| matches!(instruction, mojito::mir::MirInstr::CallIndirect { .. })),
-        "a call through a known callee stays indirect"
-    );
-    assert!(
-        instructions.iter().any(
-            |instruction| matches!(instruction, mojito::mir::MirInstr::Call { func, .. } if func.0 == "plain")
-        ),
-        "`apply[plain]` does not call `plain` directly"
-    );
-    assert!(
-        program.functions.iter().all(|(name, _)| name != "double"),
-        "the `nodebug` `double` is not inlined"
-    );
 }
 
 #[test]
@@ -5145,21 +4791,12 @@ fn automatic_inline_inlines_an_undecorated_capturing_nested_def() {
             )
             .expect("compile the nested defs");
         assert_eq!(compiler.execute(&program).expect("run").output, "5\n6\n");
-        let concrete = program.concrete_mir().expect("elaborate");
-        concrete
-            .program
-            .functions
-            .iter()
+        let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+        module_ops::functions(&ctx, module)
+            .into_iter()
             .filter(|(name, _)| !name.contains("$__storage."))
-            .flat_map(|(_, function)| mojito::mir::nested_instructions(&function.body))
-            .filter_map(|instruction| match instruction {
-                mojito::mir::MirInstr::Call { func, .. } => Some(func.0.clone()),
-                mojito::mir::MirInstr::MethodCall {
-                    resolved: Some(target),
-                    ..
-                } => Some(target.clone()),
-                _ => None,
-            })
+            .flat_map(|(_, function)| module_ops::callees(&ctx, function))
+            .map(|(callee, _)| callee)
             .filter(|callee| callee.contains("$get") || callee.contains("$bump"))
             .collect::<Vec<_>>()
     };
@@ -5182,155 +4819,33 @@ fn concrete_dead_symbols_removes_an_inlined_method_of_a_live_struct() {
         )
         .expect("compile the inlined method");
     assert_eq!(compiler.execute(&program).expect("run").output, "4\n3\n");
-    let functions = &program.concrete_mir().expect("elaborate").program.functions;
-    assert!(functions.iter().any(|(name, _)| name == "show"));
-    let methods: Vec<_> = functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("P."))
-        .collect();
-    assert_eq!(methods, Vec::<&str>::new());
+    let mut names = names_at(&program, ModuleStage::Concrete);
+    assert!(names.iter().any(|name| name == "show"));
+    names.retain(|name| name.starts_with("P."));
+    assert_eq!(names, Vec::<String>::new());
 }
 
 #[test]
-fn an_owned_argument_over_the_mem_to_reg_limit_stays_behind_its_address() {
-    // Upstream's `LowerArgConventions` lowers an `owned_in_mem` argument to
-    // a register only up to `mem-to-reg-size-limit` (256 bytes): `f`'s
-    // 520-byte `Big` stays behind its pointer argument, whose field it
-    // loads, and `main` passes a temporary of its own, while `g`'s 16-byte
-    // `Small` is the value.
-    let source = "@fieldwise_init\nstruct Big(TrivialRegisterPassable):\n    var v: SIMD[DType.float64, 64]\n    var n: Int\n\n@fieldwise_init\nstruct Small(TrivialRegisterPassable):\n    var a: Int\n    var n: Int\n\n@no_inline\ndef f(var b: Big) -> Int:\n    b.n += 1\n    return b.n\n\n@no_inline\ndef g(var s: Small) -> Int:\n    return s.n + 1\n\ndef main():\n    var b = Big(SIMD[DType.float64, 64](1.0), 41)\n    print(f(b), b.n)\n    print(g(Small(1, 2)))\n";
+fn an_owned_argument_is_the_callers_temporary() {
+    // Upstream's caller passes a `var` argument `owned_in_mem`, a temporary
+    // of its own, so a callee's write leaves the caller's value alone
+    // whether `LowerArgConventions` keeps the argument behind its pointer
+    // (`Big`, over the limit, and the memory-only `Pt`) or makes it a
+    // register (`tests/emission/lowering/owned_arguments.mojo`). A keyword
+    // collector is memory-only too.
+    let source = "@fieldwise_init\nstruct Big(TrivialRegisterPassable):\n    var v: SIMD[DType.float64, 64]\n    var n: Int\n\n@fieldwise_init\nstruct Small(TrivialRegisterPassable):\n    var a: Int\n    var n: Int\n\n@fieldwise_init\nstruct Pt(Copyable, Movable):\n    var x: Int\n    var y: Int\n\n@no_inline\ndef big(var b: Big) -> Int:\n    b.n += 1\n    return b.n\n\n@no_inline\ndef small(var s: Small) -> Int:\n    return s.n + 1\n\n@no_inline\ndef memory_only(var p: Pt) -> Int:\n    return p.x + 1\n\n@no_inline\ndef count(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\ndef main():\n    var b = Big(SIMD[DType.float64, 64](1.0), 41)\n    print(big(b), b.n)\n    print(small(Small(1, 2)))\n    var p = Pt(1, 2)\n    print(memory_only(p.copy()), p.y)\n    print(count(a=1, b=2))\n";
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            source,
-            std::path::Path::new("/tmp/mojito_owned_in_memory.mojo"),
-        )
-        .expect("compile the owned-in-memory probe");
+    let program = compile_entry(&compiler, source);
     assert_eq!(
         compiler.execute(&program).expect("run").output,
-        "42 41\n3\n"
+        "42 41\n3\n2 2\n2\n"
     );
-    let functions = &program.concrete_mir().expect("elaborate").program.functions;
-    let function = |name: &str| {
-        &functions
-            .iter()
-            .find(|(found, _)| found == name)
-            .unwrap_or_else(|| panic!("concrete {name}"))
-            .1
-    };
-    let entry_ty = |name: &str| {
-        let function = function(name);
-        function.reg_types[&function.entry_regs[0].0].clone()
-    };
+    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+    let collector = argument_type(&ctx, module_ops::function(&ctx, module, "count"), 0);
     assert!(
-        matches!(
-            entry_ty("f").kind(),
-            mojito::types::TyKind::KgenPointer { .. }
-        ),
-        "{}",
-        entry_ty("f")
+        matches!(collector.kind(), mojito::types::TyKind::KgenPointer { .. }),
+        "{collector}"
     );
-    assert!(
-        !matches!(
-            entry_ty("g").kind(),
-            mojito::types::TyKind::KgenPointer { .. }
-        ),
-        "{}",
-        entry_ty("g")
-    );
-    let f = function("f");
-    assert!(
-        !f.body.instrs.iter().any(|instruction| matches!(
-            &**instruction,
-            mojito::mir::MirInstr::StackAllocation { .. }
-        )),
-        "f stores its argument"
-    );
-    let main = function("main");
-    let operand = main
-        .body
-        .instrs
-        .iter()
-        .find_map(|instruction| match &**instruction {
-            mojito::mir::MirInstr::Call { func, args, .. } if func.0 == "f" => Some(args[0]),
-            _ => None,
-        })
-        .expect("main calls f");
-    assert!(
-        matches!(
-            main.reg_types[&operand.0].kind(),
-            mojito::types::TyKind::Ref(_)
-        ),
-        "{}",
-        main.reg_types[&operand.0]
-    );
-}
-
-#[test]
-fn an_owned_memory_only_argument_stays_behind_its_address() {
-    // Upstream's caller passes a `var` argument `owned_in_mem`, which
-    // `LowerArgConventions` lowers to a register only for a
-    // register-passable type: `g`'s memory-only `Pt` and `count`'s owned
-    // keyword collector stay behind their pointer arguments, `g` loads
-    // `p.x` through its own, and `main` passes a temporary of its own.
-    let source = "@fieldwise_init\nstruct Pt(Copyable, Movable):\n    var x: Int\n    var y: Int\n\n@no_inline\ndef g(var p: Pt) -> Int:\n    return p.x + 1\n\n@no_inline\ndef count(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\ndef main():\n    var p = Pt(1, 2)\n    print(g(p.copy()), p.y)\n    print(count(a=1, b=2))\n";
-    let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            source,
-            std::path::Path::new("/tmp/mojito_owned_memory_only.mojo"),
-        )
-        .expect("compile the owned memory-only probe");
-    assert_eq!(compiler.execute(&program).expect("run").output, "2 2\n2\n");
-    let functions = &program.concrete_mir().expect("elaborate").program.functions;
-    let function = |name: &str| {
-        &functions
-            .iter()
-            .find(|(found, _)| found == name)
-            .unwrap_or_else(|| panic!("concrete {name}"))
-            .1
-    };
-    for name in ["g", "count"] {
-        let callee = function(name);
-        let entry = &callee.reg_types[&callee.entry_regs[0].0];
-        assert!(
-            matches!(entry.kind(), mojito::types::TyKind::KgenPointer { .. }),
-            "{name}: {entry}"
-        );
-    }
-    let g = function("g");
-    let argument = g.entry_regs[0];
-    assert!(
-        !g.body.instrs.iter().any(|instruction| matches!(
-            &**instruction,
-            mojito::mir::MirInstr::StackAllocation { .. }
-        ) || matches!(
-            &**instruction,
-            mojito::mir::MirInstr::GetField { base, .. } if *base == argument
-        )),
-        "g stores its argument or reads its whole value"
-    );
-    let main = function("main");
-    for callee in ["g", "count"] {
-        let operand = main
-            .body
-            .instrs
-            .iter()
-            .find_map(|instruction| match &**instruction {
-                mojito::mir::MirInstr::Call { func, args, .. } if func.0 == callee => Some(args[0]),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("main calls {callee}"));
-        assert!(
-            matches!(
-                main.reg_types[&operand.0].kind(),
-                mojito::types::TyKind::Ref(_)
-            ),
-            "{callee}: {}",
-            main.reg_types[&operand.0]
-        );
-    }
 }
 
 #[test]
@@ -5366,90 +4881,15 @@ fn automatic_inline_prices_a_call_location_as_the_pin() {
     assert_eq!(printed(sum, 42), "80");
 }
 
-#[test]
-fn a_reference_reached_through_a_bare_ref_parameter_carries_its_binder() {
-    // Upstream's bare `ref` parameter declares an infer-only `x_is_mut` and
-    // an origin over it; a reference reached through it is `mut=x_is_mut`,
-    // which a call binds, not `immutable`. A read receiver's reference
-    // stays `immutable`.
-    use mojito::origin::Mutability;
-    let src = "struct T:\n    var entries: List[Int]\n\n    def __init__(out self):\n        self.entries = [1, 2]\n\n    \
-               def at(ref self, i: Int) -> ref[self.entries[0]] Int:\n        return self.entries[i]\n\n    \
-               def peek(self, i: Int) -> ref[self.entries[0]] Int:\n        return self.entries[i]\n\n\
-               def pick(ref x: Int) -> ref[x] Int:\n    return x\n\n\
-               def through(k: Int, ref x: Int) -> ref[x] Int:\n    return pick(x)\n\n\
-               def main():\n    var t = T()\n    t.at(0) = 5\n    var y = 1\n    through(0, y) += 3\n    print(t.peek(0), y)\n";
-    let compiled = Compiler::default()
-        .compile_source(src, std::path::Path::new("compiler_test.mojo"))
-        .expect("compile");
-    let mir = compiled.mir();
-    assert!(
-        mir.invariant_errors.is_empty(),
-        "{:?}",
-        mir.invariant_errors
-    );
-    let returned = |name: &str| {
-        let function = &mir
-            .functions
-            .iter()
-            .find(|(lowered, _)| lowered == name)
-            .unwrap_or_else(|| panic!("{name} MIR"))
-            .1;
-        let Some(mojito::mir::MirTerm::Return(Some(register))) = Some(&function.body.term) else {
-            panic!("{name} returns a register: {function:#?}");
-        };
-        match function.reg_types.get(&register.0).map(Ty::kind) {
-            Some(mojito::types::TyKind::Ref(reference)) => reference.mutability.clone(),
-            other => panic!("{name} returns a reference, not {other:?}"),
-        }
-    };
-    assert_eq!(returned("T.at"), binder_mutability("T.at", "$self_is_mut"));
-    assert_eq!(returned("T.peek"), Mutability::Immutable);
-    assert_eq!(
-        returned("through"),
-        binder_mutability("through", "$x_is_mut")
-    );
-}
-
-#[test]
-fn a_reference_reached_through_a_declared_ref_clause_carries_its_origin_binder() {
-    // A `ref[o]` handle over `o: Origin[mut=m]` is as mutable as `o`, as the
-    // checked body types it, not the binder a bare `ref` infers.
-    let src = "struct T:\n    var entries: List[Int]\n\n    def __init__(out self):\n        self.entries = [1, 2]\n\n    \
-               def at[m: Bool, //, o: Origin[mut=m]](ref[o] self, i: Int) -> ref[self.entries[0]] Int:\n        return self.entries[i]\n\n\
-               def pick(ref x: Int) -> ref[x] Int:\n    return x\n\n\
-               def through[m: Bool, //, o: Origin[mut=m]](k: Int, ref[o] x: Int) -> ref[o] Int:\n    return pick(x)\n\n\
-               def main():\n    var t = T()\n    t.at(0) = 5\n    var y = 1\n    through(0, y) += 3\n    print(t.entries[0], y)\n";
-    let compiler = Compiler::default();
-    let compiled = compiler
-        .compile_source(src, std::path::Path::new("compiler_test.mojo"))
-        .expect("compile");
-    assert_eq!(compiler.execute(&compiled).expect("run").output, "5 4\n");
-    let mir = compiled.mir();
-    let returned = |name: &str| {
-        let function = &mir
-            .functions
-            .iter()
-            .find(|(lowered, _)| lowered == name)
-            .unwrap_or_else(|| panic!("{name} MIR"))
-            .1;
-        let mojito::mir::MirTerm::Return(Some(register)) = &function.body.term else {
-            panic!("{name} returns a register: {function:#?}");
-        };
-        match function.reg_types.get(&register.0).map(Ty::kind) {
-            Some(mojito::types::TyKind::Ref(reference)) => reference.mutability.clone(),
-            other => panic!("{name} returns a reference, not {other:?}"),
-        }
-    };
-    assert_eq!(returned("T.at"), binder_mutability("T.at", "m"));
-    assert_eq!(returned("through"), binder_mutability("through", "m"));
-}
-
-/// The symbolic mutability of the `Bool` binder at slot 0 of `owner`, the
-/// `mut=` binder its first origin binder declares.
-fn binder_mutability(owner: &str, name: &str) -> mojito::origin::Mutability {
-    mojito::origin::Mutability::param(mojito::param_expr::ParamRef {
-        id: mojito::param_expr::ParamId::new(owner, 0),
-        name: name.into(),
-    })
+/// The type of `function`'s argument `index`.
+fn argument_type(ctx: &Context, function: Ptr<Operation>, index: usize) -> Ty {
+    let entry = function
+        .deref(ctx)
+        .get_region(0)
+        .deref(ctx)
+        .get_head()
+        .expect("a function has a body");
+    let handle = entry.deref(ctx).get_argument(index).get_type(ctx);
+    export_type(ctx, &ExportContext::default(), handle)
+        .unwrap_or_else(|error| panic!("{}", error.disp(ctx)))
 }

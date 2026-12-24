@@ -9,24 +9,7 @@ pub use mojito_dialect as dialect;
 pub use mojito_emit as emit;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
-
-/// MIR facade: the extracted crate's surface plus the emitter's output read
-/// as MIR, which cannot live in `mojito-mir` because the emitter sits above
-/// it.
-pub mod mir {
-    pub use mojito_mir::mir::*;
-
-    pub use crate::emission::emitted_program;
-
-    /// Check a whole program (a top-level statement list) and emit it. See
-    /// [`emitted_program`].
-    pub fn lower_program(
-        program: &[crate::ast::Stmt],
-    ) -> Result<MirProgram, crate::error::TypeError> {
-        let checked = crate::checker::check_program(program)?;
-        Ok(emitted_program(&checked))
-    }
-}
+pub use mojito_mir::mir;
 pub use mojito_module::module;
 pub use mojito_module::package as module_package;
 pub use mojito_native::native;

@@ -1,6 +1,14 @@
+mod module_ops;
+
 use mojito::ct::CtValue;
-use mojito::mir::{MirInstr, emitted_program, nested_instructions};
-use mojito::{BackendKind, Compiler, LinkOptions, TyArg, elaborate};
+use mojito::dialect::export::mir_ordered_ops;
+use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
+use mojito::dialect::pliron::builtin::ops::ModuleOp;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::operation::Operation;
+use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::types::{ExportContext, export_ty_args};
+use mojito::{BackendKind, Compiler, LinkOptions, ModuleStage};
 
 const PARAMETRIC_CAPTURE: &str = r"
 def invoke[callback: def(Int) thin -> Int](value: Int) -> Int:
@@ -35,109 +43,52 @@ const NESTED_CALLABLE_SYMBOL_ENCLOSING_BINDERS: &str =
 const GENERIC_ANONYMOUS_CONFORMANCE: &str =
     include_str!("../conformance/fixtures/generic_anonymous_callables.mojo");
 
-#[test]
-fn callable_value_parameter_is_a_hidden_typed_mir_local() {
-    let linked = mojito::link_source(
-        PARAMETRIC_CAPTURE,
-        std::path::Path::new("param_callable_value_test.mojo"),
-    )
-    .expect("link callable value parameter");
-    let elaborated = elaborate(linked).expect("elaborate callable value parameter");
-    let checked = mojito::check_program(&elaborated).expect("check callable value parameter");
-    let mir = emitted_program(&checked);
-    assert!(
-        mir.invariant_errors.is_empty(),
-        "{:?}",
-        mir.invariant_errors
-    );
-
-    let invoke = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "invoke")
-        .map(|(_, function)| function)
-        .expect("invoke MIR function");
-    assert_eq!(
-        invoke.n_params, 1,
-        "only `value` is an ordinary ABI parameter"
-    );
-    // The binder is read as its parameter reference, upstream's
-    // `kgen.param.constant`, not from a frame slot.
-    assert!(!invoke.var_names.iter().any(|name| name == "callback"));
-    let instructions = nested_instructions(&invoke.body);
-    let callback = instructions
-        .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Const {
-                dest,
-                k: mojito::mir::Const::Param(expr),
-            } if expr
-                .as_decl_ref()
-                .is_some_and(|reference| &*reference.name == "callback") =>
-            {
-                Some(*dest)
-            }
-            _ => None,
+/// How many function symbols the calls of `g` and `apply` in `module` bind.
+/// Each names a function `module` defines, and no argument is left a
+/// parameter's reference, which is what an undecided nested body reads as.
+fn nested_bodies_named(ctx: &Context, module: ModuleOp) -> usize {
+    let names = module_ops::names(ctx, module);
+    module_ops::functions(ctx, module)
+        .into_iter()
+        .flat_map(|(_, function)| mir_ordered_ops(ctx, function))
+        .filter_map(|op| Operation::get_op::<CallOp>(op, ctx)?.callee(ctx))
+        .filter(|callee| callee.symbol == "g" || callee.symbol == "apply")
+        .flat_map(|callee| {
+            let arguments = export_ty_args(ctx, &ExportContext::default(), &callee.arguments)
+                .unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
+            arguments
+                .into_iter()
+                .map(move |argument| (callee.symbol.clone(), argument))
         })
-        .expect("callback parameter reference");
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::CallIndirect { callee, .. } if *callee == callback
-    )));
+        .filter(|(callee, argument)| {
+            assert!(
+                argument.as_decl_ref().is_none(),
+                "a nested body at `{callee}` stays undecided"
+            );
+            let Some(CtValue::FuncSymbol(function)) = argument.as_value() else {
+                return false;
+            };
+            assert!(
+                names.iter().any(|name| *name == function.symbol),
+                "`{}` names no function: {names:?}",
+                function.symbol
+            );
+            true
+        })
+        .count()
 }
 
 #[test]
 fn nested_callable_symbol_is_named_wherever_declared() {
-    let linked = mojito::link_source(
-        NESTED_CALLABLE_SYMBOL_SCOPES,
-        std::path::Path::new("nested_callable_symbol_scopes.mojo"),
-    )
-    .expect("link nested callable symbols");
-    let elaborated = elaborate(linked).expect("elaborate nested callable symbols");
-    let checked = mojito::check_program(&elaborated).expect("check nested callable symbols");
-    let mir = emitted_program(&checked);
-    assert!(
-        mir.invariant_errors.is_empty(),
-        "{:?}",
-        mir.invariant_errors
-    );
-    let mut named = 0;
-    for (_, function) in &mir.functions {
-        for instruction in nested_instructions(&function.body) {
-            let MirInstr::Call {
-                func,
-                instantiated_args,
-                ..
-            } = instruction
-            else {
-                continue;
-            };
-            if func.0 != "g" && func.0 != "apply" {
-                continue;
-            }
-            // Every nested body at a callable slot is its lifted symbol,
-            // never the deferred marker read back from a register.
-            for argument in instantiated_args {
-                assert!(
-                    argument.as_decl_ref().is_none(),
-                    "a nested body at `{}` stays undecided",
-                    func.0
-                );
-                if let Some(CtValue::FuncSymbol(function)) = argument.as_value() {
-                    assert!(
-                        mir.functions
-                            .iter()
-                            .any(|(name, _)| *name == function.symbol),
-                        "`{}` names no lowered function",
-                        function.symbol
-                    );
-                    named += 1;
-                }
-            }
-        }
-    }
+    let imported = Compiler::default()
+        .import_source(
+            NESTED_CALLABLE_SYMBOL_SCOPES,
+            std::path::Path::new("nested_callable_symbol_scopes.mojo"),
+        )
+        .expect("emit nested callable symbols");
     assert_eq!(
-        named, 4,
+        nested_bodies_named(&imported.ctx, imported.module),
+        4,
         "`spelled_twice`, `in_lambda`, `in_closure`, `lifted`"
     );
 }
@@ -151,47 +102,12 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
             std::path::Path::new("nested_callable_symbol_enclosing_binders.mojo"),
         )
         .expect("compile nested callable symbols over packs and callable binders");
-    let mir = compiled.elaborated_mir();
-    assert!(
-        mir.invariant_errors.is_empty(),
-        "{:?}",
-        mir.invariant_errors
-    );
-    let mut named = 0;
-    for (_, function) in &mir.functions {
-        for instruction in nested_instructions(&function.body) {
-            let MirInstr::Call {
-                func,
-                instantiated_args,
-                ..
-            } = instruction
-            else {
-                continue;
-            };
-            if func.0 != "g" && func.0 != "apply" {
-                continue;
-            }
-            // A body over a pack or callable binder is its generator
-            // applied to them, never the deferred marker.
-            for argument in instantiated_args {
-                assert!(
-                    argument.as_decl_ref().is_none(),
-                    "a nested body at `{}` stays undecided",
-                    func.0
-                );
-                if let Some(CtValue::FuncSymbol(function)) = argument.as_value() {
-                    assert!(
-                        mir.functions
-                            .iter()
-                            .any(|(name, _)| *name == function.symbol),
-                        "`{}` names no lowered function",
-                        function.symbol
-                    );
-                    named += 1;
-                }
-            }
-        }
-    }
+    // A body over a pack or callable binder is its generator applied to
+    // them.
+    let (ctx, module) = compiled
+        .module_at(ModuleStage::Elaborable)
+        .expect("lower nested callable symbols");
+    let named = nested_bodies_named(&ctx, module);
     assert!(named >= 6, "only {named} nested bodies named");
 }
 
@@ -233,6 +149,7 @@ fn callable_parameter_defaults_reify_symbols_aliases_and_conditionals() {
 
 #[test]
 fn generic_callable_contract_defaults_override_implementation_defaults() {
+    // `tests/emission/exprs/callables.mojo` holds the default a call binds.
     let compiler = Compiler::new(LinkOptions::default(), BackendKind::Vm);
     let compiled = compiler
         .compile_unlinked(GENERIC_ANONYMOUS_CONFORMANCE)
@@ -241,34 +158,6 @@ fn generic_callable_contract_defaults_override_implementation_defaults() {
         .execute(&compiled)
         .expect("execute generic callable conformance");
     assert_eq!(execution.output, "42\n42\n42\n42\n43\n102\n42\n42\n42\n");
-
-    let linked = mojito::link_source(
-        GENERIC_ANONYMOUS_CONFORMANCE,
-        std::path::Path::new("param_callable_value_test.mojo"),
-    )
-    .expect("link generic callable conformance");
-    let elaborated = elaborate(linked).expect("elaborate generic callable conformance");
-    let checked = mojito::check_program(&elaborated).expect("check generic callable conformance");
-    let mir = emitted_program(&checked);
-    let function = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "invoke_contract_default")
-        .map(|(_, function)| function)
-        .expect("contract-default function");
-    // The call, the callable's `__call__`, binds the contract's own default,
-    // `n = 2`, not the implementation's: its compile-time application
-    // applies the contract's one parameter to it.
-    assert!(
-        nested_instructions(&function.body)
-            .into_iter()
-            .any(|instruction| {
-                matches!(instruction, MirInstr::CallIndirect { param_decls, instantiated_args, .. }
-                    | MirInstr::MethodCall { param_decls, instantiated_args, .. }
-                if matches!(param_decls.as_slice(), [declaration] if declaration.name() == "n")
-                    && matches!(instantiated_args.as_slice(), [TyArg::Val(n)] if n.as_i64() == Some(2)))
-            })
-    );
 }
 
 #[test]

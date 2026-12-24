@@ -5842,14 +5842,11 @@ Main entry points:
 ```rust
 mojito_emit::emit_program(ctx: &mut Context, input: ..) -> EmittedProgram
 emission::emit_declared_program(ctx, checked: &CheckedProgram, declared: Declared)
-emission::emitted_program(checked: &CheckedProgram) -> MirProgram
 emission::emit_package_unit(ctx: &mut Context, unit: &UnitProgram, declarations: &Declarations)
 ```
 
 Compilation declares the program first (`declare_program`, crate
-`mojito-emit`) and emits it with `emit_declared_program`, which also checks
-its lifetimes; `emitted_program` does both for a program importing no
-package. A construct the emitter refuses fails the compile by name.
+`mojito-emit`) and emits it with `emit_declared_program`. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
 
 MIR is the stable pre-elaboration waist of the compiler. HIR still has nested

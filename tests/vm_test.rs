@@ -2102,6 +2102,10 @@ fn calls_run_at_the_arguments_they_solve() {
             "from std.memory import forget_deinit\n\n\n@fieldwise_init\nstruct CellIter[mut: Bool, //, origin: Origin[mut=mut]](Iterator):\n    comptime Element = Int\n    var src: Pointer[Cell, Self.origin]\n    var done: Bool\n\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.done:\n            raise StopIteration()\n        self.done = True\n        return self.src[].x\n\n\n@fieldwise_init\nstruct Cell(Iterable, Movable):\n    comptime IteratorType[\n        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]\n    ]: Iterator = CellIter[iterable_origin]\n    comptime Element = Int\n    var x: Int\n\n    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:\n        return CellIter(Pointer(to=self), False)\n\n\ndef count[T: Iterable](a: T) -> Int:\n    var n = 0\n    for var item in a:\n        n += 1\n        forget_deinit(item^)\n    return n\n\n\n@always_inline(\"nodebug\")\ndef count_inline[T: Iterable](a: T) -> Int:\n    var n = 0\n    for var item in a:\n        n += 1\n        forget_deinit(item^)\n    return n\n\n\ndef main():\n    var c = Cell(7)\n    print(count(c), count_inline(c))\n",
             "1 1\n",
         ),
+        (
+            "struct T:\n    var entries: List[Int]\n\n    def __init__(out self):\n        self.entries = [1, 2]\n\n    def at[m: Bool, //, o: Origin[mut=m]](ref[o] self, i: Int) -> ref[self.entries[0]] Int:\n        return self.entries[i]\n\ndef pick(ref x: Int) -> ref[x] Int:\n    return x\n\ndef through[m: Bool, //, o: Origin[mut=m]](k: Int, ref[o] x: Int) -> ref[o] Int:\n    return pick(x)\n\ndef main():\n    var t = T()\n    t.at(0) = 5\n    var y = 1\n    through(0, y) += 3\n    print(t.entries[0], y)\n",
+            "5 4\n",
+        ),
     ] {
         assert_eq!(vm(source), output, "{source}");
     }

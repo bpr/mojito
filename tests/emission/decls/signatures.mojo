@@ -188,3 +188,33 @@ struct Lender:
 # CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"VariadicPack" [{{.*}}Ty(kgen.param <Binder<<"borrowed_pack", 0, "*Types"> ["Copyable"]; ; >>)
 def borrowed_pack[*Types: Copyable](*args: *Types) -> Int:
     return len(args)
+
+
+# A trait's default is a member of its trait, whose `Self` is the trait's
+# `_Self` binder in its receiver and its parameters alike.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Scaled.scaled"
+# CHECK: ^{{.*}}({{[a-z0-9_]+}}: lit.ref <kgen.param <Binder<<"Scaled", 0, "_Self"> ["Scaled"]; ; >>{{.*}}, {{[a-z0-9_]+}}: lit.ref <kgen.param <Binder<<"Scaled", 0, "_Self"> ["Scaled"]; ; >>
+trait Scaled:
+    def factor(self) -> Int:
+        ...
+
+    def scaled(self, other: Self, k: Int = 2) -> Int:
+        var doubled = self.factor() * k
+        return doubled + other.factor()
+
+
+# The conformer's method is one call of its trait's member on its receiver.
+# It holds none of the default's body, as upstream's
+# `synthesizeDefaultTraitMethodWrapper` builds it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Plain.factor"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Plain.scaled"
+# CHECK-NOT: lit.var_decl
+# CHECK-NOT: kgen.call
+# CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{[^)]*}}) [] [callee: kgen.func_symbol <"Scaled.scaled"
+# CHECK-NEXT: hlcf.return [[RESULT]]
+@fieldwise_init
+struct Plain(Scaled):
+    var x: Int
+
+    def factor(self) -> Int:
+        return self.x

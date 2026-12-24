@@ -217,9 +217,8 @@ Every slice that adds or removes an op bumps the MIR text schema.
     hoists it to the entry as `value_storage`.
   - The tag `pop.variant.discr_gep` addresses is the layout's `ui32`
     (R1408 owns the pin's narrower tag).
-  - `tests/lowered_memory/mod.rs` splices the ops into a compiled
-    program's `main`, which `tests/artifact_exec_test.rs` runs on the VM
-    and `tests/pliron_backend_test.rs` natively.
+  - `tests/artifact_exec_test.rs` runs the ops on the VM, from a frozen
+    artifact (`vm_lowered_memory_ops.mlir`).
 
 ### M2. Concrete MIR is lowered before the backends (R2867)
 
