@@ -296,3 +296,187 @@ def augmented_name():
 # CHECK-NOT: kgen.func_symbol <"Pointer.__getitem__
 def augmented_pointer(var xs: Pointer[Int, MutUntrackedOrigin]):
     xs[0] += 1
+
+
+@fieldwise_init
+struct Cell:
+    var value: Int
+
+    def __getitem__(
+        ref self, index: Int
+    ) -> ref[origin_of(self.value)] Int:
+        return self.value
+
+
+# A getter returning a reference takes its receiver's address, and what it
+# returned is held in a slot of its own, which borrows the receiver.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "returned_reference"
+# CHECK: [[CELL:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"cell"
+# CHECK: [[HANDLE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_ref_{{.*}}, true>]: <() -> (lit.ref <lit.ref <lit.struct <"SIMD"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[CELL]]) [] [mojito_place: mojito.place <Some(lit.struct <"Cell" []>), Some(lit.struct <"Cell" []>), Absent>]
+# CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"Cell.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[RESULT]], [[HANDLE]])
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[HANDLE]], [[CELL]])
+# CHECK: mojito.ref_make ([[HANDLE]])
+def returned_reference():
+    var cell = Cell(40)
+    print(cell[0])
+
+
+# At a `mut` parameter the call takes the handle's address, and the index is
+# evaluated once.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "returned_reference_argument"
+# CHECK: [[CELL:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"cell"
+# CHECK: [[HANDLE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_ref_{{.*}}, true>]
+# CHECK-NOT: kgen.func_symbol <"next_index"
+# CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
+# CHECK-NOT: kgen.func_symbol <"next_index"
+# CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}, [[INDEX]]) [] [callee: kgen.func_symbol <"Cell.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[RESULT]], [[HANDLE]])
+# CHECK-NOT: kgen.func_symbol <"next_index"
+# CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
+# CHECK-NOT: kgen.func_symbol <"next_index"
+# CHECK: kgen.call ([[ARGUMENT]]) [] [callee: kgen.func_symbol <"bump"
+# CHECK-NOT: kgen.func_symbol <"next_index"
+def returned_reference_argument():
+    var cell = Cell(40)
+    bump(cell[next_index()])
+
+
+@fieldwise_init
+struct Tally(Copyable, Movable):
+    var value: Int
+
+    def add(mut self):
+        self.value += 1
+
+    def __getitem__(self, index: Int) -> Int:
+        return self.value
+
+    def __setitem__(mut self, index: Int, value: Int):
+        self.value = value + index
+
+
+@fieldwise_init
+struct Shelf(Copyable, Movable):
+    var tally: Tally
+
+    def __getitem__(
+        ref self, index: Int
+    ) -> ref[origin_of(self.tally)] Tally:
+        return self.tally
+
+
+# So does a method called on the element.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "element_receiver"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[HANDLE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_ref_{{.*}}, true>]: <() -> (lit.ref <lit.ref <lit.struct <"Tally"
+# CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Shelf.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[RESULT]], [[HANDLE]])
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[HANDLE]], [[SHELF]])
+# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
+# CHECK: kgen.call ([[RECEIVER]]) [] [callee: kgen.func_symbol <"Tally.add"
+def element_receiver():
+    var shelf = Shelf(Tally(41))
+    shelf[0].add()
+
+
+def first_index() -> Int:
+    return 0
+
+
+# An assignment evaluates its target's receiver, then its index, then the
+# value, and the setter runs last.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "assignment_order"
+# CHECK: [[OUTER:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"first_index"
+# CHECK-NEXT: [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{[^,]*}}, [[OUTER]]) [] [callee: kgen.func_symbol <"Shelf.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[HANDLE_SLOT:[a-z0-9_]+]])
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE_SLOT]])
+# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
+# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"rhs"
+# CHECK: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Tally.__setitem__"
+def assignment_order():
+    var shelf = Shelf(Tally(0))
+    shelf[first_index()][next_index()] = rhs()
+
+
+struct Key(Copyable, Movable):
+    var name: String
+
+    def __init__(out self, name: String):
+        self.name = name
+
+
+struct Table(Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def __getitem__(self, key: Key) -> Int:
+        return self.n
+
+    def __getitem__(self, key: Key, i: Int) -> Key:
+        return key.copy()
+
+    def __setitem__(mut self, key: Key, i: Int, value: Key):
+        self.n = i
+
+
+# An accessor takes a memory-only base, index, or stored value by the address
+# of where it lies, and a register-passable index by value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "accessor_operands"
+# CHECK: ^{{.*}}([[T:[a-z0-9_]+]]: lit.ref <{{.*}}, [[A:[a-z0-9_]+]]: lit.ref <lit.struct <"Key"{{.*}}, [[B:[a-z0-9_]+]]: lit.ref <lit.struct <"Key"{{.*}}, [[I:[a-z0-9_]+]]: lit.ref <lit.struct <"SIMD"
+# CHECK: [[BASE:[a-z0-9_]+]] = mojito.ref_make ([[T]])
+# CHECK-NEXT: [[KEY:[a-z0-9_]+]] = mojito.ref_make ([[A]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[BASE]], [[KEY]]) [] [callee: kgen.func_symbol <"Table.__getitem__$ov$Key"
+# CHECK: [[BASE:[a-z0-9_]+]] = mojito.ref_make ([[T]])
+# CHECK-NEXT: [[KEY:[a-z0-9_]+]] = mojito.ref_make ([[A]])
+# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[BASE]], [[KEY]], [[INDEX]]) [] [callee: kgen.func_symbol <"Table.__getitem__$ov$Key$Int"
+# CHECK: [[BASE:[a-z0-9_]+]] = mojito.ref_make ([[T]])
+# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = mojito.ref_make ([[B]])
+# CHECK-NEXT: [[KEY:[a-z0-9_]+]] = mojito.ref_make ([[A]])
+# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
+# CHECK: kgen.call ([[BASE]], [[KEY]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Table.__setitem__"
+def accessor_operands(mut t: Table, a: Key, b: Key, i: Int):
+    print(t[a])
+    print(t[a, i].name)
+    t[a, i] = b
+
+
+struct Offsets:
+    var n: Int
+
+    def __init__(out self):
+        self.n = 0
+
+    def __getitem__(self, key: Key) -> Int:
+        return self.n
+
+    def __getitem__(self, i: Int, *, off: Key) -> Int:
+        return self.n
+
+    def __setitem__(mut self, key: Key, v: Int):
+        self.n = v
+
+    def __setitem__(mut self, i: Int, v: Int, *, off: Key):
+        self.n = i + v
+
+
+# The value binds by the name of the first setter's last parameter, `v`, which
+# the setter selected declares before its keyword-only `off`. So the call
+# passes the index, the value, and then `off`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "keyword_only_index"
+# CHECK: ^{{.*}}([[O:[a-z0-9_]+]]: lit.ref <{{.*}}, [[KEY:[a-z0-9_]+]]: lit.ref <lit.struct <"Key"{{.*}}, [[I:[a-z0-9_]+]]: lit.ref <{{.*}}, [[V:[a-z0-9_]+]]: lit.ref <
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[O]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[V]])
+# CHECK: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
+# CHECK: [[OFF:[a-z0-9_]+]] = mojito.ref_make ([[KEY]])
+# CHECK: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]], [[OFF]]) [] [callee: kgen.func_symbol <"Offsets.__setitem__$ov$Int$Int$Key$kw$off"
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[V]])
+# CHECK: [[KEYED:[a-z0-9_]+]] = mojito.ref_make ([[KEY]])
+# CHECK: kgen.call ({{[^,]*}}, [[KEYED]], [[VALUE]]) [] [callee: kgen.func_symbol <"Offsets.__setitem__$ov$Key$Int"
+def keyword_only_index(mut o: Offsets, key: Key, i: Int, v: Int):
+    o[i, off=key] = v
+    o[key] = v

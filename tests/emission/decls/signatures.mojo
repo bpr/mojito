@@ -147,3 +147,44 @@ def pack[*Ts: Movable](var *args: *Ts):
 struct Relay:
     def collect[T: Copyable & Movable & Deinitable](self, var **options: T):
         pass
+
+
+# A signature says what a `def` returns, whether it raises, and whether what it
+# returns is a reference: the two flags of a function type. A raising one's
+# error slot is its last argument.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "returns_a_value"
+# CHECK-SAME: builtin.function <() -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>)>, <[], <false, false>,
+def returns_a_value() -> Int:
+    return 1
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "returns_nothing"
+# CHECK-SAME: builtin.function <() -> (kgen.none )>, <[], <false, false>,
+def returns_nothing():
+    pass
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "raises_an_error"
+# CHECK-SAME: builtin.function <(lit.struct <"Error" []>) -> (kgen.none )>, <[ByrefError], <true, false>,
+# CHECK-SAME: <[<"__error__", Implicit, NotVararg, Absent>] {}>
+def raises_an_error() raises:
+    raise Error("boom")
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Lender.get"
+# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Binder(1) : {{.*}}) -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>)>, <[Ref], <false, true>,
+struct Lender:
+    var value: Int
+
+    def get(ref self) -> ref[self.value] Int:
+        return self.value
+
+
+# A borrowed pack of a template is the pack of its parameter, not one call's
+# element types.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "borrowed_pack"
+# CHECK-SAME: builtin.function <(kgen.param <Binder<<"borrowed_pack", 0, "*Types"> ["Copyable"]; ; >>) -> {{.*}}>, <[Unspelled], <false, false>,
+# CHECK-SAME: <[<"", PosOrKw, PosVararg, Absent>] {}>
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"VariadicPack" [{{.*}}Ty(kgen.param <Binder<<"borrowed_pack", 0, "*Types"> ["Copyable"]; ; >>)
+def borrowed_pack[*Types: Copyable](*args: *Types) -> Int:
+    return len(args)

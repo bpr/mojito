@@ -4,6 +4,8 @@
 # call takes a memory-only operand by the address of where it lies, and a
 # register-passable one by value.
 
+from std.ffi import c_size_t, external_call
+
 
 # The sum is one call of `IntLiteral`'s `__add__` over the two constants, one
 # store binds it, and the return reads the slot stored.
@@ -493,3 +495,244 @@ def elements(digits: List[Int]):
     var text = String()
     text.write(digits[0])
     print(text, bump(digits[1]))
+
+
+@fieldwise_init
+struct Trivial(TrivialRegisterPassable):
+    var x: Int
+
+
+def read_memory(a: Pair, b: Pair) -> Int:
+    return a.value + b.value
+
+
+def read_trivial(a: Trivial, b: Trivial) -> Int:
+    return a.x + b.x
+
+
+# A `read` parameter of a memory-only type takes the address of each argument,
+# the same place twice included. One of a register-passable type takes a value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "read_arguments"
+# CHECK: ^{{.*}}([[P:[a-z0-9_]+]]: lit.ref <lit.struct <"Pair"{{.*}}, [[T:[a-z0-9_]+]]: lit.ref <lit.struct <"Trivial"
+# CHECK-NEXT: [[FIRST:[a-z0-9_]+]] = mojito.ref_make ([[P]])
+# CHECK-NEXT: [[SECOND:[a-z0-9_]+]] = mojito.ref_make ([[P]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[FIRST]], [[SECOND]]) [] [callee: kgen.func_symbol <"read_memory"
+# CHECK-NEXT: [[FIRST:[a-z0-9_]+]] = lit.ref_load ([[T]])
+# CHECK-NEXT: [[SECOND:[a-z0-9_]+]] = lit.ref_load ([[T]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[FIRST]], [[SECOND]]) [] [callee: kgen.func_symbol <"read_trivial"
+def read_arguments(p: Pair, t: Trivial) -> Int:
+    return read_memory(p, p) + read_trivial(t, t)
+
+
+# A call through a function value or a `def(...)` bound reads its operands'
+# conventions off the function type, a `read` or a `mut` of a memory-only type
+# by address, an `Int` by value. A function value is register-passable, and
+# loaded. A `def(...)` bound does not refine `RegisterPassable`, so its callee
+# is a reference.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "through_a_value"
+# CHECK: ^{{.*}}([[F:[a-z0-9_]+]]: lit.ref <kgen.func <{{.*}}, [[P:[a-z0-9_]+]]: lit.ref <lit.struct <"Pair"{{.*}}, [[N:[a-z0-9_]+]]: lit.ref <lit.struct <"SIMD"
+# CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[F]])
+# CHECK-NEXT: [[PAIR:[a-z0-9_]+]] = mojito.ref_make ([[P]])
+# CHECK-NEXT: [[INT:[a-z0-9_]+]] = lit.ref_load ([[N]])
+# CHECK-NEXT: {{.*}} = kgen.call_indirect ([[CALLEE]], [[PAIR]], [[INT]])
+def through_a_value(f: def(Pair, Int) thin -> Int, p: Pair, n: Int) -> Int:
+    return f(p, n)
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "through_a_mut_value"
+# CHECK: ^{{.*}}([[F:[a-z0-9_]+]]: lit.ref <kgen.func <{{.*}}, [[P:[a-z0-9_]+]]: lit.ref <lit.struct <"Pair"
+# CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[F]])
+# CHECK-NEXT: [[PAIR:[a-z0-9_]+]] = mojito.ref_make ([[P]])
+# CHECK: kgen.call_indirect ([[CALLEE]], [[PAIR]])
+def through_a_mut_value(f: def(mut Pair) thin -> Int, mut p: Pair) -> Int:
+    return f(p)
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "through_a_bound"
+# CHECK: ^{{.*}}([[F:[a-z0-9_]+]]: lit.ref <kgen.param <{{.*}}, [[P:[a-z0-9_]+]]: lit.ref <lit.struct <"Pair"
+# CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = mojito.ref_make ([[F]])
+# CHECK-NEXT: [[PAIR:[a-z0-9_]+]] = mojito.ref_make ([[P]])
+# CHECK-NEXT: {{.*}} = mojito.call_method ([[CALLEE]], [[PAIR]]) [] [mojito_method_call: mojito.method_call <"__call__"
+def through_a_bound[F: def(Pair) -> Int](f: F, p: Pair) -> Int:
+    return f(p)
+
+
+struct Counted(Copyable, RegisterPassable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v + 1
+
+
+# A register-passable operand is a value, which names no storage: the receiver
+# of each `Pointer` method, the source of a copy, and the receiver of `SIMD`'s
+# getter. So is the updated element its setter takes.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "register_passable_operands"
+# CHECK: ^{{.*}}([[P:[a-z0-9_]+]]: lit.ref <lit.struct <"Pointer"{{.*}}, [[C:[a-z0-9_]+]]: lit.ref <lit.struct <"Counted"
+# CHECK: [[V:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"v"
+# CHECK-NOT: mojito.ref_make ([[P]])
+# CHECK: [[POINTER:[a-z0-9_]+]] = lit.ref_load ([[P]])
+# CHECK: kgen.call ([[POINTER]], {{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK-NOT: mojito.ref_make ([[P]])
+# CHECK: [[POINTER:[a-z0-9_]+]] = lit.ref_load ([[P]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[POINTER]]) [] [callee: kgen.func_symbol <"Pointer.__int__"
+# CHECK-NOT: mojito.ref_make ([[P]])
+# CHECK: [[POINTER:[a-z0-9_]+]] = lit.ref_load ([[P]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[POINTER]]) [] [callee: kgen.func_symbol <"Pointer.unsafe_free"
+# CHECK-NOT: mojito.ref_make ([[P]])
+# CHECK-NOT: mojito.ref_make ([[C]])
+# CHECK: [[SOURCE:[a-z0-9_]+]] = lit.ref_load ([[C]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[SOURCE]]) [] [callee: kgen.func_symbol <"Counted.__copyinit__"
+# CHECK-NOT: mojito.ref_make ([[C]])
+# CHECK: [[VECTOR:[a-z0-9_]+]] = lit.ref_load ([[V]])
+# CHECK: [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[VECTOR]], {{.*}}) [] [callee: kgen.func_symbol <"SIMD.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[TMP:[a-z0-9_]+]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"SIMD.__iadd__"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[V]])
+# CHECK: [[UPDATED:[a-z0-9_]+]] = lit.ref_load ([[TMP]])
+# CHECK: kgen.call ([[RECEIVER]], {{[^,]*}}, [[UPDATED]]) [] [callee: kgen.func_symbol <"SIMD.__setitem__"
+# CHECK: [[VECTOR:[a-z0-9_]+]] = lit.ref_load ([[V]])
+# CHECK: kgen.call ([[VECTOR]], {{.*}}) [] [callee: kgen.func_symbol <"SIMD.__getitem__"
+def register_passable_operands(
+    p: Pointer[Int, MutUntrackedOrigin], c: Counted
+):
+    var v = SIMD[DType.int32, 4](1, 2, 3, 4)
+    p[0] = 1
+    print(p.__int__() != 0)
+    p.unsafe_free()
+    var d = Counted(copy=c)
+    v[2] += 5
+    print(d.v, v[2])
+
+
+# `#pop.int_literal_convert<v> : T._mlir_type` is an attribute of the
+# `!kgen.simd` it names, and so is the slot that holds it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "converted_literal"
+# CHECK: [[S:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"s", false>]: <() -> (lit.ref <kgen.simd <Known(1), Known(int32)>,
+# CHECK: [[FIVE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(Simd<int32 [Int("5")]>)
+# CHECK-NEXT: lit.ref_store ([[FIVE]], [[S]])
+def converted_literal() -> Int32:
+    var s = __mlir_attr[
+        `#pop.int_literal_convert<`, (5).value, `> : `, Int32._mlir_type
+    ]
+    return Int32(mlir_value=s)
+
+
+struct Dropped(Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __del__(deinit self):
+        print("del", self.v)
+
+
+# A store through a pointer destroys the value it replaces, if that has a
+# destructor. An `Int` has none.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stores_through_pointers"
+# CHECK-NOT: mojito.pointer_destroy
+# CHECK: [[HANDLE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK-NOT: mojito.pointer_destroy
+# CHECK: mojito.pointer_destroy ([[HANDLE]], {{.*}}"Dropped.__deinit__"
+# CHECK-NEXT: lit.ref_store ({{[a-z0-9_]+}}, [[HANDLE]])
+# CHECK-NOT: mojito.pointer_destroy
+# CHECK: [[HANDLE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK-NOT: mojito.pointer_destroy
+# CHECK: lit.ref_store ({{[a-z0-9_]+}}, [[HANDLE]])
+# CHECK-NOT: mojito.pointer_destroy
+def stores_through_pointers():
+    var b = Dropped(1)
+    var q = Pointer(to=b)
+    q = Pointer(to=b)
+    q[] = Dropped(2)
+    var n = 1
+    var m = Pointer(to=n)
+    m = Pointer(to=n)
+    m[] = 2
+    print(b.v, n)
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "show_all"
+def show_all[*Ts: Writable](*args: *Ts) -> Int:
+    return args.__len__()
+
+
+# A pack is register-passable, and spread by value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "spread_pack"
+# CHECK: ^{{.*}}([[ARGS:[a-z0-9_]+]]: lit.ref <
+# CHECK-NEXT: [[PACK:[a-z0-9_]+]] = lit.ref_load ([[ARGS]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[PACK]]) [] [callee: kgen.func_symbol <"show_all"
+def spread_pack[*Ts: Writable](*args: *Ts) -> Int:
+    return show_all(*args)
+
+
+# Beside other operands it is concatenated to a pack of them. A `read`
+# parameter among those lies in a slot of the call's own, not at its address.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "concatenated_pack"
+# CHECK: ^{{.*}}([[N:[a-z0-9_]+]]: lit.ref <{{.*}}, [[ARGS:[a-z0-9_]+]]: lit.ref <
+# CHECK: [[ELEMENT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$pack_element_
+# CHECK-NOT: lit.var_decl () [] [mojito_var: mojito.var <"$pack_element_
+# CHECK-NOT: mojito.ref_make ([[N]])
+# CHECK: [[INT:[a-z0-9_]+]] = lit.ref_load ([[N]])
+# CHECK-NEXT: lit.ref_store ([[INT]], [[ELEMENT]])
+# CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[ELEMENT]])
+# CHECK-NEXT: [[FIRST:[a-z0-9_]+]] = lit.ref_pack_create ([[ADDRESS]])
+# CHECK-NEXT: [[WHOLE:[a-z0-9_]+]] = lit.ref_pack_concat ([[FIRST]], {{[a-z0-9_]+}})
+# CHECK-NOT: mojito.ref_make ([[N]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"show_all"
+# CHECK-NOT: mojito.ref_make ([[N]])
+def concatenated_pack[*Ts: Writable](n: Int, *args: *Ts) -> Int:
+    return show_all(n, *args)
+
+
+# `external_call` hands the C function its loaded operands.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "external_operand"
+# CHECK: [[VIEW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"view"
+# CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[VIEW]])
+# CHECK-NEXT: [[LENGTH:[a-z0-9_]+]] = pop.external_call ([[LOADED]]) {{.*}}KgenString("strlen")
+def external_operand(var text: String):
+    var view = text.as_c_string_span()
+    print(external_call["strlen", c_size_t](view))
+
+
+# `input` takes its memory-only `prompt` by address, a named one where it lies
+# and a literal's conversion in its call-result slot.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "prompts"
+# CHECK: ^{{.*}}([[PROMPT:[a-z0-9_]+]]: lit.ref <
+# CHECK: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[PROMPT]])
+# CHECK: kgen.call ([[ADDRESS]], {{.*}}) [] [callee: kgen.func_symbol <"__module$std$io$io$input"
+# CHECK: [[CONVERTED:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__
+# CHECK-NEXT: lit.ref_store ([[CONVERTED]], [[TMP:[a-z0-9_]+]])
+# CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK: kgen.call ([[ADDRESS]], {{.*}}) [] [callee: kgen.func_symbol <"__module$std$io$io$input"
+def prompts(prompt: String) raises:
+    print(input(prompt))
+    print(input("again? "))
+
+
+struct Plain:
+    @staticmethod
+    def pick(count: Int) -> Int:
+        return count * 10
+
+
+struct Generic[T: Copyable & Movable & Deinitable]:
+    @staticmethod
+    def pick(count: Int) -> Int:
+        return count * 10
+
+
+# The type a static method is called on is no operand, and has no slot.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "static_receivers"
+# CHECK-NOT: lit.var_decl
+# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Plain.pick"
+# CHECK-NOT: lit.var_decl
+# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Generic.pick"
+# CHECK-NOT: lit.var_decl
+# CHECK: hlcf.return
+def static_receivers() -> Int:
+    return Plain.pick(4) + Generic[String].pick(5) + 1

@@ -333,3 +333,23 @@ struct Counter:
 def method_parameters():
     var counter = Counter(10)
     print(counter.size(left=1, right=2))
+
+
+@fieldwise_init
+struct Closed(ImplicitlyCopyable):
+    var a: Int
+
+
+def of_tuple[p: Tuple[Int, Closed]]():
+    print(p[1].a)
+
+
+# A closed aggregate argument is an application of its constructors, which the
+# elaborator evaluates. The caller builds none of it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "closed_aggregate"
+# CHECK-NOT: kgen.call (
+# CHECK: {{^ *r[0-9a-z_]+}} = kgen.call () [] [callee: kgen.func_symbol <"of_tuple", [Val(<lit.struct <"Tuple" [{{.*}} | Apply<"Tuple.__init__$ov${{.*}}<lit.struct <"Closed" []> | {{.*}}Int(8)
+# CHECK-NOT: kgen.call (
+# CHECK-NEXT: hlcf.return
+def closed_aggregate():
+    of_tuple[(1, Closed(8))]()

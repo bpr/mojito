@@ -335,3 +335,98 @@ def assigned_over_its_source():
     var s = String("abc")
     s = String(StringSpan(s))
     print(s)
+
+
+struct Adds(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __iadd__(mut self, rhs: Self):
+        self.v += rhs.v
+
+
+struct Lent(Movable):
+    var first: Adds
+
+    def __init__(out self, var first: Adds):
+        self.first = first^
+
+    def __getitem__(self, i: Int) -> Adds:
+        return self.first.copy()
+
+    def __setitem__(mut self, i: Int, value: Adds):
+        self.first = value.copy()
+
+
+# `l[0] += x` through `List`'s getter, which returns a reference, adds to the
+# element through that reference and reads `x` where it lies. Neither is
+# copied or moved.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "augmented_element"
+# CHECK-NOT: "Adds.__copyinit__"
+# CHECK-NOT: lit.load_consume
+# CHECK: ^{{.*}}, [[X:[a-z0-9_]+]]: lit.ref <
+# CHECK: [[HANDLE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_ref_{{.*}}, true>
+# CHECK-NOT: "Adds.__copyinit__"
+# CHECK-NOT: lit.load_consume
+# CHECK: [[ELEMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
+# CHECK-NEXT: [[RHS:[a-z0-9_]+]] = mojito.ref_make ([[X]])
+# CHECK-NOT: "Adds.__copyinit__"
+# CHECK-NOT: lit.load_consume
+# CHECK: kgen.call ([[ELEMENT]], [[RHS]]) [] [callee: kgen.func_symbol <"Adds.__iadd__"
+# CHECK-NOT: "Adds.__copyinit__"
+# CHECK-NOT: lit.load_consume
+def augmented_element(mut l: List[Adds], x: Adds):
+    l[0] += x
+
+
+# A getter returning a value has its result added to in a call-result slot,
+# which a setter's `read` value reads where it lies. It dies after the call.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "augmented_value"
+# CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"Adds"
+# CHECK: [[GOT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Lent.__getitem__"
+# CHECK-NEXT: lit.ref_store ([[GOT]], [[TMP]])
+# CHECK-NOT: lit.load_consume ([[TMP]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Adds.__iadd__"
+# CHECK-NOT: lit.load_consume ([[TMP]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK-NOT: lit.load_consume ([[TMP]])
+# CHECK: kgen.call ({{.*}}, [[VALUE]]) [] [callee: kgen.func_symbol <"Lent.__setitem__"
+# CHECK-NEXT: mojito.destroy ([[TMP]])
+def augmented_value(mut r: Lent, x: Adds):
+    r[0] += x
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "show_element"
+def show_element[T: Writable](x: T):
+    print(x)
+
+
+# A value of a pack element's type, known only per instance, is read where it
+# lies too, by a `read` parameter and by `print`, whose pack holds its
+# address. Nothing copies or moves it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "pack_element"
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"value"
+# CHECK-NOT: lit.ref_load ([[VALUE]])
+# CHECK-NOT: lit.load_consume ([[VALUE]])
+# CHECK: lit.ref_store ({{.*}}, [[VALUE]])
+# CHECK-NOT: lit.ref_load ([[VALUE]])
+# CHECK-NOT: lit.load_consume ([[VALUE]])
+# CHECK: [[PRINTED:[a-z0-9_]+]] = mojito.ref_make ([[VALUE]])
+# CHECK-NOT: lit.ref_load ([[VALUE]])
+# CHECK-NOT: lit.load_consume ([[VALUE]])
+# CHECK: lit.ref_pack_create ([[PRINTED]])
+# CHECK-NOT: lit.ref_load ([[VALUE]])
+# CHECK-NOT: lit.load_consume ([[VALUE]])
+# CHECK: [[SHOWN:[a-z0-9_]+]] = mojito.ref_make ([[VALUE]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[SHOWN]]) [] [callee: kgen.func_symbol <"show_element"
+# CHECK-NEXT: mojito.destroy ([[VALUE]])
+# CHECK-NOT: lit.ref_load ([[VALUE]])
+# CHECK-NOT: lit.load_consume ([[VALUE]])
+def pack_element[*Ts: Writable & Defaultable & Deinitable]():
+    comptime for i in range(len(Ts)):
+        comptime T = Ts[i]
+        var value: T = T()
+        print(value)
+        show_element(value)

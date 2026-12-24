@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <480, 484, Absent>>["call_indirect.mojo": line: 22, column: 13], fused<mojito.span <480, 484, Absent>>["call_indirect.mojo": line: 22, column: 13]]] Compilation error: verification failed.
+`kgen.call_indirect`'s callee is a `!kgen.func` or a `!kgen.generator` over one, not lit.struct <"Reg" []>

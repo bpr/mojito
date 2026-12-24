@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3536**.
+Next free ID: **R3537**.
 
 ## Ordered Work
 
@@ -1338,8 +1338,8 @@ assert on MIR assert on ops, so that nothing holds `mojito-mir` in place but
 its own tests. A test of what the emitter builds is a case of
 `tests/emission/`, in the shape of upstream's `Mojo/test/mojo-parser`: a Mojo
 program with the ops it expects written beside it
-(`tests/emission/README.md`). The first 117 tests of `tests/mir_test.rs`
-were ported on 2026-12-24 (R3507, R3511), and 76 are left. The dialect
+(`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
+deleted, were ported on 2026-12-24 (R3507, R3511, R3512). The dialect
 crate's own tests are the `waist-w4c-op-tests` track.
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
@@ -1354,29 +1354,6 @@ crate's own tests are the `waist-w4c-op-tests` track.
   - Found while landing R3524 (2026-12-24), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3512 The tests of iteration, operands, closures, and callables
-  assert on MIR instructions**
-
-  Slice W4.11i3 of `docs/pliron-backend-pivot-plan.md`. The 76 tests left in
-  `tests/mir_test.rs` match `MirInstr` in the export of what the emitter
-  built.
-  - Port each to a case under `tests/emission/`, at the earliest stage that
-    shows its claim, and see each check fail on a changed program before the
-    original goes. An output comparison goes to `tests/vm_test.rs`.
-  - Five read function names alone, from
-    `inferred_bound_generic_call_is_served_by_its_template` to
-    `conflict_retained_template_keeps_dispatch_and_adapter_under_the_compiler`.
-  - `generic_function_value_does_not_convert_to_a_concrete_callable` is a
-    checker error.
-  - Three have a half that edits MIR for its verifier, a case of
-    `tests/dialect_verifier/`:
-    `callable_type_bound_is_retained_and_verifies_its_requirement_calls`,
-    `nominal_indirect_call_mir_retains_and_verifies_the_selected_overload`,
-    and `subtree_loan_shapes_verify_terminal_only`.
-  - Done when `tests/mir_test.rs` is deleted.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3513 The other front-end tests read a program through MIR**
 
@@ -1511,7 +1488,7 @@ track's intro holds the stage's rules.
   - Port what tests an op to the pass goldens or an op's own tests, and
     delete the rest.
   - Done when nothing outside `mojito-mir` prints MIR.
-  - Depends on R3504, and on R3512, R3513, R3514, R3515, R3516, and R3520,
+  - Depends on R3504, and on R3513, R3514, R3515, R3516, and R3520,
     after which no other test reads MIR.
   - Model: Opus, Not Planned.
 
@@ -1908,29 +1885,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `var m = map(l, inc); var c = m.copy(); print(next(c))`.
   - Probe: `for e in map(l, S.inc)` over a `@staticmethod`, the same way.
   - Found while landing R1411 (2026-11-10).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2675 A store through a subscript records no interior
-  invalidation of the element it replaces**
-
-  `values[1] = 9` over a `var values: List[Int]`, inside or outside a
-  `for value in values` loop, emits no `InvalidateInteriors` at all, so
-  a reference into the replaced element's own interior is never retired.
-  - `tests/mir_test.rs`'s
-    `borrowed_list_iteration_lowers_a_reference_bind_and_interior_loan`
-    fails at its `InvalidateInteriors` assertion (`base.root == values`,
-    path `[AnyIndex]`) over
-    `conformance/fixtures/borrowed_iteration_mutation.mojo`; its loan
-    assertions pass.
-  - The checker records an interior invalidation for an assignment to a
-    reference binding (`statements.rs`, the identifier-target arm) and
-    for a `mut` argument (`origins/solve.rs`), but the subscript target's
-    write through `__getitem__`'s reference records none, so MIR's
-    `interior_invalidations` has nothing to emit.
-  - Probe: `cargo run -- emit-mir` on the fixture above lists no
-    `invalidate_interiors`.
-  - Found while landing R2655 (2026-11-27); it fails at `d354997d2` too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2890,6 +2844,18 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     returns `ref[origin_of(self)]`.
   - Probe: `conformance/probes/variadic_list_getitem_origin.mojo`.
   - Found while landing R743 (2026-10-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3536 A trailing comma in a `ref[...]` origin list is rejected**
+
+  `def pick(ref a: Int, ref b: Int) -> ref[a, b,] Int` stops at the `]` with
+  "Expected an expression", where the pin accepts the comma, as Mojito does
+  in `origin_of(x, y,)`.
+  - `parse_optional_origin_specifier`
+    (`crates/mojito-parser/src/parser/items.rs`) reads another origin after
+    every comma. An argument's `ref[a, b,] x` takes the same path.
+  - Found while landing R3512 (2026-12-24).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13998,7 +13964,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, `lower-memory`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
   - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, `docs/mir-text-format.md`, and `docs/notes/pliron-stage4.md`.
   - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
-  - Tests: `tests/mir_test.rs`'s `StoreRef` assertion.
   - Depends on R2668.
   - Model: Opus, Planned.
 
@@ -14181,7 +14146,7 @@ follow-ups the landed producer stages filed come last.
     from `verify_function`.
   - Sites-first: the census reports none since R3101, so the sites are
     the hand-built MIR the corpus cannot reach, which `scripts/smoke
-    --suites` lists (`tests/mir_test.rs`, `mono/tests.rs`).
+    --suites` lists (`mono/tests.rs`).
   - The import refusal then names the rule, not this entry.
   - Add a negative test beside `verify/defined.rs`: a read of a register
     nothing defines, and one before its instruction.

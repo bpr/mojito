@@ -21,9 +21,9 @@ same lines and prints a longer report.
 | Directory | What its cases hold |
 | --- | --- |
 | `decls` | signatures, slots, parameters, and the collectors a call builds |
-| `exprs` | literals, operands, receivers, subscripts, and members |
+| `exprs` | literals, operands, operators, receivers, subscripts, members, closures, and function values |
 | `statements` | control flow and iteration |
-| `params` | compile-time values, branches, and arguments |
+| `params` | compile-time values, branches, arguments, defaults, and templates |
 | `lifetimes` | loans, temporaries, and where each value dies |
 | `lowering` | what is lowered before the elaborator, and after it |
 

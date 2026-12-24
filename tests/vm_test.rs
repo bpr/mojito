@@ -2098,6 +2098,10 @@ fn calls_run_at_the_arguments_they_solve() {
             include_str!("../assets/ok/origin_alias_binder_mutability.mojo"),
             "True\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\n",
         ),
+        (
+            "from std.memory import forget_deinit\n\n\n@fieldwise_init\nstruct CellIter[mut: Bool, //, origin: Origin[mut=mut]](Iterator):\n    comptime Element = Int\n    var src: Pointer[Cell, Self.origin]\n    var done: Bool\n\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.done:\n            raise StopIteration()\n        self.done = True\n        return self.src[].x\n\n\n@fieldwise_init\nstruct Cell(Iterable, Movable):\n    comptime IteratorType[\n        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]\n    ]: Iterator = CellIter[iterable_origin]\n    comptime Element = Int\n    var x: Int\n\n    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:\n        return CellIter(Pointer(to=self), False)\n\n\ndef count[T: Iterable](a: T) -> Int:\n    var n = 0\n    for var item in a:\n        n += 1\n        forget_deinit(item^)\n    return n\n\n\n@always_inline(\"nodebug\")\ndef count_inline[T: Iterable](a: T) -> Int:\n    var n = 0\n    for var item in a:\n        n += 1\n        forget_deinit(item^)\n    return n\n\n\ndef main():\n    var c = Cell(7)\n    print(count(c), count_inline(c))\n",
+            "1 1\n",
+        ),
     ] {
         assert_eq!(vm(source), output, "{source}");
     }

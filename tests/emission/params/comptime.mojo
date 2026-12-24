@@ -95,3 +95,31 @@ def initials[n: Int]():
         print(i)
     comptime for j in range(n):
         print(j)
+
+
+# A `comptime` name denotes a parameter expression, which a read materializes.
+# It has no slot.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "name_operand"
+# CHECK-NOT: lit.var_decl
+# CHECK: [[N:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"name_operand", 0, "w">)
+# CHECK-NOT: lit.var_decl
+# CHECK: kgen.call ([[N]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"SIMD.__sub__"
+# CHECK-NOT: lit.var_decl
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "materialized_root"
+def name_operand[w: SIMDLength](x: SIMD[DType.int32, w]) -> Int:
+    comptime n: Int = w
+    return n - 1
+
+
+# An aggregate one is materialized to a slot, which each `t[i]` reads once.
+# CHECK: [[T:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"t"
+# CHECK: [[READ:[a-z0-9_]+]] = lit.ref_load ([[T]]) {{.*}}<Copy, Some("Tuple.__copyinit__")
+# CHECK-NEXT: lit.ref_store ([[READ]], {{[a-z0-9_]+}})
+# CHECK-NOT: lit.ref_load ([[T]])
+# CHECK: [[READ:[a-z0-9_]+]] = lit.ref_load ([[T]]) {{.*}}<Copy, Some("Tuple.__copyinit__")
+# CHECK-NEXT: lit.ref_store ([[READ]], {{[a-z0-9_]+}})
+# CHECK-NOT: lit.ref_load ([[T]])
+# CHECK: hlcf.return
+def materialized_root[n: Int]() -> Int:
+    comptime t: Tuple[Int, Int] = {n, n * 2}
+    return t[0] + t[1]
