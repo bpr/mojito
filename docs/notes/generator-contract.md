@@ -9,7 +9,7 @@ template's MIR on every plain-data instance. §What has landed says which rows
 that settled and which it left.
 
 A **generator** is a generic declaration's checked body in MIR, with its
-parameters still symbolic: what `CompiledProgram::drop_elaborated_mir` holds
+parameters still symbolic: what `CompiledProgram::elaborated_mir` holds
 for a trait-bound `def` today, and what P2 makes of an ordinary generic
 struct's methods. The **elaborator** is `native::mono`. An **instance** is the
 concrete function the elaborator produces from a generator and a binding of

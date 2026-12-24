@@ -4090,11 +4090,19 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         0,
         "declarations decode on demand"
     );
-    let again = mojito::declarations::Declarations::of_package(std::sync::Arc::clone(
+    let view = mojito::declarations::Declarations::of_package(std::sync::Arc::clone(
         &package.declarations,
-    ))
-    .materialized();
-    assert!(package.declarations.failures().is_empty());
+    ));
+    let again = view.materialized();
+    let imported = view
+        .imported
+        .as_ref()
+        .expect("a package's view imports the package");
+    assert_eq!(
+        imported.failures(),
+        Vec::<String>::new(),
+        "each record decodes"
+    );
     assert_eq!(
         write_package(&header, &root, (&again, &functions), &[], || Ok(records()))
             .expect("rewrite"),

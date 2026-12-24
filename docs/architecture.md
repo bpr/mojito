@@ -265,8 +265,7 @@ accessor and each computed once:
 |---|---|---|---|
 | Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, tests |
 | Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
-| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the row below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
-| Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every finished package body joined, each exported from the package's ops (`PackageBodies::all`); the same program when nothing is imported | The elaborator's unit tests |
+| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect` and tests; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
 | Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
 | Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
 
@@ -635,10 +634,9 @@ importer fails only the compilation that materializes a bad body. A package
 declaration that does not decode is judged the same way: the elaborator
 refuses one its lookups reached (`MonoErrorKind::Decode`), or one a package
 body it materializes reached while it was lowered or finished
-(`PackageBodies::reached`), and only
-`drop_elaborated_mir` and `emit_mir`, which materialize every package
-declaration, report every record that does not decode
-(`PackageDeclarations::failures`).
+(`PackageBodies::reached`), and only an artifact, which materializes every
+package declaration (`dialect::link::link_package`), reports every record
+that does not decode.
 
 The entry roots are defined once, by `kgen::module::entry_roots`: `main` and
 the module initializer `__toplevel__`, each when the program defines it.
@@ -9537,7 +9535,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The pass's `--timings` counters are `dead_functions`,
   `dead_instructions`, and `dead_structs`. `emit-mir` and
-  `drop_elaborated_mir` therefore omit every dead program function and
+  `elaborated_mir` therefore omit every dead program function and
   struct.
 - **`canonicalize` runs next** (`transforms::canonicalize`,
   `crates/mojito-dialect/src/transforms/canonicalize.rs`, R779), upstream's `Canonicalizer` (MLIR's

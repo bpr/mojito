@@ -1325,9 +1325,10 @@ its own tests. A test of what the emitter builds is a case of
 program with the ops it expects written beside it
 (`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
 deleted, were ported on 2026-12-24 (R3507, R3511, R3512), and the front
-end's others that day (R3513). A test that asks what functions a program
-defines or calls reads its module (`tests/module_ops/mod.rs`). The dialect
-crate's own tests are the `waist-w4c-op-tests` track.
+end's others and the elaborator's unit tests that day (R3513, R3515). A test
+that asks what functions a program defines or calls reads its module
+(`tests/module_ops/mod.rs`). The dialect crate's own tests are the
+`waist-w4c-op-tests` track.
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
 
@@ -1340,23 +1341,6 @@ crate's own tests are the `waist-w4c-op-tests` track.
     Otherwise name a fixture that does.
   - Found while landing R3524 (2026-12-24), and failing before it.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3515 The elaborator's unit tests build and read MIR**
-
-  Slice W4.11i6 of `docs/pliron-backend-pivot-plan.md`. The 80 tests of
-  `crates/mojito-native/src/native/mono/tests.rs` elaborate
-  `drop_elaborated_mir()`, and match `MirInstr` in what comes back.
-  - Elaborate the module, and assert on the `kgen.func` ops or their text.
-  - A test that edits MIR to provoke a refusal writes the generator in dialect
-    text (`print::parse_module`).
-  - These tests are the last callers of
-    `CompiledProgram::drop_elaborated_mir`. Delete it with them, and its
-    `complete` field and `PackageBodies::all`.
-  - `failed_method_instance_is_reported_only_where_reached` elaborates `main`
-    and `reaches` apart. An export is a root of the elaboration, so a program
-    exporting `reaches` is refused whole.
-  - Depends on R3500.
   - Model: Opus, Not Planned.
 
 - [ ] **R3516 The LLVM lowering's unit tests build MIR**
@@ -1568,8 +1552,6 @@ intro holds the stage's rules.
   - The elaborator asks for a callee's header where it holds no context
     (`Headers::get`, from `Specializer::{removed_params, reduces,
     removes_receiver}`). Make a header a `Blocker`, or pass the context down.
-  - Finishing the whole package takes about 10 s in release, which each
-    caller of `drop_elaborated_mir` would then pay. R3515 removes the last.
   - Done when a compile has one context.
   - Depends on R3515.
   - Model: Opus, Planned.
@@ -14102,7 +14084,7 @@ follow-ups the landed producer stages filed come last.
     from `verify_function`.
   - Sites-first: the census reports none since R3101, so the sites are
     the hand-built MIR the corpus cannot reach, which `scripts/smoke
-    --suites` lists (`mono/tests.rs`).
+    --suites` lists.
   - The import refusal then names the rule, not this entry.
   - Add a negative test beside `verify/defined.rs`: a read of a register
     nothing defines, and one before its instruction.
@@ -14127,8 +14109,7 @@ follow-ups the landed producer stages filed come last.
   - Delete `MirFunction::callee_removed_args` with its text field (a MIR
     schema bump) and its `mojito.body` field, which `verify-parameters`
     reads the body by (`GeneratorVerifier::removals`).
-  - Rewrite `mono/tests.rs`' reduced-instance tests to build through
-    `Compiler`.
+  - Delete `mono/tests.rs`' tests of a reduced instance with the reduction.
   - Probe: `rg "dangling|callee_removed_args|reduced:"
     crates/mojito-native` finds no removal-related hit, and the R1263 run
     list (`assets/ok` fixtures in the plan's §Sites) prints as before.

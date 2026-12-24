@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 ///
 /// The MIR it answers is what a consumer inspects, no backend's input, each
 /// form exported once, on first use: parametric MIR ([`Self::mir`]),
-/// drop-elaborated MIR ([`Self::drop_elaborated_mir`], drops inserted,
+/// drop-elaborated MIR ([`Self::elaborated_mir`], drops inserted,
 /// lifetime-only markers erased, and the pre-elaboration pipeline run), and
 /// the concrete program the elaborator builds ([`Self::concrete_mir`]).
 #[derive(Debug)]
@@ -63,9 +63,6 @@ pub struct CompiledProgram {
     /// The program after drop elaboration and `lower-lit`, exported.
     lit_lowered: OnceLock<MirProgram>,
     elaborated: OnceLock<MirProgram>,
-    /// With an imported package, the elaborated program with every package
-    /// body joined to it.
-    complete: OnceLock<MirProgram>,
     concrete: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
     /// The elaborator's output before its final passes, exported.
     staged: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
@@ -187,42 +184,6 @@ impl CompiledProgram {
             let findings = crate::mir::verify::verify(&mir);
             mir.invariant_errors.extend(findings);
             mir
-        })
-    }
-
-    /// Drop-elaborated MIR: parametric MIR with drops inserted, the
-    /// lifetime-only markers erased, and the pre-elaboration pipeline run,
-    /// re-verified, its control flow still structured.
-    /// It may still be generic. It is the whole program: an imported
-    /// package's bodies, every one lowered, join [`Self::elaborated_mir`],
-    /// so it serializes as one artifact.
-    pub fn drop_elaborated_mir(&self) -> &MirProgram {
-        let elaborated = self.elaborated_mir();
-        let Some(package) = &self.package else {
-            return elaborated;
-        };
-        self.complete.get_or_init(|| {
-            let mut complete = elaborated.clone();
-            match package.bodies.all() {
-                Ok(bodies) => complete.functions.extend_from_slice(bodies),
-                Err(errors) => complete.invariant_errors.extend_from_slice(errors),
-            }
-            // A `_REMOVED_ARG` clone a package body's finish made has no
-            // record in the package: its declaration joins the program's.
-            for (name, _) in &complete.functions[elaborated.functions.len()..] {
-                if mojito_symbol::symbol::removed_argument_generator(name) != name
-                    && let Some(declaration) = package.declarations.function(name)
-                {
-                    complete.declarations.functions.push(declaration.clone());
-                }
-            }
-            complete.invariant_errors.extend(package.bodies.failures());
-            // The artifact holds every body and materializes every
-            // declaration, so its verdict is the whole package's.
-            complete
-                .invariant_errors
-                .extend(package.declarations.failures());
-            complete
         })
     }
 
@@ -1096,7 +1057,6 @@ impl Compiler {
             mir: OnceLock::new(),
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
-            complete: OnceLock::new(),
             concrete: OnceLock::new(),
             staged: OnceLock::new(),
             target: self.target.clone(),

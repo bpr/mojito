@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `CompiledProgram::drop_elaborated_mir`, `PackageBodies::{all, failures}`, and
+  `PackageDeclarations::failures` are gone. The elaborator's unit tests, their
+  last callers, elaborate the program's module and assert on its `kgen.func`
+  ops (R3515).
+
 - A function `Compiler::with_exports` names is a root of the elaboration when
   it declares no parameter, as upstream's exported generators are
   (`kgen::module::elaboration_roots`). It was only kept by the passes before

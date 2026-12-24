@@ -172,7 +172,7 @@ against the pin's behavior. It is not a reason to check a clone.
 ## Phases and their names
 
 This plan uses three names, and since P1 the code uses them:
-`CompiledProgram::{mir, drop_elaborated_mir, concrete_mir}`.
+`CompiledProgram::{mir, elaborated_mir, concrete_mir}`.
 
 | Name | What it is | Who may consume it |
 |---|---|---|
@@ -367,7 +367,7 @@ its output.
   argument slot, and a slot that still forwards a binder or computes an
   expression over one is rejected too.
 - The three phases of §Phases and their names are
-  `CompiledProgram::{mir, drop_elaborated_mir, concrete_mir}`. The entry
+  `CompiledProgram::{mir, elaborated_mir, concrete_mir}`. The entry
   roots are `mir::entry_roots`. The concrete graph is cached, and
   the native backend takes it and elaborates nothing.
 - The VM runs concrete MIR only, for source programs and for loaded

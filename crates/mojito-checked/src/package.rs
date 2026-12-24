@@ -1139,16 +1139,6 @@ impl PackageDeclarations {
             .count()
     }
 
-    /// The whole package's verdict: why each record that does not decode
-    /// fails, decoding every record. For a consumer of the whole package,
-    /// such as an artifact holding every body, never one compilation's
-    /// verdict, which is the records its view reached ([`ReachedFailures`]).
-    pub fn failures(&self) -> Vec<String> {
-        (0..self.directory.declaration_count())
-            .filter_map(|entry| Some(self.decode(entry)?.err()?.to_string()))
-            .collect()
-    }
-
     /// The position of the declaration the name `name` belongs to,
     /// decoding nothing.
     pub fn owning(&self, name: &str) -> Option<usize> {

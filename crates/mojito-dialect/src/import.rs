@@ -682,9 +682,9 @@ impl<'a> GeneratorModule<'a> {
 
     /// The module standing for `program`, as `crossing` says: its traits,
     /// its structs, a function op for each body, then one for each
-    /// declaration without a body. A body of its package the program holds,
-    /// as a whole program does, carries the package's declaration, as a
-    /// materialized one does ([`Self::materialize`]).
+    /// declaration without a body. A body whose declaration only the package
+    /// holds carries that one, as a materialized one does
+    /// ([`Self::materialize`]).
     fn build(ctx: &mut Context, program: &'a MirProgram, crossing: Crossing<'a>) -> Result<Self> {
         if let Some(finding) = program.invariant_errors.first() {
             return input_err_noloc!("a program with an invariant error does not cross: {finding}");

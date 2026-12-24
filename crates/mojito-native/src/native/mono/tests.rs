@@ -1,128 +1,375 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::{BodySignature, MirProgram};
+use mojito::CompiledProgram;
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
+use mojito_checked::declarations::{Declarations, entry_parameter_ty};
+use mojito_dialect::export::{
+    binary_operator, body_removals, export_declarations, mir_ordered_ops,
+};
+use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
+use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
+use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
+use mojito_dialect::kgen::ops::{FuncOp, Signature};
+use mojito_dialect::lit::ops::TryOp;
+use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
+use mojito_dialect::pliron::builtin::ops::ModuleOp;
+use mojito_dialect::pliron::context::Ptr;
+use mojito_dialect::pliron::location::Location;
+use mojito_dialect::pliron::op::Op;
+use mojito_dialect::pliron::operation::{Operation, verify_operation};
+use mojito_dialect::pliron::r#type::Typed;
+use mojito_dialect::pliron::value::Value;
+use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
+use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
+use mojito_dialect::transforms::lower_lit_types::module_functions;
+use mojito_dialect::types::{ExportContext, export_type};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
+use std::path::Path;
 
-fn host_target() -> Option<NativeTarget> {
-    NativeTarget::host()
-}
-
-/// A fresh context with every dialect registered.
-fn dialect_context() -> Context {
-    let mut ctx = Context::new();
-    mojito_dialect::register(&mut ctx).expect("register the dialects");
-    ctx
-}
-
-/// The module of `program`'s generators, unplaced.
-fn generators<'a>(ctx: &mut Context, program: &'a MirProgram) -> GeneratorModule<'a> {
-    GeneratorModule::new(ctx, program, &|_| None).expect("the program imports")
-}
-
-/// The specializer of `generators`, for no target and no package.
-fn specializer<'a>(ctx: &Context, generators: &GeneratorModule<'a>) -> Specializer<'a> {
-    Specializer::new(ctx, generators, None, None).expect("each header reads")
-}
-
-/// The elaborator's concrete program from `roots`, exported back to MIR so
-/// a test reads its instances.
-#[derive(Debug)]
-struct SpecializedProgram {
-    program: MirProgram,
+/// A module of function ops and what it declares: a program's generators,
+/// as the elaborator reads them, or the instances it made of them.
+struct Program {
+    ctx: Context,
+    module: ModuleOp,
+    declarations: Declarations,
+    /// What the elaboration's compile-time applications wrote.
     compile_time_output: String,
 }
 
-/// Elaborate the whole program `program` from `roots` over the dialects,
-/// unplaced, and export its `kgen.func` ops.
-fn specialize(
-    program: &MirProgram,
-    roots: &[String],
-    target: Option<&NativeTarget>,
-) -> Result<SpecializedProgram, MonoError> {
-    specialize_against(program, None, roots, target)
-}
+impl Program {
+    /// The generators of `compiled`, once the passes before the elaborator
+    /// have run.
+    fn generators(compiled: &CompiledProgram) -> Self {
+        let (ctx, module) = compiled
+            .module_at(mojito::ModuleStage::Elaborable)
+            .expect("the passes before the elaborator run");
+        Self::read(ctx, module)
+    }
 
-/// [`specialize`] of a program importing `package`'s bodies.
-fn specialize_against(
-    program: &MirProgram,
-    package: Option<&PackageBodies>,
-    roots: &[String],
-    target: Option<&NativeTarget>,
-) -> Result<SpecializedProgram, MonoError> {
-    let mut ctx = dialect_context();
-    let elaborated = crate::native::elaborate::elaborate(
-        &mut ctx,
-        &|_| None,
-        program,
-        package,
-        roots,
-        crate::native::elaborate::ElaboratorOptions {
-            target,
-            optimize_interpreter: false,
-        },
-    )
-    .and_then(crate::native::elaborate::Elaborated::whole)?;
-    let params =
-        mojito_dialect::types::ExportContext::from(mojito_types::param_expr::ParamContext::new());
-    Ok(SpecializedProgram {
-        program: crate::native::elaborate::concrete_program(&ctx, &params, elaborated.module)?,
-        compile_time_output: elaborated.compile_time_output,
-    })
-}
-use mojito_types::types::{ConstraintOperand, GenericConstraint};
+    /// The generators `text`, a module importing no package, spells.
+    fn parsed(text: &str) -> Self {
+        let mut ctx = Context::new();
+        mojito_dialect::register(&mut ctx).expect("register the dialects");
+        let module = mojito_dialect::print::parse_module(&mut ctx, text)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+        Self::read(ctx, module)
+    }
 
-fn specialized_main(source: &str) -> SpecializedProgram {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile iterator program");
-    specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize iterator program")
-}
+    /// The generators, as the specializer looks one up.
+    fn generator_module(&self) -> GeneratorModule<'_> {
+        GeneratorModule::of_module(&self.ctx, self.module, &self.declarations, &|_| None, None)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
+    }
 
-fn instructions(block: &MirBlock) -> Vec<&MirInstr> {
-    let mut result = Vec::new();
-    for instruction in &block.instrs {
-        if let MirInstr::Try {
-            body,
-            handlers,
-            orelse,
-            ..
-        } = &**instruction
-        {
-            result.extend(instructions(body));
-            for handler in handlers {
-                result.extend(instructions(&handler.block));
-            }
-            if let Some(blocks) = orelse {
-                result.extend(instructions(blocks));
-            }
-        } else {
-            result.push(instruction);
+    /// The specializer of `generators`, this program's, for no target,
+    /// behind them the bodies of `package`.
+    fn specializer<'a>(
+        &self,
+        generators: &GeneratorModule<'a>,
+        package: Option<&'a PackageBodies>,
+    ) -> Specializer<'a> {
+        Specializer::new(&self.ctx, generators, package, None).expect("each header reads")
+    }
+
+    fn read(ctx: Context, module: ModuleOp) -> Self {
+        verify_operation(module.get_operation(), &ctx)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+        let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+        Self {
+            ctx,
+            module,
+            declarations,
+            compile_time_output: String::new(),
         }
     }
-    result
+
+    /// The instances the elaborator makes of these generators from `root`,
+    /// the package they import holding `package`. No instance names a
+    /// parameter.
+    fn elaborate(self, package: Option<&PackageBodies>, root: &str) -> Result<Self, MonoError> {
+        let Self {
+            mut ctx,
+            module,
+            declarations,
+            ..
+        } = self;
+        let elaborated = crate::native::elaborate::elaborate_module(
+            &mut ctx,
+            &|_| None,
+            None,
+            (module, &declarations),
+            package,
+            &[root.to_string()],
+            crate::native::elaborate::ElaboratorOptions {
+                target: NativeTarget::host().as_ref(),
+                optimize_interpreter: false,
+            },
+        )
+        .and_then(crate::native::elaborate::Elaborated::whole)?;
+        let instances = Self::read(ctx, elaborated.module);
+        ensure_no_parameters(&instances.ctx, instances.module)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&instances.ctx)));
+        Ok(Self {
+            compile_time_output: elaborated.compile_time_output,
+            ..instances
+        })
+    }
+
+    /// Each function and its name, in the module's order.
+    fn functions(&self) -> Vec<(String, Ptr<Operation>)> {
+        module_functions(&self.ctx, self.module)
+            .into_iter()
+            .map(|op| {
+                let signature = Signature::of(&self.ctx, op)
+                    .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)));
+                (signature.symbol, op)
+            })
+            .collect()
+    }
+
+    /// The names of the functions `named` holds of, sorted.
+    fn names(&self, named: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .functions()
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| named(name))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The names of `template`'s instances, sorted.
+    fn instances(&self, template: &str) -> Vec<String> {
+        self.names(|name| {
+            name.strip_prefix(template)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
+        })
+    }
+
+    /// The name of `template`'s one instance.
+    fn instance(&self, template: &str) -> String {
+        let instances = self.instances(template);
+        let [instance] = instances.as_slice() else {
+            panic!("`{template}` has one instance: {instances:?}");
+        };
+        instance.clone()
+    }
+
+    fn defines(&self, name: &str) -> bool {
+        self.functions().iter().any(|(known, _)| known == name)
+    }
+
+    fn function(&self, name: &str) -> Ptr<Operation> {
+        self.functions()
+            .into_iter()
+            .find_map(|(known, op)| (known == name).then_some(op))
+            .unwrap_or_else(|| panic!("no `{name}`: {:?}", self.names(|_| true)))
+    }
+
+    fn declaration(&self, name: &str) -> &FunctionDeclaration {
+        self.declarations
+            .functions
+            .iter()
+            .find(|declaration| declaration.lowered_name == name)
+            .unwrap_or_else(|| panic!("`{name}` is declared"))
+    }
+
+    /// The module's own declaration of the struct `name`.
+    fn structure(&self, name: &str) -> &StructDeclaration {
+        self.declarations
+            .structs
+            .iter()
+            .find(|declaration| declaration.name == name)
+            .unwrap_or_else(|| panic!("`{name}` is declared: {:?}", self.struct_names()))
+    }
+
+    fn struct_names(&self) -> Vec<&str> {
+        self.declarations
+            .structs
+            .iter()
+            .map(|declaration| declaration.name.as_str())
+            .collect()
+    }
+
+    /// Each op of type `T` in the function `name`, at any depth.
+    fn ops<T: Op>(&self, name: &str) -> Vec<T> {
+        mir_ordered_ops(&self.ctx, self.function(name))
+            .into_iter()
+            .filter_map(|op| Operation::get_op::<T>(op, &self.ctx))
+            .collect()
+    }
+
+    /// The callee of each `kgen.call` in the function `name`, at any depth,
+    /// and how many arguments it passes.
+    fn calls(&self, name: &str) -> Vec<(String, usize)> {
+        self.ops::<CallOp>(name)
+            .into_iter()
+            .map(|call| {
+                let callee = call.callee(&self.ctx).expect("a call names its callee");
+                (callee.symbol, call.arguments(&self.ctx).len())
+            })
+            .collect()
+    }
+
+    /// The callees of `name`'s calls of the method `method`.
+    fn method_callees(&self, name: &str, method: &str) -> Vec<String> {
+        self.calls(name)
+            .into_iter()
+            .map(|(callee, _)| callee)
+            .filter(|callee| is_method(callee, method))
+            .collect()
+    }
+
+    /// Each constant the function `name` materializes, and its value.
+    fn constants(&self, name: &str) -> Vec<(Const, Value)> {
+        let params = ExportContext::default();
+        self.ops::<ParamConstantOp>(name)
+            .into_iter()
+            .map(|op| {
+                let constant = op.constant(&self.ctx).expect("a constant holds its value");
+                let constant = export_constant(&self.ctx, &params, &constant)
+                    .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)));
+                let value = op.get_operation().deref(&self.ctx).get_result(0);
+                (constant, value)
+            })
+            .collect()
+    }
+
+    fn holds_constant(&self, name: &str, constant: &Const) -> bool {
+        self.constants(name)
+            .iter()
+            .any(|(known, _)| known == constant)
+    }
+
+    /// How many ops of the function `name` apply `+`, or call the
+    /// `__iadd__` a `+=` is.
+    fn additions(&self, name: &str) -> usize {
+        let added = mir_ordered_ops(&self.ctx, self.function(name))
+            .into_iter()
+            .filter(|op| binary_operator(&self.ctx, *op).is_some())
+            .count();
+        added + self.method_callees(name, "__iadd__").len()
+    }
+
+    fn ty(&self, value: Value) -> Ty {
+        export_type(
+            &self.ctx,
+            &ExportContext::default(),
+            value.get_type(&self.ctx),
+        )
+        .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
+    }
+
+    /// The type of the value each argument of the instance `name` passes.
+    fn param_tys(&self, name: &str) -> Vec<Ty> {
+        let op = self.function(name);
+        let function =
+            Operation::get_op::<FuncOp>(op, &self.ctx).expect("an instance is a `kgen.func`");
+        function
+            .body(&self.ctx)
+            .deref(&self.ctx)
+            .arguments()
+            .map(|argument| entry_parameter_ty(&self.ty(argument)).clone())
+            .collect()
+    }
+
+    /// The type of each value the ops of the function `name` make.
+    fn value_tys(&self, name: &str) -> Vec<Ty> {
+        mir_ordered_ops(&self.ctx, self.function(name))
+            .into_iter()
+            .flat_map(|op| op.deref(&self.ctx).results().collect::<Vec<_>>())
+            .map(|value| self.ty(value))
+            .collect()
+    }
+
+    /// The type of the value `allocation`, a `pop.stack_allocation`, holds.
+    fn allocated_ty(&self, allocation: StackAllocationOp) -> Ty {
+        let address = allocation.get_operation().deref(&self.ctx).get_result(0);
+        entry_parameter_ty(&self.ty(address)).clone()
+    }
+
+    /// The types of the values the function `name`'s allocations of the
+    /// variable `variable` hold, one per allocation.
+    fn named_allocations(&self, name: &str, variable: &str) -> Vec<Ty> {
+        self.ops::<StackAllocationOp>(name)
+            .into_iter()
+            .filter(|op| {
+                matches!(op.get_operation().deref(&self.ctx).loc(),
+                    Location::Named { name, .. } if name == variable)
+            })
+            .map(|op| self.allocated_ty(op))
+            .collect()
+    }
+
+    /// The allocation the address `value` is of, through each op that only
+    /// converts it.
+    fn allocation(&self, value: Value) -> Option<StackAllocationOp> {
+        let op = value.defining_op()?;
+        Operation::get_op::<StackAllocationOp>(op, &self.ctx).or_else(|| {
+            let mut operands = op.deref(&self.ctx).operands().collect::<Vec<_>>();
+            let operand = operands.pop().filter(|_| operands.is_empty())?;
+            self.allocation(operand)
+        })
+    }
+
+    /// The type of the storage a `for` loop of the function `name` keeps
+    /// its iterator in, apart from its iterable: the allocation whose
+    /// address each `__next__` call receives.
+    fn iterator_storage(&self, name: &str) -> Ty {
+        self.ops::<CallOp>(name)
+            .into_iter()
+            .find(|call| {
+                call.callee(&self.ctx)
+                    .is_some_and(|callee| is_method(&callee.symbol, "__next__"))
+            })
+            .and_then(|step| self.allocation(*step.arguments(&self.ctx).first()?))
+            .map(|allocation| self.allocated_ty(allocation))
+            .expect("the loop keeps its iterator in an allocation of its own")
+    }
 }
 
-/// Every instruction of `block`, each region's own included.
-fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
-    block
-        .instrs
-        .iter()
-        .map(|op| &op.instr)
-        .flat_map(|instruction| {
-            std::iter::once(instruction).chain(
-                mojito_mir::mir::instruction_regions(instruction)
-                    .into_iter()
-                    .flat_map(|region| nested_instructions(region)),
-            )
-        })
-        .collect()
+/// `source`, a snippet, compiled.
+fn compiled(source: &str) -> CompiledProgram {
+    mojito::Compiler::default()
+        .with_snippet_module_scope()
+        .compile_source(source, Path::new("mono_test.mojo"))
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The instances `compiled` has from `root`.
+fn elaborated(compiled: &CompiledProgram, root: &str) -> Result<Program, MonoError> {
+    let package = compiled.imported_package().map(|package| &package.bodies);
+    Program::generators(compiled).elaborate(package, root)
+}
+
+/// The instances `source` has from `main`.
+fn specialized_main(source: &str) -> Program {
+    elaborated(&compiled(source), "main").expect("the program elaborates")
+}
+
+/// The program `source` runs as: its instances once the passes after the
+/// elaborator have run.
+fn finished_main(source: &str) -> Program {
+    let (ctx, module) = compiled(source)
+        .module_at(mojito::ModuleStage::Concrete)
+        .unwrap_or_else(|error| panic!("{error}"));
+    Program::read(ctx, module)
+}
+
+/// Whether the function `callee` is a method `method`, an overload or an
+/// instance of it included.
+fn is_method(callee: &str, method: &str) -> bool {
+    mojito_symbol::symbol::split_method_symbol(callee)
+        .is_some_and(|(_, member)| member.split('$').next() == Some(method))
+}
+
+/// Whether `ty` is a struct whose template is `template`.
+fn is_struct(ty: &Ty, template: &str) -> bool {
+    matches!(ty.kind(), TyKind::Struct(name, _)
+        if mojito_types::types::struct_template(name) == template)
 }
 
 fn test_binder(name: &str) -> ParamRef {
@@ -130,100 +377,6 @@ fn test_binder(name: &str) -> ParamRef {
         id: mojito_types::param_expr::ParamId::new(&format!("$test:{name}"), 0),
         name: name.into(),
     }
-}
-
-fn function<'a>(program: &'a SpecializedProgram, name: &str) -> &'a MirFunction {
-    &program
-        .program
-        .functions
-        .iter()
-        .find(|(known, _)| known == name)
-        .unwrap_or_else(|| panic!("specialized program lacks `{name}`"))
-        .1
-}
-
-/// The type of each parameter slot of `program`'s body `name`.
-fn param_tys(program: &SpecializedProgram, name: &str) -> Vec<Ty> {
-    program
-        .program
-        .declarations
-        .signature(name)
-        .param_tys(function(program, name))
-}
-
-/// The type of the value the `pop.stack_allocation` `allocation` of
-/// `function` holds.
-fn allocated_ty(function: &MirFunction, allocation: Reg) -> Option<&Ty> {
-    match function.reg_types.get(&allocation.0).map(Ty::kind) {
-        Some(TyKind::KgenPointer { element, .. }) => Some(element),
-        _ => None,
-    }
-}
-
-/// The types of the values `function`'s allocations named `name` hold,
-/// one per allocation.
-fn named_allocations<'f>(function: &'f MirFunction, name: &str) -> Vec<&'f Ty> {
-    nested_instructions(&function.body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::StackAllocation {
-                dest,
-                name: Some(spelled),
-                ..
-            } if spelled == name => allocated_ty(function, *dest),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The type of the storage a `for` loop keeps its iterator in, apart from
-/// its iterable: the allocation whose address each `__next__` call
-/// receives.
-fn iterator_storage(function: &MirFunction) -> &Ty {
-    let instructions = nested_instructions(&function.body);
-    let receiver = instructions
-        .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Call { args, .. } if called_method(instruction, "__next__").is_some() => {
-                args.first().copied()
-            }
-            _ => None,
-        })
-        .expect("the loop advances through a `__next__` call");
-    instructions
-        .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::PointerConvert { dest, value } if *dest == receiver => {
-                allocated_ty(function, *value)
-            }
-            _ => None,
-        })
-        .expect("the loop keeps its iterator in an allocation of its own")
-}
-
-/// The target of each `__iter__` method call `block` and their regions
-/// hold.
-fn iter_targets(block: &MirBlock) -> Vec<&str> {
-    nested_instructions(block)
-        .into_iter()
-        .filter_map(|instruction| called_method(instruction, "__iter__"))
-        .collect()
-}
-
-/// The callee of `instruction` when it calls the method `method`: the
-/// `call` of the method's instance elaboration names a method call as, or
-/// a template's resolved method call.
-fn called_method<'i>(instruction: &'i MirInstr, method: &str) -> Option<&'i str> {
-    let callee = match instruction {
-        MirInstr::Call { func, .. } => func.0.as_str(),
-        MirInstr::MethodCall {
-            resolved: Some(target),
-            ..
-        } => target.as_str(),
-        _ => return None,
-    };
-    let (_, member) = mojito_symbol::symbol::split_method_symbol(callee)?;
-    (member.split('$').next() == Some(method)).then_some(callee)
 }
 
 #[test]
@@ -253,65 +406,41 @@ fn raising_user_iterator_types_the_split_slot_and_retargets_its_operations() {
                   \x20       total = total + x\n\
                   \x20   print(total)\n";
     let specialized = specialized_main(source);
-    let main = function(&specialized, "main");
-    let iterator = iterator_storage(main);
+    let iterator = specialized.iterator_storage("main");
     assert!(
-        matches!(iterator.kind(), TyKind::Struct(name, _) if name == "RangeIter"),
+        is_struct(&iterator, "RangeIter"),
         "the split iterator storage must be typed by its `__iter__`: {iterator}"
     );
-    let steps = iter_targets(&main.body);
-    assert!(!steps.is_empty(), "the loop calls its `__iter__`");
-    for step in steps {
-        assert!(
-            specialized
-                .program
-                .functions
-                .iter()
-                .any(|(name, _)| name == step),
-            "`__iter__` `{step}` must name a specialized function"
-        );
+    for method in ["__iter__", "__next__"] {
+        let callees = specialized.method_callees("main", method);
+        assert!(!callees.is_empty(), "the loop calls its `{method}`");
+        for callee in callees {
+            assert!(
+                specialized.defines(&callee),
+                "`{method}` `{callee}` must name a specialized function"
+            );
+        }
     }
-    let target = nested_instructions(&main.body)
-        .into_iter()
-        .find_map(|instruction| called_method(instruction, "__next__"))
-        .expect("user iteration advances through a raising `__next__`");
-    assert!(
-        specialized
-            .program
-            .functions
-            .iter()
-            .any(|(name, _)| name == target),
-        "`{target}` must name a specialized function"
-    );
 }
 
 #[test]
 fn raising_range_iteration_types_the_slot_and_reaches_its_operations() {
     let specialized = specialized_main("def main():\n    for x in range(3):\n        print(x)\n");
-    let main = function(&specialized, "main");
-    let iterator = iterator_storage(main);
+    let iterator = specialized.iterator_storage("main");
     assert!(
         matches!(iterator.kind(), TyKind::Struct(..)),
         "the range iterator storage must be struct-typed: {iterator}"
     );
     // A `__next__` call the loop's `try` holds names its instance.
-    let nested = nested_instructions(&main.body);
     assert!(
-        nested
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::Try { .. })),
+        !specialized.ops::<TryOp>("main").is_empty(),
         "range iteration steps inside a `try`"
     );
-    for target in nested
-        .iter()
-        .filter_map(|instruction| called_method(instruction, "__next__"))
-    {
+    let steps = specialized.method_callees("main", "__next__");
+    assert!(!steps.is_empty(), "the loop steps its iterator");
+    for target in steps {
         assert!(
-            specialized
-                .program
-                .functions
-                .iter()
-                .any(|(name, _)| name == target),
+            specialized.defines(&target),
             "`{target}` must name a specialized function"
         );
     }
@@ -323,22 +452,18 @@ fn generic_dispatch_iteration_resolves_a_typed_concrete_iter() {
         "../../../../../assets/extensions/ok/generic_borrowed_dispatch_overloaded_iter.mojo"
     );
     let specialized = specialized_main(source);
-    let first_count = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("first_count"))
-        .expect("the generic loop body was specialized");
-    let iterator = iterator_storage(&first_count.1);
-    let steps = iter_targets(&first_count.1.body);
+    let first_count = specialized.instance("first_count");
+    let steps = specialized.method_callees(&first_count, "__iter__");
     assert!(
-        !steps
-            .iter()
-            .any(|step| step.starts_with("__trait_dispatch.")),
+        !steps.is_empty()
+            && !steps
+                .iter()
+                .any(|step| step.starts_with("__trait_dispatch.")),
         "a dispatch `__iter__` must resolve statically post-mono: {steps:?}"
     );
+    let iterator = specialized.iterator_storage(&first_count);
     assert!(
-        matches!(iterator.kind(), TyKind::Struct(name, _) if name.starts_with("CountIter")),
+        is_struct(&iterator, "CountIter"),
         "the dispatched iterator storage must be concretely typed: {iterator}"
     );
 }
@@ -349,15 +474,10 @@ fn parameterized_associated_type_resolves_from_the_conformer_member() {
                   \x20   var it = items.__iter__()\n    return 1\n\n\
                   def main():\n    var l: List[Int] = [3, 4, 5]\n    print(count(l))\n";
     let specialized = specialized_main(source);
-    let count = &specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("count"))
-        .expect("the generic body was specialized")
-        .1;
-    let [it] = named_allocations(count, "it")[..] else {
-        panic!("`it` has one allocation");
+    let count = specialized.instance("count");
+    let its = specialized.named_allocations(&count, "it");
+    let [it] = its.as_slice() else {
+        panic!("`it` has one allocation: {its:?}");
     };
     assert!(
         matches!(it.kind(), TyKind::Struct(name, _) if name.contains("_ListIter")),
@@ -369,22 +489,18 @@ fn parameterized_associated_type_resolves_from_the_conformer_member() {
 fn dependent_lambda_calls_specialize_once_per_index_and_element_type() {
     let source = include_str!("../../../../../assets/ok/lambda_generic_comptime.mojo");
     let specialized = specialized_main(source);
-    let lambda_instances = specialized
-        .program
-        .functions
-        .iter()
-        .filter(|(name, _)| name.contains("$$lambda$") && name.contains("$mono$"))
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>();
+    let lambda_instances =
+        specialized.names(|name| name.contains("$$lambda$") && name.contains("$mono$"));
     assert!(
         lambda_instances.len() >= 2,
         "explicit and callable-bound lambdas need specialized lifted bodies: {lambda_instances:?}"
     );
-    assert!(specialized.program.functions.iter().all(|(_, function)| {
-        !instructions(&function.body)
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallIndirect { .. }))
-    }));
+    for (name, _) in specialized.functions() {
+        assert!(
+            specialized.ops::<CallIndirectOp>(&name).is_empty(),
+            "`{name}` calls each lambda directly"
+        );
+    }
 }
 
 #[test]
@@ -505,18 +621,9 @@ fn value_constructor_literal_arguments_bind_against_the_receiver_solution() {
                   \x20   print(b.value)\n";
     let specialized = specialized_main(source);
     assert!(
-        specialized
-            .program
-            .functions
-            .iter()
-            .any(|(name, _)| name == "Box$mono$TInt.__init__"),
+        specialized.defines("Box$mono$TInt.__init__"),
         "the constructor instance must materialize under the owner instance: {:?}",
-        specialized
-            .program
-            .functions
-            .iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>()
+        specialized.names(|_| true)
     );
 }
 
@@ -533,33 +640,17 @@ fn owned_pack_len_folds_to_its_element_count() {
                   \n\
                   def main():\n\
                   \x20   print(count(1, \"a\", True))\n";
-    let compiled = mojito::Compiler::default()
-        .with_snippet_module_scope()
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile the pack program");
-    let specialized = compiled.concrete_mir().expect("elaborate the pack program");
-    let (_, count) = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("count$mono"))
-        .expect("`count` must be specialized");
-    let instrs = nested_instructions(&count.body);
-    assert!(
-        !instrs
-            .iter()
-            .any(|instruction| called_method(instruction, "__len__").is_some()),
+    let finished = finished_main(source);
+    let count = finished.instance("count");
+    assert_eq!(
+        finished.method_callees(&count, "__len__"),
+        Vec::<String>::new(),
         "the pack's `__len__` must not stay a method call"
     );
     assert!(
-        instrs.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Const {
-                k: Const::Int(3),
-                ..
-            }
-        )),
-        "the pack's length must be the constant 3"
+        finished.holds_constant(&count, &Const::Int(3)),
+        "the pack's length must be the constant 3: {:?}",
+        finished.constants(&count)
     );
 }
 
@@ -575,26 +666,23 @@ fn nominal_len_inlines_the_library_overload_to_a_resolved_dunder_call() {
                   def main():\n\
                   \x20   print(len(Measured(3)))\n";
     let specialized = specialized_main(source);
-    let main = function(&specialized, "main");
-    let instrs = nested_instructions(&main.body);
-    let resolved = instrs
-        .iter()
-        .find_map(|instruction| called_method(instruction, "__len__"))
-        .expect("the `@inline(.always)` library `len` must inline to a resolved `__len__` call");
+    let resolved = specialized.method_callees("main", "__len__");
     assert!(
-        specialized
-            .program
-            .functions
-            .iter()
-            .any(|(name, _)| name == resolved),
-        "the inlined target `{resolved}` must be a specialized function"
+        !resolved.is_empty(),
+        "the `@inline(.always)` library `len` must inline to a resolved `__len__` call"
     );
+    for callee in resolved {
+        assert!(
+            specialized.defines(&callee),
+            "the inlined target `{callee}` must be a specialized function"
+        );
+    }
+    let overload = format!("len{}", mojito_symbol::symbol::OV_SEP);
     assert!(
-        !instrs.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Call { func, .. } if func.0 == "len"
-                || func.0.starts_with(&format!("len{}", mojito_symbol::symbol::OV_SEP))
-        )),
+        !specialized
+            .calls("main")
+            .iter()
+            .any(|(callee, _)| callee == "len" || callee.starts_with(&overload)),
         "no `len` call may survive the inlining"
     );
 }
@@ -808,41 +896,16 @@ fn distinct_instantiations_split_into_owner_named_instances() {
         "Pairing$mono$TBool.__init__",
     ] {
         assert!(
-            specialized
-                .program
-                .functions
-                .iter()
-                .any(|(name, _)| name == expected),
+            specialized.defines(expected),
             "missing instance `{expected}`: {:?}",
-            specialized
-                .program
-                .functions
-                .iter()
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>()
+            specialized.names(|_| true)
         );
     }
-    let field_ty = |instance: &str| {
-        specialized
-            .program
-            .declarations
-            .structs
-            .iter()
-            .find(|decl| decl.name == instance)
-            .unwrap_or_else(|| panic!("missing struct instance `{instance}`"))
-            .fields[0]
-            .1
-            .clone()
-    };
+    let field_ty = |instance: &str| specialized.structure(instance).fields[0].1.clone();
     assert_eq!(field_ty("Pairing$mono$TInt"), Ty::int());
     assert_eq!(field_ty("Pairing$mono$TBool"), Ty::bool());
     assert!(
-        !specialized
-            .program
-            .declarations
-            .structs
-            .iter()
-            .any(|decl| decl.name == "Pairing"),
+        !specialized.struct_names().contains(&"Pairing"),
         "the shared template declaration must not survive canonicalization"
     );
 }
@@ -885,33 +948,12 @@ fn a_homogeneous_variadic_has_one_instance_for_every_arity() {
                   \x20   print(total(), total(7), total(1, 2, 3))\n\
                   \x20   print(count(1), count(1, 2), count(True), count(True, False, True))\n";
     let specialized = specialized_main(source);
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let instances = |prefix: &str| {
-        specialized
-            .program
-            .functions
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|name| name.starts_with(prefix))
-            .collect::<Vec<_>>()
-    };
-    let totals = instances("total");
-    assert_eq!(
-        totals.len(),
-        1,
-        "one instance takes every arity: {totals:?}"
-    );
-    let counts = instances("count");
+    let total = specialized.instance("total");
+    let counts = specialized.instances("count");
     assert_eq!(counts.len(), 2, "one instance per element type: {counts:?}");
-    let total = function(&specialized, totals[0]);
-    let collector = named_allocations(total, "values");
+    let collector = specialized.named_allocations(&total, "values");
     assert!(
-        collector.iter().any(|ty| matches!(ty.kind(),
-            TyKind::Struct(name, _)
-                if mojito_types::types::struct_template(name) == "VariadicList")),
+        collector.iter().any(|ty| is_struct(ty, "VariadicList")),
         "the collector stays the run-time `VariadicList`: {collector:?}"
     );
 }
@@ -924,27 +966,18 @@ fn a_reflected_field_name_list_spells_its_collector_by_the_instance() {
                   \n\
                   def main():\n\
                   \x20   print(String(Point(6)))\n";
-    let compiled = mojito::Compiler::default()
-        .with_snippet_module_scope()
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile the reflecting program");
-    let concrete = compiled.concrete_mir().expect("elaborate the program");
-    let (name, _) = concrete
-        .program
-        .functions
+    let finished = finished_main(source);
+    let writers = finished.names(|name| name.starts_with("Writable.write_to$mono$TPoint"));
+    assert!(!writers.is_empty(), "the reflecting `write_to` instance");
+    let template_spelled: Vec<String> = finished
+        .functions()
         .iter()
-        .find(|(name, _)| name.starts_with("Writable.write_to$mono$TPoint"))
-        .expect("the reflecting `write_to` instance");
-    let template_spelled: Vec<String> = concrete
-        .program
-        .functions
-        .iter()
-        .flat_map(|(name, function)| {
-            function
-                .reg_types
-                .values()
-                .chain(function.var_tys.values())
-                .map(ToString::to_string)
+        .flat_map(|(name, _)| {
+            finished
+                .param_tys(name)
+                .into_iter()
+                .chain(finished.value_tys(name))
+                .map(|ty| ty.to_string())
                 .filter(|ty| ty.contains("VariadicList["))
                 .map(move |ty| format!("{name}: {ty}"))
         })
@@ -952,7 +985,7 @@ fn a_reflected_field_name_list_spells_its_collector_by_the_instance() {
     assert_eq!(
         template_spelled,
         Vec::<String>::new(),
-        "`{name}` builds its field names' `VariadicList` as the instance its \
+        "{writers:?} build their field names' `VariadicList` as the instance its \
          initializer's parameter names"
     );
 }
@@ -967,43 +1000,22 @@ fn subscript_value_parameters_join_the_accessor_instance_identity() {
     let compiled = mojito::Compiler::default()
         .with_snippet_module_scope()
         .with_pre_elaboration(false)
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .compile_source(source, Path::new("mono_test.mojo"))
         .expect("compile tuple subscripts");
-    let specialized = specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize tuple subscripts");
-    let main = function(&specialized, "main");
+    let specialized = elaborated(&compiled, "main").expect("specialize tuple subscripts");
     // A constant index is `Tuple.__getitem_param__`'s compile-time
     // parameter, so each index names its own accessor instance.
-    let targets: std::collections::HashSet<&str> = nested_instructions(&main.body)
-        .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                resolved: Some(callee),
-                ..
-            }
-            | MirInstr::Call {
-                func: mojito_mir::mir::FuncRef(callee),
-                ..
-            } if callee.contains("__getitem_param__") => Some(callee.as_str()),
-            _ => None,
-        })
+    let targets: HashSet<String> = specialized
+        .calls("main")
+        .into_iter()
+        .map(|(callee, _)| callee)
+        .filter(|callee| callee.contains("__getitem_param__"))
         .collect();
     assert!(
         targets.len() >= 2,
         "distinct constant indexes must dispatch distinct accessor \
          instances: {targets:?} among {:?}",
-        nested_instructions(&main.body)
-            .iter()
-            .filter_map(|instruction| match instruction {
-                MirInstr::Call { func, .. } => Some(func.0.as_str()),
-                MirInstr::MethodCall { resolved, .. } => resolved.as_deref(),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+        specialized.calls("main")
     );
 }
 
@@ -1012,7 +1024,7 @@ fn specialized_programs_verify_over_erased_contracts() {
     // A capturing closure stored in an instance whose element contract
     // erased its environment, and an indirect call through a callable
     // contract over the owner's binder.
-    let sources = [
+    for source in [
         "def main():\n\
          \x20   var k = 3\n\
          \x20   var scaled = [lambda (x: Int) {k} -> Int: x * k]\n\
@@ -1020,46 +1032,13 @@ fn specialized_programs_verify_over_erased_contracts() {
         "def main():\n\
          \x20   var values: Array[Int, 2] = [1, 2]\n\
          \x20   values^.deinit_with(lambda (var element: Int): print(element))\n",
-    ];
-    for source in sources {
-        let specialized = specialized_main(source);
-        assert_eq!(
-            mojito_mir::mir::verify::verify(&specialized.program),
-            Vec::<String>::new()
-        );
+    ] {
+        specialized_main(source);
     }
 }
 
 #[test]
-fn concrete_verification_rejects_a_symbolic_instantiated_argument() {
-    let source = "def same[T: Copyable](value: T) -> T:\n\
-         \x20   return value.copy()\n\
-         def forward[T: Copyable](value: T) -> T:\n\
-         \x20   return same[T](value)\n\
-         def main():\n\
-         \x20   print(forward(3))\n";
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile generic program");
-    let parametric = compiled.drop_elaborated_mir();
-    let findings = mojito_mir::mir::verify::verify_concrete(parametric);
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.contains("instantiated argument keeps symbolic type `T`")),
-        "a parametric call instantiates its callee at its binder: {findings:?}"
-    );
-    let specialized =
-        specialize(parametric, &["main".to_string()], host_target().as_ref()).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn concrete_verification_separates_elaborated_from_parametric_mir() {
+fn an_elaborated_module_names_no_parameter() {
     let source = "struct Box[T: Copyable & Deinitable]:\n\
          \x20   var value: Self.T\n\
          \x20   def __init__(out self, var value: Self.T):\n\
@@ -1068,33 +1047,24 @@ fn concrete_verification_separates_elaborated_from_parametric_mir() {
          \x20       return self.value.copy()\n\
          def main():\n\
          \x20   print(Box(3).get())\n";
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile generic program");
-    let parametric = compiled.drop_elaborated_mir();
+    let parametric = Program::generators(&compiled(source));
+    let refusal = ensure_no_parameters(&parametric.ctx, parametric.module)
+        .expect_err("a template's module declares its parameters")
+        .disp(&parametric.ctx)
+        .to_string();
+    assert!(refusal.contains("`Box`: "), "{refusal}");
+    let specialized = parametric
+        .elaborate(
+            compiled(source)
+                .imported_package()
+                .map(|package| &package.bodies),
+            "main",
+        )
+        .expect("specialize");
     assert_eq!(
-        mojito_mir::mir::verify::verify(parametric),
-        Vec::<String>::new()
-    );
-    let findings = mojito_mir::mir::verify::verify_concrete(parametric);
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.contains("keeps symbolic type `T`")),
-        "a parametric body names its binder: {findings:?}"
-    );
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.contains("keeps compile-time parameter `T`")),
-        "a parametric declaration keeps its binder: {findings:?}"
-    );
-    let specialized =
-        specialize(parametric, &["main".to_string()], host_target().as_ref()).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
+        specialized.instances("Box"),
+        ["Box$mono$TInt.__init__", "Box$mono$TInt.get"],
+        "each method is an instance of its owner's"
     );
 }
 
@@ -1138,18 +1108,11 @@ fn discovered_member_its_instance_disproves_is_left_out() {
     let nullary = |owner: &str| {
         let name = mojito_symbol::symbol::retarget_method_symbol(&nullary_slot_init(), owner)
             .expect("constructor symbol retargets");
-        specialized
-            .program
-            .functions
-            .iter()
-            .any(|(known, _)| *known == name)
+        specialized.defines(&name)
     };
     let owners: Vec<&str> = specialized
-        .program
-        .declarations
-        .structs
-        .iter()
-        .map(|declaration| declaration.name.as_str())
+        .struct_names()
+        .into_iter()
         .filter(|name| name.starts_with("Slot$mono"))
         .collect();
     let [with, without] = ["Int", "NoDefault"].map(|argument| {
@@ -1165,7 +1128,6 @@ fn discovered_member_its_instance_disproves_is_left_out() {
     );
     assert!(
         specialized
-            .program
             .declarations
             .functions
             .iter()
@@ -1176,14 +1138,9 @@ fn discovered_member_its_instance_disproves_is_left_out() {
 
 #[test]
 fn demanded_member_its_instance_disproves_is_an_error() {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(CONDITIONAL_MEMBERS, std::path::Path::new("mono_test.mojo"))
-        .expect("compile conditional members");
-    let program = compiled.drop_elaborated_mir();
-    let mut ctx = dialect_context();
-    let generators = generators(&mut ctx, program);
-    let mut specializer = specializer(&ctx, &generators);
+    let program = Program::generators(&compiled(CONDITIONAL_MEMBERS));
+    let generators = program.generator_module();
+    let mut specializer = program.specializer(&generators, None);
     let available = slot_bindings(&specializer, Ty::int());
     specializer
         .enqueue(&nullary_slot_init(), available, Vec::new())
@@ -1236,17 +1193,9 @@ const TRIVIAL_AND_VALUE_MEMBERS: &str = "from std.traits import IsTriviallyCopya
 
 #[test]
 fn trivial_value_and_pack_clauses_are_decided() {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(
-            TRIVIAL_AND_VALUE_MEMBERS,
-            std::path::Path::new("mono_test.mojo"),
-        )
-        .expect("compile trivial and value members");
-    let program = compiled.drop_elaborated_mir();
-    let mut ctx = dialect_context();
-    let generators = generators(&mut ctx, program);
-    let specializer = specializer(&ctx, &generators);
+    let program = Program::generators(&compiled(TRIVIAL_AND_VALUE_MEMBERS));
+    let generators = program.generator_module();
+    let specializer = program.specializer(&generators, None);
     let cell = |argument: &str, n: i64| {
         let template = &specializer.structs["Cell"];
         let mut bindings = specializer.base_bindings();
@@ -1378,13 +1327,15 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
          \x20   print(len(xs), Book(1).title())\n";
     let compiled = mojito::Compiler::default()
         .with_std_package(true)
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .compile_source(source, Path::new("mono_test.mojo"))
         .expect("compile conformance program");
-    assert!(compiled.imported_package().is_some());
-    let program = compiled.drop_elaborated_mir();
-    let mut ctx = dialect_context();
-    let generators = generators(&mut ctx, program);
-    let specializer = specializer(&ctx, &generators);
+    let package = compiled
+        .imported_package()
+        .map(|package| &package.bodies)
+        .expect("the program imports the package");
+    let program = Program::generators(&compiled);
+    let generators = program.generator_module();
+    let specializer = program.specializer(&generators, Some(package));
     let list = Ty::new(TyKind::Struct(
         SymbolRef::new("List"),
         vec![TyArg::Ty(Ty::int())],
@@ -1430,56 +1381,25 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
          \x20   return sum\n\
          def main():\n\
          \x20   print(total[3]())\n";
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile the loop");
-    let comptime_fors = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .filter(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. }))
-            .count()
-    };
-    let additions = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .filter(|instruction| {
-                matches!(instruction, MirInstr::BinOp { .. })
-                    || called_method(instruction, "__iadd__").is_some()
-            })
-            .count()
-    };
-    let template = compiled
-        .drop_elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "total")
-        .map(|(_, function)| function)
-        .expect("the template is emitted");
-    assert_eq!(comptime_fors(template), 1);
-    assert_eq!(additions(template), 1);
-    let specialized = specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize the loop");
-    let instance = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("total$"))
-        .map(|(_, function)| function)
-        .expect("the instance is emitted");
-    assert_eq!(comptime_fors(instance), 0);
-    assert_eq!(additions(instance), 3, "one body copy per iteration");
-    assert!(
-        instance.body.instrs.iter().all(
-            |instruction| !matches!(&**instruction, MirInstr::UseVar { var, .. }
-                if instance.var_names.get(*var as usize).is_some_and(|name| name == "i"))
-        ),
-        "every read of the index folds to its value"
+    let compiled = compiled(source);
+    let template = Program::generators(&compiled);
+    assert_eq!(template.ops::<ComptimeForOp>("total").len(), 1);
+    assert_eq!(template.additions("total"), 1);
+    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let instance = specialized.instance("total");
+    assert_eq!(specialized.ops::<ComptimeForOp>(&instance).len(), 0);
+    assert_eq!(
+        specialized.additions(&instance),
+        3,
+        "one body copy per iteration"
     );
+    for index in 0..3 {
+        assert!(
+            specialized.holds_constant(&instance, &Const::Int(index)),
+            "every read of the index folds to its value: {:?}",
+            specialized.constants(&instance)
+        );
+    }
 }
 
 #[test]
@@ -1505,48 +1425,17 @@ fn comptime_for_steps_an_iterator_one_copy_per_element() {
          \x20   return sum\n\
          def main():\n\
          \x20   print(total[3]())\n";
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile the loop");
-    let iterator_loops = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .filter(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. }))
-            .count()
-    };
-    let additions = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .filter(|instruction| {
-                matches!(instruction, MirInstr::BinOp { .. })
-                    || called_method(instruction, "__iadd__").is_some()
-            })
-            .count()
-    };
-    let template = compiled
-        .drop_elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "total")
-        .map(|(_, function)| function)
-        .expect("the template is emitted");
-    assert_eq!(iterator_loops(template), 1);
-    let specialized = specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize the loop");
-    let instance = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("total$"))
-        .map(|(_, function)| function)
-        .expect("the instance is emitted");
-    assert_eq!(iterator_loops(instance), 0);
-    assert_eq!(additions(instance), 3, "one body copy per element");
+    let compiled = compiled(source);
+    let template = Program::generators(&compiled);
+    assert_eq!(template.ops::<ComptimeForOp>("total").len(), 1);
+    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let instance = specialized.instance("total");
+    assert_eq!(specialized.ops::<ComptimeForOp>(&instance).len(), 0);
+    assert_eq!(
+        specialized.additions(&instance),
+        3,
+        "one body copy per element"
+    );
 }
 
 #[test]
@@ -1566,71 +1455,49 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
          def main():\n\
          \x20   print(total[3]())\n\
          \x20   print(total[1]())\n";
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile the loop");
-    let template = compiled
-        .drop_elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "total")
-        .map(|(_, function)| function)
-        .expect("the template is emitted");
-    let index = nested_instructions(&template.body)
-        .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::ComptimeFor { binder, .. } => Some(binder.clone()),
-            _ => None,
-        })
-        .expect("the template keeps the loop");
+    let compiled = compiled(source);
+    let template = Program::generators(&compiled);
+    let loops = template.ops::<ComptimeForOp>("total");
+    let [unrolled] = loops.as_slice() else {
+        panic!("the template keeps the loop");
+    };
+    let index = unrolled
+        .sequence(&template.ctx)
+        .and_then(|sequence| sequence.param_decl.reference())
+        .unwrap_or_else(|error| panic!("{}", error.disp(&template.ctx)));
     assert!(
-        named_allocations(template, "v")
-            .into_iter()
+        template
+            .named_allocations("total", "v")
+            .iter()
             .any(|ty| mojito_types::types::names_binder(ty, &index)),
         "the template types `v` over the index"
     );
-    let specialized = specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize the loop");
-    let instance = |suffix: &str| {
-        specialized
-            .program
-            .functions
-            .iter()
-            .find(|(candidate, _)| candidate.starts_with("total$") && candidate.ends_with(suffix))
-            .map(|(_, function)| function)
-            .expect("the instance is emitted")
-    };
-    let copies = |function: &MirFunction| -> Vec<Ty> {
+    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let copies = |instance: &str| -> Vec<String> {
         assert!(
-            !nested_instructions(&function.body)
-                .into_iter()
-                .any(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. })),
+            specialized.ops::<ComptimeForOp>(instance).is_empty(),
             "the loop is unrolled"
         );
-        let mut types: Vec<Ty> = named_allocations(function, "v")
-            .into_iter()
-            .cloned()
-            .collect();
+        let types = specialized.named_allocations(instance, "v");
         assert!(
             types
                 .iter()
                 .all(|ty| !mojito_types::types::names_binder(ty, &index)),
             "the template's allocation is retired"
         );
-        types.sort_by_key(ToString::to_string);
+        let mut types: Vec<String> = types.iter().map(ToString::to_string).collect();
+        types.sort();
         types
     };
-    let widths: Vec<String> = copies(instance("V3"))
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(widths, ["Int32", "SIMD[DType.int32, 2]"]);
-    assert!(copies(instance("V1")).is_empty());
+    let instances = specialized.instances("total");
+    let instance = |suffix: &str| {
+        instances
+            .iter()
+            .find(|name| name.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no `{suffix}` among {instances:?}"))
+    };
+    assert_eq!(copies(instance("V3")), ["Int32", "SIMD[DType.int32, 2]"]);
+    assert_eq!(copies(instance("V1")), Vec::<String>::new());
 }
 
 #[test]
@@ -1662,48 +1529,21 @@ fn comptime_branch_selection_keeps_the_taken_arm() {
         .with_snippet_module_scope()
         .with_pre_elaboration(false);
     let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .compile_source(source, Path::new("mono_test.mojo"))
         .expect("compile the region");
-    let template = compiled
-        .drop_elaborated_mir()
-        .functions
-        .iter()
-        .find(|(name, _)| name == "f")
-        .map(|(_, function)| function)
-        .expect("the template is emitted");
-    let comptime_branches = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .filter(|instruction| matches!(instruction, MirInstr::ComptimeIf { .. }))
-            .count()
-    };
-    let prints_else = |function: &MirFunction| {
-        nested_instructions(&function.body)
-            .into_iter()
-            .any(|instruction| matches!(instruction, MirInstr::Const { k: mojito_mir::mir::Const::Str(text), .. } if text == "else"))
-    };
-    assert_eq!(comptime_branches(template), 1);
-    assert!(prints_else(template));
-    let specialized = specialize(
-        compiled.drop_elaborated_mir(),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("specialize the region");
-    let instance = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("f$"))
-        .map(|(_, function)| function)
-        .expect("the instance is emitted");
-    assert_eq!(comptime_branches(instance), 0);
-    assert!(!prints_else(instance), "the untaken arm is gone");
+    let printed = Const::Str("else".to_string());
+    let template = Program::generators(&compiled);
+    assert_eq!(template.ops::<ComptimeIfOp>("f").len(), 1);
+    assert!(template.holds_constant("f", &printed));
+    let specialized = elaborated(&compiled, "main").expect("specialize the region");
+    let instance = specialized.instance("f");
+    assert_eq!(specialized.ops::<ComptimeIfOp>(&instance).len(), 0);
+    assert!(
+        !specialized.holds_constant(&instance, &printed),
+        "the untaken arm is gone"
+    );
     assert_eq!(
-        nested_instructions(&instance.body)
-            .into_iter()
-            .filter(|instruction| matches!(instruction, MirInstr::If { .. }))
-            .count(),
+        specialized.ops::<IfOp>(&instance).len(),
         1,
         "only the runtime `if` remains"
     );
@@ -1720,38 +1560,23 @@ fn defaultable_pack_instance_builds_its_elements() {
                   def main():\n\
                   \x20   print(build[Int, Bool]())\n";
     let specialized = specialized_main(source);
-    let (_, instance) = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("build$mono$"))
-        .expect("an instance of `build`");
+    let instance = specialized.instance("build");
     assert!(
-        !instance.var_names.iter().any(|name| name == "*Ts"),
-        "a type pack has no frame slot: {:?}",
-        instance.var_names
-    );
-    let body = instructions(&instance.body);
-    assert!(
-        !body
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
+        specialized.ops::<CallParamOp>(&instance).is_empty(),
         "each element construction is written as its type's default"
     );
     assert!(
-        body.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Const {
-                k: Const::Bool(false),
-                ..
-            }
-        )),
-        "the `Bool` element constructs as `False`"
+        specialized.holds_constant(&instance, &Const::Bool(false)),
+        "the `Bool` element constructs as `False`: {:?}",
+        specialized.constants(&instance)
     );
 }
 
+/// An `Int` or a `UInt8` is the declared `SIMD` struct, whose `copy` is its
+/// own member, as a `String`'s is: a copy dispatched through `Copyable` is a
+/// call of it.
 #[test]
-fn dispatched_copy_of_builtin_instance_is_value_copy() {
+fn a_dispatched_copy_is_the_call_of_the_struct_s_own() {
     let source = "def ident[T: Copyable](x: T) -> T:\n\
                   \x20   var y = x.copy()\n\
                   \x20   return y^\n\
@@ -1759,55 +1584,20 @@ fn dispatched_copy_of_builtin_instance_is_value_copy() {
                   def main():\n\
                   \x20   print(ident(3), ident(UInt8(7)), ident(String(\"s\")))\n";
     let specialized = specialized_main(source);
-    let instances: Vec<_> = specialized
-        .program
-        .functions
-        .iter()
-        .filter(|(name, _)| name.starts_with("ident$mono$"))
-        .collect();
+    let instances = specialized.instances("ident");
     assert_eq!(instances.len(), 3, "one instance per argument type");
-    for (name, instance) in instances {
-        let body = instructions(&instance.body);
-        let copy_call = body
-            .iter()
-            .find_map(|instruction| called_method(instruction, "copy").map(Some));
-        // A `SIMD` (`Int`, `UInt8`) is the declared struct, whose `copy` is
-        // its own member, as a `String`'s is.
-        let params = specialized
-            .program
-            .declarations
-            .signature(name)
-            .param_tys(instance);
-        let param = &params[0];
-        let owner = if param.is_simd() {
-            Some("SIMD.copy")
+    for name in instances {
+        let owner = if specialized.param_tys(&name)[0].is_simd() {
+            "SIMD"
         } else {
-            matches!(param.kind(), TyKind::Struct(..)).then_some("String.copy")
+            "String"
         };
-        if let Some(owner) = owner {
-            assert!(
-                copy_call.is_some_and(|target| target.is_some_and(|t| t.contains(owner))),
-                "{name}: a struct's copy stays its `copy` call"
-            );
-            continue;
-        }
-        assert_eq!(copy_call, None, "{name}: no dispatched copy call remains");
-        assert!(
-            body.iter()
-                .any(|instruction| matches!(instruction, MirInstr::CopyValue { .. })),
-            "{name}: the copy is a value copy"
-        );
-        assert!(
-            !body
-                .iter()
-                .any(|instruction| matches!(instruction, MirInstr::DefVar { in_place: true, .. })),
-            "{name}: a value copy's binding is not in place"
-        );
+        assert_copies_by_its_own(&specialized, &name, owner);
     }
 }
 
 #[test]
-fn dispatched_copy_through_reference_binding_is_value_copy() {
+fn a_dispatched_copy_through_a_reference_is_the_call_of_the_struct_s_own() {
     let source = "def firsts[T: Copyable & Deinitable](*values: T) -> List[T]:\n\
                   \x20   var out = List[T]()\n\
                   \x20   for value in values:\n\
@@ -1817,53 +1607,21 @@ fn dispatched_copy_through_reference_binding_is_value_copy() {
                   def main():\n\
                   \x20   print(len(firsts(1, 2)), len(firsts(String(\"x\"))))\n";
     let specialized = specialized_main(source);
-    let instances: Vec<_> = specialized
-        .program
-        .functions
-        .iter()
-        .filter(|(name, _)| name.starts_with("firsts$mono$"))
-        .collect();
-    assert_eq!(instances.len(), 2, "one instance per element type");
-    for (name, instance) in instances {
-        // The copy sits in the loop's region.
-        let body = nested_instructions(&instance.body);
-        let copy_call = body
-            .iter()
-            .find_map(|instruction| called_method(instruction, "copy").map(Some));
-        // An `Int` is the declared `SIMD` struct, whose `copy` is its own
-        // member, as a `String`'s is.
-        let owner = if name.contains("String") {
-            Some("String.copy")
-        } else {
-            name.contains("TInt").then_some("SIMD.copy")
-        };
-        if let Some(owner) = owner {
-            assert!(
-                copy_call.is_some_and(|target| target.is_some_and(|t| t.contains(owner))),
-                "{name}: a struct's copy stays its `copy` call"
-            );
-            continue;
-        }
-        assert_eq!(copy_call, None, "{name}: no dispatched copy call remains");
-        assert!(
-            body.iter()
-                .any(|instruction| matches!(instruction, MirInstr::CopyValue { .. })),
-            "{name}: the copy is a value copy"
-        );
-        for instruction in &body {
-            if let MirInstr::LoadPlace { dest, place } = instruction
-                && place.is_whole_root()
-            {
-                assert!(
-                    !matches!(
-                        instance.reg_types.get(&dest.0).map(Ty::kind),
-                        Some(TyKind::Ref(..))
-                    ),
-                    "{name}: a whole-root load reads the referent, not the handle"
-                );
-            }
-        }
-    }
+    assert_copies_by_its_own(&specialized, "firsts$mono$TInt", "SIMD");
+    assert_copies_by_its_own(&specialized, "firsts$mono$TString", "String");
+}
+
+/// The function `name` copies its one value by calling the `copy` of the
+/// value's struct, `owner`.
+fn assert_copies_by_its_own(specialized: &Program, name: &str, owner: &str) {
+    let copies = specialized.method_callees(name, "copy");
+    let [copy] = copies.as_slice() else {
+        panic!("`{name}` copies one value: {copies:?}");
+    };
+    assert!(
+        copy.contains(&format!("{owner}.copy")) && specialized.defines(copy),
+        "`{name}` copies a `{owner}` by `{copy}`"
+    );
 }
 
 #[test]
@@ -1888,57 +1646,44 @@ fn a_destroy_witness_folds_to_the_instance_destructor_call() {
                   \x20   kill(Res(1))\n\
                   \x20   kill(2)\n";
     let compiled = mojito::Compiler::default()
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .compile_source(source, Path::new("mono_test.mojo"))
         .expect("compile destroy program");
-    let mir = compiled.drop_elaborated_mir();
-    let is_destroy = |instruction: &&MirInstr| {
-        matches!(instruction, MirInstr::CallParam { callee, .. }
-            if mojito_mir::mir::is_destroy_witness(callee))
+    let destroys = |program: &Program, name: &str| {
+        program
+            .ops::<CallParamOp>(name)
+            .into_iter()
+            .filter_map(|call| call.callee(&program.ctx))
+            .filter(|callee| callee.witness_name == TraitDeclaration::deinitializer().dispatch)
+            .count()
     };
-    let (_, template) = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "kill")
-        .expect("the `kill` template");
-    let template_body = nested_instructions(&template.body);
-    assert!(
-        template_body.iter().any(is_destroy),
+    let template = Program::generators(&compiled);
+    assert_eq!(
+        destroys(&template, "kill"),
+        1,
         "the template destroys its `T` pointee through `Deinitable`'s witness"
     );
     assert!(
-        !template_body
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::PointerStorageDestroy { .. })),
+        template.ops::<PointerDestroyOp>("kill").is_empty(),
         "a lowered template holds no storage destroy"
     );
-    let specialized =
-        specialize(mir, &["main".to_string()], host_target().as_ref()).expect("specialize");
-    let instances: Vec<_> = specialized
-        .program
-        .functions
-        .iter()
-        .filter(|(name, _)| name.starts_with("kill$mono$"))
-        .collect();
+    let specialized = elaborated(&compiled, "main").expect("specialize");
+    let instances = specialized.instances("kill");
     assert_eq!(instances.len(), 2, "one instance per element type");
-    let mut called = 0;
-    for (name, instance) in instances {
-        let body = nested_instructions(&instance.body);
-        assert!(
-            !body.iter().any(is_destroy)
-                && !body.iter().any(|instruction| matches!(
-                    instruction,
-                    MirInstr::PointerStorageDestroy { .. }
-                )),
+    let mut called = Vec::new();
+    for name in instances {
+        assert_eq!(
+            destroys(&specialized, &name),
+            0,
             "{name}: the instance folds the witness"
         );
-        called += body
-            .iter()
-            .filter(|instruction| {
-                matches!(instruction, MirInstr::Call { func, .. } if func.0.contains("__deinit__"))
-            })
-            .count();
+        assert!(specialized.ops::<PointerDestroyOp>(&name).is_empty());
+        called.extend(specialized.method_callees(&name, "__deinit__"));
     }
-    assert_eq!(called, 1, "only `Res`'s instance calls a destructor");
+    assert_eq!(
+        called,
+        ["Res.__deinit__"],
+        "only `Res`'s instance calls a destructor"
+    );
 }
 
 #[test]
@@ -1963,56 +1708,38 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
                   \n\
                   def main():\n\
                   \x20   describe[Holder]()\n";
-    let compiled = mojito::Compiler::default()
-        .with_snippet_module_scope()
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile reflection program");
-    let mir = compiled.drop_elaborated_mir();
-    let (_, template) = mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "describe")
-        .expect("the `describe` template");
+    let compiled = compiled(source);
     // The construction sits in the `comptime for` and `comptime if` regions.
-    assert!(
-        nested_instructions(&template.body)
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
+    let constructions = |program: &Program, name: &str| {
+        program
+            .ops::<CallParamOp>(name)
+            .into_iter()
+            .filter_map(|call| call.callee(&program.ctx))
+            .filter(|callee| callee.witness_name.contains(".__init__"))
+            .count()
+    };
+    assert_eq!(
+        constructions(&Program::generators(&compiled), "describe"),
+        1,
         "the template constructs the reflected field type"
     );
-    let specialized =
-        specialize(mir, &["main".to_string()], host_target().as_ref()).expect("specialize");
-    let (_, instance) = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("describe$mono$"))
-        .expect("an instance of `describe`");
-    let body = instructions(&instance.body);
-    assert!(
-        !body
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
+    let specialized = elaborated(&compiled, "main").expect("specialize");
+    let instance = specialized.instance("describe");
+    assert_eq!(
+        constructions(&specialized, &instance),
+        0,
         "each copy's construction is written as its field type's default"
     );
     assert!(
-        body.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Call { func, .. }
-                if mojito_symbol::symbol::lifecycle_constructor(&func.0)
-                    == Some(("Zero", "__init__"))
-        )),
+        specialized.calls(&instance).iter().any(|(callee, _)| {
+            mojito_symbol::symbol::lifecycle_constructor(callee) == Some(("Zero", "__init__"))
+        }),
         "the `Zero` field constructs through the `__init__` its `Defaultable` witness names"
     );
     assert!(
-        body.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Const {
-                k: Const::Float(value),
-                ..
-            } if *value == 0.0
-        )),
-        "the `Float64` field constructs as `0.0`"
+        specialized.holds_constant(&instance, &Const::Float(0.0)),
+        "the `Float64` field constructs as `0.0`: {:?}",
+        specialized.constants(&instance)
     );
 }
 
@@ -2076,16 +1803,16 @@ def main():
 
 #[test]
 fn failed_method_instance_is_reported_only_where_reached() {
-    let compiler = mojito::Compiler::default()
+    // An export is a root of the program's own elaboration, which would
+    // refuse it whole, so each function is elaborated apart here.
+    let compiled = mojito::Compiler::default()
         .with_snippet_module_scope()
-        .with_exports(["reaches"]);
-    let compiled = compiler
-        .compile_source(FAILED_INSTANCE, std::path::Path::new("mono_test.mojo"))
+        .with_exports(["reaches"])
+        .compile_source(FAILED_INSTANCE, Path::new("mono_test.mojo"))
         .expect("the check accepts every instance");
-    let mir = compiled.drop_elaborated_mir();
-    specialize(mir, &["main".to_string()], host_target().as_ref())
-        .expect("`main` reaches no failed instance");
-    let error = specialize(mir, &["reaches".to_string()], host_target().as_ref())
+    elaborated(&compiled, "main").expect("`main` reaches no failed instance");
+    let error = elaborated(&compiled, "reaches")
+        .map(|_| ())
         .expect_err("`reaches` instantiates `S[5].f`");
     assert_eq!(error.kind, MonoErrorKind::Instantiation, "{error}");
     assert!(error.construct.contains("out of bounds"), "{error}");
@@ -2105,33 +1832,40 @@ def main():
     g[(1, \"a\")]()
 ",
     );
-    let (_, instance) = specialized
-        .program
-        .functions
+    let instance = specialized.instance("g");
+    let constants = specialized.constants(&instance);
+    let value = constants
         .iter()
-        .find(|(name, _)| name.starts_with("g$mono"))
-        .expect("`g` was specialized");
-    let instrs = nested_instructions(&instance.body);
-    let constant = instrs.iter().find_map(|instruction| match instruction {
-        MirInstr::Const {
-            dest,
-            k: Const::Value(CtValue::Tuple(elements)),
-        } if matches!(elements.as_slice(), [CtValue::Int(1), CtValue::Str(text)] if text == "a") => {
-            Some(*dest)
-        }
-        _ => None,
-    });
+        .find_map(|(constant, value)| match constant {
+            Const::Value(CtValue::Tuple(elements))
+                if matches!(elements.as_slice(),
+                    [CtValue::Int(1), CtValue::Str(text)] if text == "a") =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the parameter's value is one constant: {constants:?}"));
+    let stored: Vec<Ty> = specialized
+        .ops::<StoreOp>(&instance)
+        .into_iter()
+        .filter_map(|store| {
+            let operands: Vec<Value> = store
+                .get_operation()
+                .deref(&specialized.ctx)
+                .operands()
+                .collect();
+            let [_, address] = *operands.as_slice() else {
+                return None;
+            };
+            operands.contains(&value).then_some(address)
+        })
+        .filter_map(|address| specialized.allocation(address))
+        .map(|allocation| specialized.allocated_ty(allocation))
+        .collect();
     assert!(
-        constant.is_some_and(|value| instrs.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::PopStore { value: stored, pointer }
-                if *stored == value
-                    && allocated_ty(instance, *pointer).is_some_and(|ty| matches!(
-                        ty.kind(),
-                        TyKind::Struct(name, _) if name.starts_with("Tuple")
-                    ))
-        ))),
-        "the instance stores the value into the parameter's allocation: {instrs:?}"
+        matches!(stored.as_slice(), [ty] if is_struct(ty, "Tuple")),
+        "the instance stores the value into the parameter's allocation: {stored:?}"
     );
 }
 
@@ -2149,25 +1883,17 @@ fn generic_closure_through_binder_calls_its_storage_witness() {
                   \x20       return value + n + offset\n\
                   \x20   print(invoke(captured_add))\n";
     let specialized = specialized_main(source);
-    let (_, instance) = specialized
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name.starts_with("invoke$mono"))
-        .expect("`invoke` was specialized");
-    let instrs = instructions(&instance.body);
+    let instance = specialized.instance("invoke");
+    let calls = specialized.calls(&instance);
     assert!(
-        instrs.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::Call { func, .. } if func.0.contains("$__storage.__call__")
-        )),
-        "the call through the binder is the witness's method call: {instrs:?}"
+        calls
+            .iter()
+            .any(|(callee, _)| callee.contains("$__storage.__call__")),
+        "the call through the binder is the witness's method call: {calls:?}"
     );
     assert!(
-        !instrs
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallIndirect { .. })),
-        "no indirect call survives: {instrs:?}"
+        specialized.ops::<CallIndirectOp>(&instance).is_empty(),
+        "no indirect call survives"
     );
 }
 
@@ -2207,32 +1933,31 @@ fn a_method_value_call_is_the_receiver_call_of_its_instance() {
                   \x20   var pg = P[Int].get\n\
                   \x20   print(pg(p))\n";
     let specialized = specialized_main(source);
-    let main = function(&specialized, "main");
-    let instrs = nested_instructions(&main.body);
     assert!(
-        !instrs
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallIndirect { .. })),
-        "no indirect call survives: {instrs:?}"
+        specialized.ops::<CallIndirectOp>("main").is_empty(),
+        "no indirect call survives"
     );
-    let called = |prefix: &str| {
-        instrs.iter().find_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0.starts_with(prefix) => Some(args.clone()),
-            _ => None,
-        })
-    };
-    for prefix in ["S.get", "S.gen$", "P$mono$TInt.get"] {
+    let calls = specialized.calls("main");
+    for prefix in ["S.get", "S.gen$", "P$mono$TInt.get", "S.take"] {
         assert!(
-            called(prefix).is_some_and(|args| args.len() == 1),
-            "`{prefix}` is called directly with its receiver: {instrs:?}"
+            calls
+                .iter()
+                .any(|(callee, passed)| callee.starts_with(prefix) && *passed == 1),
+            "`{prefix}` is called directly with its receiver: {calls:?}"
         );
     }
-    let take = called("S.take").expect("`S.take` is called directly");
+    let take = specialized
+        .ops::<CallOp>("main")
+        .into_iter()
+        .find(|call| {
+            call.callee(&specialized.ctx)
+                .is_some_and(|callee| callee.symbol.starts_with("S.take"))
+        })
+        .expect("`S.take` is called directly");
+    let receiver = specialized.ty(take.arguments(&specialized.ctx)[0]);
     assert!(
-        main.reg_types
-            .get(&take[0].0)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_))),
-        "the `deinit` receiver is passed by its storage: {instrs:?}"
+        matches!(receiver.kind(), TyKind::Ref(_)),
+        "the `deinit` receiver is passed by its storage: {receiver}"
     );
 }
 
@@ -2268,57 +1993,33 @@ fn an_instance_binds_origin_erased_types() {
          \x20   return first(keep(Span(ys)))\n\
          def main():\n\
          \x20   print(left(), right())\n";
-    let instances = |specialized: &SpecializedProgram, template: &str| {
-        let mut found = specialized
-            .program
-            .functions
-            .iter()
-            .filter(|(name, _)| name.starts_with(template))
-            .map(|(name, function)| {
-                let mut regs = function.reg_types.iter().collect::<Vec<_>>();
-                regs.sort_by_key(|(reg, _)| **reg);
-                (
-                    name.clone(),
-                    specialized
-                        .program
-                        .declarations
-                        .signature(name)
-                        .param_tys(function),
-                    regs.into_iter()
-                        .map(|(reg, ty)| (*reg, ty.clone()))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>();
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        found
+    // Each type the one instance of `template` names, its parameters' first.
+    let types = |specialized: &Program, template: &str| {
+        let name = specialized.instance(template);
+        let params = specialized.param_tys(&name);
+        (params, specialized.value_tys(&name))
     };
     let first_run = specialized_main(source);
-    let keep = instances(&first_run, "keep");
-    let [(_, params, _)] = keep.as_slice() else {
-        panic!("one `keep` instance across both callers' origins: {keep:?}");
-    };
+    let keep = types(&first_run, "keep");
+    let origins: Vec<Origin> = keep.0.iter().flat_map(struct_origins).collect();
     assert!(
-        params
-            .iter()
-            .flat_map(struct_origins)
-            .all(|origin| origin == Origin::Unbound),
-        "`keep`'s bound `T` carries no caller origin: {params:?}"
+        !origins.is_empty() && origins.iter().all(|origin| *origin == Origin::Unbound),
+        "`keep`'s bound `T` carries no caller origin: {:?}",
+        keep.0
     );
-    let first = instances(&first_run, "first");
-    let [(_, params, _)] = first.as_slice() else {
-        panic!("one `first` instance: {first:?}");
-    };
+    let first = types(&first_run, "first");
     assert!(
-        params
+        first
+            .0
             .iter()
             .flat_map(struct_origins)
             .any(|origin| matches!(origin, Origin::Param(_))),
-        "`first` keeps its own origin binder: {params:?}"
+        "`first` keeps its own origin binder: {:?}",
+        first.0
     );
     let second_run = specialized_main(source);
-    assert_eq!(keep, instances(&second_run, "keep"));
-    assert_eq!(first, instances(&second_run, "first"));
+    assert_eq!(keep, types(&second_run, "keep"));
+    assert_eq!(first, types(&second_run, "first"));
 }
 
 #[test]
@@ -2335,17 +2036,14 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
          \x20   var v = View[Int, origin_of(x)](Pointer(to=x))\n\
          \x20   print(v.same().p[])\n";
     let specialized = specialized_main(source);
-    let (name, same) = specialized
-        .program
-        .functions
+    let names = specialized.names(|name| name.starts_with("View") && name.contains("same"));
+    let [name] = names.as_slice() else {
+        panic!("one `same` instance: {names:?}");
+    };
+    let origins = specialized
+        .param_tys(name)
         .iter()
-        .find(|(name, _)| name.starts_with("View") && name.contains("same"))
-        .expect("the `same` instance");
-    let signature = specialized.program.declarations.signature(name);
-    let origins = signature
-        .param_tys(same)
-        .iter()
-        .chain([signature.ret_ty()].iter())
+        .chain([&specialized.declaration(name).ret_ty])
         .flat_map(struct_origins)
         .collect::<Vec<_>>();
     assert!(
@@ -2357,103 +2055,57 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
     );
 }
 
-/// Elaborate `source` from `main` with the parameters `removed` names
-/// (function, parameter) removed by hand, beside those
-/// `remove-unused-params` removed.
-fn specialized_with_removed(
-    source: &str,
-    removed: &[(&str, &str)],
-) -> Result<SpecializedProgram, MonoError> {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile struct-parameter program");
-    let mut program = compiled.drop_elaborated_mir().clone();
-    for (function, parameter) in removed {
-        let id = program
-            .declarations
-            .function(function)
-            .and_then(|declaration| {
-                declaration
-                    .param_decls
-                    .iter()
-                    .find(|decl| decl.name() == *parameter)
-            })
-            .map_or_else(
-                || panic!("`{function}` declares `{parameter}`"),
-                |decl| decl.id().clone(),
-            );
-        program
-            .functions
-            .iter_mut()
-            .find(|(name, _)| name == function)
-            .unwrap_or_else(|| panic!("`{function}` has a body"))
-            .1
-            .removed_params
-            .push(id);
-    }
-    specialize(&program, &["main".to_string()], host_target().as_ref())
+/// The instances `source` has from `main`, whose generator `function`
+/// `remove-unused-params` removed the parameter `removed` from.
+fn specialized_with_removed(source: &str, function: &str, removed: &str) -> Program {
+    let compiled = compiled(source);
+    let generators = Program::generators(&compiled);
+    let (_, removals) = body_removals(&generators.ctx, generators.function(function));
+    let id = generators
+        .declaration(function)
+        .param_decls
+        .iter()
+        .find(|decl| decl.name() == removed)
+        .map_or_else(
+            || panic!("`{function}` declares `{removed}`"),
+            ParamDecl::id,
+        );
+    assert!(
+        removals.contains(id),
+        "`{function}` removed `{removed}`: {removals:?}"
+    );
+    let package = compiled.imported_package().map(|package| &package.bodies);
+    generators
+        .elaborate(package, "main")
+        .expect("the program elaborates")
 }
 
-/// A template whose run removed an argument, with no `_REMOVED_ARG` clone in
-/// the module, is instantiated as the clone the elaborator makes of its
-/// generator, and the direct call passes nothing for the argument.
 #[test]
 fn a_direct_call_takes_the_clone_made_of_a_generator_that_removed_an_argument() {
-    let source = "@no_inline\n\
-         def first(a: Int, unused: Int) -> Int:\n\
-         \x20   return a + 1\n\
-         def main():\n\
-         \x20   print(first(4, 5))\n";
-    let compiled = mojito::Compiler::default()
-        .with_snippet_module_scope()
-        .compile_source(source, std::path::Path::new("mono_test.mojo"))
-        .expect("compile an unused argument");
-    // The lowering the pipeline has not yet removed the argument from.
-    let mut program = compiled.lit_lowered_mir().clone();
-    program
-        .functions
-        .iter_mut()
-        .find(|(name, _)| name == "first")
-        .expect("`first` has a body")
-        .1
-        .removed_args
-        .push(1);
-
-    let mut ctx = dialect_context();
-    let module = generators(&mut ctx, &program);
-    let header = module.headers(&ctx).expect("each header reads")["first"].clone();
+    let generators = Program::parsed(include_str!("tests/removed_argument.mlir"));
+    let clone = mojito_symbol::symbol::removed_argument_symbol("first");
+    assert!(!generators.defines(&clone), "the pass made no clone");
+    let headers = generators
+        .generator_module()
+        .headers(&generators.ctx)
+        .expect("each header reads");
+    let header = &headers["first"];
     assert_eq!((header.n_params, &*header.removed_args), (2, &[1][..]));
 
-    let specialized = specialize_against(
-        &program,
-        compiled.imported_package().map(|package| &package.bodies),
-        &["main".to_string()],
-        host_target().as_ref(),
-    )
-    .expect("elaborate the clone");
-    let clone = mojito_symbol::symbol::removed_argument_symbol("first");
-    assert_eq!(function(&specialized, &clone).n_params, 1);
-    let passed: Vec<usize> = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0.as_str() == clone => Some(args.len()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(passed, [1]);
+    let specialized = generators
+        .elaborate(None, "main")
+        .expect("elaborate the clone");
+    assert_eq!(specialized.param_tys(&clone).len(), 1);
+    assert_eq!(specialized.calls("main"), [(clone, 1)]);
 }
 
 /// The instances of `template` the concrete `main` calls, in call order.
-fn main_callees(program: &SpecializedProgram, template: &str) -> Vec<String> {
-    instructions(&function(program, "main").body)
+fn main_callees(program: &Program, template: &str) -> Vec<String> {
+    program
+        .calls("main")
         .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, .. } if func.0.starts_with(&format!("{template}$mono")) => {
-                Some(func.0.to_string())
-            }
-            _ => None,
-        })
+        .map(|(callee, _)| callee)
+        .filter(|callee| callee.starts_with(&format!("{template}$mono")))
         .collect()
 }
 
@@ -2471,12 +2123,9 @@ const BOX_SOURCE: &str = "struct Box[n: Int](Copyable, Movable):\n\
 
 #[test]
 fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
-    let specialized = specialized_with_removed(BOX_SOURCE, &[("fb", "n")])
-        .expect("an instance takes an erased struct");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    // `remove-unused-params` removes `n`: `Box` lays out an `Int` whatever
+    // `n` is.
+    let specialized = specialized_with_removed(BOX_SOURCE, "fb", "n");
     let callees = main_callees(&specialized, "fb");
     assert_eq!(callees, ["fb$mono", "fb$mono"], "one `fb` for both boxes");
     let erased: Ty = TyKind::Struct(
@@ -2484,19 +2133,9 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
         vec![TyArg::value(CtValue::RemovedArg)],
     )
     .into();
-    assert_eq!(param_tys(&specialized, "fb$mono"), [erased]);
-    let declared = specialized
-        .program
-        .declarations
-        .structs
-        .iter()
-        .find(|declaration| declaration.name == "Box$mono$V$5fREMOVED$5fARG")
-        .expect("the erased instance is declared");
+    assert_eq!(specialized.param_tys("fb$mono"), [erased]);
+    let declared = specialized.structure("Box$mono$V$5fREMOVED$5fARG");
     assert_eq!(declared.fields, [("v".to_string(), Ty::int())]);
-    // `remove-unused-params` removes `n` itself: `Box` lays out an `Int`
-    // whatever `n` is.
-    let removed = specialized_with_removed(BOX_SOURCE, &[]).expect("specialize");
-    assert_eq!(main_callees(&removed, "fb"), ["fb$mono", "fb$mono"]);
 }
 
 #[test]
@@ -2511,8 +2150,7 @@ fn an_erased_argument_leaves_instances_apart_on_the_kept_ones() {
          \x20   print(fp(Pair[1, 2](10)))\n\
          \x20   print(fp(Pair[1, 5](20)))\n\
          \x20   print(fp(Pair[3, 2](30)))\n";
-    let specialized =
-        specialized_with_removed(source, &[("fp", "b")]).expect("an instance per kept `a`");
+    let specialized = specialized_with_removed(source, "fp", "b");
     let callees = main_callees(&specialized, "fp");
     assert_eq!(callees.len(), 3);
     assert_eq!(callees[0], callees[1], "`b` is erased: {callees:?}");
@@ -2521,17 +2159,10 @@ fn an_erased_argument_leaves_instances_apart_on_the_kept_ones() {
 
 #[test]
 fn an_erased_struct_whose_layout_reads_the_removed_parameter_is_an_error() {
-    let source = "struct Arr[n: Int](Copyable, Movable):\n\
-         \x20   var v: SIMD[DType.int64, Self.n]\n\
-         \x20   def __init__(out self, v: Int):\n\
-         \x20       self.v = SIMD[DType.int64, Self.n](v)\n\
-         def fa[n: Int](a: Arr[n]) -> Int:\n\
-         \x20   return Int(a.v[0])\n\
-         def main():\n\
-         \x20   print(fa(Arr[2](10)))\n";
-    let Err(error) = specialized_with_removed(source, &[("fa", "n")]) else {
-        panic!("`Arr`'s layout needs `n`");
-    };
+    let error = Program::parsed(include_str!("tests/erased_layout.mlir"))
+        .elaborate(None, "main")
+        .map(|_| ())
+        .expect_err("`Arr`'s layout needs `n`");
     assert!(
         error.construct.contains("lays out parameter `n`"),
         "{error:?}"
@@ -2552,11 +2183,9 @@ fn an_erased_pointer_field_points_to_none() {
          def main():\n\
          \x20   print(fpb(PtrBox[Int](8)))\n\
          \x20   print(fpb(PtrBox[Float64](9)))\n";
-    let specialized =
-        specialized_with_removed(source, &[("fpb", "T")]).expect("one `fpb` for both boxes");
+    let specialized = specialized_with_removed(source, "fpb", "T");
     assert_eq!(main_callees(&specialized, "fpb"), ["fpb$mono", "fpb$mono"]);
     let declared = specialized
-        .program
         .declarations
         .structs
         .iter()
@@ -2590,10 +2219,9 @@ fn a_struct_type_argument_erases_its_own_arguments() {
          \x20   var l2 = List[Box[2]]()\n\
          \x20   print(fl(l1))\n\
          \x20   print(fl(l2))\n";
-    let specialized =
-        specialized_with_removed(source, &[("fl", "n")]).expect("one `fl` for both lists");
+    let specialized = specialized_with_removed(source, "fl", "n");
     assert_eq!(main_callees(&specialized, "fl"), ["fl$mono", "fl$mono"]);
-    let params = param_tys(&specialized, "fl$mono");
+    let params = specialized.param_tys("fl$mono");
     let [param] = params.as_slice() else {
         panic!("`fl` takes one parameter");
     };
@@ -2612,22 +2240,6 @@ fn a_struct_type_argument_erases_its_own_arguments() {
     );
 }
 
-/// The names of the instances of `template` the program holds, sorted.
-fn instances_of(program: &SpecializedProgram, template: &str) -> Vec<String> {
-    let mut names: Vec<String> = program
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.clone())
-        .filter(|name| {
-            name.strip_prefix(template)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 #[test]
 fn a_receiver_method_that_reads_no_struct_parameter_is_one_instance() {
     let source = "struct Box[n: Int](Copyable, Movable):\n\
@@ -2639,13 +2251,9 @@ fn a_receiver_method_that_reads_no_struct_parameter_is_one_instance() {
          \x20       return self.v\n\
          def main():\n\
          \x20   print(Box[1](1).get(), Box[2](2).get())\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    assert_eq!(instances_of(&specialized, "Box.get"), ["Box.get$mono"]);
-    let params = param_tys(&specialized, "Box.get$mono");
+    let specialized = specialized_main(source);
+    assert_eq!(specialized.instances("Box.get"), ["Box.get$mono"]);
+    let params = specialized.param_tys("Box.get$mono");
     let [receiver] = params.as_slice() else {
         panic!("`get` takes its receiver");
     };
@@ -2666,12 +2274,8 @@ fn a_method_call_on_a_field_reads_the_root_struct_s_layout() {
          \x20       return self.s.byte_length()\n\
          def main():\n\
          \x20   print(SBox[1](\"ab\").take(), SBox[2](\"abc\").take())\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    assert_eq!(instances_of(&specialized, "SBox.take"), ["SBox.take$mono"]);
+    let specialized = specialized_main(source);
+    assert_eq!(specialized.instances("SBox.take"), ["SBox.take$mono"]);
 }
 
 /// A call of a member reads only the struct arguments the member kept, as
@@ -2725,19 +2329,15 @@ fn a_member_call_reads_only_the_struct_arguments_the_member_kept() {
          \x20   print(fop(NBox[1](1)), fop(NBox[2](2)))\n\
          \x20   print(fneg(NBox[1](3)), fneg(NBox[2](4)))\n\
          \x20   print(finv(NBox[1](3)), finv(NBox[2](4)))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     for template in ["fg", "fsub", "fop", "finv", "NBox.twice"] {
         assert_eq!(
-            instances_of(&specialized, template),
+            specialized.instances(template),
             [format!("{template}$mono")]
         );
     }
     assert_eq!(
-        instances_of(&specialized, "fneg"),
+        specialized.instances("fneg"),
         ["fneg$mono$V1", "fneg$mono$V2"]
     );
 }
@@ -2782,17 +2382,10 @@ fn an_iteration_and_an_erased_result_read_only_the_kept_arguments() {
          def main():\n\
          \x20   print(fit(NBox[1](3)), fit(NBox[2](4)))\n\
          \x20   print(ft(TBox[Int](5)), ft(TBox[String](6)))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    assert_eq!(instances_of(&specialized, "fit"), ["fit$mono"]);
-    assert_eq!(instances_of(&specialized, "ft"), ["ft$mono"]);
-    assert_eq!(
-        instances_of(&specialized, "TBox.again"),
-        ["TBox.again$mono"]
-    );
+    let specialized = specialized_main(source);
+    assert_eq!(specialized.instances("fit"), ["fit$mono"]);
+    assert_eq!(specialized.instances("ft"), ["ft$mono"]);
+    assert_eq!(specialized.instances("TBox.again"), ["TBox.again$mono"]);
 }
 
 /// A destructor or copy constructor that reads no struct parameter is one
@@ -2871,14 +2464,8 @@ fn a_copy_construction_whose_constructor_reads_no_struct_parameter_is_one_instan
 
 #[test]
 fn a_copy_construction_whose_constructor_reads_its_struct_parameter_keeps_one_instance_each() {
-    let specialized =
-        specialized_with_removed(&copy_constructed_box_source(true), &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let mut instances = member_instances(&specialized, "CBox", "__copyinit__");
-    instances.sort_unstable();
+    let specialized = specialized_main(&copy_constructed_box_source(true));
+    let instances = member_instances(&specialized, "CBox", "__copyinit__");
     assert_eq!(
         instances,
         ["CBox$mono$V1.__copyinit__", "CBox$mono$V2.__copyinit__"]
@@ -2964,12 +2551,7 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
          \x20   print(SIMD[DType.int32, 4](1, 2, 3, 4))\n\
          \x20   print(Int8(3))\n\
          \x20   print(repr(Float32(0.5)))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let program = &specialized.program;
+    let specialized = specialized_main(source);
     // `print` writes through its `_FlushingWriteBuffer`; `repr` into a
     // `String`.
     for (dtype, width, member, writer) in [
@@ -2994,23 +2576,15 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
     ] {
         let ty = mojito_types::types::canonical_simd_ty(dtype, width);
         let name = mojito_symbol::symbol::member_table_name(&ty).expect("a closed SIMD names one");
-        let declaration = program
-            .declarations
+        let table: Vec<&str> = specialized
             .structure(&name)
-            .unwrap_or_else(|| panic!("`{name}` is declared"));
-        let table: Vec<&str> = declaration
             .members_of(member)
             .map(|entry| entry.symbol.as_str())
             .collect();
         let [instance] = table.as_slice() else {
             panic!("`{name}` tables one `{member}`, got {table:?}");
         };
-        let (_, function) = program
-            .functions
-            .iter()
-            .find(|(name, _)| name == instance)
-            .unwrap_or_else(|| panic!("`{instance}` is materialized"));
-        let params = program.declarations.signature(instance).param_tys(function);
+        let params = specialized.param_tys(instance);
         let written = peel_refs(&params[1])
             .kind()
             .as_non_simd_struct()
@@ -3035,30 +2609,21 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
          \x20   \"a(b\".write_repr_to(s)\n\
          \x20   \"a)b\".write_repr_to(s)\n\
          \x20   print(s)\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let program = &specialized.program;
-    let mut instances = Vec::new();
+    let specialized = specialized_main(source);
+    let mut instances = HashSet::new();
     for text in ["hi", "a(b", "a)b"] {
         let ty = Ty::string_literal_of(text);
         let name = mojito_symbol::symbol::member_table_name(&ty).expect("a known text names one");
         // The field-less receiver is an unused argument, so each call names
         // its member's reduced generator under the text's own instance.
         let member = format!("{name}.write_repr_to");
-        let named: Vec<&str> = program
-            .functions
-            .iter()
-            .map(|(function, _)| function.as_str())
-            .filter(|function| function.starts_with(&member) && function.contains("$REMOVED$ARG"))
-            .collect();
+        let named = specialized
+            .names(|function| function.starts_with(&member) && function.contains("$REMOVED$ARG"));
         let [instance] = named.as_slice() else {
             panic!("`{name}` has one `write_repr_to` instance, got {named:?}");
         };
         // An instance the program declares tables that member.
-        if let Some(declaration) = program.declarations.structure(&name) {
+        if let Some(declaration) = specialized.declarations.structure(&name) {
             assert!(declaration.fields.is_empty(), "`{name}` is field-less");
             assert!(
                 declaration
@@ -3067,10 +2632,8 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
                 "`{name}` tables its own `write_repr_to`"
             );
         }
-        instances.push(*instance);
+        instances.insert(instance.clone());
     }
-    instances.sort_unstable();
-    instances.dedup();
     assert_eq!(instances.len(), 3, "each text has its own instance");
 }
 
@@ -3082,20 +2645,11 @@ fn an_undisplayed_simd_type_declares_its_instance() {
          def main():\n\
          \x20   var x = bump(Int32(1))\n\
          \x20   _ = x\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     let ty = mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::Int32, 1);
     let name = mojito_symbol::symbol::member_table_name(&ty).expect("a closed SIMD names one");
-    let declaration = specialized
-        .program
-        .declarations
-        .structure(&name)
-        .unwrap_or_else(|| panic!("`{name}` is declared"));
     assert_eq!(
-        declaration.fields,
+        specialized.structure(&name).fields,
         [(
             mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
             mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 1)
@@ -3118,21 +2672,13 @@ fn assert_one_instance_tabled(
     instance: &str,
     table: &[&str],
 ) {
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     assert_eq!(member_instances(&specialized, owner, member), [instance]);
     for argument in ["V1", "V2"] {
         let name = format!("{owner}$mono${argument}");
-        let declaration = specialized
-            .program
-            .declarations
-            .structure(&name)
-            .unwrap_or_else(|| panic!("`{name}` is declared"));
         assert_eq!(
-            declaration
+            specialized
+                .structure(&name)
                 .members_of(member)
                 .map(|entry| entry.symbol.as_str())
                 .collect::<Vec<_>>(),
@@ -3143,34 +2689,24 @@ fn assert_one_instance_tabled(
 }
 
 /// The concrete instances of `owner`'s method `member`, owner-less or
-/// owned by one of `owner`'s instances.
-fn member_instances<'s>(
-    specialized: &'s SpecializedProgram,
-    owner: &str,
-    member: &str,
-) -> Vec<&'s str> {
-    specialized
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| {
-            mojito_symbol::symbol::split_method_symbol(name).is_some_and(|(of, method)| {
-                (of == owner || of.starts_with(&format!("{owner}$mono$")))
-                    && method.split('$').next() == Some(member)
-            })
+/// owned by one of `owner`'s instances, sorted.
+fn member_instances(specialized: &Program, owner: &str, member: &str) -> Vec<String> {
+    specialized.names(|name| {
+        mojito_symbol::symbol::split_method_symbol(name).is_some_and(|(of, method)| {
+            (of == owner || of.starts_with(&format!("{owner}$mono$")))
+                && method.split('$').next() == Some(member)
         })
-        .collect()
+    })
 }
 
-/// The callees of `name`'s `call` instructions.
-fn callees<'s>(specialized: &'s SpecializedProgram, name: &str) -> Vec<&'s str> {
-    instructions(&function(specialized, name).body)
+/// The callees of `main`'s calls of functions whose names start with
+/// `prefix`, in call order.
+fn main_calls_of(specialized: &Program, prefix: &str) -> Vec<String> {
+    specialized
+        .calls("main")
         .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, .. } => Some(func.0.as_str()),
-            _ => None,
-        })
+        .map(|(callee, _)| callee)
+        .filter(|callee| callee.starts_with(prefix))
         .collect()
 }
 
@@ -3195,41 +2731,24 @@ fn constructed_box_source(reads_n: bool) -> String {
 /// call names the reduced constructor.
 #[test]
 fn a_constructor_that_reads_no_struct_parameter_is_one_instance() {
-    let specialized =
-        specialized_with_removed(&constructed_box_source(false), &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(&constructed_box_source(false));
     assert_eq!(
         member_instances(&specialized, "Box", "__init__"),
         ["Box.__init__$mono"]
     );
     assert_eq!(
-        callees(&specialized, "main")
-            .into_iter()
-            .filter(|callee| callee.starts_with("Box"))
-            .collect::<Vec<_>>(),
+        main_calls_of(&specialized, "Box"),
         ["Box.__init__$mono", "Box.__init__$mono"]
     );
 }
 
 #[test]
 fn a_constructor_that_reads_its_struct_parameter_keeps_one_instance_per_struct_instance() {
-    let specialized =
-        specialized_with_removed(&constructed_box_source(true), &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let mut instances = member_instances(&specialized, "Box", "__init__");
-    instances.sort_unstable();
+    let specialized = specialized_main(&constructed_box_source(true));
+    let instances = member_instances(&specialized, "Box", "__init__");
     assert_eq!(instances, ["Box$mono$V1.__init__", "Box$mono$V2.__init__"]);
     assert_eq!(
-        callees(&specialized, "main")
-            .into_iter()
-            .filter(|callee| callee.starts_with("Box"))
-            .collect::<Vec<_>>(),
+        main_calls_of(&specialized, "Box"),
         ["Box$mono$V1.__init__", "Box$mono$V2.__init__"]
     );
 }
@@ -3250,20 +2769,15 @@ fn a_direct_call_names_the_generator_without_its_unused_argument() {
      \x20   if Int(String(\"1\")) > 5:\n\
      \x20       f = h\n\
      \x20   print(f(1), g(2))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
+    let specialized = specialized_main(source);
+    assert_eq!(specialized.param_tys("g").len(), 1);
+    assert_eq!(specialized.param_tys("g$REMOVED$ARG").len(), 0);
+    assert!(
+        specialized
+            .calls("main")
+            .contains(&("g$REMOVED$ARG".to_string(), 0)),
+        "the direct call passes no argument"
     );
-    assert_eq!(function(&specialized, "g").n_params, 1);
-    assert_eq!(function(&specialized, "g$REMOVED$ARG").n_params, 0);
-    let direct = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == "g$REMOVED$ARG" => Some(args.len()),
-            _ => None,
-        });
-    assert_eq!(direct, Some(0), "the direct call passes no argument");
 }
 
 /// A method whose body never uses its receiver leaves the generator a
@@ -3283,43 +2797,24 @@ fn a_method_call_names_the_generator_without_its_unused_receiver() {
      \x20   var g1 = Grid[1](7)\n\
      \x20   var g2 = Grid[2](8)\n\
      \x20   print(g1.k3(), g2.k3())\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     let name = "Grid.k3$REMOVED$ARG$mono";
-    assert_eq!(function(&specialized, name).n_params, 0);
-    let declaration = specialized
-        .program
-        .declarations
-        .functions
-        .iter()
-        .find(|declaration| declaration.lowered_name == name)
-        .expect("the instance is declared");
-    assert!(!declaration.has_receiver);
-    let calls = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == name => Some(args.len()),
-            MirInstr::MethodCall { method, .. } if method == "k3" => Some(usize::MAX),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(calls, [0, 0], "each call passes no receiver");
+    assert_eq!(specialized.param_tys(name).len(), 0);
+    assert!(!specialized.declaration(name).has_receiver);
+    let calls = calls_of(&specialized, "main", "Grid.k3");
+    assert_eq!(
+        calls,
+        [(name.to_string(), 0), (name.to_string(), 0)],
+        "each call passes no receiver"
+    );
 }
 
-/// The names of `program`'s functions that contain `part`, sorted.
-fn functions_naming(program: &SpecializedProgram, part: &str) -> Vec<String> {
-    let mut names: Vec<String> = program
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.clone())
-        .filter(|name| name.contains(part))
-        .collect();
-    names.sort();
-    names
+/// The calls the function `caller` makes of functions whose names contain
+/// `part`, each with how many arguments it passes, in call order.
+fn calls_of(specialized: &Program, caller: &str, part: &str) -> Vec<(String, usize)> {
+    let mut calls = specialized.calls(caller);
+    calls.retain(|(callee, _)| callee.contains(part));
+    calls
 }
 
 /// A call names the generator without its callee's unused arguments, a
@@ -3336,17 +2831,12 @@ fn a_reduced_instance_is_no_member_table_entry() {
      \x20       return 1\n\
      def main() raises:\n\
      \x20   print(G[1](1) + 1, G[2](2) + 1)\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    let specialized = specialized_main(source);
     assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        functions_naming(&specialized, "G.__add__"),
+        specialized.names(|name| name.contains("G.__add__")),
         ["G.__add__$REMOVED$ARG$mono"]
     );
     let entries: Vec<&str> = specialized
-        .program
         .declarations
         .structs
         .iter()
@@ -3375,17 +2865,13 @@ fn a_protocol_member_call_names_its_reduced_generator() {
      def main() raises:\n\
      \x20   print(len(L[1](1)), len(L[2](2)))\n\
      \x20   print(L[1](1) == L[1](2), L[2](1) != L[2](2))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    let specialized = specialized_main(source);
     assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        functions_naming(&specialized, "L.__len__"),
+        specialized.names(|name| name.contains("L.__len__")),
         ["L.__len__$REMOVED$ARG$mono"]
     );
     assert_eq!(
-        functions_naming(&specialized, "L.__eq__"),
+        specialized.names(|name| name.contains("L.__eq__")),
         ["L.__eq__$REMOVED$ARG$mono"]
     );
 }
@@ -3412,27 +2898,9 @@ fn a_subscript_store_sheds_the_setters_unused_value() {
      \x20   s[3] = 7\n\
      \x20   r[4] = 8\n\
      \x20   print(s.last, r.last)\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    let specialized = specialized_main(source);
     assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let stores = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. }
-                if called_method(instruction, "__setitem__").is_some() =>
-            {
-                Some((func.0.to_string(), args.len()))
-            }
-            MirInstr::MultiSet { .. } | MirInstr::MethodCall { .. } => {
-                Some((String::new(), usize::MAX))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        stores,
+        calls_of(&specialized, "main", "__setitem__"),
         [
             ("S$mono$V1.__setitem__$REMOVED$ARG".to_string(), 2),
             ("S$mono$V2.__setitem__$REMOVED$ARG".to_string(), 2),
@@ -3456,24 +2924,17 @@ fn a_subscript_names_the_accessor_without_its_unused_receiver() {
      \x20   var a = Arr[1](1)\n\
      \x20   var b = Arr[2](2)\n\
      \x20   print(a[3], b[4])\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     let name = "Arr.__getitem__$REMOVED$ARG$mono";
-    assert_eq!(functions_naming(&specialized, "Arr.__getitem__"), [name]);
-    let reads = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == name => Some(args.len()),
-            MirInstr::Index { call: Some(_), .. } | MirInstr::MultiIndex { call: Some(_), .. } => {
-                Some(usize::MAX)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(reads, [1, 1], "each read calls the accessor with its index");
+    assert_eq!(
+        specialized.names(|name| name.contains("Arr.__getitem__")),
+        [name]
+    );
+    assert_eq!(
+        calls_of(&specialized, "main", "__getitem__"),
+        [(name.to_string(), 1), (name.to_string(), 1)],
+        "each read calls the accessor with its index"
+    );
 }
 
 /// A subscript is the call of its accessor, as upstream's `a[i]` is the
@@ -3499,30 +2960,20 @@ fn a_subscript_is_the_receiver_call_of_its_accessor() {
      \x20   var g = G(1)\n\
      \x20   g[2] = 3\n\
      \x20   print(g[4], g[5, 6])\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let calls = instructions(&function(&specialized, "main").body)
+    let specialized = specialized_main(source);
+    let calls = calls_of(&specialized, "main", "item__")
         .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { args, .. } => ["__getitem__", "__setitem__"]
-                .into_iter()
-                .find_map(|method| called_method(instruction, method))
-                .map(|callee| (callee.split('$').next().map(str::to_string), args.len())),
-            MirInstr::Index { call: Some(_), .. }
-            | MirInstr::MultiIndex { .. }
-            | MirInstr::MultiSet { .. } => Some((None, usize::MAX)),
-            _ => None,
+        .map(|(callee, passed)| {
+            let method = callee.split('$').next().unwrap_or(&callee);
+            (method.to_string(), passed)
         })
         .collect::<Vec<_>>();
     assert_eq!(
         calls,
         [
-            (Some("G.__setitem__".to_string()), 3),
-            (Some("G.__getitem__".to_string()), 2),
-            (Some("G.__getitem__".to_string()), 3),
+            ("G.__setitem__".to_string(), 3),
+            ("G.__getitem__".to_string(), 2),
+            ("G.__getitem__".to_string(), 3),
         ]
     );
 }
@@ -3539,12 +2990,8 @@ fn a_printed_member_is_one_reduced_instance() {
      \x20       writer.write(\"w\")\n\
      def main() raises:\n\
      \x20   print(W[1](1), W[2](2))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let instances = functions_naming(&specialized, "W.write_to");
+    let specialized = specialized_main(source);
+    let instances = specialized.names(|name| name.contains("W.write_to"));
     assert_eq!(instances.len(), 1, "{instances:?}");
     // `write_to` is overloaded with the stub of `Writable`'s default it
     // provides, so its symbol spells its signature before the reduction.
@@ -3572,28 +3019,12 @@ fn a_forward_to_a_removed_argument_leaves_one_reduced_instance() {
      \x20   var a1 = Arr[1](SIMD[DType.int64, 1](1))\n\
      \x20   var a2 = Arr[2](SIMD[DType.int64, 2](2))\n\
      \x20   print(fwd(a1), fwd(a2))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    let specialized = specialized_main(source);
+    assert_eq!(specialized.instances("fwd"), ["fwd$REMOVED$ARG$mono"]);
     assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
+        calls_of(&specialized, "fwd$REMOVED$ARG$mono", "fa"),
+        [("fa$REMOVED$ARG$mono".to_string(), 0)]
     );
-    let forwards = specialized
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("fwd"))
-        .collect::<Vec<_>>();
-    assert_eq!(forwards, ["fwd$REMOVED$ARG$mono"]);
-    let call = instructions(&function(&specialized, "fwd$REMOVED$ARG$mono").body)
-        .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0.starts_with("fa") => {
-                Some((func.0.to_string(), args.len()))
-            }
-            _ => None,
-        });
-    assert_eq!(call, Some(("fa$REMOVED$ARG$mono".to_string(), 0)));
 }
 
 /// A call omitting a removed argument evaluates no default for it, as
@@ -3614,19 +3045,9 @@ fn a_removed_argument_left_out_evaluates_no_default() {
      \x20   return a + s\n\
      def main() raises:\n\
      \x20   print(ign(1), used(1))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
+    let specialized = specialized_main(source);
     assert_eq!(specialized.compile_time_output, "make\n");
-    let defaults = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter(|instruction| {
-            matches!(instruction, MirInstr::Call { func, .. } if func.0.starts_with("$default$"))
-        })
-        .count();
-    assert_eq!(defaults, 0);
+    assert_eq!(calls_of(&specialized, "main", "$default$"), []);
 }
 
 #[test]
@@ -3645,45 +3066,21 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
      \x20   return cap(1) + cap(2) + f(5) + apply(ign)\n\
      def main() raises:\n\
      \x20   print(outer(2))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
-    assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
-    );
-    let mut nested = specialized
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("outer$"))
-        .collect::<Vec<_>>();
-    nested.sort_unstable();
+    let specialized = specialized_main(source);
     // `ign` escapes into `apply`, so its full instance stays beside the
     // reduced one its call through `f` names; `cap`, its storage's
     // method, is only called, on that storage, which it takes as its
     // receiver.
     assert_eq!(
-        nested,
+        specialized.names(|name| name.starts_with("outer$")),
         [
             "outer$cap$__storage.cap$REMOVED$ARG$mono",
             "outer$ign",
             "outer$ign$REMOVED$ARG"
         ]
     );
-    let calls = instructions(&function(&specialized, "outer").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } => Some((func.0.to_string(), args.len())),
-            MirInstr::MethodCall {
-                resolved: Some(resolved),
-                args,
-                ..
-            } => Some((resolved.to_string(), args.len())),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        calls,
+        specialized.calls("outer"),
         [
             ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
             ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
@@ -3700,27 +3097,13 @@ fn an_unread_borrowed_pack_leaves_one_reduced_instance_for_every_arity() {
      \x20   return k\n\
      def main() raises:\n\
      \x20   print(fw(1, 2), fw(1, 2, 3))\n";
-    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    let specialized = specialized_main(source);
+    let name = "fw$REMOVED$ARG";
+    assert_eq!(specialized.instances("fw"), [name]);
     assert_eq!(
-        mojito_mir::mir::verify::verify_concrete(&specialized.program),
-        Vec::<String>::new()
+        calls_of(&specialized, "main", "fw"),
+        [(name.to_string(), 1), (name.to_string(), 1)]
     );
-    let instances = specialized
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("fw"))
-        .collect::<Vec<_>>();
-    assert_eq!(instances, ["fw$REMOVED$ARG"]);
-    let calls = instructions(&function(&specialized, "main").body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0.starts_with("fw") => Some(args.len()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(calls, [1, 1]);
 }
 
 #[test]
@@ -3741,16 +3124,11 @@ fn conformance_bracket_argument_keys_its_instance_by_the_answer() {
                   \x20   g[Int]()\n\
                   \x20   g[Plain]()\n";
     let specialized = specialized_main(source);
-    let mut instances: Vec<&str> = specialized
-        .program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| name.starts_with("f$mono"))
-        .collect();
-    instances.sort_unstable();
     // `Int` conforms and `Plain` does not.
-    assert_eq!(instances, ["f$mono$Vfalse", "f$mono$Vtrue"]);
+    assert_eq!(
+        specialized.instances("f"),
+        ["f$mono$Vfalse", "f$mono$Vtrue"]
+    );
 }
 
 #[test]
@@ -3766,24 +3144,10 @@ fn a_closed_origin_mutability_keys_its_struct_instance() {
          \x20   print(Q[origin_of(x)](4).h())\n\
          \x20   print(Q[ImmAnyOrigin](4).h())\n";
     let specialized = specialized_main(source);
-    let instances = |slot: &str| {
-        specialized
-            .program
-            .declarations
-            .structs
-            .iter()
-            .any(|declaration| declaration.name == format!("Q$mono${slot}"))
-    };
+    let structs = specialized.struct_names();
     assert!(
-        instances("Vtrue") && instances("Vfalse"),
-        "`Q[True, o]` and `Q[False, o]` are two instances: {:?}",
-        specialized
-            .program
-            .declarations
-            .structs
-            .iter()
-            .map(|declaration| &declaration.name)
-            .collect::<Vec<_>>()
+        structs.contains(&"Q$mono$Vtrue") && structs.contains(&"Q$mono$Vfalse"),
+        "`Q[True, o]` and `Q[False, o]` are two instances: {structs:?}"
     );
 }
 
@@ -3800,27 +3164,16 @@ fn a_pointer_mutability_keys_its_member_and_generic_instances() {
          \x20   q.write_repr_to(s)\n\
          \x20   print(s, show(p), show(q))\n";
     let specialized = specialized_main(source);
-    let instances = |prefix: &str| {
-        let mut names: Vec<&str> = specialized
-            .program
-            .functions
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|name| name.starts_with(prefix))
-            .collect();
-        names.sort_unstable();
-        names
-    };
     // The member keeps `mut`, which leads its key; the generic instance
     // spells it in the pointer's instance symbol.
-    let members = instances("Pointer.write_repr_to");
+    let members = specialized.instances("Pointer.write_repr_to");
     assert!(
         members.iter().any(|name| name.contains("$Vtrue$"))
             && members.iter().any(|name| name.contains("$Vfalse$")),
         "`Pointer.write_repr_to` has one instance per mutability: {members:?}"
     );
     assert_eq!(
-        instances("show$mono"),
+        specialized.instances("show"),
         [
             "show$mono$TPointer$Vfalse$Int",
             "show$mono$TPointer$Vtrue$Int"

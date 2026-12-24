@@ -35,7 +35,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -76,8 +76,6 @@ pub struct PackageBodies {
     emit: UnitEmission,
     finish: BodyFinish,
     held: Mutex<PackageModule>,
-    /// Every finished body, exported ([`Self::all`]).
-    exported: OnceLock<std::result::Result<ExportedBodies, Vec<String>>>,
 }
 
 /// How an importer emits a decoded unit: a detached generator for each
@@ -168,7 +166,6 @@ impl PackageBodies {
                 ctx,
                 table: RefCell::default(),
             }),
-            exported: OnceLock::new(),
         })
     }
 
@@ -306,61 +303,6 @@ impl PackageBodies {
     /// The body does not export, in words.
     pub fn export(&self, name: &str) -> std::result::Result<Option<MirFunction>, String> {
         self.locked(|held, bodies| bodies.export(held, name))
-    }
-
-    /// Every body, finished and exported to MIR once per process, in package
-    /// order, each followed by the `_REMOVED_ARG` clones its finish made,
-    /// finished too.
-    ///
-    /// # Errors
-    ///
-    /// Each body that does not export, in words.
-    pub fn all(&self) -> std::result::Result<&[(String, MirFunction)], &[String]> {
-        self.exported
-            .get_or_init(|| {
-                let (mut all, mut errors) = (Vec::new(), Vec::new());
-                self.locked(|held, bodies| {
-                    for (name, _) in self.package.declarations.bodies() {
-                        let mut level = name.to_string();
-                        loop {
-                            match bodies.export(held, &level) {
-                                Ok(Some(function)) => all.push((level.clone(), function)),
-                                Ok(None) => break,
-                                Err(error) => {
-                                    errors.push(error);
-                                    break;
-                                }
-                            }
-                            level = removed_argument_symbol(&level);
-                        }
-                    }
-                });
-                if errors.is_empty() {
-                    Ok(all)
-                } else {
-                    Err(errors)
-                }
-            })
-            .as_deref()
-            .map_err(Vec::as_slice)
-    }
-
-    /// The findings of every body finished so far, in this process, in
-    /// package order: not one compilation's verdict, since a package is
-    /// shared by every compilation that imports it.
-    ///
-    /// A finished clone's follow its generator's.
-    pub fn failures(&self) -> Vec<String> {
-        self.locked(|_, bodies| {
-            bodies
-                .table
-                .borrow()
-                .finished
-                .values()
-                .filter(|finished| !finished.findings.is_empty())
-                .map(|finished| finished.findings.join("; "))
-                .collect()
-        })
     }
 
     /// Run `read` with the package's context, under its lock.
@@ -965,9 +907,6 @@ impl<'a> HeldBodies<'a> {
             .ok_or_else(|| "the package holds no unit for it".to_string())
     }
 }
-
-/// Each finished body as MIR, by name.
-type ExportedBodies = Vec<(String, MirFunction)>;
 
 /// A body's place in the package: its row, and how many `_REMOVED_ARG`
 /// clones deep it is ([`clone_depth`]).
