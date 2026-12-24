@@ -94,22 +94,6 @@ pub(super) fn verify_intrinsic_index(
     }
 }
 
-/// Element types a raw MIR place projection may select. Nominal collection
-/// indexing is absent by construction: it must retain a checked call contract
-/// instead of becoming storage navigation. Public Tuple spellings are accepted
-/// only for the narrow compiler-owned storage bridge already represented by a
-/// projection place.
-pub(super) fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
-    match base.kind() {
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => Some(elements.clone()),
-        TyKind::VariadicPack(element) | TyKind::ComptimeList(element) => {
-            Some(vec![element.clone()])
-        }
-        pointer if let Some((element, _)) = pointer.pointer_layout() => Some(vec![element.clone()]),
-        other => tuple_elements(other).map(|elements| elements.into_iter().cloned().collect()),
-    }
-}
-
 /// Verify an indirect call whose callee register carries a checked anonymous
 /// callable contract. Unlike nominal dispatch, there is no concrete MIR
 /// declaration to consult: the `TyKind::Func` retained on the bounded parameter is

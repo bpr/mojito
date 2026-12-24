@@ -27,7 +27,8 @@
 //!   upstream's are.
 //!
 //! The language's rules about these accesses stay in the ownership
-//! analyses; the verifiers check each op's shape.
+//! analyses; the verifiers check each op's shape and that its value has
+//! the type of the storage it accesses ([`crate::mojito::slot::verify`]).
 
 use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::{
@@ -52,6 +53,9 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::ops::GeneratorOp;
 use crate::mojito::aggregate::ATTR_KEY_FIELD;
+use crate::mojito::slot::verify::{
+    Loaded, Stored, verify_declared_binding, verify_element_step, verify_loaded, verify_stored,
+};
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_PLACE, ATTR_KEY_MOJITO_VAR, ATTR_KEY_MOJITO_VAR_STORE, ATTR_KEY_MOJITO_VAR_USE,
     PayloadUseMode, PlaceAttr, VarAttr, VarStoreAttr, VarUseAttr, is_place_reference, is_slot,
@@ -144,9 +148,9 @@ impl VarDeclOp {
     }
 }
 
-/// VA1 to VA3: the slot carries its name, is a reference, and sits in the
+/// VA1 to VA4: the slot carries its name, is a reference, sits in the
 /// entry block of a body keeping its slots, as MIR's slot table is the
-/// function's.
+/// function's, and holds a reference when it binds one.
 impl Verify for VarDeclOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         if self.var(ctx).is_none() {
@@ -172,7 +176,7 @@ impl Verify for VarDeclOp {
                 "`lit.var_decl` sits in a `kgen.generator`'s entry block"
             );
         }
-        Ok(())
+        verify_declared_binding(ctx, *self)
     }
 }
 
@@ -213,9 +217,10 @@ impl RefLoadOp {
     }
 }
 
-/// RL1 to RL3: the op loads through a reference, as a slot's use that
+/// RL1 to RL4: the op loads through a reference, as a slot's use that
 /// ends nothing, as a place's read, or, carrying no access, through a
-/// reference that is no place's.
+/// reference that is no place's, and its result has the type of what it
+/// reads.
 impl Verify for RefLoadOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_load(ctx, self.get_operation(), false)
@@ -253,8 +258,8 @@ impl LoadConsumeOp {
     }
 }
 
-/// LC1 to LC3: the op moves out through a reference, as a slot's use that
-/// ends it or as a place's move.
+/// LC1 to LC4: the op moves out through a reference, as a slot's use that
+/// ends it or as a place's move, a value of the type of what it moves.
 impl Verify for LoadConsumeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_load(ctx, self.get_operation(), true)
@@ -288,23 +293,33 @@ impl RefStoreOp {
     }
 }
 
-/// RS1 to RS3: the op writes through a reference, as a slot's definition,
+/// RS1 to RS4: the op writes through a reference, as a slot's definition,
 /// as a place's write, or, carrying no access, through a reference that
-/// is no place's.
+/// is no place's and may be written, a value of the type of the storage.
 impl Verify for RefStoreOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let op = self.get_operation();
-        let reference = op.deref(ctx).get_operand(1);
+        let (value, reference) = {
+            let operation = op.deref(ctx);
+            (operation.get_operand(0), operation.get_operand(1))
+        };
         verify_reference(ctx, op, reference)?;
-        match Access::carried(ctx, op)[..] {
-            [Access::Store(_)] => verify_slot(ctx, op, reference),
-            [Access::Place(_)] => Ok(()),
-            [] if !is_place_reference(ctx, reference) => Ok(()),
-            _ => verify_err!(
-                self.loc(ctx),
-                "`lit.ref_store` carries one `mojito.var_store` or `mojito.place`"
-            ),
-        }
+        let carried = Access::carried(ctx, op);
+        let stored = match &carried[..] {
+            [Access::Store(store)] => {
+                verify_slot(ctx, op, reference)?;
+                Stored::Slot(store)
+            }
+            [Access::Place(_)] => Stored::Place,
+            [] if !is_place_reference(ctx, reference) => Stored::Referent,
+            _ => {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`lit.ref_store` carries one `mojito.var_store` or `mojito.place`"
+                );
+            }
+        };
+        verify_stored(ctx, op, value, reference, stored)
     }
 }
 
@@ -356,17 +371,19 @@ impl RefStructGerOp {
     }
 }
 
-/// RG1 and RG2: the op selects one element, by a field's name or an
-/// index, and projects a reference to a reference.
+/// RG1 to RG3: the op selects one element, by a field's name or an index,
+/// and projects a reference to a reference, an index's to that element of
+/// its base.
 impl Verify for RefStructGerOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.element(ctx).is_none() {
+        let Some(element) = self.element(ctx) else {
             return verify_err!(
                 self.loc(ctx),
                 "`lit.ref_struct_ger` selects one element, by its `field` or its `index`"
             );
-        }
-        verify_reference_step(ctx, self.get_operation())
+        };
+        verify_reference_step(ctx, self.get_operation())?;
+        verify_element_step(ctx, *self, &element)
     }
 }
 
@@ -401,11 +418,11 @@ fn carried_effects(
 /// A load's operand is a reference, and it carries a slot's use, whose
 /// mode ends the slot exactly when `consumes`, of a slot, or a place, or,
 /// when it does not consume, nothing, through a reference that is no
-/// place's.
+/// place's; its result has the type of what it reads.
 fn verify_load(ctx: &Context, op: Ptr<Operation>, consumes: bool) -> Result<()> {
     let reference = op.deref(ctx).get_operand(0);
     verify_reference(ctx, op, reference)?;
-    match Access::carried(ctx, op)[..] {
+    let loaded = match Access::carried(ctx, op)[..] {
         [Access::Use(VarUseAttr { mode, .. })] => {
             if PayloadUseMode::export(mode).moves() != consumes {
                 return verify_err!(
@@ -414,16 +431,20 @@ fn verify_load(ctx: &Context, op: Ptr<Operation>, consumes: bool) -> Result<()> 
                     op_name(ctx, op)
                 );
             }
-            verify_slot(ctx, op, reference)
+            verify_slot(ctx, op, reference)?;
+            Loaded::Slot
         }
-        [Access::Place(_)] => Ok(()),
-        [] if !consumes && !is_place_reference(ctx, reference) => Ok(()),
-        _ => verify_err!(
-            op.deref(ctx).loc(),
-            "`{}` carries one `mojito.var_use` or `mojito.place`",
-            op_name(ctx, op)
-        ),
-    }
+        [Access::Place(_)] => Loaded::Place,
+        [] if !consumes && !is_place_reference(ctx, reference) => Loaded::Referent,
+        _ => {
+            return verify_err!(
+                op.deref(ctx).loc(),
+                "`{}` carries one `mojito.var_use` or `mojito.place`",
+                op_name(ctx, op)
+            );
+        }
+    };
+    verify_loaded(ctx, op, reference, loaded)
 }
 
 /// `reference`, an operand of `op`, is a `!lit.ref`.

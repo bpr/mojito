@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1101, 1116, Absent>>["access.mojo": line: 53, column: 5]]] Compilation error: verification failed.
+`lit.ref_store` writes a IntLiteral[2] through a reference to Int

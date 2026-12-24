@@ -4,13 +4,61 @@
 //! They ask whether two types agree for the verifier
 //! ([`types_compatible`]), what a rebind, an access, or an atomic op judges
 //! ([`rebound_types`], [`accessible_as`], [`atomic_holds`]), how an erased
-//! struct instance lays out ([`erased_instance_of`]), and what LLVM
-//! translation rejects ([`is_untranslatable`], [`llvm_index_finding`]).
+//! struct instance lays out ([`erased_instance_of`]), what a place's steps
+//! and the reference reaching it may do ([`indexed_place_element_types`],
+//! [`reference_capability`]), and what LLVM translation rejects
+//! ([`is_untranslatable`], [`llvm_index_finding`]).
 
 use crate::value::Const;
 use mojito_types::ct::CtValue;
-use mojito_types::origin::Mutability;
-use mojito_types::types::{FuncTy, Ty, TyArg, TyKind, has_no_llvm_type};
+use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::{FuncTy, Ty, TyArg, TyKind, has_no_llvm_type, tuple_elements};
+
+/// The reference a value holds: what it addresses, and whether it may be
+/// written through ([`reference_capability`]).
+#[derive(Clone)]
+pub struct ReferenceCapability<'a> {
+    pub target: &'a Ty,
+    pub permission: ReferencePermission,
+}
+
+/// Whether a reference may be written through.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ReferencePermission {
+    Immutable,
+    Mutable,
+    Param(ParamId),
+}
+
+impl ReferencePermission {
+    pub fn from_mutability(mutability: &Mutability) -> Self {
+        match mutability {
+            Mutability::Immutable => Self::Immutable,
+            Mutability::Mutable => Self::Mutable,
+            Mutability::Param(parameter) => Self::Param(parameter.id.clone()),
+        }
+    }
+
+    pub const fn allows_write(&self) -> bool {
+        !matches!(self, Self::Immutable)
+    }
+
+    /// Whether a reference of this permission may be taken as one of
+    /// `target`. The check has already constrained a symbolic permission,
+    /// so a generic body is never guessed to be mutable or immutable.
+    pub fn satisfies(&self, target: &Self) -> bool {
+        match target {
+            Self::Immutable => true,
+            Self::Mutable => self.allows_write(),
+            Self::Param(target) => match self {
+                Self::Mutable => true,
+                Self::Param(found) => found == target,
+                Self::Immutable => false,
+            },
+        }
+    }
+}
 
 /// Compatibility for verification purposes: either direction of the checker's
 /// coercion predicate.
@@ -478,10 +526,74 @@ pub fn contains_type_param(ty: &Ty) -> bool {
 /// reference type reads this record, and whether a slot binds a reference
 /// from its declaration (a MIR function's `binds_reference`), never from the
 /// tag.
-pub fn reference_record(ty: &Ty) -> Option<&mojito_types::origin::RefTy> {
+pub fn reference_record(ty: &Ty) -> Option<&RefTy> {
     match ty.kind() {
         mojito_types::types::TyKind::Ref(reference) => Some(reference),
         _ => None,
+    }
+}
+
+/// The reference a value of type `ty` holds.
+///
+/// It is a reference's own record, or a `Pointer`'s `!lit.ref` at the
+/// permission its `mut` argument declares, whatever its origin but the
+/// static one: static storage holds no frame or slot handle.
+pub fn reference_capability(ty: &Ty) -> Option<ReferenceCapability<'_>> {
+    if let Some(reference) = reference_record(ty) {
+        return Some(ReferenceCapability {
+            target: &reference.referent,
+            permission: ReferencePermission::from_mutability(&reference.mutability),
+        });
+    }
+    let target = ty.pointer_element()?;
+    let reference = ty.pointer_lit_ref()?;
+    (!matches!(reference.origin.uncast(), Origin::Static)).then(|| ReferenceCapability {
+        target,
+        permission: ReferencePermission::from_mutability(&reference.mutability),
+    })
+}
+
+/// The element types an index step off storage of type `base` may select;
+/// `None` for storage no step indexes.
+///
+/// A nominal collection's subscript is the call of its accessor, never a
+/// step. A public `Tuple` is accepted for the storage bridge a projected
+/// place already is.
+pub fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
+    match base.kind() {
+        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => Some(elements.clone()),
+        TyKind::VariadicPack(element) | TyKind::ComptimeList(element) => {
+            Some(vec![element.clone()])
+        }
+        pointer if let Some((element, _)) = pointer.pointer_layout() => Some(vec![element.clone()]),
+        other => tuple_elements(other).map(|elements| elements.into_iter().cloned().collect()),
+    }
+}
+
+/// Whether `ty` holds a `RuntimePack`, the type of a heterogeneous `*args`
+/// in a signature alone: a body binds it as the tuple of its elements.
+pub fn contains_runtime_pack(ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::RuntimePack(_) => true,
+        TyKind::ComptimeList(inner)
+        | TyKind::PopArray { element: inner, .. }
+        | TyKind::KgenPointer { element: inner, .. }
+        | TyKind::Ref(RefTy {
+            referent: inner, ..
+        }) => contains_runtime_pack(inner),
+        pointer if let Some((inner, _)) = pointer.pointer_layout() => contains_runtime_pack(inner),
+        TyKind::Tuple(elements)
+        | TyKind::Variant(elements)
+        | TyKind::Overload(elements)
+        | TyKind::LitRefPack { elements, .. } => elements.iter().any(contains_runtime_pack),
+        struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => arguments
+            .iter()
+            .any(|argument| matches!(argument, TyArg::Ty(inner) if contains_runtime_pack(inner))),
+        TyKind::Assoc { base, .. } => contains_runtime_pack(base),
+        TyKind::Func(_) | TyKind::GenericFunc(_) => ty
+            .callable()
+            .is_some_and(|func| func.types().any(contains_runtime_pack)),
+        _ => false,
     }
 }
 

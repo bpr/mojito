@@ -11,23 +11,17 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::printable::Printable;
 
-use std::collections::HashMap;
-
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::lang_items::LangItem;
-use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::StructDeclaration;
 use mojito_ir::{Const, FuncRef, MirCaptureAccess, MirPlace, Proj, Reg, UseMode};
 use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::origin::{CaptureAccess, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext as Params, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, GenericConstraint, IndexAttr, Ty, TyKind, storage_ty,
-};
+use mojito_types::types::{AddressSpaceSlot, ArraySize, IndexAttr, Ty, TyKind, storage_ty};
 
 use crate::export::export_program;
-use crate::kgen::call::tests::{declaration, value_param};
+use crate::kgen::call::tests::{declaration, structure, value_param};
 use crate::lit::var::VarDeclOp;
 use crate::lit::var::tests::{
     catching_into_a_slot, int, module, nominal, place, raising_into_its_slot, slotted, use_var,
@@ -457,39 +451,6 @@ fn accesses_through_a_pointer_lower() {
         ],
     );
     lowers_to_expected("accesses_through_a_pointer_lower", &program);
-}
-
-/// The declaration of the struct `name` holding `fields`,
-/// `TrivialRegisterPassable` when `trivial`.
-fn structure(name: &str, fields: &[(&str, Ty)], trivial: bool) -> StructDeclaration {
-    StructDeclaration {
-        name: name.to_string(),
-        module: "probe".to_string(),
-        fields: fields
-            .iter()
-            .map(|(field, ty)| ((*field).to_string(), ty.clone()))
-            .collect(),
-        param_decls: Vec::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: trivial
-            .then(|| StructConformance {
-                trait_name: LangItem::TrivialRegisterPassable.name().to_string(),
-                conditions: vec![GenericConstraint::Bool(true)],
-            })
-            .into_iter()
-            .collect(),
-        register_passable: trivial,
-        transparent_wrapper: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        members: Vec::new(),
-        witness_tables: Vec::new(),
-    }
 }
 
 fn named(name: &str) -> Ty {

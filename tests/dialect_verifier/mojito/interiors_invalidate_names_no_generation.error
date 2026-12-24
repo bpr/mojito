@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <637, 640, Absent>>["loans.mojo": line: 23, column: 13], fused<mojito.span <637, 640, Some(0)>>["loans.mojo": line: 23, column: 13]]] Compilation error: verification failed.
+`mojito.interiors_invalidate` ends the generation at a path that names none

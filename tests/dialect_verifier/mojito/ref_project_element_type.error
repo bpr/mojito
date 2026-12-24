@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.ref_project` refers to a Other, no element of a Pointer[Reg, MutUntrackedOrigin]

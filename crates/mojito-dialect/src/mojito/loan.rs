@@ -32,7 +32,7 @@ use pliron::verify_err;
 use crate::hlcf::ops::new_op;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::origin::PayloadSeg;
-use crate::mojito::slot::{is_place_reference, is_slot};
+use crate::mojito::slot::{is_place_reference, is_slot, place_root};
 
 pliron::dict_key!(
     /// The key of a `mojito.loans_establish`'s [`LoansAttr`].
@@ -166,9 +166,12 @@ impl LoansEstablishOp {
     }
 }
 
-/// LE1 to LE3: the op carries its loans, takes the reference, a place
-/// reference per loan, and a root per interior, and the reference and
-/// each root are slots.
+/// LE1 to LE6: the op carries at least one loan, takes the reference, a
+/// place reference per loan, and a root per interior, and the reference
+/// and each root are slots. A loan's interior is below its place's root,
+/// but for a place reached through a reference, and names a generation, a
+/// `Subtree` only last; the reference's own is below the reference, and
+/// names one exactly.
 impl Verify for LoansEstablishOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let Some(loans) = self.loans(ctx) else {
@@ -179,6 +182,12 @@ impl Verify for LoansEstablishOp {
         };
         let operands: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
         let count = loans.loans.len();
+        if count == 0 {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.loans_establish` establishes at least one loan"
+            );
+        }
         let expected = 1 + count + loans.interior_roots();
         if operands.len() != expected {
             return verify_err!(
@@ -205,6 +214,50 @@ impl Verify for LoansEstablishOp {
                 self.loc(ctx),
                 "`mojito.loans_establish` lends each place by its reference"
             );
+        }
+        let LoanOperands {
+            reference,
+            places,
+            roots,
+        } = LoanOperands::of(ctx, self.get_operation(), count);
+        let mut roots = roots.into_iter();
+        for (loan, place) in loans.loans.iter().zip(places) {
+            let OptionalPath::Some(path) = &loan.interior else {
+                continue;
+            };
+            let reached = matches!(loan.through, OptionalNumber::Some(_));
+            if roots.next() != Some(place_root(ctx, place)) && !reached {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`mojito.loans_establish` lends an interior below a slot that is not its place's root"
+                );
+            }
+            if !path.iter().any(is_generation) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`mojito.loans_establish` lends an interior whose path names no generation"
+                );
+            }
+            if path.iter().rev().skip(1).any(is_subtree) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`mojito.loans_establish` lends an interior whose path goes on below a `Subtree`"
+                );
+            }
+        }
+        if let OptionalPath::Some(path) = &loans.dest_interior {
+            if roots.next() != reference {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`mojito.loans_establish` holds its loans at an interior below a slot that is not its reference"
+                );
+            }
+            if path.is_empty() || path.iter().any(is_subtree) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`mojito.loans_establish` holds its loans at an interior whose path names no one generation"
+                );
+            }
         }
         Ok(())
     }
@@ -270,16 +323,17 @@ impl InteriorsInvalidateOp {
     }
 }
 
-/// II1 and II2: the op carries its interior origin, and names its root
-/// and the slot it spares, if any, by slots.
+/// II1 to II3: the op carries its interior origin, names its root and the
+/// slot it spares, if any, by slots, and names a generation when it ends
+/// the one at its path.
 impl Verify for InteriorsInvalidateOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.invalidate(ctx).is_none() {
+        let Some(invalidate) = self.invalidate(ctx) else {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.interiors_invalidate` carries its `mojito.invalidate`"
             );
-        }
+        };
         let operation = self.get_operation();
         let operands: Vec<Value> = operation.deref(ctx).operands().collect();
         if !(1..=2).contains(&operands.len()) || !operands.iter().all(|slot| is_slot(ctx, *slot)) {
@@ -288,8 +342,24 @@ impl Verify for InteriorsInvalidateOp {
                 "`mojito.interiors_invalidate` names its root, and the slot it spares, by slots"
             );
         }
+        let named = |segment: &PayloadSeg| matches!(segment, PayloadSeg::Interior(_));
+        if invalidate.include_base_generation && !invalidate.path.iter().any(named) {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.interiors_invalidate` ends the generation at a path that names none"
+            );
+        }
         Ok(())
     }
+}
+
+/// Whether `segment` names an interior generation, or every one below it.
+const fn is_generation(segment: &PayloadSeg) -> bool {
+    matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree)
+}
+
+const fn is_subtree(segment: &PayloadSeg) -> bool {
+    matches!(segment, PayloadSeg::Subtree)
 }
 
 #[cfg(test)]

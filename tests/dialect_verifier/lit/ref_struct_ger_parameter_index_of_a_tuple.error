@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_struct_ger` selects a field at a parameter index of a Tuple[Reg, Other], no struct or type parameter

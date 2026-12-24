@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_struct_ger` refers to a Other, but element 0 of its Tuple[Reg, Other] is a Reg

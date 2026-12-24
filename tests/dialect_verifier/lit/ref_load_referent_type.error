@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1889, 1890, Absent>>["access.mojo": line: 103, column: 12], fused<mojito.span <1889, 1890, Some(1)>>["access.mojo": line: 103, column: 12]]] Compilation error: verification failed.
+`lit.ref_load` reads a Other through a reference to Reg

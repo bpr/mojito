@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.var_decl` binds a reference, but holds a Int

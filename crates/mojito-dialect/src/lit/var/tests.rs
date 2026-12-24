@@ -26,7 +26,7 @@ use crate::effects::op_effects;
 use crate::export::export_program;
 use crate::import::import_parametric_program;
 use crate::kgen::call::CallOp;
-use crate::kgen::call::tests::{body, declaration, first, invalid, program, unplaced};
+use crate::kgen::call::tests::{body, declaration, first, invalid, program, structure, unplaced};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::TryOp;
@@ -71,8 +71,17 @@ pub fn refused(program: &MirProgram, expected: &str) {
     assert!(message.contains(expected), "`{expected}` not in {message}");
 }
 
+/// A struct of one field, `a: Int`, which a program naming its field
+/// declares ([`declaring_nominal`]).
 pub fn nominal() -> Ty {
     Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))
+}
+
+/// `program` declaring [`nominal`]'s struct.
+pub fn declaring_nominal(mut program: MirProgram) -> MirProgram {
+    let nominal = structure("S", &[("a", Ty::int())], false);
+    program.declarations.structs.push(nominal);
+    program
 }
 
 /// `f` keeping the slots `slots`, each a name and a type, its first
@@ -351,7 +360,7 @@ fn edited<T: Op>(
 
 #[test]
 fn every_slot_and_place_form_round_trips() {
-    assert!(crosses(&every_form()) > 0);
+    assert!(crosses(&declaring_nominal(every_form())) > 0);
 }
 
 /// Each slot op declares the effects of the MIR instruction it stands

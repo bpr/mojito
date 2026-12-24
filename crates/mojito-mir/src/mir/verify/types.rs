@@ -1,45 +1,13 @@
-//! Type-level verification rules: a callee's declaration and the types
-//! holding a run-time pack.
+//! Type-level verification rules: a callee's declaration.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 pub(super) fn declared<'a>(
     declarations: &'a MirDeclarations,
     callee: &str,
 ) -> Option<&'a MirFunctionDeclaration> {
     declarations.function(callee)
-}
-
-pub(super) fn contains_runtime_pack(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::RuntimePack(_) => true,
-        TyKind::ComptimeList(inner)
-        | TyKind::PopArray { element: inner, .. }
-        | TyKind::KgenPointer { element: inner, .. }
-        | TyKind::Ref(mojito_types::origin::RefTy {
-            referent: inner, ..
-        }) => contains_runtime_pack(inner),
-        pointer if let Some((inner, _)) = pointer.pointer_layout() => contains_runtime_pack(inner),
-        TyKind::Tuple(elements)
-        | TyKind::Variant(elements)
-        | TyKind::Overload(elements)
-        | TyKind::LitRefPack { elements, .. } => elements.iter().any(contains_runtime_pack),
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => {
-            arguments.iter().any(|argument| match argument {
-                mojito_types::types::TyArg::Ty(inner) => contains_runtime_pack(inner),
-                mojito_types::types::TyArg::Val(_) | mojito_types::types::TyArg::Origin(..) => {
-                    false
-                }
-            })
-        }
-        TyKind::Assoc { base, .. } => contains_runtime_pack(base),
-        TyKind::Func(_) | TyKind::GenericFunc(_) => ty
-            .callable()
-            .is_some_and(|func| func.types().any(contains_runtime_pack)),
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -49,7 +17,7 @@ mod tests {
     use mojito_types::ct::CtValue;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId};
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::TyArg;
+    use mojito_types::types::{TyArg, TyKind};
 
     fn validate_unscoped(ty: &Ty) -> Result<(), String> {
         validate_dependent_bindings_in(ty, &HashSet::new())

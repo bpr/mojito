@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_struct_ger` selects element 2 of a !pop.array<2, Reg>, which has 2

@@ -41,7 +41,6 @@ use mojito_ir::callable_contract::{
     instantiate_generic_callable_contract, validate_dependent_bindings_in,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::Mutability;
 use mojito_types::types::{ParamDecl, Ty, TyArg, tuple_elements};
 use std::collections::{HashMap, HashSet};
 
@@ -109,6 +108,9 @@ use instr::*;
 use intrinsics::*;
 use loans::verify_loan_instruction;
 pub use lowered::verify_lowered;
+use mojito_ir::type_facts::{
+    ReferencePermission, contains_runtime_pack, indexed_place_element_types, reference_capability,
+};
 pub use mojito_ir::type_facts::{
     accessible_as, atomic_holds, contains_type_param, erased_instance_of, erased_struct_agrees,
     integer_constant, is_untranslatable, llvm_index_finding, rebound_types, reference_record,
@@ -126,43 +128,6 @@ use structure::{verify_region_terminator, verify_regions};
 use subscripts::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use types::*;
-
-#[derive(Clone)]
-enum ReferencePermission {
-    Immutable,
-    Mutable,
-    Param(mojito_types::param_expr::ParamId),
-}
-
-impl ReferencePermission {
-    fn from_mutability(mutability: &Mutability) -> Self {
-        match mutability {
-            Mutability::Immutable => Self::Immutable,
-            Mutability::Mutable => Self::Mutable,
-            Mutability::Param(parameter) => Self::Param(parameter.id.clone()),
-        }
-    }
-
-    const fn allows_write(&self) -> bool {
-        !matches!(self, Self::Immutable)
-    }
-
-    /// Whether a capability with this permission can initialize or be viewed
-    /// as one requiring `target`. A symbolic permission has already been
-    /// constrained by the checker; retaining it here avoids guessing that an
-    /// executable generic body is either mutable or immutable.
-    fn satisfies(&self, target: &Self) -> bool {
-        match target {
-            Self::Immutable => true,
-            Self::Mutable => self.allows_write(),
-            Self::Param(target) => match self {
-                Self::Mutable => true,
-                Self::Param(found) => found == target,
-                Self::Immutable => false,
-            },
-        }
-    }
-}
 
 /// Where a block sits: the function's top level, or one region of a region
 /// op (with its handler-protection status).
@@ -281,10 +246,4 @@ impl<'a> InstrCx<'a> {
     fn reg_ty(&self, register: Reg) -> Option<&'a Ty> {
         self.function.reg_types.get(&register.0)
     }
-}
-
-#[derive(Clone)]
-struct ReferenceCapability<'a> {
-    target: &'a Ty,
-    permission: ReferencePermission,
 }

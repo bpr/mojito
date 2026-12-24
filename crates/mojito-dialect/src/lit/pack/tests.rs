@@ -18,7 +18,9 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use super::{RefPackConcatOp, RefPackCreateOp};
 use crate::kgen::call::tests::{first, invalid};
 use crate::kgen::constant::ParamConstantOp;
-use crate::lit::var::tests::{crosses, int, module, nominal, place, slotted, use_var};
+use crate::lit::var::tests::{
+    crosses, declaring_nominal, int, module, nominal, place, slotted, use_var,
+};
 use crate::lit::var::{RefLoadOp, RefStoreOp};
 use crate::mojito::slot::RefMakeOp;
 
@@ -187,7 +189,7 @@ pub fn edited<T: Op>(
 
 #[test]
 fn every_reference_and_loan_form_round_trips() {
-    assert!(crosses(&every_reference_form()) > 0);
+    assert!(crosses(&declaring_nominal(every_reference_form())) > 0);
 }
 
 /// RL3 and RS3: a read or a write carrying no access through a place's

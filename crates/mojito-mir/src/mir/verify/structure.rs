@@ -1700,72 +1700,6 @@ mod tests {
         );
     }
 
-    /// A `place.store` of a literal register into an `Int` slot.
-    fn literal_store(source: Ty) -> MirFunction {
-        let mut function = function_with(vec![MirInstr::Store {
-            place: crate::mir::MirPlace::root(0, Some(Ty::int())),
-            src: Reg(1),
-        }]);
-        function.reg_types.insert(1, source);
-        function
-    }
-
-    #[test]
-    fn a_literal_stored_unconverted_into_a_scalar_slot_is_a_finding() {
-        let literal = Ty::int_literal_of(&mojito_common::literal::IntLiteral::from(1));
-        assert_finding(
-            &findings(&literal_store(literal)),
-            "store of IntLiteral[1] into storage of type Int",
-        );
-    }
-
-    #[test]
-    fn a_materialized_literal_store_is_no_literal_finding() {
-        let found = findings(&literal_store(Ty::int()));
-        assert!(
-            !found.iter().any(|finding| finding.contains("store of")),
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    fn a_literal_place_index_is_a_finding() {
-        let mut place = crate::mir::MirPlace::root(0, Some(Ty::int()));
-        place.project(crate::mir::Proj::Index(Reg(1)), Ty::int());
-        let mut function = function_with(vec![MirInstr::Store { place, src: Reg(2) }]);
-        function.reg_types.insert(
-            1,
-            Ty::int_literal_of(&mojito_common::literal::IntLiteral::from(0)),
-        );
-        function.reg_types.insert(2, Ty::int());
-        assert_finding(
-            &findings(&function),
-            "place index register r1 is the literal IntLiteral[0], which no conversion \
-             materialized",
-        );
-    }
-
-    /// A `DefVar` binding register 1, of type `source`, to an `Int` slot.
-    fn literal_binding(source: Ty) -> MirFunction {
-        let mut function = function_with(vec![MirInstr::DefVar {
-            var: 0,
-            src: Reg(1),
-            binding_ty: Some(Ty::int()),
-            in_place: false,
-        }]);
-        function.reg_types.insert(1, source);
-        function
-    }
-
-    #[test]
-    fn a_literal_bound_unconverted_to_a_scalar_slot_is_a_finding() {
-        let literal = Ty::int_literal_of(&mojito_common::literal::IntLiteral::from(1));
-        assert_finding(
-            &findings(&literal_binding(literal)),
-            "binding of IntLiteral[1] to a slot of type Int",
-        );
-    }
-
     #[test]
     fn a_literal_returned_unconverted_from_a_scalar_function_is_a_finding() {
         let mut function = function_with(Vec::new());
@@ -1780,15 +1714,6 @@ mod tests {
                 MirFunctionDeclaration::positional("f", [], Ty::float64()),
             ),
             "return of IntLiteral[2] from a function returning Float64",
-        );
-    }
-
-    #[test]
-    fn a_materialized_binding_is_no_literal_finding() {
-        let found = findings(&literal_binding(Ty::int()));
-        assert!(
-            !found.iter().any(|finding| finding.contains("binding of")),
-            "{found:?}"
         );
     }
 

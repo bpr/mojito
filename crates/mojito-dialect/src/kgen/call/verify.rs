@@ -60,7 +60,6 @@ use super::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, FuncSymbolAttr,
     GetWitnessAttr, RaiseEdgeInterface,
 };
-use crate::export::{Packages, export_declarations};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::decl::{RECEIVER, export_declaration, import_declaration};
 use crate::kgen::func::{export_generator, import_generator};
@@ -259,24 +258,23 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
 }
 
 /// Check each call beneath `module`, and each default a declaration of it
-/// holds, against the declarations of the module and of the package it
-/// links through `packages`.
+/// holds, against `declarations`, those of the module and of the package
+/// it links, their expressions in `params`.
 ///
 /// They say whether an argument or a receiver is passed by address, which
 /// requirement a witness names, and what a `mojito.call_method` that no
 /// signature types binds.
 pub(super) fn verify_call_uses(
     ctx: &Context,
+    params: &ExportContext,
     module: ModuleOp,
-    packages: Packages<'_>,
+    declarations: &Declarations,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let declarations = export_declarations(ctx, &params, module, packages)?;
-    verify_defaults(&declarations)?;
+    verify_defaults(declarations)?;
     let uses = CallUses {
         ctx,
-        params: &params,
-        declarations: &declarations,
+        params,
+        declarations,
     };
     uses.verify_beneath(module.get_operation())
 }

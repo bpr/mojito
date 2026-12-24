@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <967, 976, Absent>>["ref_struct_ger.mojo": line: 39, column: 12]]] Compilation error: verification failed.
+`lit.ref_struct_ger` selects `values`, which no struct declares of its base, a Box[Reg]

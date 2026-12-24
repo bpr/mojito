@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1434, 1438, Absent>>["access.mojo": line: 74, column: 12], fused<mojito.span <1434, 1438, Some(0)>>["access.mojo": line: 74, column: 12]]] Compilation error: verification failed.
+`lit.load_consume` reads a Reg through a reference to Mem

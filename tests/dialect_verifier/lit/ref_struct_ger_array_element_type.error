@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_struct_ger` refers to a Reg, but element 1 of its !pop.array<2, Other> is a Other

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.ref_project` yields a ref[MutUntrackedOrigin] $pack[Other], a type only a signature has

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <703, 716, Absent>>["loans.mojo": line: 27, column: 15], fused<mojito.span <703, 716, Some(0)>>["loans.mojo": line: 27, column: 15]]] Compilation error: verification failed.
+`mojito.loans_establish` holds its loans at an interior whose path names no one generation

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <603, 624, Absent>>["loans.mojo": line: 22, column: 5], fused<mojito.span <603, 624, Some(0)>>["loans.mojo": line: 22, column: 5]]] Compilation error: verification failed.
+`mojito.loans_establish` lends mutably a place its reference may not write through

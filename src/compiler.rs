@@ -1475,9 +1475,9 @@ fn emit_and_check(
 
 /// The findings of MIR's verifier over `module`, exported for it, in debug
 /// builds, beside the dialects' verifier after each pass; none in release
-/// builds. It holds rules no op's verifier does yet: what a place, a
-/// reference, or a loan is typed like (R3523), which parameters a body may
-/// name (R3524), and that an owned register ends once (R3525).
+/// builds. It holds rules no op's verifier does yet: what a literal, a
+/// capture, or a recorded member is typed like (R3527), which parameters a
+/// body may name (R3524), and that an owned register ends once (R3525).
 pub(crate) fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
     if !cfg!(debug_assertions) {
         return Vec::new();

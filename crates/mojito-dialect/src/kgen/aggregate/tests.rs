@@ -2,8 +2,6 @@
 //! round-trips with every aggregate form, each op declares its effects,
 //! and each malformed op is refused with its diagnostic.
 
-use std::collections::HashMap;
-
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -11,7 +9,6 @@ use pliron::operation::{Operation, verify_operation};
 use pliron::opts::dce::SideEffects;
 use pliron::r#type::Typed;
 
-use mojito_checked::declaration::StructDeclaration;
 use mojito_ir::effects::Effects;
 use mojito_ir::{Const, Reg};
 use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
@@ -23,7 +20,7 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind};
 use super::{StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp};
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{
-    body, crosses, declaration, effects_cross, first, func_ty, invalid, module, program,
+    body, crosses, declaration, effects_cross, first, func_ty, invalid, module, program, structure,
 };
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr, verify_symbol_uses};
 use crate::kgen::constant::{bool_scalar, import_constant};
@@ -260,34 +257,15 @@ fn a_create_of_another_type_is_refused() {
     invalid(&ctx, module, "`kgen.struct_create`'s operand 0 is a");
 }
 
-/// `S`'s declaration: `x: Int, y: Bool`.
-fn structure() -> StructDeclaration {
-    StructDeclaration {
-        name: "S".to_string(),
-        module: "probe".to_string(),
-        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
-        param_decls: Vec::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: Vec::new(),
-        register_passable: false,
-        transparent_wrapper: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        members: Vec::new(),
-        witness_tables: Vec::new(),
-    }
-}
-
 /// [`aggregates`] creating `%r5` of type `result` from `fields`, beside
 /// `S`'s declaration.
 fn nominal_creation(result: Ty, fields: &[u32]) -> MirProgram {
     let mut program = aggregates(&[(5, result)], vec![create(5, fields)]);
-    program.declarations.structs = vec![structure()];
+    program.declarations.structs = vec![structure(
+        "S",
+        &[("x", Ty::int()), ("y", Ty::bool())],
+        false,
+    )];
     program
 }
 

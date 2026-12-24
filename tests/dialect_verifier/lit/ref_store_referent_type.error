@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1373, 1376, Absent>>["access.mojo": line: 69, column: 9]]] Compilation error: verification failed.
+`lit.ref_store` writes a Other through a reference to Reg

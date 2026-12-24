@@ -78,7 +78,7 @@ from.
 (`print::parse_module`), checks its version, verifies it as above, and
 exports it to the program it stands for (`export_program`, no package),
 which is verified as MIR, whose verifier holds rules no op's verifier does
-yet (R3523). Text that begins with `mojito-mir ` is format 1 and is refused
+yet (R3527). Text that begins with `mojito-mir ` is format 1 and is refused
 by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,

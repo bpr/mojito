@@ -2,6 +2,8 @@
 //! each malformed op is refused with its diagnostic, and each shape export
 //! would not give back is refused on import.
 
+use std::collections::HashMap;
+
 use pliron::attribute::AttrObj;
 use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -14,8 +16,11 @@ use pliron::printable::Printable;
 use pliron::r#type::Typed;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_checked::checked::{CheckedResultAdapter, ResultConvention};
-use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use mojito_ast::lang_items::LangItem;
+use mojito_checked::checked::{CheckedResultAdapter, ResultConvention, StructConformance};
+use mojito_checked::declaration::{
+    FunctionDeclaration, FunctionProvenance, InlineLevel, StructDeclaration,
+};
 use mojito_ir::{
     ErrorSlot, FuncRef, MirCaptureAccess, MirParamArg, MirRefinedBound, MirResultAdapter,
     MirWitness, Raises, Reg,
@@ -27,7 +32,8 @@ use mojito_types::origin::{CallableEnvironment, CaptureAccess, Mutability, Origi
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, FuncTy, GenericFuncTy, ParamDecl, TransferSet, Ty, TyArg, TyKind,
+    AddressSpaceSlot, FuncTy, GenericConstraint, GenericFuncTy, ParamDecl, TransferSet, Ty, TyArg,
+    TyKind,
 };
 
 use super::{
@@ -141,6 +147,39 @@ pub fn program(function: MirFunction, mut callees: Vec<FunctionDeclaration>) -> 
     };
     program.declarations.functions = callees;
     program
+}
+
+/// The declaration of the struct `name` holding `fields`,
+/// `TrivialRegisterPassable` when `trivial`.
+pub fn structure(name: &str, fields: &[(&str, Ty)], trivial: bool) -> StructDeclaration {
+    StructDeclaration {
+        name: name.to_string(),
+        module: "probe".to_string(),
+        fields: fields
+            .iter()
+            .map(|(field, ty)| ((*field).to_string(), ty.clone()))
+            .collect(),
+        param_decls: Vec::new(),
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        conformances: Vec::new(),
+        declared: trivial
+            .then(|| StructConformance {
+                trait_name: LangItem::TrivialRegisterPassable.name().to_string(),
+                conditions: vec![GenericConstraint::Bool(true)],
+            })
+            .into_iter()
+            .collect(),
+        register_passable: trivial,
+        transparent_wrapper: false,
+        associated_types: Vec::new(),
+        parameterized_associated_types: Vec::new(),
+        associated_values: Vec::new(),
+        parameterized_associated_values: Vec::new(),
+        members: Vec::new(),
+        witness_tables: Vec::new(),
+    }
 }
 
 /// The declaration `name` of a hand-built body `function`: each parameter

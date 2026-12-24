@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.ref_project` refers to a Reg, but alternative 1 of its Variant[Reg, Other] is a Other

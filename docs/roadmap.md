@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3527**.
+Next free ID: **R3529**.
 
 ## Ordered Work
 
@@ -1358,40 +1358,44 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3523 A place, a reference, or a loan typed unlike what it names
-  verifies**
+- [ ] **R3527 A value, a capture, or a named member typed unlike what its op
+  says verifies**
 
-  Slice W4.11d2 of `docs/pliron-backend-pivot-plan.md`. Only MIR's verifier
-  holds these rules, in `mir/verify/{places, instr, loans, subscripts}.rs`.
-  Upstream's are in each op's `verify` and, for a field,
-  `RefStructGEROp::verifySymbolUses`.
-  - `mojito.ref_make`, `mojito.ref_project`, `lit.ref_struct_ger`: the
-    result refers to the place's storage. A step's field exists and has its
-    type, a constant tuple or array step is in range, a dynamic index is an
-    index, and a variant step names an arm.
-  - The `mojito_place` attribute: `root_ty` is the slot's type, and
-    `through` is a reference slot.
-  - `lit.ref_load`, `lit.ref_store`, `lit.load_consume`: the value has the
-    referent's type, and a store writes through a mutable reference.
-  - `mojito.var_declare`: a vector is not bound to its storage slot, an
-    in-place binding has its producer, and no slot or register is a
-    `RuntimePack`.
-  - `mojito.storage_get`, `mojito.literal_materialize`,
-    `mojito.pointer_convert`: the index is an index, the lane can hold the
-    literal, and the element and address space may convert.
-  - A binary op takes no bare numeric literal beside a typed operand.
+  Slice W4.11d2b of `docs/pliron-backend-pivot-plan.md`. Only MIR's verifier
+  holds these rules, in `mir/verify/{instr, intrinsics}.rs`. Upstream's are
+  in each op's `verify`, or in its symbol uses where a declaration decides.
+  The plan of R3523 (Table B) gives each rule its op and its site, and found
+  no program that breaks one.
+  - `mojito.storage_get`: the index is an `Int`, the base is the storage its
+    intrinsic names, and the result is an element of it.
+  - `mojito.literal_materialize`: the lane can hold the literal.
+  - `mojito.pointer_convert`: the element is kept, and so is a known address
+    space.
+  - `mojito.pointer_take`, `mojito.pointer_destroy`: the pointer is mutable
+    and points to the recorded element, the index is an `Int`, and the
+    result is the element.
+  - `mojito.operator_call` takes no bare numeric literal beside a typed
+    operand.
   - `mojito.closure_make` captures as many values as its callee binds, each
-    of its parameter's type.
-  - `pop.external_call` names a symbol of the external table, with its
-    operands and result.
-  - `mojito.loans_establish`, `mojito.interiors_invalidate`: at least one
-    loan, the interior root is the place's, an interior segment exists, no
-    permission is recovered, and an inclusive invalidation has an interior.
-  - `mojito.destroy`, `mojito.drop_reg`, `mojito.value_copy`,
-    `mojito.value_move`: each names its type's recorded member.
+    of its parameter's type and by a capturing convention, and has
+    compile-time arguments only where its callee declares parameters.
+  - `pop.external_call` names a symbol of the external table, at its arity,
+    and yields a result when its callee does. The table is Mojito's own, not
+    upstream's rule.
+  - `mojito.destroy`, `mojito.drop_reg`, `mojito.pointer_destroy`,
+    `mojito.value_copy`, `mojito.value_move`, `kgen.variant_create`,
+    `mojito.variant_copy`, and a `mojito.var_use`: each names the member its
+    type's declaration records, and none where it records none.
+  - The walk over declarations belongs beside `verify_place_uses`
+    (`mojito/slot/verify.rs`).
   - Each rule gets a clean and a refused case under
-    `tests/dialect_verifier/`, and its test in `tests/verify_test.rs` goes.
-  - Depends on R3502.
+    `tests/dialect_verifier/`, and its test in `tests/verify_test.rs` goes:
+    `verifier_checks_a_literal_materialized_at_its_storage`,
+    `verifier_rejects_a_literal_materialized_at_a_struct`,
+    `verifier_rejects_missing_and_mistyped_intrinsic_subscripts`,
+    `verifier_rejects_an_undeclared_lifted_closure_target`, and
+    `consuming_nominal_element_read_has_complete_dispatch_metadata`.
+  - Depends on R3523.
   - Model: Opus, Planned.
 
 - [ ] **R3524 No pass checks the parameters a body names**
@@ -1427,7 +1431,7 @@ deletes it. The `waist` track's intro holds the stage's rules.
 - [ ] **R3525 A debug build exports the module to MIR only to verify it**
 
   Slice W4.11d4 of `docs/pliron-backend-pivot-plan.md`. What is left to MIR's
-  verifier once R3523 and R3524 land is that an owned register ends once,
+  verifier once R3527 and R3524 land is that an owned register ends once,
   which upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
   - Probe: `check-lifetimes` accepts a doubled `mojito.drop_reg`. Track
     owned registers in `check_lifetimes/moves.rs`, by `RegisterEnds`.
@@ -1438,7 +1442,7 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Then delete `debug_verified` (`src/compiler.rs`) and its calls, the
     package's included, and what is left of `tests/verify_test.rs` but for
     the rules R3503 needs.
-  - Depends on R3523, R3524.
+  - Depends on R3523, R3527, R3524.
   - Model: Opus, Planned.
 
 - [ ] **R3503 The elaborator exports each instance and the finished program
@@ -1589,7 +1593,8 @@ dialect text read by `print::parse_module`, and every refusal keeps its test.
   - The other dialects' tests share the helpers of `kgen/call/tests.rs`
     (`body`, `crosses`, `first`, `invalid`, `module`, `program`, `refused`).
     Write their successors over ops first, beside the old ones.
-  - Depends on R3523, which decides the rules an op's verifier holds.
+  - Depends on R3523 and R3527, which decide the rules an op's verifier
+    holds.
   - Model: Opus, Planned.
 
 - [ ] **R3518 The tests of the `pop` ops build them from MIR**
@@ -14177,7 +14182,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, `lower-memory`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
   - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, `docs/mir-text-format.md`, and `docs/notes/pliron-stage4.md`.
   - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
-  - Tests: `tests/verify_test.rs`'s `verifier_checks_store_ref_source_type_and_permission`, the `parse/tests.rs` sample instruction, and `tests/mir_test.rs`'s `StoreRef` assertion.
+  - Tests: `tests/mir_test.rs`'s `StoreRef` assertion.
   - Depends on R2668.
   - Model: Opus, Planned.
 
@@ -15204,6 +15209,32 @@ follow-ups the landed producer stages filed come last.
   - Probe: a concrete `kgen.call` is typed by its callee's source
     declaration too, so `verify_symbol_uses` checks it against the callee
     `kgen.func`'s `mojito_declaration`, not its concrete signature (R3203).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3528 A load, a store, a binding, and a field step compare types
+  loosely, where upstream's are equal**
+
+  The verifiers of the ops over a place (`mojito/slot/verify.rs`) compare by
+  `types_compatible`, which ignores origins and accepts any type beside one
+  that names a type parameter. Upstream's `lit.ref.load`, `lit.ref.store`,
+  and `RefStructGEROp::verifySymbolUses` require the same type, and its
+  emitter casts an origin explicitly.
+  - Probe: compare by `==` instead and run the corpus. A field step differs
+    from its rebound declared type in origins alone (5,454 reports over the
+    fixtures, 2026-12-24).
+  - Probe: a load differs from its place in 125 reports, by an origin or by
+    `origin@370` beside `ImmOrigin(origin@370)`.
+  - Probe: a `mojito.var_store` differs from its value or its slot in 72,
+    and a `mojito.var_use` from its slot in 13, the same way.
+  - Probe: a store through a reference, and a `mojito.ref_make` of a place,
+    differ in 7.
+  - Probe: `mojito.pointer_convert`'s two elements differ in a nested
+    reference's mutability in 6,176.
+  - Lever: rebind a field's type at its base's arguments when the emitter
+    writes the step, and emit upstream's cast where an origin is weakened.
+  - The same gap at a call is R3085's.
+  - Found while landing R3523 (2026-12-24).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.generator` holds a $pack[Reg] in its slot `pack`, a type only a signature has

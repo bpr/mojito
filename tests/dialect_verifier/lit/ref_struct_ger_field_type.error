@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <967, 976, Absent>>["ref_struct_ger.mojo": line: 39, column: 12]]] Compilation error: verification failed.
+`lit.ref_struct_ger` refers to a Reg, but field `value` of its Box[Other] is a Other

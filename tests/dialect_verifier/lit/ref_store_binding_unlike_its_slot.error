@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1416, 1422, Absent>>["access.mojo": line: 73, column: 19]]] Compilation error: verification failed.
+`lit.ref_store` binds a Mem to a slot holding a Reg

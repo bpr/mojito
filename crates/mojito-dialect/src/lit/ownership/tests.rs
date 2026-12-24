@@ -16,7 +16,9 @@ use super::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::kgen::call::tests::{first, invalid};
 use crate::kgen::constant::ParamConstantOp;
 use crate::lit::pack::tests::edited;
-use crate::lit::var::tests::{crosses, int, module, nominal, place, slotted, use_var};
+use crate::lit::var::tests::{
+    crosses, declaring_nominal, int, module, nominal, place, slotted, use_var,
+};
 use crate::mojito::slot::ATTR_KEY_MOJITO_PLACE;
 
 /// A mutable `Pointer[S]` of the untracked origin.
@@ -114,7 +116,7 @@ pub fn edited_ownership<T: Op>(
 
 #[test]
 fn every_ownership_form_round_trips() {
-    assert!(crosses(&every_ownership_form()) > 0);
+    assert!(crosses(&declaring_nominal(every_ownership_form())) > 0);
 }
 
 /// OU1.

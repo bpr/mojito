@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1170, 1191, Absent>>["access.mojo": line: 57, column: 5], fused<mojito.span <1170, 1191, Some(0)>>["access.mojo": line: 57, column: 5]]] Compilation error: verification failed.
+`mojito.ref_make` makes a ref[origin@392] Other of a place holding a Reg

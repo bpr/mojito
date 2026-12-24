@@ -32,7 +32,9 @@ function it is about, so the two differ in what the rule reads alone.
    `scripts/trim-artifact`, and pass it through `mojito opt -`, as
    `tests/dialect_passes/README.md` describes for a case read before it is
    lowered. A struct or a trait no rule reads can be deleted from the module,
-   and so can a struct's conformances.
+   and so can a struct's conformances. A struct whose field a place steps
+   to stays: the case is read with no package, so only the module can
+   declare it.
 3. Keep the program beside the clean case as `<case>.mojo`, whose comment
    names the refused cases made from it and any edit the clean one has.
 4. Edit a copy for each refused case, and read its report: it must be the

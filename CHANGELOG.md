@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' verifiers now hold a load, a store, a binding, a place's
+  steps, a reference made of a place, and a loan to the slot and the storage
+  they name, where upstream's op verifiers and
+  `RefStructGEROp::verifySymbolUses` do. Only the MIR verifier did, and it
+  did not type a load or a generic struct's field (R3523,
+  `tests/dialect_verifier/`).
+
 - The dialects' verifiers now hold a call to its callee's signature and
   declaration, and a `return` to its function's result, where upstream's
   `verifyCallOp`, `FuncSymbolAttr::verifySymbolUses`, and

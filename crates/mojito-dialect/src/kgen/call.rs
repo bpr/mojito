@@ -65,7 +65,7 @@ use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
-use crate::export::Packages;
+use crate::export::{Packages, export_declarations};
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
@@ -80,6 +80,7 @@ use crate::mojito::call::{
 };
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
+use crate::mojito::slot::verify::verify_place_uses;
 use crate::types::{ExportContext, export_type};
 use crate::types::{PayloadTyArg, read};
 
@@ -812,7 +813,9 @@ impl Verify for CallParamOp {
 /// nominal struct creation is judged against its struct's declaration, the
 /// module's or the package's
 /// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held
-/// to its callee's declaration too ([`verify::verify_call_uses`]).
+/// to its callee's declaration too ([`verify::verify_call_uses`]), and each
+/// place to its struct's and its function's
+/// ([`crate::mojito::slot::verify::verify_place_uses`]).
 pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
     let block = module.get_body(ctx, 0);
     let mut defined = std::collections::HashMap::new();
@@ -869,7 +872,10 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
         }
     }
     crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())?;
-    verify::verify_call_uses(ctx, module, packages)
+    let params = ExportContext::default();
+    let declarations = export_declarations(ctx, &params, module, packages)?;
+    verify::verify_call_uses(ctx, &params, module, &declarations)?;
+    verify_place_uses(ctx, &params, module, &declarations)
 }
 
 /// The function symbol `op` calls or holds: a `kgen.call`'s callee, a

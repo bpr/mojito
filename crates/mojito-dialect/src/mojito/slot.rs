@@ -372,9 +372,10 @@ impl RefProjectOp {
     }
 }
 
-/// RP1 to RP3: the op carries its step, projects a reference to a
-/// reference, and takes a subscript's index exactly when it is one, and
-/// an alternative exactly when it selects one.
+/// RP1 to RP4: the op carries its step, projects a reference to a
+/// reference, takes a subscript's index exactly when it is one, and an
+/// alternative exactly when it selects one, and refers to that element or
+/// alternative of its base ([`verify::verify_projected_step`]).
 impl Verify for RefProjectOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let op = self.get_operation();
@@ -401,7 +402,7 @@ impl Verify for RefProjectOp {
                 }
             );
         }
-        Ok(())
+        verify::verify_projected_step(ctx, *self, step)
     }
 }
 
@@ -579,6 +580,16 @@ pub fn is_place_step(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<RefStructGerOp>(op, ctx) || Operation::is_op::<RefProjectOp>(op, ctx)
 }
 
+/// The value `reference`, a place's reference, is reached from by its
+/// steps: the place's root slot.
+pub fn place_root(ctx: &Context, reference: Value) -> Value {
+    let mut at = reference;
+    while let Some(step) = at.defining_op().filter(|step| is_place_step(ctx, *step)) {
+        at = step.deref(ctx).get_operand(0);
+    }
+    at
+}
+
 /// Whether `value` is a place's reference: a slot, or a step's result.
 pub fn is_place_reference(ctx: &Context, value: Value) -> bool {
     is_slot(ctx, value) || value.defining_op().is_some_and(|op| is_place_step(ctx, op))
@@ -649,6 +660,8 @@ pub(crate) fn verify_reference_step(ctx: &Context, op: Ptr<Operation>) -> Result
     }
     Ok(())
 }
+
+pub(crate) mod verify;
 
 #[cfg(test)]
 mod tests;

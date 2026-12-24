@@ -24,7 +24,7 @@ use crate::kgen::call::tests::{
     body, crosses, declaration, effects_cross, first, invalid, module, program, unplaced,
 };
 use crate::lit::ownership::tests::{edited_ownership, every_ownership_form, pointer};
-use crate::lit::var::tests::{int, slotted, use_var};
+use crate::lit::var::tests::{declaring_nominal, int, slotted, use_var};
 use crate::mojito::slot::ATTR_KEY_MOJITO_PLACE;
 use crate::mojito::variant::set_constructor;
 use crate::round_trip::round_trip_parametric;
@@ -232,7 +232,7 @@ fn named_lifecycle_sites_in_a_slot_body_round_trip() {
 /// destructor, as drop elaboration names them.
 #[test]
 fn named_deaths_round_trip() {
-    let mut program = every_ownership_form();
+    let mut program = declaring_nominal(every_ownership_form());
     let named = || Some(SymbolRef::new("S.__deinit__"));
     for instruction in &mut program.functions[0].1.body.instrs {
         match &mut **instruction {
