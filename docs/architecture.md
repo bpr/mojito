@@ -252,8 +252,14 @@ behind a `Mutex`, since a `Context` is `Send` and not `Sync`). The first
 consumer that runs passes on takes the module (`CompiledProgram::checked_module`),
 so `run` and a native compile neither export nor import the program's own
 bodies; a later one emits and checks the program again, which gives the same
-module. The MIR phases below are exports for a consumer that inspects them,
-each named by its accessor and each computed once:
+module. A consumer that inspects the ops takes the module itself:
+`Compiler::import_source` returns the one the emitter built, before any pass
+and with no ownership checked, and `CompiledProgram::module_at` the module at
+a `ModuleStage`: after `check-lifetimes` (`Lifetimes`), as the elaborator
+reads it (`Elaborable`), or elaborated and finished for the VM (`Concrete`).
+The cases of `tests/emission/` are matched against these. The MIR phases
+below are exports for a consumer that still reads MIR, each named by its
+accessor and each computed once:
 
 | Phase | Accessor | What it is | Who consumes it |
 |---|---|---|---|

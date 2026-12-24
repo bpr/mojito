@@ -1,0 +1,97 @@
+# RUN: mojito import-mojo %s | FileCheck %s
+
+# Compile-time expressions are parameter expressions of the ops that read
+# them, and a function is lifted for one only where the check names it.
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "live_nested_def$g"
+def live_nested_def() -> Int:
+    def g() -> Int:
+        return 41
+
+    return g()
+
+
+# A nested `def` no path reaches is not emitted.
+# CHECK-NOT: "dead_nested_def$g"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "dead_nested_def"
+# CHECK-NOT: "dead_nested_def$g"
+def dead_nested_def(c: Bool) -> Int:
+    var a = 1
+    if c:
+        return a
+
+        def g() -> Int:
+            return 41
+
+        print(g())
+    return 2
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "flag"
+def flag[b: Bool]():
+    print(b)
+
+
+# A condition and a bracket argument spelling one expression hold one
+# expression, which lifts no function: the call carries it in its callee
+# alone, with no operand.
+# CHECK-NOT: "$comptime$shared_expression$
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "shared_expression"
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <[[CONDITION:.*__module\$std\$math\$math\$abs.*]]>]]: <() -> ()>
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(<[[CONDITION]]>)] :
+def shared_expression[n: Int]():
+    comptime if abs(n) > 2:
+        print("big")
+    flag[abs(n) > 2]()
+
+
+def pair[a: Int, b: Int]():
+    print(a, b)
+
+
+def skip[T: Intable, //, h: Int](x: T):
+    print(h + Int(x))
+
+
+# Each compile-time argument is named by the declaration it binds, whether
+# written positionally or by keyword, in declaration order.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "argument_names"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(<{{.*}}Int(1))>), Val(<{{.*}}Int(2))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(<{{.*}}Int(3))>), Val(<{{.*}}Int(4))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"skip", {{.*}}, [<Some("h"), false, Absent>]>]: <
+def argument_names():
+    pair[1, 2]()
+    pair[b=4, a=3]()
+    skip[5](1)
+
+
+# Three conditions over binders lift no function.
+# CHECK-NOT: "$comptime$binder_conditions$
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "binder_conditions"
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <lit.struct <"Bool" []> | DeclRef(<"binder_conditions", 0, "b">)>]]
+# CHECK-COUNT-2: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}DeclRef(<"binder_conditions", 1, "n">)
+# CHECK-NOT: hlcf.comptime_if
+def binder_conditions[b: Bool, n: Int]():
+    comptime if b:
+        print("b")
+    comptime c = n > 2
+    comptime if c:
+        print("c")
+    comptime if not c:
+        print("not c")
+
+
+# A `comptime for`'s initial value applies the function the check names, over
+# the binders it reads: none for a closed one.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$comptime$initials$c0"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$comptime$initials$c1"
+# CHECK-NOT: "$comptime$initials$
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "initials"
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <{{.*}} | Apply<"$comptime$initials$c0" []>>, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <{{.*}} | Apply<"$comptime$initials$c1" [<{{.*}} | DeclRef(<"initials", 0, "n">)>]>>, hasNext:
+def initials[n: Int]():
+    comptime for i in range(3):
+        print(i)
+    comptime for j in range(n):
+        print(j)

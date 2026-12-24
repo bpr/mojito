@@ -56,11 +56,14 @@ use mojito::Compiler;
 use mojito::compiler::CompiledProgram;
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::{export_body, mir_ordered_ops};
+use mojito::dialect::kgen::constant::ParamConstantOp;
 use mojito::dialect::lit::var::RefLoadOp;
+use mojito::dialect::location::{RegSpan, op_spans};
 use mojito::dialect::mojito::memory::PointerConvertOp;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::{Context, Ptr};
+use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
@@ -1919,6 +1922,32 @@ def main():
 #[test]
 fn emits_frames_and_bare_returns() {
     emits(STATEMENTS, &["empty", "early", "__toplevel__"]);
+}
+
+#[test]
+fn values_are_located_at_their_source() {
+    let source = "def main(y: Int) -> Int:\n    return y + 100\n";
+    locates::<ParamConstantOp>(source, &[("100", None)]);
+    locates::<RefLoadOp>(source, &[("y", Some(0))]);
+}
+
+#[test]
+fn a_dead_nested_def_is_not_declared() {
+    let program = |body: &str| {
+        format!("def f(c: Bool) -> Int:\n{body}    return 2\n\ndef main():\n    print(f(True))\n")
+    };
+    let nested = "        def g() -> Int:\n            return 41\n        print(g())\n";
+    let declares = |source: &str| {
+        compile(source)
+            .declarations()
+            .functions
+            .iter()
+            .any(|declaration| declaration.lowered_name.contains("f$g"))
+    };
+    assert!(!declares(&program(&format!(
+        "    if c:\n        return 1\n{nested}"
+    ))));
+    assert!(declares(&program(&format!("    if c:\n{nested}"))));
 }
 
 #[test]
@@ -8906,6 +8935,36 @@ fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<(), String> {
         checked_body(&mut ctx, op, program)?;
     }
     Ok(())
+}
+
+/// Each value the ops of `kind` in `main` produce is located at the text it
+/// came from and the slot it was read out of, as `values` spells them.
+fn locates<O: Op>(source: &str, values: &[(&str, Option<u32>)]) {
+    let (ctx, module) = Compiler::default()
+        .import_source(source, Path::new("emit.mojo"))
+        .expect("the probe is emitted");
+    let ops: Vec<Ptr<Operation>> = module.get_body(&ctx, 0).deref(&ctx).iter(&ctx).collect();
+    let spans: Vec<RegSpan> = ops
+        .into_iter()
+        .flat_map(|function| mir_ordered_ops(&ctx, function))
+        .filter(|op| Operation::is_op::<O>(*op, &ctx))
+        .map(|op| {
+            let results = op.deref(&ctx).get_num_results();
+            let (_, spans) = op_spans(&ctx, &op.deref(&ctx).loc(), results)
+                .unwrap_or_else(|error| panic!("no spans: {}", error.disp(&ctx)));
+            spans[0].clone().expect("the value has a span")
+        })
+        .collect();
+    let located: Vec<(&str, Option<u32>)> = spans
+        .iter()
+        .map(|(span, origin)| (&source[span.span.0..span.span.1], *origin))
+        .collect();
+    assert_eq!(located, values);
+    assert!(
+        spans
+            .iter()
+            .all(|(span, _)| span.source.as_deref() == Some("emit.mojo"))
+    );
 }
 
 fn compile(source: &str) -> CompiledProgram {

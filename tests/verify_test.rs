@@ -4369,3 +4369,44 @@ fn verifier_rejects_a_receiver_its_entry_does_not_type() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn rejects_an_untyped_used_slot() {
+    let used = |typed: bool| {
+        let body = block(
+            vec![
+                MirInstr::UseVar {
+                    dest: Reg(0),
+                    var: 0,
+                    mode: UseMode::Copy,
+                    constructor: None,
+                },
+                MirInstr::DefVar {
+                    var: 1,
+                    src: Reg(0),
+                    binding_ty: None,
+                    in_place: false,
+                },
+                MirInstr::DropVar {
+                    var: 1,
+                    destructor: None,
+                },
+            ],
+            MirTerm::Return(None),
+        );
+        let mut function = function(body, 1, &[(0, Ty::int())]);
+        function.var_tys.insert(0, Ty::int());
+        if typed {
+            function.var_tys.insert(1, Ty::int());
+        }
+        verify(&program(function))
+    };
+    let errors = used(false);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("untyped variable slot $1 ('$try_error0')")),
+        "{errors:?}"
+    );
+    assert_eq!(used(true), Vec::<String>::new());
+}

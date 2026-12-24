@@ -22,6 +22,8 @@ use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::op::Op;
+use mojito_dialect::pliron::operation::verify_operation;
 use mojito_dialect::pliron::printable::Printable;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -348,6 +350,29 @@ impl CompiledProgram {
         Ok((ctx, elaborated))
     }
 
+    /// The program's module at `stage`, with the context that holds it: the
+    /// ops a pass or a backend reads there, never exported. The module
+    /// before the check of lifetimes is [`Compiler::import_source`]'s.
+    ///
+    /// # Errors
+    ///
+    /// A refusal of a pass up to `stage`, or the verifier's findings after
+    /// one; at [`ModuleStage::Concrete`], as [`Self::concrete_mir`].
+    pub fn module_at(&self, stage: ModuleStage) -> Result<(Context, ModuleOp), CompilerError> {
+        let ProgramModule { ctx, module } = match stage {
+            ModuleStage::Lifetimes => self.checked_module().map_err(CompilerError::Verify)?,
+            ModuleStage::Elaborable => self.elaborable_module().map_err(CompilerError::Verify)?,
+            ModuleStage::Concrete => {
+                let (ctx, elaborated) = self.finished_module()?;
+                ProgramModule {
+                    ctx,
+                    module: elaborated.module,
+                }
+            }
+        };
+        Ok((ctx, module))
+    }
+
     /// The pipeline this program's concrete MIR runs through.
     pub const fn concrete_pipeline(&self) -> ConcretePipeline {
         if self.pre_elaboration {
@@ -530,9 +555,8 @@ impl CompiledProgram {
         Ok(ProgramModule { ctx, module })
     }
 
-    /// The program elaborated as `run` runs it, its module finished and
-    /// exported ([`Self::concrete_mir`]).
-    fn finished_program(&self) -> Result<FinishedProgram, ElaborationFailure> {
+    /// The program elaborated as `run` runs it, its module finished.
+    fn finished_module(&self) -> Result<(Context, Elaborated), ElaborationFailure> {
         let locate = |span: &crate::token::SourceSpan| self.source_point(span);
         let (mut ctx, elaborated) =
             self.elaborate_placed(Some((&locate, PlacementFor::Interpreter)))?;
@@ -549,6 +573,12 @@ impl CompiledProgram {
             self.concrete_pipeline(),
             &locate,
         )?;
+        Ok((ctx, elaborated))
+    }
+
+    /// [`Self::finished_module`], exported ([`Self::concrete_mir`]).
+    fn finished_program(&self) -> Result<FinishedProgram, ElaborationFailure> {
+        let (ctx, elaborated) = self.finished_module()?;
         Ok(exported(&ctx, elaborated)?)
     }
 
@@ -606,6 +636,22 @@ impl CompiledProgram {
         }
     }
 }
+
+/// A point of the pipeline [`CompiledProgram::module_at`] answers the
+/// program's module at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleStage {
+    /// After `check-lifetimes`: ownership checked and destructors inserted,
+    /// the bodies keeping their slots.
+    Lifetimes,
+    /// After `lower-lit` and the pre-elaboration pipeline, as the elaborator
+    /// reads it.
+    Elaborable,
+    /// The elaborator's `kgen.func` ops, placed for the VM and finished, as
+    /// `run` executes them.
+    Concrete,
+}
+
 /// The concrete program the elaborator builds and the rest of the pipeline
 /// finishes, exported to MIR ([`CompiledProgram::concrete_mir`]), with the
 /// concrete identity of every entry root.
@@ -910,17 +956,43 @@ impl Compiler {
     /// the package's installed declaration interfaces, as upstream checks a
     /// module against an imported package, and nothing is emitted.
     pub fn check_source(&self, source: &str, entry: &Path) -> Result<CheckedSource, CompilerError> {
-        let (statements, package) = self.link_importing(|package| match package {
-            Some(package) => {
-                link_source_with_package(source, entry, self.link_options.clone(), &package.modules)
-            }
-            None => {
-                link_source_with_options(source, entry, self.link_options.clone()).map(from_source)
-            }
-        })?;
-        let FrontEnd { own, checked, .. } =
-            self.check_importing(&statements, package, &mut CheckContext::new())?;
+        let FrontEnd { own, checked, .. } = self.check_linking(source, entry)?;
         Ok(CheckedSource { own, checked })
+    }
+    /// Link in-memory source as `entry`, check it as [`Self::check_source`]
+    /// does, and emit it: the module `lower-semantic-cf` and
+    /// `check-lifetimes` read, verified, with the context that holds it, as
+    /// upstream's `kgen-translate -import-mojo` builds it. Its ownership is
+    /// not checked, so a program the check refuses still has one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check_source`], and as [`CompilerError::Verify`] a
+    /// declaration or a body that was not emitted, or the verifier's
+    /// finding.
+    pub fn import_source(
+        &self,
+        source: &str,
+        entry: &Path,
+    ) -> Result<(Context, ModuleOp), CompilerError> {
+        let sources = SourceTexts::with_entry(entry.display().to_string(), source);
+        let FrontEnd {
+            checked, package, ..
+        } = self.check_linking(source, entry)?;
+        let declarations = declare_importing(&checked, package.as_deref())?;
+        let mut ctx = Context::new();
+        let EmittedProgram { module, .. } =
+            crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
+                sources.locate(span)
+            })
+            .map_err(CompilerError::Verify)?;
+        verify_operation(module.get_operation(), &ctx).map_err(|error| {
+            CompilerError::Verify(vec![format!(
+                "the emitted module does not verify: {}",
+                error.disp(&ctx)
+            )])
+        })?;
+        Ok((ctx, module))
     }
     /// Elaborate, check, verify, and ownership-verify an already linked
     /// statement set, whose one module, emitted and checked here, artifact
@@ -991,6 +1063,20 @@ impl Compiler {
         self.compile_importing(&statements, package, sources, &mut CheckContext::new())
     }
 
+    /// Link in-memory source as `entry` and check it, importing the bundled
+    /// library's package when there is one.
+    fn check_linking(&self, source: &str, entry: &Path) -> Result<FrontEnd, CompilerError> {
+        let (statements, package) = self.link_importing(|package| match package {
+            Some(package) => {
+                link_source_with_package(source, entry, self.link_options.clone(), &package.modules)
+            }
+            None => {
+                link_source_with_options(source, entry, self.link_options.clone()).map(from_source)
+            }
+        })?;
+        self.check_importing(&statements, package, &mut CheckContext::new())
+    }
+
     /// Link with `link`, importing the bundled library's package when there
     /// is one: the linked program's own statements, and the package with the
     /// declaration interfaces of the modules the link read from its records.
@@ -1022,19 +1108,7 @@ impl Compiler {
         let FrontEnd {
             checked, package, ..
         } = self.check_importing(linked, package, context)?;
-        let Declared {
-            declarations,
-            invariant_errors,
-        } = {
-            let _declare = timing::span("declare");
-            declare_program(
-                &checked,
-                package.as_deref().map(|package| &package.declarations),
-            )
-        };
-        if !invariant_errors.is_empty() {
-            return Err(CompilerError::Verify(invariant_errors));
-        }
+        let declarations = declare_importing(&checked, package.as_deref())?;
         let (
             module,
             EmittedProgram {
@@ -1329,6 +1403,28 @@ impl From<ElaborationFailure> for CompilerError {
             ElaborationFailure::Verify(findings) => Self::Verify(findings),
             ElaborationFailure::Elaborate(error) => Self::Elaborate(error),
         }
+    }
+}
+
+/// The declarations of `checked`, linked with `package`'s when it imports
+/// one.
+///
+/// # Errors
+///
+/// As [`CompilerError::Verify`], each declaration that was not built.
+fn declare_importing(
+    checked: &CheckedProgram,
+    package: Option<&ImportedPackage>,
+) -> Result<MirDeclarations, CompilerError> {
+    let _declare = timing::span("declare");
+    let Declared {
+        declarations,
+        invariant_errors,
+    } = declare_program(checked, package.map(|package| &package.declarations));
+    if invariant_errors.is_empty() {
+        Ok(declarations)
+    } else {
+        Err(CompilerError::Verify(invariant_errors))
     }
 }
 

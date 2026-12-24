@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3511**.
+Next free ID: **R3522**.
 
 ## Ordered Work
 
@@ -1231,7 +1231,8 @@ entry names its slice there.
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
   `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`,
-  `waist-w4c`, `waist-w4c-retire`, and `waist-w4d` tracks, and W5 the `waist-w5` track, so each loop run lands
+  `waist-w4c`, `waist-w4c-tests`, `waist-w4c-op-tests`, `waist-w4c-retire`,
+  and `waist-w4d` tracks, and W5 the `waist-w5` track, so each loop run lands
   in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
@@ -1423,9 +1424,162 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - `CompiledProgram::artifact_mir` joins the declarations the artifact
     needs to a `MirProgram`. Gather them on the module.
   - Read the declarations and the entry names from the module's own ops.
+  - `import-mojo` prints an export of a compiled program, so it refuses one
+    that fails its ownership check. Upstream's prints what the parser built.
+    Print the module `Compiler::import_source` returns.
   - Done when `emit-mir`, `import-mojo`, `exec`, and `opt` build no
     `MirProgram`.
   - Depends on R3499, R3500, R3503.
+  - Model: Opus, Not Planned.
+
+### Move The Waist: The Front End's And The Backend's Tests Read Ops
+
+Track: `waist-w4c-tests`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i: the tests that
+assert on MIR assert on ops, so that nothing holds `mojito-mir` in place but
+its own tests. A test of what the emitter builds is a case of
+`tests/emission/`, in the shape of upstream's `Mojo/test/mojo-parser`: a Mojo
+program with the ops it expects written beside it
+(`tests/emission/README.md`). The first 63 tests of `tests/mir_test.rs` were
+ported on 2026-12-24 (R3507). The dialect crate's own tests are the
+`waist-w4c-op-tests` track.
+
+- [ ] **R3511 The tests of declarations, calls, and loans assert on MIR
+  instructions**
+
+  Slice W4.11i2 of `docs/pliron-backend-pivot-plan.md`. The 54 tests of
+  `tests/mir_test.rs` from line 264 to line 3031 match `MirInstr` in the
+  export of what the emitter built.
+  - Port each to a case under `tests/emission/`, at the earliest stage that
+    shows its claim, and see each check fail on a changed input before the
+    original goes.
+  - Those that read only declarations (lines 346, 582, and 1438 to 1639)
+    assert on `CompiledProgram::declarations()` in `tests/emit_test.rs`.
+  - Line 1642 is a checker error and goes to `tests/checker_test.rs`.
+  - Lines 628 and 718 also edit MIR for its verifier. That half goes to
+    `tests/verify_test.rs`.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3512 The tests of iteration, operands, closures, and callables
+  assert on MIR instructions**
+
+  Slice W4.11i3 of `docs/pliron-backend-pivot-plan.md`. The 76 tests of
+  `tests/mir_test.rs` from line 3034 to its end, ported as R3511's are.
+  - Lines 5415 to 5501 read function names alone.
+  - Line 5504 is a checker error.
+  - Lines 5118, 5184, and 5526 each have a half for `tests/verify_test.rs`.
+  - Done when `tests/mir_test.rs` is deleted.
+  - Depends on R3511, which empties the first half of the file and its
+    helpers.
+  - Model: Opus, Planned.
+
+- [ ] **R3513 The other front-end tests read a program through MIR**
+
+  Slice W4.11i4 of `docs/pliron-backend-pivot-plan.md`.
+  - `tests/compiler_test.rs`: 37 functions, most reading `concrete_mir()` for
+    instance names, counts, and entries, which the elaborated module holds
+    (`CompiledProgram::module_at`).
+    `a_package_reads_back_to_the_bytes_it_was_written_as` reads the package's
+    own format and is R3500's.
+  - `tests/symbol_test.rs`, `tests/overload_rejection_test.rs`, and
+    `tests/checker_test.rs` call `lower_program` for names and declarations,
+    which the emitted module and `emit::declare_program` answer.
+  - `tests/comptime_test.rs`, `tests/param_callable_value_test.rs`, and two
+    reads of `elaborated_mir().invariant_errors` in `tests/corpus_test.rs`.
+  - `tests/emit_test.rs` takes names from `mir()`, and `checked_body` exports
+    and prints each body for the MIR verifier.
+  - `tests/lowered_memory/`, which one test of `tests/artifact_exec_test.rs`
+    uses, builds MIR. Write its module in dialect text.
+  - Done when none of these names `mojito::mir`, but for the package test.
+  - Depends on R3502, since `checked_body` verifies through MIR until then.
+  - Model: Opus, Planned.
+
+- [ ] **R3514 The native backend's integration tests compile from MIR**
+
+  Slice W4.11i5 of `docs/pliron-backend-pivot-plan.md`.
+  `mojito_pliron::compile_mir` has no caller but tests, which hand it
+  `drop_elaborated_mir()`.
+  - Sites: `tests/pliron_backend_test.rs`, `tests/pliron_debug_test.rs`,
+    `tests/pliron_opt_regression_test.rs`, `tests/pliron_repro_test.rs`,
+    `tests/dialect_lowering_test.rs`, `tests/heavy/main.rs`, and one unit test
+    of `crates/mojito-pliron/src/lib.rs`.
+  - Compile through `elaborate_generators` and `compile_staged`, then delete
+    `compile_mir`.
+  - `compile_mir` exists for a root requested by name, the scalar entry under
+    test. Probe whether `Compiler::with_exports` gives the elaborator that
+    root.
+  - Depends on R3500, R3503.
+  - Model: Opus, Planned.
+
+- [ ] **R3515 The elaborator's unit tests build and read MIR**
+
+  Slice W4.11i6 of `docs/pliron-backend-pivot-plan.md`. The 80 tests of
+  `crates/mojito-native/src/native/mono/tests.rs` elaborate
+  `drop_elaborated_mir()`, and match `MirInstr` in what comes back.
+  - Elaborate the module, and assert on the `kgen.func` ops or their text.
+  - A test that edits MIR to provoke a refusal writes the generator in dialect
+    text (`print::parse_module`).
+  - Depends on R3500, R3503.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3516 The LLVM lowering's unit tests build MIR**
+
+  Slice W4.11i7 of `docs/pliron-backend-pivot-plan.md`. The 57 tests of
+  `crates/mojito-pliron/src/kgen_to_llvm/tests.rs` build a `MirProgram`,
+  import it, and lower the ops.
+  - Write the `kgen.func` each lowers in dialect text, and keep every
+    refusal test.
+  - Depends on R3503.
+  - Model: Opus, Not Planned.
+
+### Move The Waist: The Dialects' Op Tests Build Ops
+
+Track: `waist-w4c-op-tests`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i's last part: 29
+test files of `crates/mojito-dialect/src` build a `MirProgram`, import it,
+and export it again. Each op is written with its constructor instead, or as
+dialect text read by `print::parse_module`, and every refusal keeps its test.
+
+- [ ] **R3517 The tests of the `kgen` ops build them from MIR**
+
+  Slice W4.11i8 of `docs/pliron-backend-pivot-plan.md`. 115 tests, in
+  `kgen/{aggregate,call,comptime,constant,variant}/tests.rs`.
+  - The other dialects' tests share the helpers of `kgen/call/tests.rs`
+    (`body`, `crosses`, `first`, `invalid`, `module`, `program`, `refused`).
+    Write their successors over ops first, beside the old ones.
+  - Depends on R3502, which decides the rules an op's verifier holds.
+  - Model: Opus, Planned.
+
+- [ ] **R3518 The tests of the `pop` ops build them from MIR**
+
+  Slice W4.11i9 of `docs/pliron-backend-pivot-plan.md`. 162 tests, in
+  `pop/{array,atomic,call,memory,scalar,simd,variant}/tests.rs`.
+  - Depends on R3517, for the helpers.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3519 The tests of the `lit` and `mojito` ops build them from MIR**
+
+  Slice W4.11i10 of `docs/pliron-backend-pivot-plan.md`. 63 tests, in
+  `lit/{ownership,pack,structs,traits,var}/tests.rs` and
+  `mojito/{call,lifecycle}/tests.rs`.
+  - Depends on R3517, for the helpers.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3520 The tests of `hlcf`, the fold, and the passes build their
+  functions from MIR**
+
+  Slice W4.11i11 of `docs/pliron-backend-pivot-plan.md`. 106 tests, in
+  `hlcf/tests.rs`, `fold/tests.rs`, one of
+  `transforms/pre_elaboration.rs`, and the `tests.rs` files under
+  `transforms/{canonicalize,check_lifetimes,cse,lower_lit_ops,lower_lit_types,symbol_uses}`.
+  - A pass test that compares a whole function is a golden case under
+    `tests/dialect_passes/`.
+  - Delete the helpers of `kgen/call/tests.rs` that build MIR once no test
+    calls them.
+  - Depends on R3517, R3518, R3519.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: MIR Is Deleted
@@ -1433,26 +1587,11 @@ deletes it. The `waist` track's intro holds the stage's rules.
 Track: `waist-w4c-retire`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c`: what asserts on MIR is moved, and the crate and the
-import and export are deleted. What the emitter kept to match the MIR
+after `waist-w4c`, `waist-w4c-tests`, and `waist-w4c-op-tests`: the crate and
+the import and export are deleted. What the emitter kept to match the MIR
 lowering's text went with R3505 (2026-12-23), and the declaration pass and
 the closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
 track's intro holds the stage's rules.
-
-- [ ] **R3507 The lowering tests assert on MIR instructions**
-
-  Slice W4.11i of `docs/pliron-backend-pivot-plan.md`. About 550
-  assertions of `tests/mir_test.rs` match `MirInstr` in the export of what
-  the emitter built.
-  - Assert on ops, or on the module's text, and keep each test's claim.
-  - The smaller readers go with it: `tests/compiler_test.rs`,
-    `tests/comptime_test.rs`, `tests/param_callable_value_test.rs`,
-    `tests/checker_test.rs`, `tests/emit_test.rs`,
-    `tests/lowered_memory/`, and one test each in `tests/symbol_test.rs`,
-    `tests/overload_rejection_test.rs`, and `tests/pliron_backend_test.rs`.
-  - Done when `CompiledProgram::mir` has no reader in `tests/`.
-  - Depends on R3499.
-  - Model: Opus, Planned.
 
 - [ ] **R3508 The MIR text and the round trips through the dialects are kept
   for tests alone**
@@ -1464,13 +1603,15 @@ track's intro holds the stage's rules.
     `tests/snapshots/mir/`, and its document is `docs/mir-text-format.md`.
   - The round trips are `crates/mojito-dialect/src/round_trip.rs`,
     `tests/heavy/round_trip.rs`, and their tests in
-    `tests/dialect_test.rs`.
+    `tests/dialect_test.rs`. `measure.rs` and `inventory.rs` beside the first
+    hold 14 tests more over MIR.
   - `examples/dialect_census.rs` and `examples/elaborate_census.rs` read
     both.
   - Port what tests an op to the pass goldens or an op's own tests, and
     delete the rest.
   - Done when nothing outside `mojito-mir` prints MIR.
-  - Depends on R3504, R3507.
+  - Depends on R3504, and on R3512, R3513, R3514, R3515, R3516, and R3520,
+    after which no other test reads MIR.
   - Model: Opus, Not Planned.
 
 - [ ] **R3509 The native backend and the VM still name MIR's types**
@@ -8395,6 +8536,26 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3521 A method named `__moveinit__` or `__copyinit__` is taken as the
+  struct's move or copy initializer**
+
+  A `Movable` struct whose `def __moveinit__(out self, deinit take: Self)`
+  prints runs it at `var b = a^`. At the pin the two names are ordinary
+  methods, and the body's `self.n = take.n` is rejected with "'None' has no
+  attributes". The pin's spellings are `def __init__(out self, *, deinit move:
+  Self)` and `def __init__(out self, *, copy: Self)`, which Mojito takes too.
+  - `Checker`'s member table keys both spellings by the old names, which are
+    also the symbols of the synthesized members. Reject the written name and
+    keep the symbol.
+  - Probe: the copy spelling is accepted by the check and then fails in the
+    emitter, "call.keywords is not emitted yet".
+  - Sites: snippets of `tests/vm_test.rs`, `tests/checker_test.rs`, and
+    `tests/overload_rejection_test.rs` spell them. No fixture under `assets/`
+    does.
+  - Found while landing R3507 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3492 A compile-time operation on an `IntLiteral` and a
   `FloatLiteral` folds, or fails to, unlike the pin**
 
@@ -9857,8 +10018,7 @@ Track: `divergences`.
     `comptime Element`, which the pin's does not, so `def first[C:
     Iterable](items: C, default: C.Element) -> C.Element` is accepted
     where the pin reports "'Iterable' value has no attribute 'Element'".
-    Snippets in `tests/vm_test.rs` and `tests/mir_test.rs` use that
-    signature.
+    Snippets in `tests/vm_test.rs` use that signature.
   - The bundled `List.__init__` from an iterable spells upstream's `for
     var value in iterable` and `rebind_var[type_of(self).T](value^)`, but
     its loop binds the iterable's `Element`, not the iterator's.
@@ -14115,7 +14275,7 @@ follow-ups the landed producer stages filed come last.
   - Lever: a `Vec<BasicBlock>` in `Lower` and `Cfg`, with `BlockId` an
     index, and `mojito-hir`'s `petgraph` dependency dropped.
   - Callers: `mir::reassigned_names` walks `cfg.g.node_indices()`;
-    `tests/hir_test.rs` and `tests/mir_test.rs` use the counts.
+    `tests/hir_test.rs` uses the counts.
   - Upstream has no HIR, so this only removes a shape upstream lacks.
   - Found while landing R873 (2026-10-14).
   - Depends on nothing.

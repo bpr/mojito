@@ -89,6 +89,20 @@ failing corpus trial to its file through the harness); a
 fixture that is red today waits for the entry that owns it, so the tier
 stays green until something regresses.
 
+### Emission cases
+
+`tests/emission/` holds Mojo programs with the ops expected of them written
+in `# CHECK` lines. Run one by its trial, and read the ops it matched in the
+file it writes:
+
+```sh
+cargo nextest run --test emission_test emission::exprs::subscripts
+less target/tmp/emission/exprs/subscripts.CHECK.mlir
+```
+
+`tests/emission/README.md` has the `# RUN:` lines a case may use and the
+rules for writing one.
+
 ### Stdlib-name literals
 
 `scripts/check-stdlib-names` (a `scripts/check` step, under a second) keeps

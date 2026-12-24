@@ -350,6 +350,13 @@ dialects, dialect text in and the printed module out, run by
 (`tests/dialect_passes/README.md`). A rule only MIR's verifier holds is
 tested in `tests/verify_test.rs`.
 
+`tests/emission/<directory>/` holds the tests of what the emitter builds, in
+the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with
+`# CHECK` lines matched against its ops at the point of the pipeline its
+`# RUN:` line names, run by `tests/emission_test.rs`
+(`tests/emission/README.md`). A new assertion on emitted or lowered ops is a
+case there, never an assertion on `MirInstr`.
+
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for
 snippet programs that keep executable statements at module scope): the VM

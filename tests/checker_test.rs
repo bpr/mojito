@@ -138,6 +138,43 @@ fn own_declaring<'c>(
         .collect()
 }
 
+/// The methods of the program's own calls whose receiver is a copy of a
+/// place ([`ImplicitOp::Copy`]) under the consumption a `deinit` or `var`
+/// receiver makes of it ([`ImplicitOp::Consume`]).
+fn copied_consumed_receivers(checked: &mojito::checked::CheckedProgram) -> Vec<&str> {
+    let tables = checked.tables();
+    let operand = |expression: &mojito::checked::CheckedExpr| match expression.op {
+        CheckedOp::Implicit {
+            op: ImplicitOp::Consume { .. },
+            operand,
+        } => tables.expression(operand),
+        _ => None,
+    };
+    own_expressions(checked)
+        .filter_map(|expression| match &expression.op {
+            CheckedOp::MethodCall { object, method, .. }
+            | CheckedOp::Member {
+                object,
+                field: method,
+                ..
+            } => Some((method.as_str(), tables.expression(*object)?)),
+            _ => None,
+        })
+        .filter(|(_, object)| {
+            operand(object).is_some_and(|copied| {
+                matches!(
+                    copied.op,
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Copy,
+                        ..
+                    }
+                )
+            })
+        })
+        .map(|(method, _)| method)
+        .collect()
+}
+
 /// Like [`ok`], with the standard library linked.
 fn ok_std(source: &str) {
     check_with_std(source).expect("expected the program to type-check");
@@ -4111,48 +4148,36 @@ fn public_tuple_satisfies_comparable() {
 }
 
 #[test]
+fn implicitly_copied_tuple_transform_receivers_consume_the_copy() {
+    let source = "def main():\n    var pair = Tuple(1, 2)\n    var suffix = Tuple(3)\n    var reversed = pair.reverse()\n    var joined = pair.concat(suffix)\n    print(pair, suffix, reversed, joined)\n";
+    let checked = checked_with_std(source).expect("check");
+    assert_eq!(copied_consumed_receivers(&checked), ["reverse", "concat"]);
+}
+
+#[test]
+fn a_struct_subscript_over_int_takes_no_other_indexer() {
+    // `Row`'s subscripts take an `Int`, which the pin converts no other
+    // `Indexer` to ("value passed to 'i' cannot be converted from 'Offset'
+    // to 'Int'"); the bundled `List` declares upstream's `Some[Indexer]`
+    // overloads, which take one as it is.
+    let program = |container: &str| {
+        format!(
+            "@fieldwise_init\nstruct Offset(Indexer):\n    var value: Int\n    def __mlir_index__(self) -> __mlir_type.index:\n        return self.value.__mlir_index__()\n\nstruct Row:\n    var items: List[Int]\n    def __init__(out self):\n        self.items = [3, 7, 11]\n    def __getitem__(self, i: Int) -> Int:\n        return self.items[i]\n    def __setitem__(mut self, i: Int, v: Int):\n        self.items[i] = v\n\ndef main():\n    var values = {container}\n    values[Offset(1)] = 9\n    print(values[Offset(1)])\n"
+        )
+    };
+    let error = err_std(&program("Row()")).to_string();
+    assert!(
+        error.contains("__getitem__") || error.contains("__setitem__"),
+        "{error}"
+    );
+    ok_std(&program("[3, 7, 11]"));
+}
+
+#[test]
 fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
     let source = "@fieldwise_init\nstruct Counter(ImplicitlyCopyable):\n    var value: Int\n    def take(deinit self) -> Int:\n        return self.value\n    def take_param[n: Int](deinit self) -> Int:\n        return self.value + n\n\ndef main():\n    var counter = Counter(40)\n    print(counter.take())\n    print(counter.take_param[2]())\n    print(counter.value)\n";
     let checked = checked_with_std(source).expect("check");
-    let tables = checked.tables();
-    // Each consuming receiver is a copy of `counter`'s place
-    // (`ImplicitOp::Copy`) under the `deinit` receiver's consumption
-    // (`ImplicitOp::Consume`), the object of the call that consumes it.
-    let copied_objects = own_expressions(&checked)
-        .filter_map(|expression| match &expression.op {
-            mojito::checked::CheckedOp::MethodCall { object, method, .. }
-            | mojito::checked::CheckedOp::Member {
-                object,
-                field: method,
-                ..
-            } => Some((method.as_str(), tables.expression(*object)?)),
-            _ => None,
-        })
-        .filter(|(_, object)| {
-            let mojito::checked::CheckedOp::Implicit {
-                op: mojito::checked::ImplicitOp::Consume { .. },
-                operand,
-            } = object.op
-            else {
-                return false;
-            };
-            tables.expression(operand).is_some_and(|copied| {
-                matches!(
-                    copied.op,
-                    mojito::checked::CheckedOp::Implicit {
-                        op: mojito::checked::ImplicitOp::Copy,
-                        ..
-                    }
-                )
-            })
-        })
-        .map(|(method, _)| method)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        copied_objects,
-        ["take", "take_param"],
-        "{copied_objects:#?}"
-    );
+    assert_eq!(copied_consumed_receivers(&checked), ["take", "take_param"]);
     assert!(own_expressions(&checked).any(|expression| {
         matches!(expression.op, mojito::checked::CheckedOp::Invoke { .. })
             && expression
