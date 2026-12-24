@@ -1,20 +1,21 @@
-//! Supported Pliron native backend below Mojito's verified-MIR waist.
+//! Supported Pliron native backend below the elaborator.
 //!
-//! Compiles the checked scalar subset of verified, drop-elaborated MIR —
+//! Compiles the checked scalar subset of the concrete program —
 //! Int/UInt/Float64/Bool constants, every scalar operator and the builtin
 //! conversions, keyword/default call binding, checked runtime traps through
 //! `mjrt_trap`, blocks, branches, direct calls, recursion, and return — plus
 //! strings, aggregates, and allocation (Stage 3) and Stage 4's exceptional
 //! control flow and references: raising functions with tagged `{tag, ok,
 //! err}` outcomes and explicit CFG edges, structural `try`/`except`/`else`/
-//! `finally`, flag-guarded destruction consuming drop-elaborated MIR exactly
+//! `finally`, flag-guarded destruction, its drops elaborated before the backend exactly
 //! as emitted, references as verified place addresses, and test-lane
 //! lifecycle-event tracing — to pliron's LLVM dialect and on to LLVM IR,
 //! bitcode, objects, and host executables at `O0` or `release`. The CLI's
 //! `run --backend pliron` executes the advertised subset through a temporary
 //! executable; every unsupported construct fails with a contextual diagnostic
-//! rather than falling back to the VM. The backend consumes `MirProgram`
-//! facts exclusively; it imports no AST, HIR, or checker representation.
+//! rather than falling back to the VM. The backend consumes the elaborator's
+//! `kgen.func` ops exclusively ([`StagedProgram`]); it imports no AST, HIR,
+//! or checker representation.
 //! Pins, divergence policies, and design notes: `docs/notes/pliron-stage4.md`
 //! (earlier stages: `pliron-stage1.md` through `pliron-stage3.md`).
 
@@ -31,7 +32,7 @@ use std::path::Path;
 use mojito_common::token::LineIndex;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::transforms::finish::ConcretePipeline;
-use mojito_mir::mir::{MirProgram, SourcePoint};
+use mojito_mir::mir::SourcePoint;
 use mojito_native::native::mono::{MonoError, MonoErrorKind};
 
 pub use emit::link_object;
@@ -76,7 +77,7 @@ pub struct StagedProgram<'a> {
 /// it is lowered, or refused naming the first op no pass converts. It
 /// verifies the lowered IR, runs the mem2reg/DCE cleanup pipeline, and
 /// verifies again. Every entry in `options.entries` must be one of the
-/// program's entry roots.
+/// roots the program was elaborated from.
 ///
 /// # Errors
 ///
@@ -139,28 +140,6 @@ pub fn lower_finished_to_llvm(
 ) -> Result<LoweredModule, PlironError> {
     let entries = concrete_entries(&staged.entries, options)?;
     lower_through_dialects(staged, &entries, options)
-}
-
-/// Elaborate drop-elaborated MIR from `options.entries` and compile it.
-///
-/// The elaborator's `kgen.func` ops
-/// ([`mojito_native::native::elaborate::elaborate`]) are compiled by
-/// [`compile_staged`], the optimizing pipeline run over them, their spans
-/// and call sites placed against `options.sources`.
-///
-/// This is the entry for a root a caller requests by name (a scalar entry
-/// under test), which the driver's elaboration does not hold.
-///
-/// # Errors
-///
-/// A program its producer recorded invariant errors in, an instance the
-/// elaborator refuses, and every refusal of [`compile_staged`].
-pub fn compile_mir(
-    program: &MirProgram,
-    options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
-    check_invariants(program)?;
-    compile_mir_through_dialects(program, ConcretePipeline::Optimizing, options)
 }
 
 /// Render the textual LLVM declarations of the runtime ABI contract table
@@ -745,8 +724,6 @@ pub enum PlironErrorKind {
         literal: String,
         target: &'static str,
     },
-    /// The producer handed over a program with MIR invariant errors.
-    InvariantViolations(Vec<String>),
     /// The pliron verifier rejected constructed or converted IR.
     Verify(String),
     /// LLVM conversion, bitcode/object/executable emission, or JIT failure.
@@ -762,9 +739,6 @@ impl fmt::Display for PlironErrorKind {
             Self::Instantiation { construct } => f.write_str(construct),
             Self::LiteralOutOfRange { literal, target } => {
                 write!(f, "integer literal {literal} does not fit {target}")
-            }
-            Self::InvariantViolations(errors) => {
-                write!(f, "MIR invariant violations: {}", errors.join("; "))
             }
             Self::Verify(message) => write!(f, "IR verification failed: {message}"),
             Self::Emit(message) => write!(f, "emission failed: {message}"),
@@ -787,18 +761,6 @@ fn verify_module(context: &Context, module: ModuleOp) -> Result<(), PlironError>
     })
 }
 
-/// Refuse a program whose producer recorded invariant errors.
-fn check_invariants(program: &MirProgram) -> Result<(), PlironError> {
-    if program.invariant_errors.is_empty() {
-        return Ok(());
-    }
-    Err(PlironError {
-        function: None,
-        kind: PlironErrorKind::InvariantViolations(program.invariant_errors.clone()),
-        location: None,
-    })
-}
-
 /// Lower the whole of `staged` through the dialects.
 fn lower_through_dialects(
     staged: StagedProgram<'_>,
@@ -817,52 +779,6 @@ fn finish_through_dialects(
 ) -> Result<(), PlironError> {
     let sources = SourceLines::new(&options.sources);
     kgen_to_llvm::finish_staged(staged, &|span| sources.point(span))
-}
-
-/// [`compile_mir`] through the dialects: `program`'s generators elaborated
-/// from `options.entries` ([`mojito_native::native::elaborate::elaborate`])
-/// and compiled ([`compile_staged`]), its spans and call sites placed
-/// against `options.sources`.
-fn compile_mir_through_dialects(
-    program: &MirProgram,
-    pipeline: ConcretePipeline,
-    options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
-    let sources = SourceLines::new(&options.sources);
-    let locate = |span: &SourceSpan| sources.point(span);
-    let mut context = Context::new();
-    mojito_dialect::register(&mut context).map_err(|error| PlironError {
-        function: None,
-        kind: PlironErrorKind::Unsupported {
-            construct: error.disp(&context).to_string(),
-        },
-        location: None,
-    })?;
-    let elaborated = mojito_native::native::elaborate::elaborate(
-        &mut context,
-        &locate,
-        Some((
-            &locate,
-            mojito_dialect::lowering_detail::PlacementFor::Lowering,
-        )),
-        program,
-        None,
-        &options.entries,
-        mojito_native::native::elaborate::ElaboratorOptions {
-            target: Some(&options.target),
-            optimize_interpreter: pipeline == ConcretePipeline::Mandatory,
-        },
-    )
-    .and_then(mojito_native::native::elaborate::Elaborated::whole)?;
-    let staged = StagedProgram {
-        context,
-        module: elaborated.module,
-        entries: elaborated.entries,
-        pipeline,
-        exports: &[],
-        locate: &locate,
-    };
-    compile_staged(staged, options)
 }
 
 /// Run the cleanup passes over the module `lowered`, whose requested
@@ -910,7 +826,7 @@ fn concrete_entries(
         .map(|entry| {
             entries.get(entry).cloned().ok_or_else(|| {
                 unsupported(&format!(
-                    "entry function `{entry}` (not found in the MIR program)"
+                    "entry function `{entry}` (not a root of the elaborated program)"
                 ))
             })
         })
@@ -932,8 +848,8 @@ fn unsupported(construct: &str) -> PlironError {
 ///
 /// It is where the lowering through the dialects places a span
 /// ([`kgen_to_llvm::finish_staged`]), and an elaboration given it places
-/// its generators by it as it imports them
-/// (`mojito_native::native::elaborate::elaborate`).
+/// its generators by it
+/// (`mojito_native::native::elaborate::elaborate_module`).
 pub struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
 
 impl<'s> SourceLines<'s> {
@@ -987,28 +903,5 @@ mod tests {
             .expect_err("a value-less return in an i64 function must fail verification");
         assert!(matches!(error.kind, PlironErrorKind::Verify(_)), "{error}");
         assert!(error.to_string().contains("verification failed"), "{error}");
-    }
-
-    /// A program carrying producer invariant errors is refused up front.
-    #[test]
-    fn pliron_compile_refuses_invariant_errors() {
-        let program = MirProgram {
-            functions: Vec::new(),
-            declarations: mojito_mir::mir::MirDeclarations::default(),
-            invariant_errors: vec!["broken".to_string()],
-        };
-        let options = CompileOptions {
-            entries: Vec::new(),
-            sources: Vec::new(),
-            target: NativeTarget::host().expect("supported host"),
-            trace_lifecycle: false,
-        };
-        let Err(error) = compile_mir(&program, &options) else {
-            panic!("a program with invariant errors must be refused");
-        };
-        assert!(matches!(
-            error.kind,
-            PlironErrorKind::InvariantViolations(_)
-        ));
     }
 }

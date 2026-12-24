@@ -18,7 +18,7 @@ const FIXTURE_NAME: &str = "pliron_fixture.mojo";
 #[path = "pliron_support/mod.rs"]
 mod support;
 
-use support::{compile_program, host_target, runtime_jit_symbols};
+use support::{compile_program, host_target, program_entries, runtime_jit_symbols};
 
 /// The JIT mapping is the whole runtime function contract, in its order.
 #[test]
@@ -34,8 +34,8 @@ fn runtime_jit_symbols_cover_the_contract() {
     assert_eq!(mapped, contract);
 }
 
-/// Compile `src` through the production pipeline, exporting `entries`, and
-/// hand its cached post-drop MIR to the Pliron backend with them.
+/// Compile `src` natively through the production pipeline, exporting
+/// `entries` and requesting them.
 fn native_compile(src: &str, entries: &[&str]) -> NativeModule {
     let compiler = Compiler::default()
         .with_target(host_target())
@@ -49,7 +49,7 @@ fn native_compile(src: &str, entries: &[&str]) -> NativeModule {
         target: host_target(),
         trace_lifecycle: false,
     };
-    native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))
 }
 
@@ -61,9 +61,6 @@ def fib(n: Int) -> Int:
 
 def compute() -> Int:
     return fib(10)
-
-def main():
-    print(compute())
 ";
 
 /// Every multi-lane SIMD form (construction, splat, elementwise, compare,
@@ -85,9 +82,6 @@ def compute() -> Int:
     if m.reduce_and() and not flags.reduce_or():
         total += 1
     return total + Int(g.reduce_max()) + Int(w.reduce_mul()) + Int(f.reduce_add())
-
-def main():
-    print(compute())
 ";
 
 #[test]
@@ -131,7 +125,13 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 v13 = llvm.call @mj_fib (v11) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !16;
                 v14 = llvm.add v12, v13 <{nsw=false,nuw=false}>: builtin.integer i64 !17;
                 llvm.return v14 !18
-            } !19
+            } !19;
+            llvm.func @mj__u_utoplevel_u_u: llvm.func <llvm.void () variadic = false>
+              [llvm_function_linkage: llvm.linkage InternalLinkage]
+            {
+              ^block7v1():
+                llvm.return
+            } !20
         }
 
         outlined_attributes:
@@ -154,7 +154,8 @@ fn fib_lowers_verifies_and_prints_canonically() {
         !16 = @[callsite(name: "fib", loc: ("pliron_fixture.mojo": line: 4, column: 25) at "pliron_fixture.mojo": line: 7, column: 12)], []
         !17 = @[callsite(name: "fib", loc: ("pliron_fixture.mojo": line: 4, column: 12) at "pliron_fixture.mojo": line: 7, column: 12)], []
         !18 = @["pliron_fixture.mojo": line: 7, column: 12], []
-        !19 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]"#]].assert_eq(&line_ends_trimmed(&canonical(&module)));
+        !19 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
+        !20 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]"#]].assert_eq(&line_ends_trimmed(&canonical(&module)));
 }
 
 #[test]
@@ -818,7 +819,7 @@ fn executable_and_object_emission() {
         target: host_target(),
         trace_lifecycle: false,
     };
-    let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    let mut module = compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -873,7 +874,7 @@ fn print_fixture_exes_match_vm_output() {
             target: host_target(),
             trace_lifecycle: false,
         };
-        let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+        let mut module = compile_program(&compiled, &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         for (level, opt) in [("O0", OptLevel::O0), ("release", OptLevel::Release)] {
@@ -1118,7 +1119,7 @@ fn native_error(src: &str, entries: &[&str]) -> String {
         target: host_target(),
         trace_lifecycle: false,
     };
-    let error = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    let error = compile_program(&compiled, &options)
         .err()
         .expect("the backend must reject this fixture");
     error.display_with_sources(&options.sources)
@@ -1185,22 +1186,13 @@ fn lifecycle_event_traces_match_the_vm() {
         let mojito::Backend::Vm(vm) = &backend;
         let vm_events: Vec<String> = vm.lifecycle_log().expect("log enabled").to_vec();
 
-        let mut entries = vec!["main".to_string()];
-        if compiled
-            .drop_elaborated_mir()
-            .functions
-            .iter()
-            .any(|(name, _)| name == "__toplevel__")
-        {
-            entries.push("__toplevel__".to_string());
-        }
         let options = CompileOptions {
-            entries,
+            entries: program_entries(&compiled),
             sources: vec![(fixture.to_string(), src.clone())],
             target: host_target(),
             trace_lifecycle: true,
         };
-        let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+        let mut module = compile_program(&compiled, &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("traced");
@@ -1324,12 +1316,14 @@ mod native_abi_cross_checks {
         LLVMOffsetOfElement, LLVMTargetDataRef,
     };
     use llvm_sys::target_machine::LLVMGetHostCPUName;
-    use mojito::Compiler;
     use mojito::ast::Dtype;
+    use mojito::dialect::export::export_declarations;
+    use mojito::dialect::types::ExportContext;
     use mojito::native::layout::{LayoutCx, StructFieldIndex, StructLayout};
     use mojito::native::rt_abi::{self, CAbiTy, RtFieldTy};
     use mojito::native::target::{NativeTarget, TargetCpu, Triple, host_cpu_name};
     use mojito::types::{Ty, TyKind, canonical_simd_ty, simd_shape};
+    use mojito::{Compiler, ModuleStage};
 
     use super::{EXE_MAIN, FIXTURE_NAME, host_target};
 
@@ -1519,13 +1513,16 @@ def main() raises:
             .with_target(host_target())
             .compile_source(program, std::path::Path::new(FIXTURE_NAME))
             .expect("compiles");
-        let mut structs = mojito::mir::struct_field_index(
-            &compiled
-                .concrete_mir()
-                .expect("elaborates")
-                .program
-                .declarations,
-        );
+        let (ctx, module) = compiled
+            .module_at(ModuleStage::Concrete)
+            .expect("elaborates");
+        let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
+            .expect("the concrete declarations read");
+        let mut structs = StructFieldIndex::default();
+        for declaration in declarations.structs {
+            let fields = declaration.fields.into_iter().map(|(_, ty)| ty);
+            structs.insert(declaration.name, fields.collect());
+        }
         structs.insert("Pair".to_string(), vec![Ty::int(), Ty::bool()]);
         structs.insert(
             "Outer".to_string(),
@@ -1706,11 +1703,8 @@ def main():
                 target: host_target(),
                 trace_lifecycle: false,
             };
-            let mut module =
-                mojito::backend::pliron::compile_mir(compiled.drop_elaborated_mir(), &options)
-                    .unwrap_or_else(|error| {
-                        panic!("{}", error.display_with_sources(&options.sources))
-                    });
+            let mut module = super::compile_program(&compiled, &options)
+                .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
             let dir = tempfile::tempdir().expect("tempdir");
             let exe = dir.path().join("abi_inspect");
             module

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A function `Compiler::with_exports` names is a root of the elaboration when
+  it declares no parameter, as upstream's exported generators are
+  (`kgen::module::elaboration_roots`). It was only kept by the passes before
+  (R3514).
+
+- `mojito::backend::pliron::compile_mir` and
+  `PlironErrorKind::InvariantViolations` are gone. Export the function and
+  compile the program's ops with `compile_staged`. `native::elaborate::elaborate`
+  takes no placement (R3514).
+
 - `mojito::mir::{lower_program, emitted_program}` and
   `emission::emitted_program` are gone. A checked program's functions are the
   ops of the module `emission::emit_declared_program` builds, and its

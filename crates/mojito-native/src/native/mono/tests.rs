@@ -54,7 +54,6 @@ fn specialize_against(
     let elaborated = crate::native::elaborate::elaborate(
         &mut ctx,
         &|_| None,
-        None,
         program,
         package,
         roots,

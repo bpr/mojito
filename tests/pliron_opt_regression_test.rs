@@ -13,18 +13,14 @@ use std::path::Path;
 
 use mojito::Compiler;
 use mojito::backend::pliron as native;
-use native::{CompileOptions, DebugInfo, NativeTarget, OptLevel};
+use native::{CompileOptions, DebugInfo, OptLevel};
+
+#[path = "pliron_support/mod.rs"]
+mod support;
+
+use support::{compile_program, host_target};
 
 const FIXTURE_NAME: &str = "pliron_opt_regression.mojo";
-
-/// The host triple with the `x86-64` baseline CPU, as in
-/// `pliron_support::host_target`.
-const fn host_target() -> NativeTarget {
-    NativeTarget::new(
-        mojito::native::target::Triple::host()
-            .expect("pliron tests require a supported host target"),
-    )
-}
 
 /// Compile `src` once, run it on the VM, then build and run executables at
 /// both profiles; stdout must be byte-identical everywhere with exit 0.
@@ -42,7 +38,7 @@ fn assert_vm_o0_release_agree(name: &str, src: &str) {
         target: host_target(),
         trace_lifecycle: false,
     };
-    let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    let mut module = compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
     let dir = tempfile::tempdir().expect("tempdir");
     for (level, opt) in [("O0", OptLevel::O0), ("release", OptLevel::Release)] {
@@ -85,7 +81,7 @@ fn assert_trap_parity(name: &str, src: &str) -> i32 {
         target: host_target(),
         trace_lifecycle: false,
     };
-    let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    let mut module = compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
     let dir = tempfile::tempdir().expect("tempdir");
     let mut outcomes = Vec::new();

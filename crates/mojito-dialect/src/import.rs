@@ -33,8 +33,7 @@
 //! The lowering to LLVM reads its ops in another form, one location each
 //! and no names but the error slots, which
 //! [`crate::lowering_detail::place_for_lowering`] gives a module of this
-//! form. The elaborator places its generators as it imports them
-//! ([`GeneratorModule::placed`]) or takes their module
+//! form. The elaborator places its generators as it takes their module
 //! ([`GeneratorModule::of_module`]), one location each, their values named.
 //!
 //! A constant is a `kgen.param_constant` typed by its register, and the
@@ -289,7 +288,7 @@ pub fn import_parametric_program(
         locate,
         shadow: Shadow::Parametric,
     };
-    GeneratorModule::build(ctx, program, crossing, None).map(|built| built.module)
+    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
 }
 
 /// The module standing for the lowered concrete `program`, its locations
@@ -327,8 +326,8 @@ pub struct GeneratorModule<'a> {
     /// The function op each symbol names: a body's generator, or a
     /// bodiless declaration's `kgen.extern_generator`.
     symbols: HashMap<String, Ptr<Operation>>,
-    /// Where each generator is placed as it is imported
-    /// ([`Self::placed`]); `None` keeps the round trip's form.
+    /// Where each generator is placed as the module takes it
+    /// ([`Self::of_module`]); `None` keeps the round trip's form.
     placement: Option<Placement<'a>>,
 }
 
@@ -345,40 +344,7 @@ impl<'a> GeneratorModule<'a> {
             locate,
             shadow: Shadow::Elaborated,
         };
-        Self::build(ctx, program, crossing, None)
-    }
-
-    /// [`Self::new`], each generator placed for `reader` as it is
-    /// imported, the program's own and each one it takes after
-    /// ([`Placement::place`]): its ops located by `place`, and its call
-    /// sites by `locate`. Its values keep their names, and for the VM its
-    /// named allocations theirs ([`PlacementFor::Interpreter`]).
-    ///
-    /// Upstream's elaborator clones generators in the form its lowering
-    /// reads, so each instance cloned from one of these carries that form,
-    /// and the lowering places only the ops elaboration made in the round
-    /// trip's ([`crate::lowering_detail::place_for_lowering`]).
-    ///
-    /// # Errors
-    ///
-    /// Every refusal of [`import_program`], and of the placement.
-    pub fn placed(
-        ctx: &mut Context,
-        program: &'a MirProgram,
-        locate: Locate<'a>,
-        place: Locate<'a>,
-        reader: PlacementFor,
-    ) -> Result<Self> {
-        let crossing = Crossing {
-            locate,
-            shadow: Shadow::Elaborated,
-        };
-        Self::build(
-            ctx,
-            program,
-            crossing,
-            Some(Placement::of(reader, place, locate)),
-        )
+        Self::build(ctx, program, crossing)
     }
 
     /// The module of a program declaring `declarations`, holding their
@@ -491,7 +457,15 @@ impl<'a> GeneratorModule<'a> {
     /// `declarations`: a program's, as the emitter built it and the passes
     /// before elaboration left it, or an artifact's, as it was read. A
     /// package it links is one `declarations` imports. With `place`, each is
-    /// placed for that reader ([`Self::placed`]).
+    /// placed for that reader, and so is each package body materialized after
+    /// ([`Placement::place`]): its ops located by `place`, and its call sites
+    /// by `locate`. Its values keep their names, and for the VM its named
+    /// allocations theirs ([`PlacementFor::Interpreter`]).
+    ///
+    /// Upstream's elaborator clones generators in the form its lowering
+    /// reads, so each instance cloned from one of these carries that form,
+    /// and the lowering places only the ops elaboration made in the round
+    /// trip's ([`crate::lowering_detail::place_for_lowering`]).
     ///
     /// # Errors
     ///
@@ -711,19 +685,13 @@ impl<'a> GeneratorModule<'a> {
     /// declaration without a body. A body of its package the program holds,
     /// as a whole program does, carries the package's declaration, as a
     /// materialized one does ([`Self::materialize`]).
-    fn build(
-        ctx: &mut Context,
-        program: &'a MirProgram,
-        crossing: Crossing<'a>,
-        placement: Option<Placement<'a>>,
-    ) -> Result<Self> {
+    fn build(ctx: &mut Context, program: &'a MirProgram, crossing: Crossing<'a>) -> Result<Self> {
         if let Some(finding) = program.invariant_errors.first() {
             return input_err_noloc!("a program with an invariant error does not cross: {finding}");
         }
         let declarations = &program.declarations;
         let mut built = Self {
             crossing,
-            placement,
             ..Self::declaring(ctx, declarations, crossing.locate)?
         };
         let declared: HashMap<&str, &FunctionDeclaration> = declarations
@@ -744,7 +712,6 @@ impl<'a> GeneratorModule<'a> {
                     .copied()
                     .or_else(|| declarations.function(name)),
             )?;
-            built.place(ctx, op)?;
             op.insert_at_back(built.module.get_body(ctx, 0), ctx);
             built.symbols.insert(name.clone(), op);
         }
@@ -753,7 +720,7 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// Place the function op `op` for the lowering when the module places
-    /// its generators ([`Self::placed`]).
+    /// its generators ([`Self::of_module`]).
     fn place(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
         self.placement
             .as_ref()
@@ -1271,7 +1238,7 @@ fn import_concrete(
         locate,
         shadow: Shadow::Concrete,
     };
-    GeneratorModule::build(ctx, program, crossing, None).map(|built| built.module)
+    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
 }
 
 /// The ops of `fragment`'s body imported before `before`, each value named

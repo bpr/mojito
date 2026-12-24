@@ -176,7 +176,6 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     let elaborated = elaborate(
         &mut ctx,
         &locate,
-        None,
         program,
         bodies,
         &entries,

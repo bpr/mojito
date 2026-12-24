@@ -16,7 +16,7 @@ use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::kgen_to_llvm::{finish_staged, lower_to_llvm, on_each_function};
 use mojito::backend::pliron::{
-    CompileOptions, NativeModule, NativeTarget, OptLevel, PlironError, StagedProgram, compile_mir,
+    CompileOptions, NativeModule, NativeTarget, OptLevel, PlironError, StagedProgram,
 };
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
@@ -28,6 +28,9 @@ use mojito::dialect::pliron::pass::{AnalysisManager, Pass, Passes};
 use mojito::dialect::pliron::printable::Printable;
 use mojito::token::SourceSpan;
 use mojito::{CompiledProgram, Compiler};
+
+#[path = "pliron_support/mod.rs"]
+mod support;
 
 /// Lower the program at `path` through the dialects, and print the module
 /// it lowers to.
@@ -160,7 +163,7 @@ fn compile_through_dialects(source: &str, entries: &[&str]) -> Result<NativeModu
         target: NativeTarget::host().expect("the host is a native target"),
         trace_lifecycle: false,
     };
-    compile_mir(compiled.drop_elaborated_mir(), &options)
+    support::compile_program(&compiled, &options)
 }
 
 /// `R3189`'s probe: a native compile takes the dialect path, and its

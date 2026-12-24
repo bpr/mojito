@@ -14,7 +14,12 @@ use std::process::Command;
 
 use mojito::Compiler;
 use mojito::backend::pliron as native;
-use native::{CompileOptions, DebugInfo, NativeModule, NativeTarget, OptLevel};
+use native::{CompileOptions, DebugInfo, NativeModule, OptLevel};
+
+#[path = "pliron_support/mod.rs"]
+mod support;
+
+use support::{compile_program, host_target};
 
 const FIXTURE_NAME: &str = "debug_fixture.mojo";
 
@@ -28,15 +33,6 @@ def main():
     var d: Int = 0
     print(divide(10, d))
 ";
-
-/// The host triple with the `x86-64` baseline CPU, as in
-/// `pliron_support::host_target`.
-const fn host_target() -> NativeTarget {
-    NativeTarget::new(
-        mojito::native::target::Triple::host()
-            .expect("pliron tests require a supported host target"),
-    )
-}
 
 fn native_compile(src: &str) -> NativeModule {
     native_compile_under(src, FIXTURE_NAME)
@@ -53,7 +49,7 @@ fn native_compile_under(src: &str, label: &str) -> NativeModule {
         target: host_target(),
         trace_lifecycle: false,
     };
-    native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))
 }
 

@@ -1427,7 +1427,6 @@ fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     let elaborated = elaborate(
         &mut ctx,
         &locate,
-        None,
         program,
         bodies,
         &entries,
@@ -1821,7 +1820,6 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
         let Err(error) = elaborate(
             &mut ctx,
             &locate,
-            None,
             program,
             bodies,
             &entries,
@@ -1937,7 +1935,6 @@ fn assert_elaboration_fails_as_pinned(path: &str) {
     let Err(error) = elaborate(
         &mut ctx,
         &locate,
-        None,
         program,
         bodies,
         &entries,
@@ -2025,7 +2022,6 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
     elaborate(
         &mut ctx,
         &locate,
-        None,
         program,
         bodies,
         &entries,

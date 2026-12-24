@@ -13,7 +13,7 @@ use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::result::Result;
 
-use mojito_checked::declarations::ImportedDeclarations;
+use mojito_checked::declarations::{Declarations, ImportedDeclarations};
 
 use super::ops::Signature;
 use crate::export::Packages;
@@ -119,17 +119,48 @@ pub fn linked_package(
 /// initializer `__toplevel__`, each when the module defines it.
 ///
 /// They are what a run, an artifact, and a native executable elaborate
-/// from.
+/// from, beside what the compilation exports ([`elaboration_roots`]).
 pub fn entry_roots(ctx: &Context, module: ModuleOp) -> Vec<String> {
-    let defined: Vec<String> = module_functions(ctx, module)
-        .into_iter()
-        .filter_map(|op| Signature::of(ctx, op).ok())
-        .map(|signature| signature.symbol)
-        .collect();
+    let defined = defined_symbols(ctx, module);
     ["main", MODULE_INITIALIZER]
         .into_iter()
         .filter(|entry| defined.iter().any(|name| name == entry))
         .map(str::to_string)
+        .collect()
+}
+
+/// The generators the elaboration of `module` starts from.
+///
+/// As upstream's `ElaborateGenerators` picks them, they are the entry roots
+/// and each of `exports` the module defines, else, when there are none,
+/// every generator it defines. A generator declaring a parameter is no root.
+pub fn elaboration_roots(
+    ctx: &Context,
+    module: ModuleOp,
+    declarations: &Declarations,
+    exports: &[String],
+) -> Vec<String> {
+    let mut defined = defined_symbols(ctx, module);
+    defined.retain(|name| {
+        declarations
+            .function(name)
+            .is_some_and(|declaration| declaration.param_decls.is_empty())
+    });
+    let mut roots = entry_roots(ctx, module);
+    for export in exports {
+        if defined.contains(export) && !roots.contains(export) {
+            roots.push(export.clone());
+        }
+    }
+    if roots.is_empty() { defined } else { roots }
+}
+
+/// The symbols of the functions `module` defines, in its order.
+fn defined_symbols(ctx: &Context, module: ModuleOp) -> Vec<String> {
+    module_functions(ctx, module)
+        .into_iter()
+        .filter_map(|op| Signature::of(ctx, op).ok())
+        .map(|signature| signature.symbol)
         .collect()
 }
 

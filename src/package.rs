@@ -1202,7 +1202,6 @@ mod tests {
         crate::native::elaborate::elaborate(
             &mut ctx,
             &|_| None,
-            None,
             mir,
             Some(bodies),
             &crate::mir::entry_roots(mir),

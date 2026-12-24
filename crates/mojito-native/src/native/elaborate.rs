@@ -515,10 +515,7 @@ impl fmt::Display for Construct {
 /// `options` ask: [`elaborate_module`] of the module `program` imports as.
 ///
 /// `locate` places the spans and call sites of the generators it
-/// imports. With `place`, a reader's placement of a span, each generator
-/// is placed for that reader, the lowering or the VM, as it is imported
-/// ([`GeneratorModule::placed`]), so each instance clones ops already in
-/// the form the reader reads, as upstream's elaborator clones them.
+/// imports.
 ///
 /// # Errors
 ///
@@ -529,7 +526,6 @@ impl fmt::Display for Construct {
 pub fn elaborate(
     ctx: &mut Context,
     locate: &Placing<'_>,
-    place: Option<(&Placing<'_>, PlacementFor)>,
     program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
@@ -537,10 +533,7 @@ pub fn elaborate(
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
         let import = mojito_common::timing::span("import");
-        let generators = match place {
-            Some((place, reader)) => GeneratorModule::placed(ctx, program, locate, place, reader),
-            None => GeneratorModule::new(ctx, program, locate),
-        };
+        let generators = GeneratorModule::new(ctx, program, locate);
         drop(import);
         let elaborated = generators
             .map_err(|error| MonoError {
@@ -559,8 +552,11 @@ pub fn elaborate(
 /// by `declarations`, from `entries` against `package`, as `options` ask.
 ///
 /// The module is a program's, as the passes before elaboration left it, or
-/// an artifact's, as it was read, which links no package. `locate` and `place` place them as [`elaborate`] places the ones it
-/// imports.
+/// an artifact's, as it was read, which links no package. `locate` places
+/// their spans and call sites. With `place`, a reader's placement of a
+/// span, each is placed for that reader, the lowering or the VM
+/// ([`GeneratorModule::of_module`]), so each instance clones ops already in
+/// the form the reader reads, as upstream's elaborator clones them.
 ///
 /// # Errors
 ///

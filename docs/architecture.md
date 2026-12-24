@@ -179,7 +179,7 @@ each `comptime for` it reaches as upstream's `processComptimeForOp` does,
 and refusing by name every construct it has not taken yet. It runs on `mono`'s
 elaborator stack. It is the only elaborator: `run`, `exec`, and the
 native lowering elaborate with it (`Compiler::elaborate_generators`,
-`artifact::run_artifact`, `pliron::compile_mir`), refusing a program with
+`artifact::run_artifact`), refusing a program with
 any instance it refuses (`Elaborated::whole`); `mono` holds no work on
 bodies of its own.
 In `mojito-vm`, `machine/dialect.rs` loads a concrete module's `kgen.func` ops into the engine's `Op`s,
@@ -266,7 +266,7 @@ accessor and each computed once:
 | Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, tests |
 | Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
 | Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the row below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
-| Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every finished package body joined, each exported from the package's ops (`PackageBodies::all`); the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
+| Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every finished package body joined, each exported from the package's ops (`PackageBodies::all`); the same program when nothing is imported | The elaborator's unit tests |
 | Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
 | Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
 
@@ -643,9 +643,12 @@ declaration, report every record that does not decode
 The entry roots are defined once, by `kgen::module::entry_roots`: `main` and
 the module initializer `__toplevel__`, each when the program defines it.
 Source execution, artifact execution, and a native executable all elaborate
-from them. A native caller that wants another root (a scalar entry under
-test) names it to `native::elaborate::elaborate`, through
-`pliron::compile_mir`.
+from them. A caller that wants another root (a scalar entry under test)
+exports it (`Compiler::with_exports`): `kgen::module::elaboration_roots` adds
+each exported function that declares no parameter, as upstream's
+`ElaborateGenerators` starts from every exported generator with no input
+parameter. A module with no root elaborates every generator declaring none,
+which only `opt` meets.
 
 `lower-memory` (`mir::lower_functions_memory`)
 opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
@@ -9507,11 +9510,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   follows `RemoveUnusedParams` in each round. It
   removes the program's own functions and structs that no root reaches,
   each with its declaration (R834). Upstream's roots are the `export`
-  symbols; Mojito's are `mir::entry_roots` (`main`, `__toplevel__`) and the
+  symbols; Mojito's are `main`, `__toplevel__`, and the
   functions the compilation exports by name, `Compiler::with_exports`,
   which `pre_elaborate_program` hands each `ProgramPass`: a native caller
-  that compiles a root by name from `drop_elaborated_mir` (the scalar
-  sweep's `compute`) exports it. `mojito opt` exports nothing. A live
+  that compiles a root by name (the scalar sweep's `compute`) exports it,
+  which makes it a root of the elaboration too
+  (`kgen::module::elaboration_roots`). `mojito opt` exports nothing. A live
   function makes live every symbol its body or declaration names, its
   overload family, and the functions nested in it; a live struct makes live
   every symbol its declaration names and all its methods, so the
@@ -11278,8 +11282,7 @@ another, as upstream's elaborator substitutes a generator body's types.
   one instruction beside its regions' own.
 - **Callers.** `compiler::finish_elaborated` (`Compiler::execute_on`,
   `CompiledProgram::concrete_mir`, and `artifact::run_artifact`) and
-  `kgen_to_llvm::finish_staged` (`mojito_pliron::compile_staged` and
-  `compile_mir`).
+  `kgen_to_llvm::finish_staged` (`mojito_pliron::compile_staged`).
   The compile-time applications the elaborator runs on the VM read the
   elaborator's unfolded fragments.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` and

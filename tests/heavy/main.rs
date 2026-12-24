@@ -39,7 +39,7 @@ mod support;
 
 use support::{
     assert_jit_matches, compile_program, fixture_sources, fixture_stdin, has_compute_entry,
-    host_target, parallel_map, ret_kind_name, run_executable, runtime_jit_symbols,
+    host_target, parallel_map, program_entries, ret_kind_name, run_executable, runtime_jit_symbols,
 };
 
 /// The runtime-error fixtures whose run is undefined at the pin, by file stem.
@@ -106,7 +106,7 @@ fn scalar_capability_manifest_and_differential() {
             target: host_target(),
             trace_lifecycle: false,
         };
-        match native::compile_mir(compiled.drop_elaborated_mir(), &options) {
+        match compile_program(&compiled, &options) {
             Err(error) => {
                 let detail = error.display_with_sources(&options.sources);
                 (rel, "compute".into(), "excluded".to_string(), detail)
@@ -276,27 +276,14 @@ fn parity_exe_manifest_and_differential() {
                 "non-conforming-snippet".into(),
             );
         };
-        if !compiled
-            .drop_elaborated_mir()
-            .functions
-            .iter()
-            .any(|(name, _)| name == "main")
-        {
+        let entries = program_entries(&compiled);
+        if !entries.iter().any(|entry| entry == "main") {
             return (
                 rel,
                 "-".into(),
                 "ineligible".to_string(),
                 "no-main-entry".into(),
             );
-        }
-        let mut entries = vec!["main".to_string()];
-        if compiled
-            .drop_elaborated_mir()
-            .functions
-            .iter()
-            .any(|(name, _)| name == "__toplevel__")
-        {
-            entries.push("__toplevel__".to_string());
         }
         let options = CompileOptions {
             entries,
@@ -376,23 +363,7 @@ fn parity_exe_manifest_and_differential() {
             );
         };
         let (category, expected_stderr) = vm_trap(&rel, &compiler, &compiled);
-        let mut entries = Vec::new();
-        if compiled
-            .drop_elaborated_mir()
-            .functions
-            .iter()
-            .any(|(name, _)| name == "main")
-        {
-            entries.push("main".to_string());
-        }
-        if compiled
-            .drop_elaborated_mir()
-            .functions
-            .iter()
-            .any(|(name, _)| name == "__toplevel__")
-        {
-            entries.push("__toplevel__".to_string());
-        }
+        let entries = program_entries(&compiled);
         let entry_detail = entries.join(",");
         let options = CompileOptions {
             entries,
@@ -609,7 +580,7 @@ fn pliron_debug_info_verifies_across_the_corpus() {
         };
         // Ineligible for native compilation (no main); the parity manifest
         // pins which ones.
-        let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
+        let module = compile_program(&compiled, &options).ok()?;
         module
             .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
             .err()

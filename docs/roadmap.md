@@ -833,10 +833,12 @@ change that needs a new `MJRT_ABI_VERSION`.
   Upstream's `@export` marks a function as a root of its
   `EliminateDeadSymbols`, but Mojito rejects the decorator.
   - A native entry compiled by name (the scalar sweep's `compute`) stays
-    live only because its caller passes `Compiler::with_exports`.
+    live, and is a root of the elaboration, only because its caller passes
+    `Compiler::with_exports`.
   - Confirm at the pin which `@export` spellings it accepts, then accept
     those, record the flag on the function's declaration, and root the
-    pass at it as well as at the compilation's exports.
+    pass and `kgen::module::elaboration_roots` at it as well as at the
+    compilation's exports.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1340,23 +1342,6 @@ crate's own tests are the `waist-w4c-op-tests` track.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3514 The native backend's integration tests compile from MIR**
-
-  Slice W4.11i5 of `docs/pliron-backend-pivot-plan.md`.
-  `mojito_pliron::compile_mir` has no caller but tests, which hand it
-  `drop_elaborated_mir()`.
-  - Sites: `tests/pliron_backend_test.rs`, `tests/pliron_debug_test.rs`,
-    `tests/pliron_opt_regression_test.rs`, `tests/pliron_repro_test.rs`,
-    `tests/dialect_lowering_test.rs`, `tests/heavy/main.rs`, and one unit test
-    of `crates/mojito-pliron/src/lib.rs`.
-  - Compile through `elaborate_generators` and `compile_staged`, then delete
-    `compile_mir`.
-  - `compile_mir` exists for a root requested by name, the scalar entry under
-    test. Probe whether `Compiler::with_exports` gives the elaborator that
-    root.
-  - Depends on R3500.
-  - Model: Opus, Planned.
-
 - [ ] **R3515 The elaborator's unit tests build and read MIR**
 
   Slice W4.11i6 of `docs/pliron-backend-pivot-plan.md`. The 80 tests of
@@ -1365,6 +1350,12 @@ crate's own tests are the `waist-w4c-op-tests` track.
   - Elaborate the module, and assert on the `kgen.func` ops or their text.
   - A test that edits MIR to provoke a refusal writes the generator in dialect
     text (`print::parse_module`).
+  - These tests are the last callers of
+    `CompiledProgram::drop_elaborated_mir`. Delete it with them, and its
+    `complete` field and `PackageBodies::all`.
+  - `failed_method_instance_is_reported_only_where_reached` elaborates `main`
+    and `reaches` apart. An export is a root of the elaboration, so a program
+    exporting `reaches` is refused whole.
   - Depends on R3500.
   - Model: Opus, Not Planned.
 
@@ -1454,7 +1445,7 @@ track's intro holds the stage's rules.
   - Port what tests an op to the pass goldens or an op's own tests, and
     delete the rest.
   - Done when nothing outside `mojito-mir` prints MIR.
-  - Depends on R3504, and on R3513, R3514, R3515, R3516, and R3520,
+  - Depends on R3504, and on R3513, R3515, R3516, and R3520,
     after which no other test reads MIR.
   - Model: Opus, Not Planned.
 
@@ -1578,10 +1569,9 @@ intro holds the stage's rules.
     (`Headers::get`, from `Specializer::{removed_params, reduces,
     removes_receiver}`). Make a header a `Blocker`, or pass the context down.
   - Finishing the whole package takes about 10 s in release, which each
-    caller of `drop_elaborated_mir` would then pay. R3514 and R3515 remove
-    them.
+    caller of `drop_elaborated_mir` would then pay. R3515 removes the last.
   - Done when a compile has one context.
-  - Depends on R3514, R3515.
+  - Depends on R3515.
   - Model: Opus, Planned.
 
 - [ ] **R3290 Two package formats are written and read**

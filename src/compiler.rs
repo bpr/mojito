@@ -227,8 +227,8 @@ impl CompiledProgram {
     }
 
     /// The concrete program as MIR: the elaborator's `kgen.func` ops,
-    /// built from the entry roots ([`Self::elaborate_generators`]) and
-    /// placed for the VM, with the rest of the pipeline run over them
+    /// built from its roots ([`Self::elaborate_generators`]) and placed for
+    /// the VM, with the rest of the pipeline run over them
     /// ([`finish_elaborated`]), exported. It is what `run` executes, read
     /// back as MIR for a consumer that inspects it; no backend reads it.
     ///
@@ -268,8 +268,9 @@ impl CompiledProgram {
 
     /// The concrete program as `kgen.func` ops, with the context that holds
     /// them: the program's generators, elaborated in their own module from
-    /// its entry roots as upstream's `ElaborateGenerators` elaborates them
-    /// ([`crate::native::elaborate::elaborate_module`]), the package bodies
+    /// its entry roots and exports as upstream's `ElaborateGenerators`
+    /// elaborates them ([`crate::dialect::kgen::module::elaboration_roots`],
+    /// [`crate::native::elaborate::elaborate_module`]), the package bodies
     /// it reaches imported as it reaches them.
     ///
     /// It is where the lowering through the dialects starts, and runs the
@@ -322,7 +323,12 @@ impl CompiledProgram {
                 error.disp(&ctx)
             )])
         })?;
-        let entries = crate::dialect::kgen::module::entry_roots(&ctx, module);
+        let entries = crate::dialect::kgen::module::elaboration_roots(
+            &ctx,
+            module,
+            &declarations,
+            &self.exports,
+        );
         let _elaborate = timing::span("elaborate");
         let elaborated = with_compile_time_defines(&self.defines, || {
             crate::native::elaborate::elaborate_module(
@@ -742,9 +748,9 @@ pub struct Compiler {
     /// environment variable (`0` disables).
     pre_elaboration: Option<bool>,
     /// The functions the compilation exports by name beside its entry
-    /// roots, which `eliminate-dead-symbols` keeps, as upstream keeps its
-    /// `export` symbols: a native entry a caller compiles from
-    /// [`CompiledProgram::drop_elaborated_mir`].
+    /// roots, which `eliminate-dead-symbols` keeps and the elaborator starts
+    /// from, as upstream's do from its `export` symbols: a native entry a
+    /// caller compiles by name.
     exports: Vec<String>,
 }
 /// Reject runtime statements at module scope, matching Mojo's source rules.
@@ -854,9 +860,9 @@ impl Compiler {
         self.pre_elaboration = Some(run);
         self
     }
-    /// Export the functions `names` beside the entry roots, so the
-    /// pre-elaboration pipeline keeps them for a caller that compiles them
-    /// by name.
+    /// Export the functions `names` beside the entry roots: the passes keep
+    /// them, and each that declares no parameter is a root of the
+    /// elaboration, for a caller that compiles it by name.
     #[must_use]
     pub fn with_exports<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.exports = names.into_iter().map(Into::into).collect();

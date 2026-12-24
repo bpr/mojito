@@ -1109,25 +1109,13 @@ fn elaborate_generators(
     module: mojito::dialect::pliron::builtin::ops::ModuleOp,
     bodies: Option<&mojito::dialect::package::PackageBodies>,
 ) -> Result<(), String> {
-    use mojito::dialect::kgen::module::entry_roots;
+    use mojito::dialect::kgen::module::elaboration_roots;
     use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
     let params = mojito::dialect::types::ExportContext::default();
     let declarations =
         mojito::dialect::export::export_declarations(ctx, &params, module, &|_| None)
             .map_err(|e| e.disp(ctx).to_string())?;
-    let mut entries = entry_roots(ctx, module);
-    if entries.is_empty() {
-        entries = mojito::dialect::transforms::lower_lit_types::module_functions(ctx, module)
-            .into_iter()
-            .filter_map(|op| mojito::dialect::kgen::ops::Signature::of(ctx, op).ok())
-            .map(|signature| signature.symbol)
-            .filter(|name| {
-                declarations
-                    .function(name)
-                    .is_some_and(|declaration| declaration.param_decls.is_empty())
-            })
-            .collect();
-    }
+    let entries = elaboration_roots(ctx, module, &declarations, &[]);
     let target = mojito::native::target::NativeTarget::host();
     let options = ElaboratorOptions {
         target: target.as_ref(),

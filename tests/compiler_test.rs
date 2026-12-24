@@ -4881,6 +4881,24 @@ fn automatic_inline_prices_a_call_location_as_the_pin() {
     assert_eq!(printed(sum, 42), "80");
 }
 
+#[test]
+fn an_export_is_a_root_of_the_elaboration() {
+    // As upstream's `ElaborateGenerators` roots at each exported generator
+    // with no input parameter: `g`, which declares one, is kept and not
+    // elaborated.
+    let program = Compiler::default()
+        .with_exports(["f", "g"])
+        .compile_source(
+            "def f() -> Int:\n    return 1\n\ndef g[n: Int]() -> Int:\n    return n\n\ndef h() -> Int:\n    return 2\n\ndef main():\n    pass\n",
+            std::path::Path::new("/tmp/mojito_exported_roots.mojo"),
+        )
+        .expect("compile the exports");
+    let (_, elaborated) = program.elaborate_generators().expect("elaborate");
+    let mut roots: Vec<&str> = elaborated.entries.keys().map(String::as_str).collect();
+    roots.sort_unstable();
+    assert_eq!(roots, ["__toplevel__", "f", "main"]);
+}
+
 /// The type of `function`'s argument `index`.
 fn argument_type(ctx: &Context, function: Ptr<Operation>, index: usize) -> Ty {
     let entry = function

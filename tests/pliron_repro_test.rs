@@ -15,7 +15,12 @@ use std::process::Command;
 use mojito::Compiler;
 use mojito::backend::pliron as native;
 use mojito::backend::pliron::inspect;
-use native::{CompileOptions, DebugInfo, NativeModule, NativeTarget, OptLevel};
+use native::{CompileOptions, DebugInfo, NativeModule, OptLevel};
+
+#[path = "pliron_support/mod.rs"]
+mod support;
+
+use support::{compile_program, host_target};
 
 const FIXTURE_NAME: &str = "repro_fixture.mojo";
 
@@ -35,15 +40,6 @@ def main():
     print(s, s.byte_length())
 ";
 
-/// The host triple with the `x86-64` baseline CPU, as in
-/// `pliron_support::host_target`.
-const fn host_target() -> NativeTarget {
-    NativeTarget::new(
-        mojito::native::target::Triple::host()
-            .expect("pliron tests require a supported host target"),
-    )
-}
-
 /// A fully fresh compilation: new `Compiler`, new backend module.
 fn compile_fresh() -> NativeModule {
     let compiler = Compiler::default().with_target(host_target());
@@ -56,7 +52,7 @@ fn compile_fresh() -> NativeModule {
         target: host_target(),
         trace_lifecycle: false,
     };
-    native::compile_mir(compiled.drop_elaborated_mir(), &options)
+    compile_program(&compiled, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))
 }
 

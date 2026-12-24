@@ -3,7 +3,9 @@
 //! fixture enumeration, and the corpus-sweep worker pool with its memory
 //! budget.
 //!
-//! Included with `#[path]` by `tests/pliron_backend_test.rs` and
+//! Included with `#[path]` by `tests/pliron_backend_test.rs`,
+//! `tests/pliron_debug_test.rs`, `tests/pliron_opt_regression_test.rs`,
+//! `tests/pliron_repro_test.rs`, `tests/dialect_lowering_test.rs`, and
 //! `tests/heavy/main.rs`; it is not a test target of its own (Cargo
 //! discovers only `tests/*.rs` and `tests/*/main.rs`).
 
@@ -14,7 +16,8 @@
 use std::path::Path;
 
 use mojito::backend::pliron as native;
-use mojito::{CompiledProgram, CompilerError};
+use mojito::dialect::kgen::module::entry_roots;
+use mojito::{CompiledProgram, CompilerError, ModuleStage};
 use native::{CompileOptions, JitValue, NativeModule, NativeTarget, PlironError};
 
 /// The host triple with the `x86-64` baseline CPU; every Pliron test
@@ -58,6 +61,19 @@ pub fn compile_program(
         locate: &locate,
     };
     native::compile_staged(staged, options)
+}
+
+/// The entry roots `compiled` defines: `main` and `__toplevel__`, each when
+/// the module the elaborator reads holds it.
+///
+/// # Panics
+///
+/// When a pass before the elaborator refuses the program's own bodies.
+pub fn program_entries(compiled: &CompiledProgram) -> Vec<String> {
+    let (ctx, module) = compiled
+        .module_at(ModuleStage::Elaborable)
+        .unwrap_or_else(|error| panic!("the program reaches the elaborator: {error}"));
+    entry_roots(&ctx, module)
 }
 
 /// The linked `mojito-runtime` exports as an explicit JIT symbol mapping, so
