@@ -683,7 +683,7 @@ fn a_truth_test_yielding_no_bool_is_refused() {
     invalid(&ctx, imported, "`mojito.scalar_truth` yields a `Bool`, not");
 }
 
-/// A `scalar.cast` to any type but `Bool`, which MIR lowering never emits,
+/// A `scalar.cast` to any type but `Bool`, which the emitter never emits,
 /// is refused on import.
 #[test]
 fn a_scalar_cast_to_no_bool_is_refused_on_import() {

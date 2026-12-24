@@ -234,7 +234,7 @@ fn a_store_defining_a_value_is_refused() {
     }
     refused(
         &accesses(&[(4, Ty::none_type())], vec![store]),
-        "defines a value its op does not yield",
+        "`atomic store` does not hold the address, values, and result its op names",
     );
 }
 
@@ -245,7 +245,10 @@ fn a_load_yielding_nothing_is_refused() {
     if let MirInstr::Atomic { dest, .. } = &mut load {
         *dest = None;
     }
-    refused(&accesses(&[], vec![load]), "yields no value its op defines");
+    refused(
+        &accesses(&[], vec![load]),
+        "`atomic load` does not hold the address, values, and result its op names",
+    );
 }
 
 /// Each atomic op declares MIR's `atomic` row's effects, which an atomic

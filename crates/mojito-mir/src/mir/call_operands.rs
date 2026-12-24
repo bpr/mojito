@@ -3,9 +3,8 @@
 //! Upstream's `lit.call` takes an argument its callee receives by address as
 //! a `!lit.ref<P>` SSA value at a parameter that takes `P`, and every later
 //! reader — origin and exclusivity checking, liveness, the inliner — works
-//! from that operand. MIR lowering forms the same operand, a `ref.make` of
-//! the operand's place (`Flatten::address_operand`), so a reader after
-//! lowering asks [`OperandAddresses::address`] for the storage an operand
+//! from that operand. The emitter forms the same operand, a `ref.make` of
+//! the operand's place, so a reader asks [`OperandAddresses::address`] for the storage an operand
 //! addresses; the instruction keeps no other record of it. Which operands
 //! are by address is read off each call's contract, as `LowerArgConventions`
 //! reads it ([`addressed_registers_in`]): a `!lit.ref` value a callee takes
@@ -19,7 +18,7 @@
 use crate::mir::call_addresses::addressed_registers_in;
 use crate::mir::passes_receiver;
 use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirSubscriptArg, Reg, VarId,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirSubscriptArg, Reg,
     instruction_regions,
 };
 use mojito_ast::ast::ArgConvention;
@@ -151,34 +150,6 @@ pub fn operand_addresses(
     addresses
 }
 
-/// The slot each register of `body`, its regions included, was read from
-/// whole.
-///
-/// That is the slot of a `var.use`, of a whole-root `place.load` not
-/// through a reference, or of a `ref.read` of a `ref.make` addressing such
-/// a root.
-///
-/// A `call.indirect` takes its callee as the operand alone, as upstream's
-/// indirect call takes the closure or function value; a pass that wants the
-/// storage the value was read from follows the operand's defining load, as
-/// an upstream pass reaches the alloca through it.
-#[must_use]
-pub fn callee_slots(body: &MirBlock) -> HashMap<u32, VarId> {
-    let mut loads = Loads::default();
-    loads.collect(body);
-    let Loads {
-        mut slots,
-        roots,
-        reads,
-    } = loads;
-    slots.extend(
-        reads
-            .into_iter()
-            .filter_map(|(dest, reference)| Some((dest, *roots.get(&reference)?))),
-    );
-    slots
-}
-
 /// The operands of a call-shaped instruction.
 ///
 /// The call-shaped instructions are `call`, `call.indirect`,
@@ -239,41 +210,6 @@ const fn subscript_reg(argument: &MirSubscriptArg) -> Reg {
     }
 }
 
-/// The whole-slot reads of a body, gathered for [`callee_slots`].
-#[derive(Default)]
-struct Loads {
-    slots: HashMap<u32, VarId>,
-    roots: HashMap<u32, VarId>,
-    reads: Vec<(u32, u32)>,
-}
-
-impl Loads {
-    fn collect(&mut self, block: &MirBlock) {
-        for instruction in &block.instrs {
-            match &**instruction {
-                MirInstr::UseVar { dest, var, .. } => {
-                    self.slots.insert(dest.0, *var);
-                }
-                MirInstr::LoadPlace { dest, place } if whole_slot(place) => {
-                    self.slots.insert(dest.0, place.root);
-                }
-                MirInstr::MakeRef { dest, place } if whole_slot(place) => {
-                    self.roots.insert(dest.0, place.root);
-                }
-                MirInstr::ReadRef { dest, reference } => self.reads.push((dest.0, reference.0)),
-                _ => {}
-            }
-            for region in instruction_regions(instruction) {
-                self.collect(region);
-            }
-        }
-    }
-}
-
-fn whole_slot(place: &MirPlace) -> bool {
-    place.is_whole_root() && place.through.is_none()
-}
-
 fn collect(block: &MirBlock, addressed: &HashSet<u32>, addresses: &mut HashMap<u32, MirPlace>) {
     for instruction in &block.instrs {
         if let MirInstr::MakeRef { dest, place } = &**instruction
@@ -310,10 +246,10 @@ fn collect_deinit_receivers(
 
 #[cfg(test)]
 mod tests {
-    use super::{callee_slots, operand_addresses};
+    use super::operand_addresses;
     use crate::mir::{
         FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-        MirPlace, MirTerm, Reg, UseMode,
+        MirPlace, MirTerm, Reg,
     };
     use mojito_ast::ast::ArgConvention;
     use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -412,40 +348,5 @@ mod tests {
         let addresses = operand_addresses(&function, &take_declarations());
         assert_eq!(addresses.made(Reg(0)).map(|place| place.root), Some(0));
         assert!(addresses.made(Reg(1)).is_none());
-    }
-
-    /// A callee read by a shared borrow of its slot, and one a lambda
-    /// temporary's whole-root load reads, each resolve to their slot; a
-    /// projected load does not.
-    #[test]
-    fn a_callee_resolves_to_the_slot_its_defining_load_reads() {
-        let mut field = MirPlace::root(4, Some(Ty::int()));
-        field.proj.push(crate::mir::Proj::Field("f".into()));
-        let block = MirBlock {
-            instrs: vec![
-                MirInstr::UseVar {
-                    dest: Reg(0),
-                    var: 2,
-                    mode: UseMode::BorrowShared,
-                    constructor: None,
-                }
-                .into(),
-                MirInstr::LoadPlace {
-                    dest: Reg(1),
-                    place: MirPlace::root(3, Some(Ty::int())),
-                }
-                .into(),
-                MirInstr::LoadPlace {
-                    dest: Reg(2),
-                    place: field,
-                }
-                .into(),
-            ],
-            term: MirTerm::TryYield(Vec::new()),
-        };
-        let slots = callee_slots(&block);
-        assert_eq!(slots.get(&0), Some(&2));
-        assert_eq!(slots.get(&1), Some(&3));
-        assert_eq!(slots.get(&2), None);
     }
 }

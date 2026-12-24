@@ -569,8 +569,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
     /// result, and error, as the walk's mode reads them, and whole its
     /// `where` clauses and each compile-time parameter's type and
     /// constraints. Not a compile-time parameter's default, nor a runtime
-    /// one, which every call omitting it evaluates at the call
-    /// (MIR's `fill_omitted_arguments`).
+    /// one, which every call omitting it evaluates at the call.
     fn signature(&mut self, declaration: &FunctionDeclaration) {
         for ty in declaration
             .value_types()

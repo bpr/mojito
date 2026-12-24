@@ -7,9 +7,7 @@
 //! by `crate::analysis`, composed with this verifier by the pipeline.
 //!
 //! Findings locate themselves textually with the canonical prefix
-//! `MIR function '<name>'`. `crate::mir::text::verify_artifact` maps that
-//! prefix back to artifact source locations — keep the spelling in sync
-//! with its candidate parser.
+//! `MIR function '<name>'`.
 //!
 //! Check classes:
 //! - typed-place completeness and projection consistency;
@@ -118,7 +116,7 @@ pub use mojito_ir::type_facts::{
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use places::*;
-pub use places::{instruction_places, instruction_places_mut, place_base_ty};
+pub(crate) use places::{instruction_places, instruction_places_mut};
 use registers::verify_register_tables;
 pub use regs::*;
 use scope::verify_scope;

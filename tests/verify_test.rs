@@ -55,7 +55,6 @@ fn function(blocks: MirBlock, n_regs: u32, reg_types: &[(u32, Ty)]) -> MirFuncti
         callee_removed_params: Vec::new(),
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
         fresh_splices: Vec::new(),
     }
 }
@@ -106,7 +105,7 @@ fn expect_finding(prog: &MirProgram, needle: &str) {
 
 fn lower_source(source: &str) -> MirProgram {
     let checked = check_program(&parse(source).expect("parse")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "valid source produced invalid MIR: {:?}",
@@ -123,7 +122,7 @@ fn lower_linked_source(source: &str) -> MirProgram {
         mojito::link_source(source, std::path::Path::new("verify_test.mojo")).expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "valid source produced invalid MIR: {:?}",
@@ -1144,9 +1143,14 @@ fn verifier_requires_a_reference_at_a_requirement_operand() {
         let operand = leaf_instructions_mut(&mut use_it.body)
             .into_iter()
             .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    method, recv, args, ..
-                } if method == target => Some(if target == "bump" { args[0] } else { *recv }),
+                MirInstr::CallParam {
+                    callee,
+                    recv: Some(recv),
+                    args,
+                    ..
+                } if callee.method() == target => {
+                    Some(if target == "bump" { args[0] } else { *recv })
+                }
                 _ => None,
             })
             .expect("use_it calls the requirement");
@@ -1196,31 +1200,26 @@ fn verifier_requires_a_reference_at_a_pack_element_requirement_operand() {
         let calls: Vec<_> = leaf_instructions_mut(&mut body.body)
             .into_iter()
             .filter_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    resolved: Some(callee),
-                    recv,
-                    refined_bound,
+                MirInstr::CallParam {
+                    callee,
+                    recv: Some(recv),
                     ..
-                } if callee.starts_with("__trait_dispatch.") => {
-                    Some((callee.clone(), *recv, refined_bound.clone()))
-                }
+                } => Some((callee.clone(), *recv)),
                 _ => None,
             })
             .collect();
         assert_eq!(calls.len(), 2, "{function} calls both requirements");
-        for (callee, recv, refined_bound) in calls {
-            let traits = refined_bound
-                .map(|bound| bound.traits)
-                .expect("a pack-element call records its bound");
-            assert!(
-                traits.iter().any(|name| name == "Shape"),
-                "{function}'s {callee} records Shape: {traits:?}"
-            );
+        for (callee, recv) in calls {
+            assert_eq!(callee.trait_name, "Shape", "{function}'s {callee:?}");
             assert!(
                 declarations
-                    .call_requirement(&callee, receivers.get(&recv.0), Some(&traits))
+                    .call_requirement(
+                        &callee.requirement,
+                        receivers.get(&recv.0),
+                        Some(&[callee.trait_name.clone()])
+                    )
                     .is_some(),
-                "{function}'s {callee} binds its requirement"
+                "{function}'s {callee:?} binds its requirement"
             );
         }
     }
@@ -1236,7 +1235,7 @@ fn verifier_requires_a_reference_at_a_pack_element_requirement_operand() {
                 let argument = leaf_instructions_mut(&mut body.body)
                     .into_iter()
                     .find_map(|instruction| match instruction {
-                        MirInstr::MethodCall { method, args, .. } if method == target => {
+                        MirInstr::CallParam { callee, args, .. } if callee.method() == target => {
                             Some(args[0])
                         }
                         _ => None,
@@ -1312,7 +1311,7 @@ fn verifier_accepts_a_value_at_a_register_passable_read_receiver() {
 /// which the concrete program's verification accepts.
 #[test]
 fn verifier_accepts_a_value_at_a_register_passable_instance_read() {
-    let source = "@fieldwise_init\nstruct S(Copyable):\n    @staticmethod\n    def show[T: Copyable](x: T):\n        pass\n\ndef main():\n    S.show(3)\n";
+    let source = "@fieldwise_init\nstruct S(Copyable):\n    @staticmethod\n    def show[T: Writable](x: T):\n        print(x)\n\ndef main():\n    S.show(3)\n";
     let compiled = mojito::Compiler::default()
         .compile_source(source, Path::new("verify_test.mojo"))
         .expect("compile");
@@ -1367,12 +1366,12 @@ fn load_in_place_of_address(function: &mut MirFunction, argument: Reg) {
 fn read_receiver_by_value(function: &mut MirFunction, method: &str) {
     fn rewrite(block: &mut MirBlock, method: &str, value: Reg) -> Option<(Reg, usize)> {
         for at in 0..block.instrs.len() {
-            if let MirInstr::MethodCall {
-                method: called,
-                recv,
+            if let MirInstr::CallParam {
+                callee,
+                recv: Some(recv),
                 ..
             } = &mut *block.instrs[at]
-                && called == method
+                && callee.method() == method
             {
                 let reference = std::mem::replace(recv, value);
                 block.instrs.insert(
@@ -1631,7 +1630,7 @@ fn verifier_rejects_a_subscript_that_names_an_accessor() {
         "Access.__getitem__",
         3,
         false,
-        "keeps the subscript `index.multi`, which MIR lowering names as the call of its accessor",
+        "keeps the subscript `index.multi`, which the emitter names as the call of its accessor",
     );
     subscript(
         "Access.__setitem__",
@@ -2547,11 +2546,7 @@ fn verifier_rejects_a_compile_time_register_on_any_call() {
     let slot = leaf_instructions_mut(&mut use_it.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                resolved: Some(callee),
-                param_arg_regs,
-                ..
-            } if mojito::symbol::is_trait_dispatch_symbol(callee) => param_arg_regs.first_mut(),
+            MirInstr::CallParam { param_arg_regs, .. } => param_arg_regs.first_mut(),
             _ => None,
         })
         .expect("the trait-dispatch `pick` call");
@@ -2818,9 +2813,6 @@ fn verifier_rejects_misaligned_call_operands() {
     );
 }
 
-// Pins the abstract-dispatch verify witness via the raw seam (schema-freeze
-// survivor); under the authoritative Compiler this shape is retained-template
-// residue.
 #[test]
 fn verifier_rejects_missing_or_value_step_iterator_result_adapters() {
     let source = include_str!("../assets/ok/generic_copyable_iterator_refinement.mojo");
@@ -2831,11 +2823,11 @@ fn verifier_rejects_missing_or_value_step_iterator_result_adapters() {
         .filter(|(name, _)| name == "first")
         .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
+            MirInstr::CallParam {
+                callee,
                 result_adapter,
                 ..
-            } if method == "__next__" => Some(result_adapter),
+            } if callee.method() == "__next__" => Some(result_adapter),
             _ => None,
         })
         .expect("abstract iterator next");
@@ -2852,11 +2844,9 @@ fn verifier_rejects_missing_or_value_step_iterator_result_adapters() {
         .filter(|(name, _)| name == "first")
         .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved: Some(target),
-                ..
-            } if method == "__next__" => Some(target),
+            MirInstr::CallParam { callee, .. } if callee.method() == "__next__" => {
+                Some(&mut callee.requirement)
+            }
             _ => None,
         })
         .expect("abstract iterator next");
@@ -2867,13 +2857,10 @@ fn verifier_rejects_missing_or_value_step_iterator_result_adapters() {
     );
     expect_finding(
         &concrete,
-        "method-call result ABI does not match 'IntRefIter.__len__'",
+        "witness call names no requirement 'IntRefIter.__len__'",
     );
 }
 
-// Pins the abstract-dispatch verify witness via the raw seam (schema-freeze
-// survivor); under the authoritative Compiler this shape is retained-template
-// residue.
 #[test]
 fn verifier_rejects_a_missing_abstract_next_method_adapter() {
     let source = include_str!("../conformance/fixtures/copyable_iterator_refinement.mojo");
@@ -2884,11 +2871,11 @@ fn verifier_rejects_a_missing_abstract_next_method_adapter() {
         .filter(|(name, _)| name == "take")
         .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
+            MirInstr::CallParam {
+                callee,
                 result_adapter,
                 ..
-            } if method == "__next__" => Some(result_adapter),
+            } if callee.method() == "__next__" => Some(result_adapter),
             _ => None,
         })
         .expect("abstract __next__ method call");
@@ -2899,9 +2886,6 @@ fn verifier_rejects_a_missing_abstract_next_method_adapter() {
     );
 }
 
-// Pins the abstract-dispatch verify witness via the raw seam (schema-freeze
-// survivor); under the authoritative Compiler this shape is retained-template
-// residue.
 #[test]
 fn verifier_distinguishes_method_result_abi_from_a_reference_shaped_value() {
     let result_ty = reference_ty(Ty::int(), mojito::Mutability::Immutable);

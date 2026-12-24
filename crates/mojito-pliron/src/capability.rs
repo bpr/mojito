@@ -248,17 +248,17 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "index.get",
         CapabilityStatus::Unsupported,
-        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
+        "the emitter names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "index.multi",
         CapabilityStatus::Unsupported,
-        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
+        "the emitter names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "index.multi_set",
         CapabilityStatus::Unsupported,
-        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
+        "the emitter names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "place.store",

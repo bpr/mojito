@@ -1,144 +1,14 @@
 //! Stable vocabulary for Mojito textual MIR schema version 1.
 //!
-//! This module owns canonical spelling, disassembly, parsing, and verified
-//! artifact loading. Artifact syntax may not derive from Rust `Debug` output,
-//! and semantic verification policy stays in `crate::mir::verify` — this
-//! module only maps its findings to artifact source locations.
+//! This module owns canonical spelling and disassembly: MIR text is printed
+//! and never read, a program's artifact being the dialects' module
+//! (`docs/artifact-format.md`). The text may not derive from Rust `Debug`
+//! output, and semantic verification policy stays in `crate::mir::verify`.
 
 use super::{Const, MirInstr, MirIntrinsicSubscript, MirProgram, MirTerm, Proj, UseMode};
-use mojito_common::token::Span;
 use mojito_types::types::Ty;
 use mojito_types::types::{ScalarKind, TyKind};
-use std::collections::BTreeMap;
 use std::fmt;
-
-/// A successfully decoded MIR artifact and its assembly-source locations.
-#[derive(Debug)]
-pub struct ParsedArtifact {
-    pub program: MirProgram,
-    pub source_map: ArtifactSourceMap,
-    /// The schema minor version the artifact was written at.
-    pub minor: u16,
-}
-
-/// Byte spans in the assembly source, keyed by stable artifact paths.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArtifactSourceMap {
-    entries: BTreeMap<String, Span>,
-}
-
-impl ArtifactSourceMap {
-    pub fn span(&self, path: &str) -> Option<Span> {
-        self.entries.get(path).copied()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&str, Span)> {
-        self.entries
-            .iter()
-            .map(|(path, span)| (path.as_str(), *span))
-    }
-}
-
-/// One source-located artifact syntax or structural error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtifactDiagnostic {
-    pub span: Span,
-    pub message: String,
-    pub context: Vec<String>,
-}
-
-/// All recoverable diagnostics produced while parsing one artifact.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtifactReport {
-    pub source_name: String,
-    pub diagnostics: Vec<ArtifactDiagnostic>,
-}
-
-impl fmt::Display for ArtifactReport {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} artifact error(s) in {}",
-            self.diagnostics.len(),
-            self.source_name
-        )
-    }
-}
-
-impl std::error::Error for ArtifactReport {}
-
-/// Parse a Mojito MIR artifact without running semantic MIR verification.
-/// [`load_artifact`] composes this decoding with the canonical verifier.
-pub fn parse_artifact(
-    input: &[u8],
-    source_name: impl Into<String>,
-) -> Result<ParsedArtifact, ArtifactReport> {
-    parse::artifact(input, source_name.into())
-}
-
-/// Parse and semantically verify a Mojito MIR artifact — the loading gate
-/// artifact execution sits behind.
-///
-/// An artifact older than MIR 1.281 may keep the type or span of a
-/// register its body no longer names, which the verifier now refuses; it
-/// loses them first ([`crate::mir::retire_unnamed_registers`]). One older
-/// than 1.285 may keep a copy of a body's signature, which the reader
-/// drops: a body's signature is its declaration's ([`crate::mir::Signature`]).
-pub fn load_artifact(
-    input: &[u8],
-    source_name: impl Into<String>,
-) -> Result<ParsedArtifact, ArtifactReport> {
-    let source_name = source_name.into();
-    let mut parsed = parse_artifact(input, source_name.clone())?;
-    if parsed.minor < 281 {
-        for (_, function) in &mut parsed.program.functions {
-            crate::mir::retire_unnamed_registers(function);
-        }
-    }
-    verify_artifact(&parsed, source_name)?;
-    Ok(parsed)
-}
-
-/// Run the canonical MIR semantic verifier on a parsed artifact, reporting
-/// every finding at its artifact source location.
-///
-/// Verification policy stays in `crate::mir::verify`; this entry maps each
-/// finding to the most precise assembly span the artifact's source map
-/// records (block, then function, then the artifact root) and names the
-/// resolved artifact path in the diagnostic context.
-pub fn verify_artifact(
-    parsed: &ParsedArtifact,
-    source_name: impl Into<String>,
-) -> Result<(), ArtifactReport> {
-    let mut findings = parsed.program.invariant_errors.clone();
-    findings.extend(super::verify::verify(&parsed.program));
-    if findings.is_empty() {
-        return Ok(());
-    }
-    let diagnostics = findings
-        .into_iter()
-        .map(|message| {
-            let candidates = finding_candidates(
-                parsed
-                    .program
-                    .functions
-                    .iter()
-                    .map(|(name, _)| name.as_str()),
-                &message,
-            );
-            let (path, span) = resolve_candidate_span(&parsed.source_map, &candidates);
-            ArtifactDiagnostic {
-                span,
-                message,
-                context: vec![path],
-            }
-        })
-        .collect();
-    Err(ArtifactReport {
-        source_name: source_name.into(),
-        diagnostics,
-    })
-}
 
 /// A verified-MIR program could not be represented by schema version 1.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -605,46 +475,7 @@ pub fn quote(value: &str) -> String {
     output
 }
 
-/// Candidate source-map paths for one verifier finding, most precise first
-/// and always ending at the artifact root.
-///
-/// The canonical verifier locates findings textually with the prefix
-/// `MIR function '<name>'` (see the module documentation of
-/// `crate::mir::verify`; this is the only consumer of that spelling). The name is matched against the program's own function
-/// identities — longest match wins — instead of re-parsing quote syntax, so
-/// a name containing a quote cannot mislocate a finding.
-fn finding_candidates<'a>(names: impl IntoIterator<Item = &'a str>, message: &str) -> Vec<String> {
-    let mut candidates = Vec::new();
-    if let Some(rest) = message.strip_prefix("MIR function '") {
-        let matched = names
-            .into_iter()
-            .filter(|name| {
-                rest.strip_prefix(*name)
-                    .is_some_and(|after| after.starts_with('\''))
-            })
-            .max_by_key(|name| name.len());
-        if let Some(name) = matched {
-            candidates.push(format!("function/{name}"));
-        }
-    }
-    candidates.push("artifact".to_string());
-    candidates
-}
-
-/// The first candidate path the source map locates. A decoded artifact always
-/// marks its root, so the terminal `artifact` candidate resolves; the empty
-/// span only backstops a hand-built map.
-fn resolve_candidate_span(source_map: &ArtifactSourceMap, candidates: &[String]) -> (String, Span) {
-    for path in candidates {
-        if let Some(span) = source_map.span(path) {
-            return (path.clone(), span);
-        }
-    }
-    ("artifact".to_string(), (0, 0))
-}
-
 pub mod package;
-mod parse;
 mod write;
 
 /// Verify `program` as [`disassemble`] does and print it with `print`,
@@ -685,50 +516,5 @@ mod tests {
         assert!(!is_bare_identifier("fn"));
         assert!(!is_bare_identifier("has.dot"));
         assert_eq!(quote("a\n\"\\\u{7}"), "\"a\\n\\\"\\\\\\u{7}\"");
-    }
-
-    #[test]
-    fn finding_candidates_rank_function_then_artifact() {
-        assert_eq!(
-            finding_candidates(["main"], "MIR function 'main': invalid register r9"),
-            ["function/main", "artifact"]
-        );
-        assert_eq!(
-            finding_candidates(
-                ["main"],
-                "MIR function 'main' has 1 variable names for 2 slots"
-            ),
-            ["function/main", "artifact"]
-        );
-        assert_eq!(
-            finding_candidates(["main"], "program-level finding"),
-            ["artifact"]
-        );
-        // Unknown names never invent paths.
-        assert_eq!(
-            finding_candidates(["main"], "MIR function 'other': x"),
-            ["artifact"]
-        );
-    }
-
-    #[test]
-    fn finding_candidates_match_quoted_names_longest_first() {
-        assert_eq!(
-            finding_candidates(["tricky", "tricky': 2"], "MIR function 'tricky': 2': x"),
-            ["function/tricky': 2", "artifact"]
-        );
-    }
-
-    #[test]
-    fn candidate_resolution_falls_back_to_the_artifact_root() {
-        let parsed = parse_artifact(
-            b"mojito-mir 1.0\nartifact { features: [], files: [], structs: [], decls: [], functions: [] }",
-            "empty.mir",
-        )
-        .expect("parse empty artifact");
-        let candidates = ["function/missing".to_string(), "artifact".to_string()];
-        let (path, span) = resolve_candidate_span(&parsed.source_map, &candidates);
-        assert_eq!(path, "artifact");
-        assert_eq!(span, parsed.source_map.span("artifact").unwrap());
     }
 }

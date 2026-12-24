@@ -5236,7 +5236,7 @@ pub enum WalkResult {
 
 /// The whole program's checked expression and statement nodes.
 ///
-/// Every function's HIR and MIR lowering shares them through one `Arc`:
+/// Every function's HIR lowering and the emitter share them through one `Arc`:
 /// lowering a function never copies program-wide tables. A package unit
 /// encodes its own, less each node's identity, which [`Self::reindexed`]
 /// gives back from its position.
@@ -6100,7 +6100,7 @@ pub struct CallThroughArg {
 }
 
 /// One caller-substituted transfer at a call site: which actual receives
-/// loans rooted at which caller origins. MIR lowering installs the loans.
+/// loans rooted at which caller origins. The emitter installs the loans.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallTransfer {
     pub dest: CheckedTransferDest,
@@ -6385,7 +6385,7 @@ impl CheckedProgram {
         &mut self.tables
     }
 
-    /// The shared expression and statement tables that HIR and MIR lowering
+    /// The shared expression and statement tables that HIR lowering and the emitter
     /// borrow per function.
     pub const fn tables(&self) -> &Arc<CheckedTables> {
         &self.tables

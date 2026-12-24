@@ -81,8 +81,8 @@
 //! and a `pointer.destroy` are the `mojito.pointer_take` and
 //! `mojito.pointer_destroy` gaps, which `lower-lit` lowers. A subscript is
 //! refused:
-//! MIR lowering names every one that names an accessor as that accessor's
-//! call (`mir::call_subscript_accessors`), as upstream's `a[i]` is a
+//! the emitter builds every one that names an accessor as that accessor's
+//! call, as upstream's `a[i]` is a
 //! `kgen.call` of `__getitem__`, and no body holds a storage `index.get`.
 //!
 //! An `array.create`, an `array.repeat`, an `array.get`, and an
@@ -380,6 +380,81 @@ impl<'a> GeneratorModule<'a> {
         )
     }
 
+    /// The module of a program declaring `declarations`, holding their
+    /// traits and structs and no function yet: the emitter defines each
+    /// body in it ([`Self::define`]), then declares the rest
+    /// ([`Self::declare_bodiless`]). A package the program links is loaded
+    /// in `ctx`, which the module names.
+    ///
+    /// # Errors
+    ///
+    /// A type's declaration that does not import.
+    pub fn declaring(
+        ctx: &mut Context,
+        declarations: &'a Declarations,
+        locate: Locate<'a>,
+    ) -> Result<Self> {
+        let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
+        if let Some(imported) = &declarations.imported {
+            module.get_operation().deref_mut(ctx).attributes.set(
+                ATTR_KEY_DEPENDENCIES.clone(),
+                LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
+            );
+            load_package(ctx, STD_PACKAGE, imported.clone());
+        }
+        let mut legalizer = Legaliser::default();
+        declare_types(ctx, module.get_body(ctx, 0), &mut legalizer, declarations)?;
+        Ok(Self {
+            module,
+            declarations,
+            crossing: Crossing {
+                locate,
+                shadow: Shadow::Parametric,
+            },
+            legalizer,
+            callees: Callees {
+                declarations,
+                signatures: HashMap::new(),
+            },
+            symbols: HashMap::new(),
+            placement: None,
+        })
+    }
+
+    /// Define the function `name` as the detached generator `op`, at the
+    /// module's end, its symbol legalized apart from the module's others.
+    pub fn define(&mut self, ctx: &mut Context, name: &str, op: Ptr<Operation>) {
+        let symbol = self.legalizer.legalise(name);
+        if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
+            generator.set_symbol_name(ctx, symbol);
+        }
+        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
+        self.symbols.insert(name.to_string(), op);
+    }
+
+    /// Declare each function of the program's the module defines no body
+    /// for, a `kgen.extern_generator` at its end.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn declare_bodiless(&mut self, ctx: &mut Context) -> Result<()> {
+        for declaration in &self.declarations.functions {
+            if self.symbols.contains_key(&declaration.lowered_name) {
+                continue;
+            }
+            let (signature, extra) = import_declaration(ctx, declaration)?;
+            let name = self.legalizer.legalise(&declaration.lowered_name);
+            let op = ExternGeneratorOp::new(ctx, name, &signature)?.get_operation();
+            op.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+            op.insert_at_back(self.module.get_body(ctx, 0), ctx);
+            self.symbols.insert(declaration.lowered_name.clone(), op);
+        }
+        Ok(())
+    }
+
     /// The generators the module `module` already holds, declared by
     /// `declarations`: an artifact's, as it was read. The module links no
     /// package. With `place`, each is placed for that reader
@@ -646,34 +721,16 @@ impl<'a> GeneratorModule<'a> {
             return input_err_noloc!("a program with an invariant error does not cross: {finding}");
         }
         let declarations = &program.declarations;
-        let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
-        if let Some(imported) = &declarations.imported {
-            module.get_operation().deref_mut(ctx).attributes.set(
-                ATTR_KEY_DEPENDENCIES.clone(),
-                LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
-            );
-            load_package(ctx, STD_PACKAGE, imported.clone());
-        }
-        let block = module.get_body(ctx, 0);
-        let mut legalizer = Legaliser::default();
-        declare_types(ctx, block, &mut legalizer, declarations)?;
+        let mut built = Self {
+            crossing,
+            placement,
+            ..Self::declaring(ctx, declarations, crossing.locate)?
+        };
         let declared: HashMap<&str, &FunctionDeclaration> = declarations
             .functions
             .iter()
             .map(|declaration| (declaration.lowered_name.as_str(), declaration))
             .collect();
-        let mut built = Self {
-            module,
-            declarations,
-            crossing,
-            legalizer,
-            callees: Callees {
-                declarations,
-                signatures: HashMap::new(),
-            },
-            symbols: HashMap::new(),
-            placement,
-        };
         for (name, function) in &program.functions {
             let op = import_function(
                 ctx,
@@ -688,22 +745,10 @@ impl<'a> GeneratorModule<'a> {
                     .or_else(|| declarations.function(name)),
             )?;
             built.place(ctx, op)?;
-            op.insert_at_back(block, ctx);
+            op.insert_at_back(built.module.get_body(ctx, 0), ctx);
             built.symbols.insert(name.clone(), op);
         }
-        for declaration in &declarations.functions {
-            if built.symbols.contains_key(&declaration.lowered_name) {
-                continue;
-            }
-            let (signature, extra) = import_declaration(ctx, declaration)?;
-            let name = built.legalizer.legalise(&declaration.lowered_name);
-            let op = ExternGeneratorOp::new(ctx, name, &signature)?.get_operation();
-            op.deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
-            op.insert_at_back(block, ctx);
-            built.symbols.insert(declaration.lowered_name.clone(), op);
-        }
+        built.declare_bodiless(ctx)?;
         Ok(built)
     }
 
@@ -1477,7 +1522,7 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
             function.entry_regs.len()
         );
     }
-    if !function.lowered_calls.is_empty() || !function.fresh_splices.is_empty() {
+    if !function.fresh_splices.is_empty() {
         return input_err_noloc!(
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
         );
@@ -1510,7 +1555,7 @@ fn keeps_slots(name: &str, function: &MirFunction) -> Result<bool> {
     {
         return input_err_noloc!("`{name}` types each of its {count} slots and no other");
     }
-    if !function.lowered_calls.is_empty() || !function.fresh_splices.is_empty() {
+    if !function.fresh_splices.is_empty() {
         return input_err_noloc!(
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
         );
@@ -2820,7 +2865,7 @@ fn import_array_instruction(
 /// typed by its register. An operator over `index` registers is MLIR's
 /// `index` op, and over `!kgen.simd` lanes its `pop` op; a truth test is
 /// the `mojito.scalar_truth` gap, and a `scalar.cast` to any other type
-/// (which MIR lowering never emits) is refused; a raising
+/// (which the emitter never emits) is refused; a raising
 /// operator, an operator no op computes, and a `pop div` (MIR's
 /// `binary /`, which no lowering spells as a `pop`) are refused.
 fn import_scalar_instruction(
@@ -2903,7 +2948,7 @@ fn import_scalar_instruction(
         } => {
             if *target != ScalarConversion::Bool {
                 return refuse(format!(
-                    "`scalar.cast` converts to `{}`, where MIR lowering emits only the truth test",
+                    "`scalar.cast` converts to `{}`, where the emitter emits only the truth test",
                     target.name()
                 ));
             }

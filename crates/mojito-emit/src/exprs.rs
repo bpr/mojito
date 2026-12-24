@@ -1293,7 +1293,7 @@ impl<'a> Emitter<'a> {
     /// `load_temporary_field` reads it, reads the place below the result's
     /// hidden slot or the temporary's storage ([`Self::lvalue`]), its
     /// copy, typed as the node, originating in no slot. A field of a value
-    /// walrus is taken out of the walrus's value.
+    /// no slot holds is taken out of the value.
     fn member_read(
         &mut self,
         ctx: &mut Context,
@@ -1317,8 +1317,8 @@ impl<'a> Emitter<'a> {
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0));
         }
-        // A field of a value walrus is extracted from the value.
-        if self.rooted_at_value_walrus(expression)
+        // A field of a value no slot holds is extracted from the value.
+        if self.rooted_at_value(expression)
             && let CheckedOp::Member { field, .. } = &node.op
             && let Some(object) = expression.children.first()
         {
@@ -1566,6 +1566,13 @@ impl<'a> Emitter<'a> {
                 ..
             } if self.lends_place(operand) => {
                 let place = self.place(operand)?;
+                return self.move_place(ctx, &place, node);
+            }
+            // A field of an owned expression temporary is taken out of the
+            // temporary's storage, leaving a hole the check of lifetimes
+            // sees where the temporary is destroyed.
+            CheckedOp::Member { .. } if self.rooted_at_temporary(operand) => {
+                let place = self.lvalue(ctx, operand)?;
                 return self.move_place(ctx, &place, node);
             }
             CheckedOp::Named { .. } => {

@@ -534,27 +534,18 @@ the shape itself, which the pin rejects.
 - Revisit when the pin accepts a nested generic contract that names an
   enclosing binder.
 
-### A schema 1.0/1.1 MIR artifact binds by spelling
+### MIR text artifacts (format 1) are not read
 
-A binder record in a 1.0 or 1.1 artifact carries only its spelling, so the
-parser gives each spelling one identity (`$mir-1.1:<name>`) and the
-artifact's own uses still find their declaration.
+`mojito exec` and `mojito opt` refuse an artifact in MIR text, which
+`emit-mir` wrote before it wrote the dialects' module (R3285), and name the
+way to upgrade it. R3286 deleted the reader.
 
-- Nothing else is recorded to recover: a later schema writes `owner`/`slot`.
-- A 1.2 artifact's forwarded type argument (`hash[Self.H](key)`) records no
-  binder either. Native monomorphization resolves it when exactly one
-  enclosing binder carries the spelling, and leaves the slot to its default
-  otherwise.
-- A `where` operand or a callable default's parameter older than schema 1.4
-  is a spelling as well. It reads as the binder of that spelling in the
-  parameter list declaring it, and as an unbound reference when that list
-  declares none, so an operand naming an enclosing declaration's binder is
-  bound by nothing.
-- A deferred slot older than schema 1.5, and a pack query's pack older than
-  schema 1.6, are spellings too. Each reads as an unbound reference, which no
-  enclosing binder closes.
-- Revisit only if a 1.0/1.1 artifact must be read with two same-spelled
-  binders told apart.
+- An artifact is a compiled program, and its source compiles again.
+- The reader held 291 minor versions of upgrades to a form nothing writes,
+  and was one of the last users of the import from MIR.
+- To upgrade one, run `mojito opt FILE` of a build from 2026-12-22 to
+  2026-12-23, which reads both formats and prints the module.
+- Reopen if someone holds format 1 artifacts whose source is lost.
 
 ### A package struct parameter whose type has no spelling is not auto-parameterized
 

@@ -10,19 +10,21 @@ pub use mojito_emit as emit;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
 
-/// MIR facade: the extracted crate's surface plus the root-owned
-/// `lower_program` convenience (check + lower in one step), which cannot live
-/// in `mojito-mir` because MIR must not depend on the checker.
+/// MIR facade: the extracted crate's surface plus the emitter's output read
+/// as MIR, which cannot live in `mojito-mir` because the emitter sits above
+/// it.
 pub mod mir {
     pub use mojito_mir::mir::*;
 
-    /// Lower a whole program (a top-level statement list) into per-function
-    /// MIR. See `lower_checked_program`; this convenience checks first.
+    pub use crate::emission::emitted_program;
+
+    /// Check a whole program (a top-level statement list) and emit it. See
+    /// [`emitted_program`].
     pub fn lower_program(
         program: &[crate::ast::Stmt],
     ) -> Result<MirProgram, crate::error::TypeError> {
         let checked = crate::checker::check_program(program)?;
-        Ok(lower_checked_program(&checked))
+        Ok(emitted_program(&checked))
     }
 }
 pub use mojito_module::module;
@@ -36,6 +38,7 @@ pub use mojito_vm::runtime;
 pub mod artifact;
 pub mod backend;
 pub mod compiler;
+pub mod emission;
 pub mod locations;
 pub mod package;
 
@@ -92,11 +95,19 @@ pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
 
 /// Run the ownership check over a whole parsed program.
 ///
-/// It checks and lowers the program, then checks its lifetimes on the
-/// dialects (`dialect::transforms::check_lifetimes::check_program`). It is
+/// It checks and emits the program, then checks its lifetimes on the
+/// dialects (`dialect::transforms::check_lifetimes::check_emitted`). It is
 /// root-owned because it needs the checker.
 pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
     let checked = checker::check_program(program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
-    dialect::transforms::check_lifetimes::check_program(&mir::lower_checked_program(&checked))
+    let mut ctx = dialect::pliron::context::Context::new();
+    let declared = mir::declare_program(&checked, None);
+    let (emitted, mir) = emission::emit_declared_program(&mut ctx, &checked, declared);
+    let Some(emitted) = emitted.filter(|_| mir.invariant_errors.is_empty()) else {
+        return Err(error::OwnershipError::InvalidInput(
+            mir.invariant_errors.join("; "),
+        ));
+    };
+    dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module, &mir.declarations)
 }

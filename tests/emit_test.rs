@@ -1,6 +1,5 @@
-//! The emitter's oracle: a body it emits straight from the checked program
-//! exports to the MIR lowering's text, as the import of that body does,
-//! and a construct it does not build yet is refused by its label. The
+//! The emitter: each body it emits straight from the checked program
+//! exports, prints, and verifies in a module of its own. The
 //! frames are a top-level `def`'s, the module initializer's, a method's,
 //! an initializer's whose `out self` is passed in memory or returned, and
 //! a trait default's; the statements, bindings, `try` regions, and raises
@@ -44,14 +43,11 @@
 //! inline `__mlir_op`s, the assertions ahead of a folded builtin, and the
 //! rebinds of a conditional type.
 //!
-//! The library's own bodies are compared the same way, every unit of the
-//! `std` package ([`library_bodies_emit_as_they_lower`]), under the
-//! [`LIBRARY_EMITTED`] ratchet. A program's bodies over the whole corpus
-//! are the heavy sweep's (`tests/heavy/emit.rs`).
+//! The library's own bodies are checked the same way, every unit of the
+//! `std` package ([`library_bodies_emit`]). A program's bodies over the
+//! whole corpus are the corpus tests', whose compiles emit them.
 
-mod emit_support;
-
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,20 +56,18 @@ use mojito::Compiler;
 use mojito::compiler::CompiledProgram;
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::export_body;
-use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use mojito::dialect::pliron::builtin::ops::ModuleOp;
+use mojito::dialect::pliron::context::{Context, Ptr};
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
 use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
 use mojito::mir::text::disassemble_functions;
 use mojito::mir::text::package::PackageBodies;
-use mojito::mir::{MirProgram, lower_package_unit};
+use mojito::mir::{MirFunction, MirProgram};
 use mojito::token::SourceSpan;
-
-use emit_support::{Lowered, Outcome, assert_emitted};
-
-/// The library bodies emitted identically, at least: each slice that
-/// builds more raises it.
-const LIBRARY_EMITTED: usize = 2266;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -1922,28 +1916,28 @@ def main():
 
 #[test]
 fn emits_frames_and_bare_returns() {
-    emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
+    emits(STATEMENTS, &["empty", "early", "__toplevel__"]);
 }
 
 #[test]
 fn emits_declarations() {
-    emits_as_lowered(STATEMENTS, &["declared"]);
+    emits(STATEMENTS, &["declared"]);
 }
 
 #[test]
 fn emits_loops_and_branches() {
-    emits_as_lowered(STATEMENTS, &["flag"]);
-    emits_as_lowered(BRANCHES, &["spin", "pick"]);
+    emits(STATEMENTS, &["flag"]);
+    emits(BRANCHES, &["spin", "pick"]);
 }
 
 #[test]
 fn emits_compile_time_control_flow() {
-    emits_as_lowered(STATEMENTS, &["ct_if", "ct_for"]);
+    emits(STATEMENTS, &["ct_if", "ct_for"]);
 }
 
 #[test]
 fn emits_method_frames() {
-    emits_as_lowered(
+    emits(
         MEMBERS,
         &[
             "E.__deinit__",
@@ -1958,7 +1952,7 @@ fn emits_method_frames() {
 
 #[test]
 fn emits_initializer_frames() {
-    emits_as_lowered(
+    emits(
         MEMBERS,
         &[
             "E.__init__",
@@ -1972,57 +1966,57 @@ fn emits_initializer_frames() {
 
 #[test]
 fn emits_trait_default_frames() {
-    emits_as_lowered(MEMBERS, &["T.name"]);
+    emits(MEMBERS, &["T.name"]);
 }
 
 #[test]
 fn emits_binds() {
-    emits_as_lowered(BINDS, &["out_bool", "out_early", "binds"]);
+    emits(BINDS, &["out_bool", "out_early", "binds"]);
 }
 
 #[test]
 fn emits_moves_and_discards() {
-    emits_as_lowered(BINDS, &["moves", "moves_back"]);
+    emits(BINDS, &["moves", "moves_back"]);
 }
 
 #[test]
 fn emits_reference_parameter_reads_and_writes() {
-    emits_as_lowered(BINDS, &["references", "pointer_write"]);
+    emits(BINDS, &["references", "pointer_write"]);
 }
 
 #[test]
 fn emits_comptime_value_bindings() {
-    emits_as_lowered(BINDS, &["comptime_value", "comptime_shadow"]);
+    emits(BINDS, &["comptime_value", "comptime_shadow"]);
 }
 
 #[test]
 fn emits_try_regions() {
-    emits_as_lowered(TRIES, &["caught", "finally_only", "loops", "parts"]);
+    emits(TRIES, &["caught", "finally_only", "loops", "parts"]);
 }
 
 #[test]
 fn emits_raises() {
-    emits_as_lowered(TRIES, &["raising", "rethrows", "branches"]);
+    emits(TRIES, &["raising", "rethrows", "branches"]);
 }
 
 #[test]
 fn emits_reraising_handlers() {
-    emits_as_lowered(TRIES, &["reraises", "nested"]);
+    emits(TRIES, &["reraises", "nested"]);
 }
 
 #[test]
 fn emits_named_results_beside_try() {
-    emits_as_lowered(TRIES, &["result_beside"]);
+    emits(TRIES, &["result_beside"]);
 }
 
 #[test]
 fn emits_ref_declarations() {
-    emits_as_lowered(PLACES, &["r", "sv", "rr", "fr", "ro"]);
+    emits(PLACES, &["r", "sv", "rr", "fr", "ro"]);
 }
 
 #[test]
 fn emits_stores_into_places() {
-    emits_as_lowered(
+    emits(
         PLACES,
         &[
             "I.__init__",
@@ -2037,22 +2031,22 @@ fn emits_stores_into_places() {
 
 #[test]
 fn emits_reference_results() {
-    emits_as_lowered(PLACES, &["get", "getn", "getp", "getb", "P.b_ref"]);
+    emits(PLACES, &["get", "getn", "getp", "getb", "P.b_ref"]);
 }
 
 #[test]
 fn emits_reference_and_field_transfers() {
-    emits_as_lowered(PLACES, &["tr", "take"]);
+    emits(PLACES, &["tr", "take"]);
 }
 
 #[test]
 fn emits_loans_of_reference_copies() {
-    emits_as_lowered(PLACES, &["sl"]);
+    emits(PLACES, &["sl"]);
 }
 
 #[test]
 fn emits_literals_and_parameter_constants() {
-    emits_as_lowered(
+    emits(
         LITERALS,
         &["lits", "pc_int", "pc_bool", "pc_dt", "cp", "cpi", "rt"],
     );
@@ -2060,7 +2054,7 @@ fn emits_literals_and_parameter_constants() {
 
 #[test]
 fn emits_literal_materializations() {
-    emits_as_lowered(
+    emits(
         MATERIALIZATIONS,
         &["H.__init__", "mat", "out_int", "fl", "i8", "ones"],
     );
@@ -2068,27 +2062,27 @@ fn emits_literal_materializations() {
 
 #[test]
 fn emits_builtin_operators() {
-    emits_as_lowered(OPERATORS, &["ue", "eqt", "nb"]);
+    emits(OPERATORS, &["ue", "eqt", "nb"]);
 }
 
 #[test]
 fn emits_short_circuits() {
-    emits_as_lowered(OPERATORS, &["band", "bor"]);
+    emits(OPERATORS, &["band", "bor"]);
 }
 
 #[test]
 fn emits_scalar_truthiness() {
-    emits_as_lowered(OPERATORS, &["truthy", "not_truthy"]);
+    emits(OPERATORS, &["truthy", "not_truthy"]);
 }
 
 #[test]
 fn emits_conditional_expressions() {
-    emits_as_lowered(OPERATORS, &["tern", "tern_s", "tern_ct", "pick"]);
+    emits(OPERATORS, &["tern", "tern_s", "tern_ct", "pick"]);
 }
 
 #[test]
 fn emits_member_reads() {
-    emits_as_lowered(
+    emits(
         MEMBER_READS,
         &[
             "copy_int",
@@ -2106,18 +2100,18 @@ fn emits_member_reads() {
 
 #[test]
 fn emits_callable_constants() {
-    emits_as_lowered(CALLABLES, &["fname", "stm", "names", "pst"]);
+    emits(CALLABLES, &["fname", "stm", "names", "pst"]);
 }
 
 #[test]
 fn emits_calls_of_named_values() {
-    emits_as_lowered(CALLABLES, &["call_value"]);
-    emits_as_lowered(
+    emits(CALLABLES, &["call_value"]);
+    emits(
         include_str!("../assets/ok/initializer_value.mojo"),
         &["run", "P.swapped"],
     );
-    emits_as_lowered(CALLED_VALUES, &["raises_through", "statement"]);
-    emits_as_lowered(
+    emits(CALLED_VALUES, &["raises_through", "statement"]);
+    emits(
         include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
         &["S.get"],
     );
@@ -2125,16 +2119,16 @@ fn emits_calls_of_named_values() {
 
 #[test]
 fn emits_calls_through_callable_bounds() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/bound_call_storage_receiver_address.mojo"),
         &["twice", "apply"],
     );
-    emits_as_lowered(CALLED_VALUES, &["by_ref", "by_mut"]);
+    emits(CALLED_VALUES, &["by_ref", "by_mut"]);
 }
 
 #[test]
 fn emits_invocations() {
-    emits_as_lowered(
+    emits(
         CALLED_VALUES,
         &[
             "H.go",
@@ -2144,7 +2138,7 @@ fn emits_invocations() {
             "lambda_here",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pack_element_default_construction.mojo"),
         &["Row.defaults"],
     );
@@ -2152,7 +2146,7 @@ fn emits_invocations() {
 
 #[test]
 fn emits_reference_results_of_called_values() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_result_through_read_param.mojo"),
         &["main"],
     );
@@ -2160,12 +2154,12 @@ fn emits_reference_results_of_called_values() {
 
 #[test]
 fn emits_parameter_reads() {
-    emits_as_lowered(PARAMETER_READS, &["name", "dt", "dt_sym"]);
+    emits(PARAMETER_READS, &["name", "dt", "dt_sym"]);
 }
 
 #[test]
 fn emits_direct_calls() {
-    emits_as_lowered(
+    emits(
         CALLS,
         &[
             "gi",
@@ -2179,27 +2173,27 @@ fn emits_direct_calls() {
             "Shelf.__init__",
         ],
     );
-    emits_as_lowered(STATEMENTS, &["main"]);
+    emits(STATEMENTS, &["main"]);
 }
 
 #[test]
 fn emits_raising_calls() {
-    emits_as_lowered(RAISES, &["g", "h", "k", "main"]);
+    emits(RAISES, &["g", "h", "k", "main"]);
 }
 
 #[test]
 fn emits_copy_constructions() {
-    emits_as_lowered(COPIES, &["W.copy", "P.copy", "Box.copy", "make"]);
+    emits(COPIES, &["W.copy", "P.copy", "Box.copy", "make"]);
 }
 
 #[test]
 fn emits_external_calls() {
-    emits_as_lowered(EXTERNAL_CALLS, &["ext"]);
+    emits(EXTERNAL_CALLS, &["ext"]);
 }
 
 #[test]
 fn emits_implicit_conversions() {
-    emits_as_lowered(
+    emits(
         CONVERSIONS,
         &[
             "Box.wrap",
@@ -2220,7 +2214,7 @@ fn emits_implicit_conversions() {
 
 #[test]
 fn emits_call_result_loans() {
-    emits_as_lowered(
+    emits(
         CALL_LOANS,
         &[
             "type_only",
@@ -2239,7 +2233,7 @@ fn emits_call_result_loans() {
             "elif_anchor",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/construction_lent_mut_converts_to_immutable.mojo"),
         &["Box.read", "Box.mutated"],
     );
@@ -2247,7 +2241,7 @@ fn emits_call_result_loans() {
 
 #[test]
 fn emits_call_reference_results() {
-    emits_as_lowered(
+    emits(
         CALL_REFERENCES,
         &[
             "outer",
@@ -2272,15 +2266,15 @@ fn emits_call_reference_results() {
             "swrite",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_return_call_result_field.mojo"),
         &["outer", "read_outer"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_reference_results.mojo"),
         &["through"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/raw_list_binder_typelist.mojo"),
         &["g2"],
     );
@@ -2288,36 +2282,36 @@ fn emits_call_reference_results() {
 
 #[test]
 fn emits_accessor_and_method_references() {
-    emits_as_lowered(ACCESSOR_REFERENCES, &["te", "pointee", "lent"]);
-    emits_as_lowered(
+    emits(ACCESSOR_REFERENCES, &["te", "pointee", "lent"]);
+    emits(
         include_str!("../assets/ok/guard_statement.mojo"),
         &["tuple_guard"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/delegated_ref_return_projection.mojo"),
         &["KeyIter.__next__"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/origin_of_argument_mut_slot.mojo"),
         &["Cursor.first"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/trait_requirement_own_origin_binder.mojo"),
         &["A.read"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/list_to_span_conversion_borrows.mojo"),
         &["Holder.first"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/array_display_literal_constructor.mojo"),
         &["take", "total"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pack_element_rebind.mojo"),
         &["Bag.get"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pack_index_named_method.mojo"),
         &["Bag.at"],
     );
@@ -2325,7 +2319,7 @@ fn emits_accessor_and_method_references() {
 
 #[test]
 fn emits_operands_a_reference_reaches() {
-    emits_as_lowered(
+    emits(
         REFERENCE_OPERANDS,
         &[
             "local_read",
@@ -2344,23 +2338,23 @@ fn emits_operands_a_reference_reaches() {
             "copy_result_int",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/origin_of_argument_mut_slot.mojo"),
         &["viewl", "viewref", "Box.cursor_mut", "Box.cursor_ref"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/rebind_assignment.mojo"),
         &["Box.reset", "put_field", "put_through_ref"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_reference_local.mojo"),
         &["Shelf.size"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_reference_argument.mojo"),
         &["Counter.__init__", "Shelf.counted", "Shelf.counted_mut"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_view_over_loan_carrying_argument.mojo"),
         &["Bag.view"],
     );
@@ -2368,7 +2362,7 @@ fn emits_operands_a_reference_reaches() {
 
 #[test]
 fn emits_temporaries() {
-    emits_as_lowered(
+    emits(
         TEMPORARIES,
         &[
             "field",
@@ -2387,23 +2381,23 @@ fn emits_temporaries() {
             "rv",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/construction_unread_struct_parameter_instances.mojo"),
         &["mk", "keep"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/fieldwise_constructor_instances.mojo"),
         &["mkf"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/inlined_constructor_unread_struct_parameter.mojo"),
         &["mkg"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/explicit_initializer_call.mojo"),
         &["make", "spread"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/struct_value_member_runtime_read.mojo"),
         &["pick"],
     );
@@ -2411,7 +2405,7 @@ fn emits_temporaries() {
 
 #[test]
 fn emits_method_calls() {
-    emits_as_lowered(
+    emits(
         METHOD_CALLS,
         &[
             "stmt",
@@ -2438,16 +2432,16 @@ fn emits_method_calls() {
             "Outer.deep_mut",
         ],
     );
-    emits_as_lowered(MEMBERS, &["U.name"]);
-    emits_as_lowered(
+    emits(MEMBERS, &["U.name"]);
+    emits(
         include_str!("../assets/ok/guard_statement.mojo"),
         &["struct_guard", "temporary_field_guard"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_sibling_view.mojo"),
         &["Shelf.view", "Shelf.keys"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_calls.mojo"),
         &["twice"],
     );
@@ -2455,20 +2449,20 @@ fn emits_method_calls() {
 
 #[test]
 fn emits_static_method_calls() {
-    emits_as_lowered(MEMBERS, &["main"]);
-    emits_as_lowered(
+    emits(MEMBERS, &["main"]);
+    emits(
         include_str!("../assets/ok/comptime_if_inferred_static_method.mojo"),
         &["S.count", "S.relay"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/contextual_member_static.mojo"),
         &["make"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/int_literal_index_constructor.mojo"),
         &["shifted"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/static_method_reads_struct_value_parameter.mojo"),
         &["W.st", "W.plus"],
     );
@@ -2567,7 +2561,7 @@ def main() raises:
 
 #[test]
 fn emits_parameterized_method_calls() {
-    emits_as_lowered(
+    emits(
         PARAMETERIZED_CALLS,
         &[
             "instance",
@@ -2581,15 +2575,15 @@ fn emits_parameterized_method_calls() {
             "handled",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_struct_calls.mojo"),
         &["generic"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/dtype_float_queries.mojo"),
         &["mantissa_of"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/getattr_param_member.mojo"),
         &["via"],
     );
@@ -2655,19 +2649,19 @@ def main():
 
 #[test]
 fn emits_references_parameterized_methods_return() {
-    emits_as_lowered(
+    emits(
         PARAMETERIZED_REFERENCES,
         &["value", "bound", "written", "argument", "chained", "viewed"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_guard_optional.mojo"),
         &["double"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/typelist_element_through_bound.mojo"),
         &["first_of"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/parameterized_method_receiver_lifetimes.mojo"),
         &[
             "pick",
@@ -2759,7 +2753,7 @@ def main():
 
 #[test]
 fn emits_consuming_method_calls() {
-    emits_as_lowered(
+    emits(
         CONSUMING_CALLS,
         &[
             "finish",
@@ -2770,23 +2764,23 @@ fn emits_consuming_method_calls() {
             "Purse.total",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_destructor.mojo"),
         &["Holder.renew"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_copied_consuming_receiver.mojo"),
         &["Shelf.pick", "Shelf.count", "Shelf.capped"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/trait_default_wrapper_conventions.mojo"),
         &["S.take"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_explicit_destroy_call.mojo"),
         &["Desk.lease"],
     );
-    emits_as_lowered(include_str!("../assets/ok/lane_keyed_hash.mojo"), &["fnv"]);
+    emits(include_str!("../assets/ok/lane_keyed_hash.mojo"), &["fnv"]);
 }
 
 /// A call's transfers of its arguments' loans: `filled` transfers into an
@@ -2826,20 +2820,20 @@ def main():
 
 #[test]
 fn emits_call_transfers() {
-    emits_as_lowered(CALL_TRANSFERS, &["filled", "pushed"]);
-    emits_as_lowered(
+    emits(CALL_TRANSFERS, &["filled", "pushed"]);
+    emits(
         include_str!("../assets/ok/element_store_from_same_list.mojo"),
         &["Shelf.add"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/immutable_origin_struct_argument_exclusivity.mojo"),
         &["Bag.push"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/transferred_view_loan_stays_shared.mojo"),
         &["from_read_parameter"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_served_loan_carrying_instance.mojo"),
         &["Bag.push", "Cell.put", "fill"],
     );
@@ -2888,20 +2882,20 @@ def main():
 
 #[test]
 fn emits_calls_through_bounds() {
-    emits_as_lowered(BOUND_CALLS, &["through"]);
-    emits_as_lowered(
+    emits(BOUND_CALLS, &["through"]);
+    emits(
         include_str!("../assets/ok/destructure_sequence_targets.mojo"),
         &["pair_sum"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/bound_operator_requirement_call.mojo"),
         &["add2", "same", "bigger"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/copyable_iterator_reference_aggregate.mojo"),
         &["take"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_copied_consuming_receiver.mojo"),
         &["Purse.total"],
     );
@@ -2909,11 +2903,11 @@ fn emits_calls_through_bounds() {
 
 #[test]
 fn emits_initializer_witnesses() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_type_construction.mojo"),
         &["make", "dup", "Box.__init__"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/type_param_copy_construction.mojo"),
         &["dup"],
     );
@@ -2921,7 +2915,7 @@ fn emits_initializer_witnesses() {
 
 #[test]
 fn emits_literal_index_conversions() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/int_literal_index_constructor.mojo"),
         &["Len.__init__$ov$IntLiteral"],
     );
@@ -2929,24 +2923,24 @@ fn emits_literal_index_conversions() {
 
 #[test]
 fn emits_membership_tests() {
-    emits_as_lowered(BOUND_CALLS, &["has", "lacks", "in_list"]);
+    emits(BOUND_CALLS, &["has", "lacks", "in_list"]);
 }
 
 #[test]
 fn emits_materialized_and_rebound_receivers() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/comptime_alias_ref_receiver.mojo"),
         &["f", "h"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/static_string_parameter.mojo"),
         &["width"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/static_string_parameter_equality.mojo"),
         &["same"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/conditional_type_converts_to_arm.mojo"),
         &[
             "take",
@@ -2955,11 +2949,11 @@ fn emits_materialized_and_rebound_receivers() {
             "Dispatch.call_after_assert",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_variadic_struct.mojo"),
         &["Bag.twice"],
     );
-    emits_as_lowered(
+    emits(
         "struct M(Copyable, Movable):\n    var v: Int\n\
          \x20   def __init__(out self, v: Int):\n        self.v = v\n\
          \x20   def __init__(out self, *, copy: Self):\n        self.v = copy.v\n\
@@ -3048,7 +3042,7 @@ def main() raises:
 
 #[test]
 fn emits_subscript_reads() {
-    emits_as_lowered(
+    emits(
         SUBSCRIPT_READS,
         &[
             "subscript",
@@ -3060,11 +3054,11 @@ fn emits_subscript_reads() {
             "keyed",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
         &["pair_sum"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/forwarded_parameter_instances.mojo"),
         &[
             "subscript_fwd",
@@ -3096,15 +3090,15 @@ def main() raises:
 
 #[test]
 fn emits_variadic_frames() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_collectors.mojo"),
         &["cnt", "second", "owned", "emit", "inner"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/kwargs_keyed_read.mojo"),
         &["pick", "forward"],
     );
-    emits_as_lowered(RAISING_SUBSCRIPT_OPERANDS, &["two"]);
+    emits(RAISING_SUBSCRIPT_OPERANDS, &["two"]);
 }
 
 const TRUTHINESS_CALLS: &str = "\
@@ -3717,31 +3711,31 @@ def main():
 
 #[test]
 fn emits_omitted_defaults() {
-    emits_as_lowered(
+    emits(
         OMITTED_DEFAULTS,
         &["omitted", "keywords", "by_address", "static_default"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/error_heap_message_drop.mojo"),
         &["f", "g"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/converting_default_reads_erased_struct_parameter.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/default_argument_owned_linear.mojo"),
         &["make"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_defaulted_argument.mojo"),
         &["Named.position", "Named.reaped", "Named.tag_twice"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_bound_defaulted_argument.mojo"),
         &["Holder.one_default", "Holder.keywords_swapped"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/bound_requirement_default_at_call.mojo"),
         &["subscript", "called"],
     );
@@ -3749,7 +3743,7 @@ fn emits_omitted_defaults() {
 
 #[test]
 fn emits_keyword_calls() {
-    emits_as_lowered(
+    emits(
         KEYWORD_CALLS,
         &[
             "reordered",
@@ -3772,7 +3766,7 @@ fn emits_keyword_calls() {
 
 #[test]
 fn emits_chained_comparisons() {
-    emits_as_lowered(
+    emits(
         CHAINED_COMPARISONS,
         &[
             "int_chain",
@@ -3834,33 +3828,33 @@ fn emits_chained_comparisons() {
             &["ascending"],
         ),
     ] {
-        emits_as_lowered(fixture, bodies);
+        emits(fixture, bodies);
     }
 }
 
 #[test]
 fn emits_truthiness_and_value_and_or() {
-    emits_as_lowered(
+    emits(
         TRUTHINESS_CALLS,
         &["temp", "neg", "loop_count", "str_test", "ternary"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/boolable_bound_not.mojo"),
         &["negate"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/condition_truthiness_reads_in_place.mojo"),
         &["H.check", "gen"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/truthiness_raising_bool.mojo"),
         &["test"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/truthiness_operand_by_address.mojo"),
         &["H.check", "gbool"],
     );
-    emits_as_lowered(
+    emits(
         VALUE_AND_OR,
         &[
             "pick",
@@ -3879,7 +3873,7 @@ fn emits_truthiness_and_value_and_or() {
             "same",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/and_or_value_operands.mojo"),
         &["pick"],
     );
@@ -3889,7 +3883,7 @@ fn emits_truthiness_and_value_and_or() {
 /// slot its arms move into.
 #[test]
 fn emits_conditional_results_by_address() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/and_or_result_by_address.mojo"),
         &[
             "byte_length",
@@ -3903,11 +3897,11 @@ fn emits_conditional_results_by_address() {
             "registers",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/and_or_value_operands.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/truthiness_operand_by_address.mojo"),
         &["main"],
     );
@@ -3915,7 +3909,7 @@ fn emits_conditional_results_by_address() {
 
 #[test]
 fn emits_read_packs() {
-    emits_as_lowered(
+    emits(
         "@fieldwise_init\nstruct P(Copyable, Writable):\n    var x: Int\n    var s: String\n\n\
          def mk() -> String:\n    return \"m\"\n\n\
          def local_int():\n    var x = 1\n    print(x)\n\n\
@@ -3942,23 +3936,23 @@ fn emits_read_packs() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/static_reference_result_argument.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/construction_lent_mut_converts_to_immutable.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/conditional_expression_transfer.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/one_field_register_struct_value.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_copy_lifecycle.mojo"),
         &["main"],
     );
@@ -4062,7 +4056,7 @@ def main():
 
 #[test]
 fn emits_pack_elements_with_no_place() {
-    emits_as_lowered(
+    emits(
         PACK_VALUES,
         &[
             "negated",
@@ -4086,17 +4080,17 @@ fn emits_pack_elements_with_no_place() {
         include_str!("../assets/ok/c_string_span_views.mojo"),
         include_str!("../assets/ok/external_call_write_stdout.mojo"),
     ] {
-        emits_as_lowered(source, &["main"]);
+        emits(source, &["main"]);
     }
 }
 
 #[test]
 fn emits_truthiness_of_vectors() {
-    emits_as_lowered(
+    emits(
         VECTOR_TRUTH,
         &["parameter", "local", "bound", "field", "constant", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/simd_conversion_members.mojo"),
         &["main"],
     );
@@ -4104,7 +4098,7 @@ fn emits_truthiness_of_vectors() {
 
 #[test]
 fn emits_method_read_packs() {
-    emits_as_lowered(
+    emits(
         "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
          \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\", self.v)\n\n\
          struct L(Copyable):\n    var n: Int\n\n\
@@ -4115,7 +4109,7 @@ fn emits_method_read_packs() {
          def main():\n    print(P(1))\n    logs(L(), \"a\")\n    var t = String()\n    bound(t, \"b\")\n",
         &["P.write_to$ov$Some$u5B$Writer$u5D$$Writer", "logs", "bound"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/typed_raise_converts_to_context_error.mojo"),
         &["raise_int"],
     );
@@ -4189,18 +4183,18 @@ def main() raises:
 
 #[test]
 fn emits_owned_packs() {
-    emits_as_lowered(
+    emits(
         OWNED_PACKS,
         &[
             "moved", "copied", "empty", "filled", "raising", "method", "element", "display",
             "unpacked", "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/access_beside_live_ref_binding.mojo"),
         &["tuple_elements"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/trait_requirement_variadic_collector.mojo"),
         &["feed"],
     );
@@ -4327,18 +4321,18 @@ def main() raises:
 
 #[test]
 fn emits_variadic_lists() {
-    emits_as_lowered(
+    emits(
         VARIADIC_LISTS,
         &[
             "ints", "empty", "strings", "fields", "moved", "filled", "generics", "raising",
             "method", "refs", "bound", "elems", "mutable",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/trait_requirement_variadic_collector.mojo"),
         &["total", "scaled", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/variadic_list_temporary_destroyed.mojo"),
         &["main"],
     );
@@ -4487,7 +4481,7 @@ def main() raises:
 
 #[test]
 fn emits_variadic_subscripts() {
-    emits_as_lowered(
+    emits(
         VARIADIC_SUBSCRIPTS,
         &[
             "reads",
@@ -4503,7 +4497,7 @@ fn emits_variadic_subscripts() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/variadic_subscript_collector.mojo"),
         &["main"],
     );
@@ -4514,11 +4508,11 @@ fn emits_variadic_subscripts() {
 /// reads it at the call's setup.
 #[test]
 fn emits_consumed_and_converted_operands_beside_tuples() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/tuple_reverse_concat_pointer_elements.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/reference_argument_read_at_call_setup.mojo"),
         &["main"],
     );
@@ -4805,11 +4799,11 @@ def main():
 
 #[test]
 fn emits_display_constructions() {
-    emits_as_lowered(
+    emits(
         "def main():\n    var xs: List[Int] = [1, 2, 3]\n    print(len(xs))\n",
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/initializer_list_keyword_entries.mojo"),
         &[
             "make",
@@ -4820,17 +4814,17 @@ fn emits_display_constructions() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
         &["main"],
     );
-    emits_as_lowered(DISPLAY_ORDER, &["s1", "s2", "s3", "s4", "s5", "s6", "main"]);
-    emits_as_lowered(
+    emits(DISPLAY_ORDER, &["s1", "s2", "s3", "s4", "s5", "s6", "main"]);
+    emits(
         DISPLAY_SHAPES,
         &["empty", "copied", "make", "raising", "lens", "main"],
     );
-    emits_as_lowered(MATERIALIZED_READS, &["one", "two", "tup", "args"]);
-    emits_as_lowered(
+    emits(MATERIALIZED_READS, &["one", "two", "tup", "args"]);
+    emits(
         REFERENCE_ELEMENTS,
         &["elem", "plus", "arg", "tup", "bound", "names"],
     );
@@ -4840,7 +4834,7 @@ fn emits_display_constructions() {
 /// finished body lays its calls out, whatever setup builds them.
 #[test]
 fn emits_filled_operands_at_every_setup() {
-    emits_as_lowered(
+    emits(
         FILLED_OPERANDS,
         &["chain", "arith", "mixed", "member", "tried", "main"],
     );
@@ -4850,14 +4844,14 @@ fn emits_filled_operands_at_every_setup() {
 /// call's setup.
 #[test]
 fn emits_literal_reads_at_the_setup() {
-    emits_as_lowered(LITERAL_READS, &["reads"]);
+    emits(LITERAL_READS, &["reads"]);
     for source in [
         include_str!("../assets/ok/int_literal_construction_copy.mojo"),
         include_str!("../assets/ok/int_literal_pow_dunder.mojo"),
         include_str!("../assets/ok/int_literal_value_type.mojo"),
         include_str!("../assets/ok/literal_operator_dunders.mojo"),
     ] {
-        emits_as_lowered(source, &["main"]);
+        emits(source, &["main"]);
     }
 }
 
@@ -4982,15 +4976,15 @@ def main():
 
 #[test]
 fn emits_converting_raises() {
-    emits_as_lowered(
+    emits(
         CONVERTING_RAISES,
         &["conv", "sub", "has", "truth", "meth", "oper", "conv_owned"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/typed_raise_converts_to_context_error.mojo"),
         &["call_code", "call_typed", "second"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/try_typed_except_clauses.mojo"),
         &["converts_to_error", "typed_then_rest", "nested_finally"],
     );
@@ -5082,7 +5076,7 @@ def main():
 
 #[test]
 fn emits_for_loops() {
-    emits_as_lowered(
+    emits(
         FOR_LOOPS,
         &[
             "rng", "refs", "refref", "refread", "vals", "copies", "owned", "temp", "elses",
@@ -5192,33 +5186,33 @@ def main():
 
 #[test]
 fn emits_augmented_assignments() {
-    emits_as_lowered(STORES, &["aug", "aug_int", "lst_aug", "boxed_aug"]);
-    emits_as_lowered(
+    emits(STORES, &["aug", "aug_int", "lst_aug", "boxed_aug"]);
+    emits(
         include_str!("../assets/ok/guard_statement.mojo"),
         &["var_guard"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/inplace_subscript_ref.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/inplace_subscript_multi.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/inplace_subscript_once.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/inplace_subscript_raises_try.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/keyword_subscript_ref_store.mojo"),
         &["main"],
     );
-    emits_as_lowered(include_str!("../assets/ok/unsafe_pointer.mojo"), &["main"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/unsafe_pointer.mojo"), &["main"]);
+    emits(
         include_str!("../assets/ok/augmented_store_copies_nothing.mojo"),
         &["accumulate"],
     );
@@ -5226,13 +5220,13 @@ fn emits_augmented_assignments() {
 
 #[test]
 fn emits_subscript_stores() {
-    emits_as_lowered(STORES, &["lst", "strs", "boxed", "boxed2", "grid"]);
-    emits_as_lowered(
+    emits(STORES, &["lst", "strs", "boxed", "boxed2", "grid"]);
+    emits(
         "def st(mut l: List[Bool]):\n    l[0] = True\n\n\
          def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
         &["st"],
     );
-    emits_as_lowered(
+    emits(
         "struct Conv(Movable):\n    var s: Int\n\n    def __init__(out self):\n        self.s = 0\n\n\
          \x20   def __getitem__(self, i: Int) -> Int:\n        return self.s\n\n\
          \x20   def __setitem__(mut self, i: Int, v: Int) raises:\n        self.s = v\n\n\
@@ -5240,12 +5234,12 @@ fn emits_subscript_stores() {
          def main() raises:\n    var c = Conv()\n    raising(c, 1, 2)\n",
         &["raising"],
     );
-    emits_as_lowered(include_str!("../assets/ok/dunder_setitem.mojo"), &["main"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/dunder_setitem.mojo"), &["main"]);
+    emits(
         include_str!("../assets/ok/subscript_store_setter_by_element_type.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_augmented_literal_offset.mojo"),
         &["main"],
     );
@@ -5315,8 +5309,8 @@ def main():
 
 #[test]
 fn emits_write_backs() {
-    emits_as_lowered(WRITE_BACKS, &["field", "nested", "argument", "receiver"]);
-    emits_as_lowered(
+    emits(WRITE_BACKS, &["field", "nested", "argument", "receiver"]);
+    emits(
         include_str!("../assets/ok/subscript_write_back_raises.mojo"),
         &[
             "receiver",
@@ -5332,7 +5326,7 @@ fn emits_write_backs() {
         include_str!("../assets/ok/subscript_write_back_lifecycle.mojo"),
         include_str!("../assets/ok/sliced_subscript_write_back.mojo"),
     ] {
-        emits_as_lowered(fixture, &["main"]);
+        emits(fixture, &["main"]);
     }
 }
 
@@ -5343,7 +5337,7 @@ fn emits_value_getter_temporaries() {
         include_str!("../assets/ok/inplace_subscript_value.mojo"),
         include_str!("../assets/ok/by_value_subscript_temporary_drop.mojo"),
     ] {
-        emits_as_lowered(fixture, &["main"]);
+        emits(fixture, &["main"]);
     }
 }
 
@@ -5496,7 +5490,7 @@ def main() raises:
 
 #[test]
 fn emits_destructuring() {
-    emits_as_lowered(
+    emits(
         DESTRUCTURING,
         &[
             "assigned",
@@ -5515,7 +5509,7 @@ fn emits_destructuring() {
             "loops",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/destructure_through_references.mojo"),
         &[
             "through_getter",
@@ -5527,7 +5521,7 @@ fn emits_destructuring() {
             "into_setter",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/destructure_shadows_parameter.mojo"),
         &["in_branch", "in_loop", "nested"],
     );
@@ -5728,7 +5722,7 @@ def main():
 
 #[test]
 fn emits_comprehensions() {
-    emits_as_lowered(
+    emits(
         COMPREHENSIONS,
         &[
             "plain",
@@ -5759,19 +5753,19 @@ fn emits_comprehensions() {
             "views",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_comprehension.mojo"),
         &["Bag.paired", "Bag.grid", "Bag.drained"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/raising_iter_call_edge.mojo"),
         &["comprehension"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/comprehension_temporary_source_drop.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/variadic_collector_forwarded_and_borrowed.mojo"),
         &["comprehension"],
     );
@@ -5779,7 +5773,7 @@ fn emits_comprehensions() {
 
 #[test]
 fn emits_tests_of_references() {
-    emits_as_lowered(TESTED_REFERENCES, &["loops", "parameters", "bindings"]);
+    emits(TESTED_REFERENCES, &["loops", "parameters", "bindings"]);
 }
 
 /// A `match` case's declaration HIR does not run, its name another slot's:
@@ -5889,28 +5883,29 @@ def main():
 
 #[test]
 fn emits_names_a_match_aliases() {
-    emits_as_lowered(
+    emits(
         MATCH_ALIASES,
         &[
             "payload", "bump", "elements", "nested", "captured", "either", "pairs", "views", "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_sequence_as_register_element.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_enum_cases_optional.mojo"),
         &["describe", "refine", "main"],
     );
 }
 
+/// Expression statements: a bare name or field is a place nothing reads,
+/// and a literal, an operator, a comparison chain, and a display evaluate.
 #[test]
-fn refuses_what_it_does_not_build() {
-    refuses(
-        "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
-        "bare",
-        "eval.Identifier",
+fn emits_discarded_expressions() {
+    emits(
+        include_str!("../assets/ok/discarded_expressions.mojo"),
+        &["places", "values", "main"],
     );
 }
 
@@ -5918,7 +5913,7 @@ fn refuses_what_it_does_not_build() {
 /// keywords, of the function its type holds.
 #[test]
 fn emits_function_value_defaults() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/function_value_declared_defaults.mojo"),
         &[
             "generic",
@@ -5929,11 +5924,11 @@ fn emits_function_value_defaults() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/evaluated_default_argument.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/instance_method_value.mojo"),
         &["S.via_self", "main"],
     );
@@ -6052,7 +6047,7 @@ def main() raises:
 
 #[test]
 fn emits_spread_arguments() {
-    emits_as_lowered(
+    emits(
         SPREADS,
         &[
             "Counted.relay",
@@ -6067,11 +6062,11 @@ fn emits_spread_arguments() {
             "boxed",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pack_concat_call.mojo"),
         &["total_with_ends"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/static_method_pack_spread.mojo"),
         &["fwd", "outer"],
     );
@@ -6211,7 +6206,7 @@ def main() raises:
 
 #[test]
 fn emits_keyword_collectors() {
-    emits_as_lowered(
+    emits(
         KEYWORD_COLLECTORS,
         &[
             "written",
@@ -6225,7 +6220,7 @@ fn emits_keyword_collectors() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/trait_default_wrapper_conventions.mojo"),
         &["S.options"],
     );
@@ -6233,13 +6228,13 @@ fn emits_keyword_collectors() {
         include_str!("../assets/ok/closure_storage_call_collectors.mojo"),
         include_str!("../assets/ok/function_typed_kwargs.mojo"),
     ] {
-        emits_as_lowered(source, &["main"]);
+        emits(source, &["main"]);
     }
 }
 
 #[test]
 fn emits_keywords_through_function_values() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/kwargs_through_function_values.mojo"),
         &[
             "held",
@@ -6260,7 +6255,7 @@ fn emits_keywords_through_function_values() {
 /// collectors take.
 #[test]
 fn emits_collectors_through_function_values() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/variadic_function_value.mojo"),
         &[
             "held", "assigned", "borrowed", "owned", "keywords", "defaults", "caught", "members",
@@ -6313,7 +6308,7 @@ def main():
         .map(|(name, _)| name.clone())
         .find(|name| name.starts_with("thin$$lambda$"))
         .expect("the lambda is lifted");
-    emits_as_lowered(
+    emits(
         source,
         &[
             "outer",
@@ -6330,7 +6325,7 @@ def main():
 
 #[test]
 fn emits_closures_where_declared() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/comptime_for_nested_sibling_call_instances.mojo"),
         &[
             "deeper$top",
@@ -6339,19 +6334,19 @@ fn emits_closures_where_declared() {
             "generic_param$mid",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_callable_symbol_enclosing_binders.mojo"),
         &["mixed", "mixed$k", "pack$k"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/comptime_if_nested_def_call.mojo"),
         &["Box.run", "Box.run$helper", "outer$inside", "main$inner"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/thin_nested_def_reads_value_parameter.mojo"),
         &["nested$middle", "nested$middle$inner", "Holder.get$inner"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
         &["main", "main$seven", "outer$step"],
     );
@@ -6359,7 +6354,7 @@ fn emits_closures_where_declared() {
 
 #[test]
 fn emits_closure_storage() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/closure_storage_values.mojo"),
         &[
             "bound_and_passed",
@@ -6371,14 +6366,14 @@ fn emits_closure_storage() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/capturing_lambda_storage.mojo"),
         &[
             "scalar", "text", "appended", "moved", "generic", "unrolled", "branch", "inside",
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/closure_storage_call_method.mojo"),
         &["main"],
     );
@@ -6477,7 +6472,7 @@ def refs(mut l: List[Int]) -> Int:
 def main():
     pass
 "#;
-    emits_as_lowered(
+    emits(
         source,
         &["unread", "collected", "chained", "passed", "refs"],
     );
@@ -6542,7 +6537,7 @@ def held() -> Int:
 def main():
     pass
 "#;
-    emits_as_lowered(source, &["ops", "held"]);
+    emits(source, &["ops", "held"]);
 }
 
 #[test]
@@ -6598,7 +6593,7 @@ fn emits_inflated_functions() {
         ),
     ];
     for (source, bodies) in fixtures {
-        emits_as_lowered(source, bodies);
+        emits(source, bodies);
     }
     let source = r#"
 def dbl(x: Int) -> Int:
@@ -6635,7 +6630,7 @@ def chosen(c: Bool) -> Int:
 def main():
     pass
 "#;
-    emits_as_lowered(source, &["passed", "chosen"]);
+    emits(source, &["passed", "chosen"]);
 }
 
 #[test]
@@ -6658,7 +6653,7 @@ def slotted(k: Int) -> Int:
 def main():
     pass
 ";
-    emits_as_lowered(
+    emits(
         source,
         &[
             "slotted",
@@ -6715,11 +6710,11 @@ def main():
 
 #[test]
 fn emits_closure_storage_methods() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/closure_storage_values.mojo"),
         &["stored$a$__storage.a"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_def_capture_storage.mojo"),
         &[
             "copied$inc$__storage.inc",
@@ -6818,7 +6813,7 @@ def deep(k: Int) -> Int:
 def main():
     pass
 "#;
-    emits_as_lowered(
+    emits(
         source,
         &[
             "Box.total$add$__storage.add",
@@ -6917,7 +6912,7 @@ def conditional(flag: Bool) -> Int:
 def main():
     pass
 "#;
-    emits_as_lowered(
+    emits(
         source,
         &[
             "copied$inner$__storage.inner",
@@ -6937,14 +6932,14 @@ def main():
 /// sequence, and a parameter such a binder types.
 #[test]
 fn emits_moved_storage_binders() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
         &[
             "in_closure$cl$__storage.cl",
             "in_closure$cl$__storage.cl$inner",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/closure_storage_method_binders.mojo"),
         &[
             "generic_frame$body$__storage.body",
@@ -7064,7 +7059,7 @@ def lane[n: SIMDLength](v: SIMD[DType.int32, n]) -> SIMD[DType.int32, n]:
 def main():
     pass
 "#;
-    emits_as_lowered(
+    emits(
         source,
         &[
             "Pair.pick$go$__storage.go",
@@ -7103,7 +7098,7 @@ fn emits_storage_members() {
     ] {
         assert!(members.iter().any(|name| name == member), "{member}");
     }
-    emits_as_lowered(
+    emits(
         source,
         &members.iter().map(String::as_str).collect::<Vec<_>>(),
     );
@@ -7271,7 +7266,7 @@ def main():
     ] {
         assert!(members.iter().any(|name| name == member), "{member}");
     }
-    emits_as_lowered(
+    emits(
         source,
         &members.iter().map(String::as_str).collect::<Vec<_>>(),
     );
@@ -7295,7 +7290,7 @@ def main():
     var s = Small(2)
     print(q.n, p.s, s.n)
 ";
-    emits_as_lowered(
+    emits(
         source,
         &[
             "Pair.__init__",
@@ -7341,7 +7336,7 @@ def nested() -> Int:
 def main():
     print(Held(1).k, spelled(), nested())
 ";
-    emits_as_lowered(
+    emits(
         source,
         &[
             "$default$Held.__init__$k",
@@ -7352,11 +7347,11 @@ def main():
             "nested$inner",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nested_unread_enclosing_instances.mojo"),
         &["$default$defaulted$inner$__storage.inner$y"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/evaluated_default_argument.mojo"),
         &[
             "$default$outer$inner$__storage.inner$y",
@@ -7431,25 +7426,25 @@ def main():
         thunks.contains(&"$comptime$looped$c0"),
         "a list display is lifted"
     );
-    emits_as_lowered(source, &thunks);
-    emits_as_lowered(source, &["bound", "looped", "crossed", "temporary", "main"]);
+    emits(source, &thunks);
+    emits(source, &["bound", "looped", "crossed", "temporary", "main"]);
 }
 
 #[test]
 fn emits_inline_value_ops() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_ops.mojo"),
         &["Lanes.splat", "Lanes.lt", "Lanes.ne", "Lanes.cast", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_index_ops.mojo"),
         &["index_ops"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_builtin_casts.mojo"),
         &["twice", "Len.__init__", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_simd_lane_ops.mojo"),
         &[
             "Lanes.__getitem__",
@@ -7461,11 +7456,11 @@ fn emits_inline_value_ops() {
             "Mask.select",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_fastmath_flags.mojo"),
         &["scaled", "joined", "wraps", "widened"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_max_min_bool_casts.mojo"),
         &[
             "simd_max",
@@ -7476,24 +7471,24 @@ fn emits_inline_value_ops() {
             "unsigned_compares",
         ],
     );
-    emits_as_lowered(include_str!("../assets/ok/mlir_pop_select.mojo"), &["pick"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/mlir_pop_select.mojo"), &["pick"]);
+    emits(
         include_str!("../assets/ok/mlir_pop_simd_shuffle.mojo"),
         &["gather", "swapped", "reversed4", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_simd_shuffle_parameter_mask.mojo"),
         &["shuffle_list"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/kgen_string_intrinsic_name.mojo"),
         &["count"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/kgen_string_runtime.mojo"),
         &["size"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/builtin_rebind_param_list.mojo"),
         &["rb"],
     );
@@ -7511,40 +7506,40 @@ def main():
     unread(1)
     print(added(2, 3))
 ";
-    emits_as_lowered(source, &["added", "unread", "main"]);
+    emits(source, &["added", "unread", "main"]);
 }
 
 #[test]
 fn emits_inline_storage_ops() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_op_pointer_ops.mojo"),
         &["load", "store", "address"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_op_pointer_ops_register_passable.mojo"),
         &["load", "store", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_unsafe_bitcast_reinterpret.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_array_ops.mojo"),
         &["Row.get", "Row.replaced", "filled", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_array_gep.mojo"),
         &["Row.__init__", "Row._unsafe_ref", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_array_generic_element.mojo"),
         &["A.__init__", "A.first"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_array_lifecycle_element.mojo"),
         &["B.__init__", "B.first", "A.__init__", "A.get", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_array_operand_bits.mojo"),
         &["read_param", "generic", "generic_struct", "main"],
     );
@@ -7624,7 +7619,7 @@ def main():
     picked(True, r, r)
     unread(r)
 ";
-    emits_as_lowered(
+    emits(
         source,
         &[
             "loaded",
@@ -7642,7 +7637,7 @@ def main():
 
 #[test]
 fn emits_assertions_ahead_of_builtins() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_pop_ops.mojo"),
         &[
             "Lanes.__add__",
@@ -7652,7 +7647,7 @@ fn emits_assertions_ahead_of_builtins() {
             "Lanes.__trunc__",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/simd_comparison_dunders.mojo"),
         &["mask"],
     );
@@ -7670,12 +7665,12 @@ def lanes[d: DType, n: SIMDLength](a: SIMD[d, n], b: SIMD[d, n]) -> SIMD[d, n]:
 def main():
     print(lanes(SIMD[DType.int32, 4](1, 2, 3, 4), SIMD[DType.int32, 4](5)))
 ";
-    emits_as_lowered(source, &["add", "lanes", "main"]);
+    emits(source, &["add", "lanes", "main"]);
 }
 
 #[test]
 fn emits_rebinds_of_conditional_types() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/conditional_type_converts_to_arm.mojo"),
         &[
             "introduce_by_argument",
@@ -7765,7 +7760,7 @@ def main():
     _ = moved[True](Foo(4))
     print(call_field[True]())
 ";
-    emits_as_lowered(
+    emits(
         source,
         &[
             "name",
@@ -7786,7 +7781,7 @@ def main():
 /// reflected one's receiver its right operand.
 #[test]
 fn emits_loans_of_operator_results() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/operator_result_borrows_operand.mojo"),
         &[
             "plain",
@@ -7799,27 +7794,27 @@ fn emits_loans_of_operator_results() {
             "iterated",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/simd_arithmetic_dunders.mojo"),
         &["scaled"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/bound_operator_requirement_call.mojo"),
         &["arith"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_reflected_operator.mojo"),
         &["Gauge.doubled"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/raise_borrowed_string_parameter.mojo"),
         &["boom"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/always_inline_nodebug_struct_calls.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/string_span_methods.mojo"),
         &["main"],
     );
@@ -7829,118 +7824,118 @@ fn emits_loans_of_operator_results() {
 /// it is bound to or passed as.
 #[test]
 fn emits_loans_of_views() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/assign_interior_view_over_sibling_field.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nominal_string_bytes_capacity.mojo"),
         &["main"],
     );
-    emits_as_lowered(include_str!("../assets/ok/path_operations.mojo"), &["main"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/path_operations.mojo"), &["main"]);
+    emits(
         include_str!("../assets/ok/string_span_equatable.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_temporary_receiver.mojo"),
         &["Shelf.trimmed", "Shelf.shout"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_view_result_interior.mojo"),
         &["Named.trimmed_length", "Named.local_trimmed_length"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/assign_interior_view_through_temporary.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/free_iter_function.mojo"),
         &["main"],
     );
-    emits_as_lowered(include_str!("../assets/ok/iterator_bounds.mojo"), &["main"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/iterator_bounds.mojo"), &["main"]);
+    emits(
         include_str!("../assets/ok/nominal_string_bytes_peek_split.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_clause_field_pointer_mut_binder.mojo"),
         &["main", "read_only"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/assign_interior_view_to_other_local.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/augmented_store_copies_nothing.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/view_temporary_origins.mojo"),
         &["peek_temporaries"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/assign_nested_call_interior_view_over_source.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/hashlib_bytes_hash.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nominal_string_strip.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_def_slice_stringify.mojo"),
         &["halves"],
     );
-    emits_as_lowered(include_str!("../assets/ok/errno_strerror.mojo"), &["main"]);
-    emits_as_lowered(
+    emits(include_str!("../assets/ok/errno_strerror.mojo"), &["main"]);
+    emits(
         include_str!("../assets/ok/list_contiguous_slice_view.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_string_literal_argument.mojo"),
         &["Named.trimmed_length", "Named.local_trimmed"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/unpack_assign_call_over_viewed_local.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/field_view_beside_field_store.mojo"),
         &["Named.dead_view", "Named.sibling", "bump", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/file_handle_roundtrip.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nominal_string_codepoint_iter.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/string_iterators_upstream.mojo"),
         &["slices", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nominal_string_justify_fillchar.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/span_pointer_construction.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/nominal_string_reversed_iteration.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/os_dir_operations.mojo"),
         &["_touch"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/view_copy_at_last_use.mojo"),
         &["strip_return", "strip_assign", "through_strip"],
     );
@@ -7950,19 +7945,19 @@ fn emits_loans_of_views() {
 /// uninitialized addresses, with the reference `field_ref` returns.
 #[test]
 fn emits_address_builtins() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/reflection_field_ref.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/reflection_simd_subject.mojo"),
         &["get0", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_keyword_constructor_keeps_owner.mojo"),
         &["P.__init__$ov$T$AnyType$kw$to", "P.__getitem__$ov$"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_ref_place_address_space.mojo"),
         &[
             "P.__init__$ov$T$AnyType$kw$to",
@@ -7971,43 +7966,43 @@ fn emits_address_builtins() {
             "main",
         ],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/rebind_reference_across_mut_argument.mojo"),
         &["rebind_ref"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_address_builtins.mojo"),
         &["touch", "read", "look"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/mlir_op_pointer_ops.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_uninit_lvalue.mojo"),
         &["heap", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/lit_ref_of_reference_result.mojo"),
         &["Holder.__init__", "first"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/lit_ref_struct_field_initializer.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/origin_binder_ref_result_keeps_pointer_source.mojo"),
         &["read_lit", "lit_ref_result"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_mlir_values.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/reflection_field_ref_generic.mojo"),
         &["Q.bump", "total", "Pair.bump"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/address_of_reference_result.mojo"),
         &["through", "fields", "pairs", "main"],
     );
@@ -8019,23 +8014,23 @@ fn emits_address_builtins() {
 /// view.
 #[test]
 fn emits_borrows_of_an_elements_fields() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/element_field_borrow_evaluates_index_once.mojo"),
         &["pointers", "views", "loops", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_field_adapter_from_reborrow.mojo"),
         &["Holder.head"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/pointer_unsafe_bitcast_layout.mojo"),
         &["mutable_views"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/list_element_view_method_result.mojo"),
         &["Bag.mark", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/dict_value_view_second_lookup.mojo"),
         &["main"],
     );
@@ -8045,11 +8040,11 @@ fn emits_borrows_of_an_elements_fields() {
 /// written, or unpacked.
 #[test]
 fn emits_places_of_materialized_temporaries() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/reference_read_owner_dies_at_call_setup.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/destructure_through_references.mojo"),
         &["through_temporary"],
     );
@@ -8060,7 +8055,7 @@ fn emits_places_of_materialized_temporaries() {
         include_str!("../assets/ok/pointer_field_deref_field_store_shapes.mojo"),
         include_str!("../assets/ok/self_call_construction.mojo"),
     ] {
-        emits_as_lowered(source, &["main"]);
+        emits(source, &["main"]);
     }
 }
 
@@ -8069,27 +8064,27 @@ fn emits_places_of_materialized_temporaries() {
 /// destination.
 #[test]
 fn emits_places_lent_by_address() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/conversion_result_used_in_its_slot.mojo"),
         &["named_source", "temporary_source", "fields", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/rebind_place_projection.mojo"),
         &["show", "S.describe"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/generic_struct_template_reach.mojo"),
         &["Outer.fresh"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_defaulted_argument.mojo"),
         &["Tag.joined"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/list_element_view_method_result.mojo"),
         &["Bag.joined"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/os_dir_operations.mojo"),
         &["_random_digits"],
     );
@@ -8099,7 +8094,7 @@ fn emits_places_lent_by_address() {
         include_str!("../assets/ok/string_iadd_view_operand.mojo"),
         include_str!("../assets/ok/temporary_field_receiver_borrows_temporary.mojo"),
     ] {
-        emits_as_lowered(source, &["main"]);
+        emits(source, &["main"]);
     }
 }
 
@@ -8107,15 +8102,15 @@ fn emits_places_lent_by_address() {
 /// `return` forwards through its own handle.
 #[test]
 fn emits_bindings_of_interior_references() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_field_of_interior_reference.mojo"),
         &["show", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/match_sequence_element_struct_pattern.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/template_method_reference_local.mojo"),
         &["Shelf.peek"],
     );
@@ -8195,7 +8190,7 @@ fn emits_operands_without_a_simple_place() {
             &["half", "main"],
         ),
     ] {
-        emits_as_lowered(fixture, bodies);
+        emits(fixture, bodies);
     }
 }
 
@@ -8203,7 +8198,7 @@ fn emits_operands_without_a_simple_place() {
 /// call's result, of a declared type and of a type parameter.
 #[test]
 fn emits_copy_constructions_from_temporaries() {
-    emits_as_lowered(
+    emits(
         r"
 struct P(Copyable):
     var x: Int
@@ -8247,7 +8242,7 @@ def main():
 /// accessor addresses or reads for itself.
 #[test]
 fn emits_indexes_taken_by_mut() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/subscript_index_taken_by_mut.mojo"),
         &[
             "places",
@@ -8264,7 +8259,7 @@ fn emits_indexes_taken_by_mut() {
 /// and over a method returning a reference.
 #[test]
 fn emits_fields_of_value_walruses() {
-    emits_as_lowered(
+    emits(
         r"
 @fieldwise_init
 struct R(TrivialRegisterPassable):
@@ -8308,21 +8303,21 @@ def main():
 /// its destination.
 #[test]
 fn emits_walruses() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/walrus_destination_borrowed.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/walrus_place_targets.mojo"),
         &["P.bump", "main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/walrus_operand_order.mojo"),
         &["main"],
     );
     // A written-back subscript evaluates its index's walrus once, for both
     // accessors.
-    emits_as_lowered(
+    emits(
         r#"
 struct P(Copyable, Movable):
     var x: Int
@@ -8478,7 +8473,7 @@ def main():
 
 #[test]
 fn emits_arguments_reading_a_temporary_reference() {
-    emits_as_lowered(
+    emits(
         TEMPORARY_REFERENCES,
         &["temp_ref", "temp_ref_order", "temp_ref_print"],
     );
@@ -8486,14 +8481,14 @@ fn emits_arguments_reading_a_temporary_reference() {
 
 #[test]
 fn emits_keyword_subscripts_reading_a_reference() {
-    emits_as_lowered(TEMPORARY_REFERENCES, &["keyed"]);
+    emits(TEMPORARY_REFERENCES, &["keyed"]);
 }
 
 /// A `deinit self` call over a temporary holding no loan takes the value,
 /// through the slot its call's result has.
 #[test]
 fn emits_consumed_value_temporaries() {
-    emits_as_lowered(TEMPORARY_REFERENCES, &["spends", "opt"]);
+    emits(TEMPORARY_REFERENCES, &["spends", "opt"]);
 }
 
 /// Calls returning a reference to a `Bool`, among others, as arguments and
@@ -8546,7 +8541,7 @@ def main():
 
 #[test]
 fn emits_boolean_references() {
-    emits_as_lowered(RETURNED_REFERENCES, &["prints", "tuples", "args", "lists"]);
+    emits(RETURNED_REFERENCES, &["prints", "tuples", "args", "lists"]);
 }
 
 /// Several calls returning a reference in one argument list, each starting
@@ -8640,7 +8635,7 @@ struct Holder(Copyable):
 
 #[test]
 fn emits_deferred_reference_calls_in_order() {
-    emits_as_lowered(
+    emits(
         DEFERRED_REFERENCES,
         &[
             "lit_then_lit",
@@ -8710,8 +8705,8 @@ def main():
 
 #[test]
 fn emits_type_constants() {
-    emits_as_lowered(TYPE_CONSTANTS, &["kw", "simd", "main"]);
-    emits_as_lowered(
+    emits(TYPE_CONSTANTS, &["kw", "simd", "main"]);
+    emits(
         "def main():\n    var x: Float64 = 1.5\n    print(x.dtype)\n",
         &["main"],
     );
@@ -8763,7 +8758,7 @@ def main():
 
 #[test]
 fn emits_conditions_over_constants() {
-    emits_as_lowered(
+    emits(
         CONSTANT_CONDITIONS,
         &["truthy", "twice", "strs", "values", "local"],
     );
@@ -8818,18 +8813,18 @@ def main():
 
 #[test]
 fn emits_static_calls_through_values() {
-    emits_as_lowered(STATIC_THROUGH_VALUES, &["const_", "param", "name", "temp"]);
+    emits(STATIC_THROUGH_VALUES, &["const_", "param", "name", "temp"]);
 }
 
 /// A binding of a value a `__getitem__` returned owns it, and holds no loan
 /// of the collection.
 #[test]
 fn emits_bindings_of_owned_subscripts() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_binding_owned_subscript_result.mojo"),
         &["main"],
     );
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/ref_binding_owned_subscript_base_moved.mojo"),
         &["element", "keyword", "field", "main"],
     );
@@ -8838,16 +8833,15 @@ fn emits_bindings_of_owned_subscripts() {
 /// A `var self` call takes a temporary that carries a loan out of its slot.
 #[test]
 fn emits_consumed_view_temporaries() {
-    emits_as_lowered(
+    emits(
         include_str!("../assets/ok/consuming_receiver_view_temporary.mojo"),
         &["written", "returned", "chained", "main"],
     );
 }
 
-/// Every function each unit of the `std` package lowers to emits as it
-/// lowers, or is refused by its label.
+/// Every function each unit of the `std` package lowers to emits.
 #[test]
-fn library_bodies_emit_as_they_lower() {
+fn library_bodies_emit() {
     let package = mojito::package::bundled_std_package(false)
         .expect("the bundled library imports")
         .expect("the bundled library is packaged");
@@ -8860,36 +8854,31 @@ fn library_bodies_emit_as_they_lower() {
         .collect();
     let rows: Vec<usize> = rows.into_values().collect();
     let next = AtomicUsize::new(0);
-    let outcomes = Mutex::new(Vec::new());
+    let wrong = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(&row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let emitted = emit_package_unit(&package.bodies, row).unwrap_or_else(|error| {
+                    if let Err(error) = emit_package_unit(&package.bodies, row) {
                         let name = package.declarations.body_name(row);
-                        vec![Outcome::Wrong(format!("std unit of `{name}`: {error}"))]
-                    });
-                    outcomes.lock().expect("no unit panics").extend(emitted);
+                        wrong
+                            .lock()
+                            .expect("no unit panics")
+                            .push(format!("std unit of `{name}`: {error}"));
+                    }
                 }
             });
         }
     });
-    let outcomes = outcomes.into_inner().expect("no unit panics");
-    assert_emitted(&outcomes, LIBRARY_EMITTED);
+    let wrong = wrong.into_inner().expect("no unit panics");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Emit every function of the package unit placing the function at `row`,
-/// and check that they are all it lowers to. Both read one decoded unit,
-/// whose nodes they name alike.
-fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<Vec<Outcome>, String> {
+/// which is among them.
+fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<(), String> {
     let unit = bodies.unit(row)?;
-    let functions = lower_package_unit(&unit.program, &unit.declarations)?;
-    let lowered = Lowered {
-        origin: "std",
-        functions: &functions,
-        declarations: &unit.declarations,
-    };
     let input = EmitInput {
         checked: unit.program.program(),
         declarations: &unit.declarations,
@@ -8901,14 +8890,16 @@ fn emit_package_unit(bodies: &PackageBodies, row: usize) -> Result<Vec<Outcome>,
         .ok_or("the unit's nodes are not of its kind")?;
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let mut names = HashSet::new();
-    let mut outcomes = Vec::new();
     for (name, body) in emit_unit(&mut ctx, &input, lowering) {
-        outcomes.push(lowered.outcome(&mut ctx, &name, body));
-        names.insert(name);
+        let op = body.map_err(|error| format!("`{name}` is not emitted: {error}"))?;
+        let program = |function| MirProgram {
+            functions: vec![(name.clone(), function)],
+            declarations: unit.declarations.clone(),
+            invariant_errors: Vec::new(),
+        };
+        checked_body(&mut ctx, op, program)?;
     }
-    outcomes.extend(lowered.unemitted(&names));
-    Ok(outcomes)
+    Ok(())
 }
 
 fn compile(source: &str) -> CompiledProgram {
@@ -8936,29 +8927,6 @@ fn storage_members(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Emit `body` of `compiled` into `ctx`, exported: any function its
-/// lowering units or its module initializer lower to.
-fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<String, EmitError> {
-    let locate = |span: &SourceSpan| compiled.source_point(span);
-    let input = EmitInput {
-        checked: compiled.checked(),
-        declarations: compiled.declarations(),
-        locate: &locate,
-    };
-    let mut functions = emit_module_initializer(ctx, &input);
-    for unit in compiled.checked().lowering_units() {
-        functions.extend(emit_unit(ctx, &input, unit));
-    }
-    let op = functions
-        .into_iter()
-        .find(|(name, _)| name == body)
-        .unwrap_or_else(|| panic!("no unit emits `{body}`"))
-        .1?;
-    let (name, function, _) = export_body(ctx, &ExportContext::default(), op)
-        .unwrap_or_else(|error| panic!("`{body}` does not export: {}", error.disp(ctx)));
-    Ok(body_text(compiled, name, function))
-}
-
 /// Every function `compiled` lowers to, by name, as its units and then its
 /// module initializer emit them.
 fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
@@ -8980,47 +8948,52 @@ fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
     functions.into_iter().map(|(name, _)| name).collect()
 }
 
-/// The text of `function`, named `name`, among `compiled`'s declarations.
-fn body_text(
-    compiled: &CompiledProgram,
-    name: String,
-    function: mojito::mir::MirFunction,
-) -> String {
-    let program = MirProgram {
-        functions: vec![(name, function)],
-        declarations: compiled.declarations().clone(),
-        invariant_errors: Vec::new(),
+/// Each of `bodies`, a function `source`'s lowering units or its module
+/// initializer lower to, emits, exports, prints, and verifies.
+fn emits(source: &str, bodies: &[&str]) {
+    let compiled = compile(source);
+    let locate = |span: &SourceSpan| compiled.source_point(span);
+    let input = EmitInput {
+        checked: compiled.checked(),
+        declarations: compiled.declarations(),
+        locate: &locate,
     };
-    disassemble_functions(&program).expect("the body disassembles")
-}
-
-/// Each of `bodies` emits and exports to the MIR lowering's text.
-fn emits_as_lowered(source: &str, bodies: &[&str]) {
-    let compiled = compile(source);
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let mut functions = emit_module_initializer(&mut ctx, &input);
+    for unit in compiled.checked().lowering_units() {
+        functions.extend(emit_unit(&mut ctx, &input, unit));
+    }
+    let mut functions: HashMap<String, Result<Ptr<Operation>, EmitError>> =
+        functions.into_iter().collect();
     for body in bodies {
-        let emitted = emitted(&compiled, &mut ctx, body)
+        let op = functions
+            .remove(*body)
+            .unwrap_or_else(|| panic!("no unit emits `{body}`"))
             .unwrap_or_else(|error| panic!("`{body}` is not emitted: {error}"));
-        let (name, function) = compiled
-            .mir()
-            .functions
-            .iter()
-            .find(|(name, _)| name == body)
-            .cloned()
-            .unwrap_or_else(|| panic!("MIR lowers no `{body}`"));
-        let lowered = body_text(&compiled, name, function);
-        assert_eq!(emitted, lowered, "`{body}` emits otherwise than it lowers");
+        let program = |function| MirProgram {
+            functions: vec![((*body).to_string(), function)],
+            declarations: compiled.declarations().clone(),
+            invariant_errors: Vec::new(),
+        };
+        checked_body(&mut ctx, op, program).unwrap_or_else(|error| panic!("`{body}`: {error}"));
     }
 }
 
-/// `body` is refused, naming `construct`.
-fn refuses(source: &str, body: &str, construct: &str) {
-    let compiled = compile(source);
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    match emitted(&compiled, &mut ctx, body) {
-        Err(error) => assert_eq!(error.construct(), Some(construct), "{error}"),
-        Ok(_) => panic!("`{body}` is emitted, where {construct} is refused"),
-    }
+/// Export the emitted generator `op`, print it among the declarations
+/// `program` gives it, which verifies it as MIR, and verify it as the one op
+/// of a module, which reads what the text leaves out: the generator's
+/// function type and the type of a `comptime for`'s binder.
+fn checked_body(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    program: impl FnOnce(MirFunction) -> MirProgram,
+) -> Result<(), String> {
+    let (_, function, _) = export_body(ctx, &ExportContext::default(), op)
+        .map_err(|error| format!("does not export: {}", error.disp(ctx)))?;
+    disassemble_functions(&program(function)).map_err(|error| error.to_string())?;
+    let module = ModuleOp::new(ctx, "emitted".try_into().expect("an identifier"));
+    op.insert_at_back(module.get_body(ctx, 0), ctx);
+    verify_operation(module.get_operation(), ctx)
+        .map_err(|error| format!("does not verify: {}", error.disp(ctx)))
 }

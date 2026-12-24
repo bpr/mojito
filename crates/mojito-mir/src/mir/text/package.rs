@@ -129,7 +129,17 @@ pub struct PackageBodies {
     /// reads from its lowered body, once listed.
     edges: Mutex<HashMap<usize, Arc<[String]>>>,
     finish: Option<BodyFinish>,
+    /// How a decoded unit lowers to its functions.
+    lower: UnitLowering,
 }
+
+/// How an importer lowers a decoded unit, read against the package's own
+/// declarations, to the functions it places: a plain function, since the
+/// emitter sits above MIR.
+///
+/// It fails with what made the unit impossible to lower, in words.
+pub type UnitLowering =
+    fn(&UnitProgram, &MirDeclarations) -> Result<Vec<(String, MirFunction)>, String>;
 
 /// What an importer does to a lowered body before using it.
 ///
@@ -316,7 +326,7 @@ impl PackageBodies {
     /// declarations, and so lies on a cycle of them; memoized by row, and
     /// each body's list too.
     ///
-    /// It hands `successors` bodies as the MIR lowering left them, which
+    /// It hands `successors` bodies as the emitter left them, which
     /// the driver's reads after their drop elaboration and `lower-lit`, as
     /// the program seam's components are read, so a cycle a destructor call
     /// closes is one; and never finished
@@ -780,7 +790,7 @@ impl PackageBodies {
         };
         let _lower = timing::span("package.unit.lower");
         let unit = self.unit_program(unit);
-        let functions = crate::mir::lower_package_unit(&unit.program, &unit.declarations);
+        let functions = (self.lower)(&unit.program, &unit.declarations);
         LoweredUnit {
             functions,
             reached: unit.reached.messages(&self.package),
@@ -839,7 +849,7 @@ impl PackageBodies {
 }
 
 /// One unit of a package, decoded: the checked program its lowering
-/// ([`crate::mir::lower_package_unit`]) and the emitter read, and the
+/// ([`UnitLowering`]) reads, and the
 /// package's declarations it is read against.
 #[derive(Debug)]
 pub struct PackageUnit {
@@ -1021,8 +1031,12 @@ pub fn same_body(left: &MirFunction, right: &MirFunction) -> bool {
 
 /// Read a package: its header now, and its directory of
 /// modules, declarations, and bodies, which decode on demand, every file
-/// it names under the library `root`.
-pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, PackageError> {
+/// it names under the library `root`, each unit lowered by `lower`.
+pub fn read_package(
+    bytes: PackageBytes,
+    root: &LibraryRoot,
+    lower: UnitLowering,
+) -> Result<Package, PackageError> {
     let rest = bytes
         .strip_prefix(format!("{PACKAGE_FORMAT}\n").as_bytes())
         .ok_or_else(|| PackageError(format!("expected `{PACKAGE_FORMAT}`")))?;
@@ -1070,6 +1084,7 @@ pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, 
             edges: Mutex::new(HashMap::new()),
             package: declarations,
             finish: None,
+            lower,
         },
     })
 }

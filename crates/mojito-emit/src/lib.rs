@@ -4,11 +4,9 @@
 //! `kgen` ops as it parses.
 //!
 //! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]) and builds
-//! the `kgen.generator` the import makes of the MIR lowering's body
-//! ([`mojito_dialect::import::import_parametric_program`]), op for op:
-//! each slot a `lit.var.decl` or an entry argument, each value named
-//! `r<N>` in the lowering's register order, and each op at the lowering's
-//! location. The frame is a lowering unit's ([`emit_unit`]): a top-level
+//! the `kgen.generator` of it: each slot a `lit.var.decl` or an entry
+//! argument, and each value named `r<N>`, its register.
+//! [`emit_program`] builds a whole program's. The frame is a lowering unit's ([`emit_unit`]): a top-level
 //! `def`'s, a struct's method's or initializer's, a trait default's, or
 //! the wrapper of one a struct inherits, each with its receiver and its
 //! named result, an `out` parameter or an initializer's `out self`; a
@@ -45,8 +43,7 @@
 //! it raises, an expression statement's call, a `copy=` construction, and
 //! an `external_call`; the method calls ([`methods`]): a call of the method
 //! the check resolved, its operator dunders included, a reflected one with
-//! its right operand as the receiver, built as the `kgen.call` the
-//! lowering's `call_resolved_methods` makes of its `call.method`, the
+//! its right operand as the receiver, built as the member's `kgen.call`, the
 //! receiver a place's read, its reference where the method takes it by
 //! address, or a temporary held in its call-result or `$view_recv_r<N>`
 //! slot; the subscript reads ([`subscripts`]): the call of the accessor
@@ -71,8 +68,7 @@
 //! call, a view's result held with its loan, and the hidden slot a
 //! temporary takes where its reference is wanted; and each argument a
 //! call leaves out ([`defaults`]), its default built right before the call
-//! op and numbered after the body's values, as the lowering's argument
-//! fill builds it, and the `VariadicPack` a direct, method, or witness
+//! op and numbered after the body's values, and the `VariadicPack` a direct, method, or witness
 //! call or a conversion's constructor passes its callee's `read` `*args`
 //! ([`collectors`]) and the `StringDict` its `**kwargs`
 //! ([`keyword_collectors`]); and the closures a body declares ([`closures`]),
@@ -87,10 +83,7 @@
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
 //! walrus ([`walruses`]) stores where it is written and yields the value
 //! stored or its destination. Every other construct is refused by
-//! a stable label ([`EmitError::Refused`]), and no production pipeline reads its
-//! ops yet: the MIR lowering stays the program's, imported, and the
-//! emitter's ops are checked against the import's by exporting both
-//! (`tests/emit_test.rs`).
+//! a stable label ([`EmitError::Refused`]), which fails the compile.
 
 mod address_ops;
 mod callables;
@@ -111,6 +104,7 @@ mod methods;
 mod mlir_ops;
 mod operators;
 mod places;
+mod program;
 mod references;
 mod stmts;
 mod storage_members;
@@ -123,3 +117,4 @@ mod walruses;
 mod write_backs;
 
 pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};
+pub use program::{EmittedProgram, emit_program};

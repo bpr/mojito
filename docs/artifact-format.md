@@ -4,8 +4,7 @@ This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
 reads and writes. The code that owns it is
 `crates/mojito-dialect/src/artifact.rs` (`dialect::artifact`). Format 1, MIR
-text, is described in `docs/mir-text-format.md`; it is still read, and no
-longer written.
+text, is retired: nothing writes or reads it (`docs/non-goals.md`).
 
 ## The module
 
@@ -25,8 +24,7 @@ builtin.module @main
 `mojito.artifact_version<major, minor>` (`ArtifactVersionAttr`, under the
 key `mojito_artifact_version`) is the format's version. Major 1 is MIR
 text, so the module format starts at 2. A reader refuses a module without
-the attribute ("not an artifact"), another major, or a newer minor, as the
-format 1 reader refuses a newer minor. A module without the attribute is
+the attribute ("not an artifact"), another major, or a newer minor. A module without the attribute is
 plain dialect text, the form `mojito emit-dialect` and `mojito import-mojo`
 print and the pass goldens under `tests/dialect_passes` hold. `import-mojo`
 prints bodies whose drops are not elaborated, which `exec` would run
@@ -42,8 +40,7 @@ what its entry points reach.
 - Every declaration is materialized (`Declarations::materialized`), so the
   module links no package and carries no `dependencies` attribute.
 - The import is `import::import_parametric_program`: each lowered body is
-  a `kgen.generator`, a body keeping its variable slots holds them (only
-  `mojito opt` writes one, from a format 1 artifact), and each bodiless
+  a `kgen.generator`, a body keeping its variable slots holds them, and each bodiless
   declaration is a `kgen.extern_generator`. Each body counts the registers it names and no
   more.
 - The module is verified before it is printed: each op's verifier, then
@@ -65,8 +62,7 @@ the roadmap.
 Each op's location is the fused MIR span the import gives it, with the line
 and column the writer's source map fills (`CompiledProgram::source_point`),
 and the text ends in Pliron's location alias table (`!N = ...`). The reader
-keeps the span's offsets and file; `exec` places nothing, as it placed
-nothing for format 1.
+keeps the span's offsets and file; `exec` places nothing.
 
 ## Determinism
 
@@ -78,22 +74,18 @@ from.
 
 ## Reading
 
-`read_artifact` dispatches on the text:
-
-- Text that begins with `mojito-mir ` is format 1, loaded and verified as
-  MIR (`mir::text::load_artifact`), its diagnostics at spans of the text.
-- Anything else is parsed as a module into a fresh context
-  (`print::parse_module`), its version checked, verified as above, and
-  exported to the program it stands for (`export_program`, no package),
-  which is verified as MIR, whose verifier holds rules no op's verifier
-  does yet (R3286).
+`read_artifact` parses the text as a module into a fresh context
+(`print::parse_module`), checks its version, verifies it as above, and
+exports it to the program it stands for (`export_program`, no package),
+which is verified as MIR, whose verifier holds rules no op's verifier does
+yet (R3502). Text that begins with `mojito-mir ` is format 1 and is refused
+by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,
 elaborates from the entry roots, cloning the generators of the module it
-read (a format 1 artifact is imported as one first), finishes the concrete program with the
+read, finishes the concrete program with the
 optimizing pipeline, and runs it on the VM. `mojito opt FILE` with no pass
-writes any artifact it reads in this format, so it upgrades a format 1
-artifact.
+prints the artifact it read.
 
 ## Cost
 
@@ -104,8 +96,9 @@ Pliron bytecode would win it back; that waits on a Pliron release.
 
 ## Frozen artifacts
 
-`tests/snapshots/mir/*.mir` are format 1 artifacts written at minors 1.0 to
-1.291, three of them real compiles trimmed to the bodies their entries
-reach (`frozen_*.mir`). `frozen_artifacts_and_their_new_forms_run_alike`
+`tests/snapshots/artifacts/*.mlir` are the frozen format 1 artifacts,
+written at minors 1.0 to 1.291, as the last build that read them converted
+them. Three are real compiles trimmed to the bodies their entries reach
+(`frozen_*`). `frozen_artifacts_and_their_new_forms_run_alike`
 (`tests/artifact_exec_test.rs`) reads each, writes its module form, reads
 that back, and requires the same program and the same run.

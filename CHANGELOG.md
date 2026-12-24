@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `run`, `emit-mir`, and `compile` now build every body with the emitter
+  (`mojito-emit`), upstream's `IREmitter`, straight from the checked program.
+  The MIR lowering it replaces is deleted (R3286).
+
+- `mojito exec` and `mojito opt` no longer read an artifact in MIR text
+  (format 1), which nothing has written since R3285. They refuse it by name
+  and say how to upgrade it (R3286, `docs/non-goals.md`).
+
+- A statement that only names a variable (`x`) no longer keeps it alive, as
+  at the pin: its value is destroyed after its last real use (R3286,
+  `assets/ok/discarded_expressions.mojo`).
+
+- `emit-mir` no longer refuses a program holding an iterator that inherits
+  `bounds` and never calls it (R3286).
+
+- A compound store through a getter taking `*idx` now takes an index that is
+  a variable, a field, or a temporary owning memory, as at the pin:
+  `g[b, 1] += 3` (R3470, `assets/ok/augmented_collected_indexes.mojo`).
+
 - A function taking `*args` can now be held in a variable and called through
   it, on the VM and natively, as at the pin: `var f = total` over
   `def total(*xs: Int)`, then `f(1, 2, 3)`. Keyword-only arguments, defaults,

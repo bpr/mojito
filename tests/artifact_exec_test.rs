@@ -1,29 +1,28 @@
 //! Execute verified artifacts end-to-end: the reader's gate, observable
-//! output, equivalence with the direct VM run, and the frozen MIR text
-//! artifacts and their module forms running alike.
+//! output, and equivalence with the direct VM run. The frozen artifacts
+//! under `tests/snapshots/artifacts` are hand-made programs that hold an op
+//! each, which a compile's artifact need not.
 
-use mojito::dialect::artifact::{ReadArtifact, read_artifact, write_artifact};
-use mojito::mir::text::disassemble;
-use mojito::mir::trim_registers;
+use mojito::dialect::artifact::write_artifact;
 use mojito::{ArtifactRunError, BackendKind, Compiler, run_artifact};
 use std::path::Path;
 
 #[path = "lowered_memory/mod.rs"]
 mod lowered_memory;
 
-const MINIMAL: &[u8] = include_bytes!("snapshots/mir/minimal.mir");
-const CONTROL_FLOW: &[u8] = include_bytes!("snapshots/mir/control_flow.mir");
-const METADATA: &[u8] = include_bytes!("snapshots/mir/metadata.mir");
-const EXEC_PRINT: &[u8] = include_bytes!("snapshots/mir/exec_print.mir");
+const MINIMAL: &[u8] = include_bytes!("snapshots/artifacts/minimal.mlir");
+const CONTROL_FLOW: &[u8] = include_bytes!("snapshots/artifacts/control_flow.mlir");
+const METADATA: &[u8] = include_bytes!("snapshots/artifacts/metadata.mlir");
+const EXEC_PRINT: &[u8] = include_bytes!("snapshots/artifacts/exec_print.mlir");
 
 /// The canonical inspection snapshots define neither `__toplevel__` nor
 /// `main`; executing them is a successful no-op.
 #[test]
 fn canonical_snapshots_execute_to_empty_output() {
     for (name, source) in [
-        ("minimal.mir", MINIMAL),
-        ("control_flow.mir", CONTROL_FLOW),
-        ("metadata.mir", METADATA),
+        ("minimal.mlir", MINIMAL),
+        ("control_flow.mlir", CONTROL_FLOW),
+        ("metadata.mlir", METADATA),
     ] {
         let execution = run_artifact(source, name, BackendKind::Vm).expect("execute artifact");
         assert_eq!(execution.output, "", "{name}");
@@ -38,7 +37,7 @@ fn canonical_snapshots_execute_to_empty_output() {
 #[test]
 fn frozen_artifact_prints_through_the_vm() {
     let execution =
-        run_artifact(EXEC_PRINT, "exec_print.mir", BackendKind::Vm).expect("execute artifact");
+        run_artifact(EXEC_PRINT, "exec_print.mlir", BackendKind::Vm).expect("execute artifact");
     assert_eq!(execution.output, "42\n");
 }
 
@@ -76,115 +75,23 @@ fn artifact_execution_matches_direct_execution() {
     }
 }
 
+/// MIR text, the format before the dialects' module, is refused by name.
 #[test]
-fn corrupted_artifacts_fail_the_loading_gate() {
-    let mut corrupted = MINIMAL.to_vec();
-    let position = corrupted
-        .windows(4)
-        .position(|window| window == b"%r0,")
-        .expect("register spelling present");
-    corrupted[position..position + 3].copy_from_slice(b"%r9");
-    match run_artifact(&corrupted, "corrupted.mir", BackendKind::Vm) {
-        Err(ArtifactRunError::Load(report)) => {
-            assert!(!report.diagnostics.is_empty());
-            assert!(
-                report
-                    .diagnostics
-                    .iter()
-                    .all(|diagnostic| diagnostic.span != (0, 0))
-            );
+fn a_mir_text_artifact_is_refused() {
+    let source = include_bytes!("snapshots/mir/minimal.mir");
+    match run_artifact(source, "minimal.mir", BackendKind::Vm) {
+        Err(ArtifactRunError::Read(message)) => {
+            assert!(message.contains("MIR text (format 1)"), "{message}");
         }
-        other => panic!("expected a loading-gate failure, got {other:?}"),
+        other => panic!("expected the reader to refuse MIR text, got {other:?}"),
     }
 }
 
-/// Every frozen MIR text artifact, written at minors 1.0 to 1.291: the
-/// inspection snapshots, the VM op artifacts, and three real compiles
-/// trimmed to the bodies their entries reach.
-const FROZEN: &[(&str, &[u8])] = &[
-    ("minimal.mir", MINIMAL),
-    ("control_flow.mir", CONTROL_FLOW),
-    ("metadata.mir", METADATA),
-    ("exec_print.mir", EXEC_PRINT),
-    (
-        "simd_declaration.mir",
-        include_bytes!("snapshots/mir/simd_declaration.mir"),
-    ),
-    (
-        "vm_scalar_ops.mir",
-        include_bytes!("snapshots/mir/vm_scalar_ops.mir"),
-    ),
-    (
-        "vm_memory_ops.mir",
-        include_bytes!("snapshots/mir/vm_memory_ops.mir"),
-    ),
-    (
-        "vm_aggregate_ops.mir",
-        include_bytes!("snapshots/mir/vm_aggregate_ops.mir"),
-    ),
-    (
-        "vm_simd_ops.mir",
-        include_bytes!("snapshots/mir/vm_simd_ops.mir"),
-    ),
-    (
-        "vm_raise_ops.mir",
-        include_bytes!("snapshots/mir/vm_raise_ops.mir"),
-    ),
-    (
-        "frozen_hello_world.mir",
-        include_bytes!("snapshots/mir/frozen_hello_world.mir"),
-    ),
-    (
-        "frozen_walrus.mir",
-        include_bytes!("snapshots/mir/frozen_walrus.mir"),
-    ),
-    (
-        "frozen_pointer_double_free.mir",
-        include_bytes!("snapshots/mir/frozen_pointer_double_free.mir"),
-    ),
-];
-
-/// A frozen MIR text artifact and its module form, which `mojito opt`
-/// writes from it, hold the same program, each body counting the
-/// registers it names, so the elaborator imports the
-/// same generators from both, and they run to the same output or error.
-#[test]
-fn frozen_artifacts_and_their_new_forms_run_alike() {
-    for (name, frozen) in FROZEN {
-        let read = read_artifact(frozen, *name).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert!(matches!(read, ReadArtifact::MirText(_)), "{name}");
-        let mut old = read.program();
-        for (_, function) in &mut old.functions {
-            trim_registers(function);
-        }
-        let text =
-            write_artifact(&old, &|_| None).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let read =
-            read_artifact(text.as_bytes(), *name).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert!(matches!(read, ReadArtifact::Module(_)), "{name}");
-        let new = read.program();
-        assert_eq!(
-            disassemble(&new).unwrap_or_else(|error| panic!("{name}: {error}")),
-            disassemble(&old).unwrap_or_else(|error| panic!("{name}: {error}")),
-            "{name}"
-        );
-        let run = |input: &[u8]| {
-            run_artifact(input, *name, BackendKind::Vm)
-                .map(|execution| execution.output)
-                .map_err(|error| error.to_string())
-        };
-        assert_eq!(run(text.as_bytes()), run(frozen), "{name}");
-    }
-}
-
-/// A module artifact the reader refuses: one a value definition is
+/// An artifact the reader refuses: one a value definition is
 /// deleted from, and one without its version.
 #[test]
-fn corrupted_new_artifacts_fail_to_read() {
-    let program = read_artifact(EXEC_PRINT, "exec_print.mir")
-        .expect("read the frozen artifact")
-        .program();
-    let text = write_artifact(&program, &|_| None).expect("write its module form");
+fn corrupted_artifacts_fail_to_read() {
+    let text = String::from_utf8_lossy(EXEC_PRINT);
     let lines: Vec<&str> = text.lines().collect();
     let definition = lines
         .iter()
@@ -210,7 +117,7 @@ fn corrupted_new_artifacts_fail_to_read() {
 
 #[test]
 fn non_vm_backends_refuse_artifact_execution() {
-    match run_artifact(MINIMAL, "minimal.mir", BackendKind::Llvm) {
+    match run_artifact(MINIMAL, "minimal.mlir", BackendKind::Llvm) {
         Err(ArtifactRunError::Backend(message)) => {
             assert!(message.contains("not implemented"));
         }
@@ -224,16 +131,16 @@ fn non_vm_backends_refuse_artifact_execution() {
 /// is right.
 #[test]
 fn vm_runs_scalar_ops() {
-    const SCALAR_OPS: &[u8] = include_bytes!("snapshots/mir/vm_scalar_ops.mir");
-    match run_artifact(SCALAR_OPS, "vm_scalar_ops.mir", BackendKind::Vm) {
+    const SCALAR_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_scalar_ops.mlir");
+    match run_artifact(SCALAR_OPS, "vm_scalar_ops.mlir", BackendKind::Vm) {
         Err(ArtifactRunError::Runtime(error)) => assert_eq!(
             error.to_string(),
             "Type error: integer division or modulo by zero"
         ),
         other => panic!("expected the division trap, got {other:?}"),
     }
-    let off_by_one = String::from_utf8_lossy(SCALAR_OPS).replace("int(328350)", "int(328351)");
-    run_artifact(off_by_one.as_bytes(), "off_by_one.mir", BackendKind::Vm)
+    let off_by_one = String::from_utf8_lossy(SCALAR_OPS).replace("Int(328350)", "Int(328351)");
+    run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
         .unwrap_or_else(|error| panic!("{error:?}"));
 }
 
@@ -253,20 +160,27 @@ fn trap(source: &str, name: &str) -> String {
 /// Read after `mjrt_free`, the element is a use after deallocation.
 #[test]
 fn vm_runs_memory_ops() {
-    const MEMORY_OPS: &[u8] = include_bytes!("snapshots/mir/vm_memory_ops.mir");
+    const MEMORY_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_memory_ops.mlir");
     let text = String::from_utf8_lossy(MEMORY_OPS);
-    let off_by_one = text.replace("dest: %r13, value: int(8)", "dest: %r13, value: int(9)");
-    let read = "              ref.read { dest: %r11, reference: %r10 },\n";
-    let free = "              external_call { dest: %r12, symbol: mjrt_free, args: [%r7] },\n";
-    let after_free = text.replace(&format!("{read}{free}"), &format!("{free}{read}"));
-    assert_ne!(after_free, text);
+    let eight = "r13_v28 = kgen.param_constant () [] [value: \
+                 kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(8))>]";
+    assert!(text.contains(eight));
+    let off_by_one = text.replace(eight, &eight.replace("Int(8)", "Int(9)"));
+    let mut lines: Vec<&str> = text.lines().collect();
+    let read = lines
+        .iter()
+        .position(|line| line.contains("r11_v26 = lit.ref_load (r10_v25)"))
+        .expect("the element's read");
+    assert!(lines[read + 1].contains("mjrt_free"));
+    lines.swap(read, read + 1);
+    let after_free = lines.join("\n");
     assert_eq!(
-        trap(&text, "vm_memory_ops.mir"),
+        trap(&text, "vm_memory_ops.mlir"),
         "Type error: integer division or modulo by zero"
     );
-    run_artifact(off_by_one.as_bytes(), "off_by_one.mir", BackendKind::Vm)
+    run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
         .unwrap_or_else(|error| panic!("{error:?}"));
-    let freed = trap(&after_free, "after_free.mir");
+    let freed = trap(&after_free, "after_free.mlir");
     assert!(freed.contains("use after Pointer deallocation"), "{freed}");
 }
 
@@ -280,32 +194,32 @@ fn vm_runs_memory_ops() {
 /// typed read of it traps.
 #[test]
 fn vm_runs_aggregate_ops() {
-    const AGGREGATE_OPS: &[u8] = include_bytes!("snapshots/mir/vm_aggregate_ops.mir");
+    const AGGREGATE_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_aggregate_ops.mlir");
     let text = String::from_utf8_lossy(AGGREGATE_OPS);
     let mutated = |from: &str, to: &str| {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("value: int(310) }", "value: int(311) }");
+    let off_by_one = mutated("Constant(Int(310))", "Constant(Int(311))");
     let unset = mutated(
-        "array.get { dest: %r15, array: %r13, index: int(2) }",
-        "array.get { dest: %r15, array: %r13, index: int(0) }",
+        "pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(2))",
+        "pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(0))",
     );
     let mismatch = mutated(
-        "variant.get { dest: %r31, variant: %r29, index: 0 }",
-        "variant.get { dest: %r31, variant: %r18, index: 0 }",
+        "r31_v54 = kgen.variant_get (r29_v52)",
+        "r31_v54 = kgen.variant_get (r18_v41)",
     );
     assert_eq!(
-        trap(&text, "vm_aggregate_ops.mir"),
+        trap(&text, "vm_aggregate_ops.mlir"),
         "Type error: integer division or modulo by zero"
     );
-    run_artifact(off_by_one.as_bytes(), "off_by_one.mir", BackendKind::Vm)
+    run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
         .unwrap_or_else(|error| panic!("{error:?}"));
     assert_eq!(
-        trap(&unset, "unset.mir"),
+        trap(&unset, "unset.mlir"),
         "Type error: vm: read of uninitialized memory",
     );
-    let mismatched = trap(&mismatch, "mismatch.mir");
+    let mismatched = trap(&mismatch, "mismatch.mlir");
     assert!(
         mismatched.starts_with("Type error: Variant holds 'Pair', not "),
         "{mismatched}"
@@ -321,22 +235,24 @@ fn vm_runs_aggregate_ops() {
 /// lanes sum to 237, and a lane index past the vector traps.
 #[test]
 fn vm_runs_simd_ops() {
-    const SIMD_OPS: &[u8] = include_bytes!("snapshots/mir/vm_simd_ops.mir");
+    const SIMD_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_simd_ops.mlir");
     let text = String::from_utf8_lossy(SIMD_OPS);
     let mutated = |from: &str, to: &str| {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("value: int(237) }", "value: int(238) }");
-    let past = mutated("%r3, value: int(1) }", "%r3, value: int(9) }");
+    let off_by_one = mutated("Constant(Int(237))", "Constant(Int(238))");
+    let lane = "r3_v3 = kgen.param_constant () [] [value: \
+                kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]";
+    let past = mutated(lane, &lane.replace("Int(1)", "Int(9)"));
     assert_eq!(
-        trap(&text, "vm_simd_ops.mir"),
+        trap(&text, "vm_simd_ops.mlir"),
         "Type error: integer division or modulo by zero"
     );
-    run_artifact(off_by_one.as_bytes(), "off_by_one.mir", BackendKind::Vm)
+    run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
         .unwrap_or_else(|error| panic!("{error:?}"));
     assert_eq!(
-        trap(&past, "past.mir"),
+        trap(&past, "past.mlir"),
         "Type error: SIMD lane index 9 out of range 0..4"
     );
 }
@@ -379,29 +295,29 @@ fn vm_runs_constants_and_function_values() {
 /// natively.
 #[test]
 fn vm_runs_raises() {
-    const RAISE_OPS: &[u8] = include_bytes!("snapshots/mir/vm_raise_ops.mir");
+    const RAISE_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_raise_ops.mlir");
     let text = String::from_utf8_lossy(RAISE_OPS);
     let mutated = |from: &str, to: &str| {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("value: int(50) }", "value: int(51) }");
-    let undefined = mutated(
-        "var.declare { var: $v0 },\n",
-        "var.declare { var: $v0 },\n              if { results: [], condition: %r17, then: \
-         [bb0 { instructions: [], terminator: error_return {} }], elifs: [], \
-         else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },\n",
-    );
+    let off_by_one = mutated("Constant(Int(50))", "Constant(Int(51))");
+    let attempt = "        r7_v17 = lit.try () []";
+    let branch = "        hlcf.if (r17_v16) [] []: <(lit.struct <\"Bool\" []>) -> ()>\n        \
+                  {\n          ^undefined_then():\n            lit.error_return () [] []: <() -> ()>\n        \
+                  }\n        {\n          ^undefined_else():\n            hlcf.yield () [] []: <() -> ()>\n        \
+                  };\n";
+    let undefined = mutated(attempt, &format!("{branch}{attempt}"));
     assert_eq!(
-        trap(&text, "vm_raise_ops.mir"),
+        trap(&text, "vm_raise_ops.mlir"),
         "Type error: integer division or modulo by zero"
     );
     assert_eq!(
-        trap(&off_by_one, "off_by_one.mir"),
+        trap(&off_by_one, "off_by_one.mlir"),
         "unhandled error: Stop()"
     );
     assert_eq!(
-        trap(&undefined, "undefined.mir"),
+        trap(&undefined, "undefined.mlir"),
         "Type error: vm: read of uninitialized memory",
     );
 }
@@ -487,8 +403,8 @@ fn lowered_memory_ops_execute_on_the_vm() {
         .compile_source(lowered_memory::SOURCE, Path::new("lowered_memory.mojo"))
         .expect("compiles");
     let program = lowered_memory::lowered(compiled.drop_elaborated_mir());
-    let text = mojito::mir::text::disassemble(&program).expect("the lowered program disassembles");
-    let execution = run_artifact(text.as_bytes(), "lowered_memory.mir", BackendKind::Vm)
+    let text = write_artifact(&program, &|_| None).expect("the lowered program is written");
+    let execution = run_artifact(text.as_bytes(), "lowered_memory.mlir", BackendKind::Vm)
         .expect("the lowered program runs");
     assert_eq!(execution.output, lowered_memory::OUTPUT);
 }

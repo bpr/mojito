@@ -28,7 +28,7 @@ use std::hash::BuildHasher;
 
 /// The core row of `instruction`'s op, or `None`: an op concrete MIR may
 /// not hold.
-pub fn instruction_row(instruction: &MirInstr) -> Option<&'static CoreOp> {
+pub(crate) fn instruction_row(instruction: &MirInstr) -> Option<&'static CoreOp> {
     core_op(instruction_mnemonic(instruction))
 }
 
@@ -38,7 +38,7 @@ pub fn instruction_row(instruction: &MirInstr) -> Option<&'static CoreOp> {
 /// or `Bool` ([`lane_type`]), or a `binary` whose two operands are lanes
 /// of different storage types, described with its type. `None` when the
 /// instruction is well typed, or its row types it otherwise.
-pub fn lane_typing_violation<S: BuildHasher>(
+pub(crate) fn lane_typing_violation<S: BuildHasher>(
     instruction: &MirInstr,
     reg_types: &HashMap<u32, Ty, S>,
 ) -> Option<String> {
@@ -77,7 +77,7 @@ pub fn lane_typing_violation<S: BuildHasher>(
 /// ([`MirDeclarations::copy_runs_no_code`]), as upstream calls the
 /// `__copyinit__` of every value it does not copy bit for bit. `None` when
 /// the copy is well typed, or its row types it otherwise.
-pub fn copy_typing_violation(
+pub(crate) fn copy_typing_violation(
     instruction: &MirInstr,
     function: &MirFunction,
     declarations: &MirDeclarations,

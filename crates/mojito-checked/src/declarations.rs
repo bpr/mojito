@@ -5,7 +5,7 @@
 //! first use ([`ImportedDeclarations`]). It answers what the declarations
 //! decide of a type (its fields, its register-passability, whether its
 //! copy or drop runs code) and of a call (its requirement, its
-//! [`Signature`]), so the MIR lowering and the dialects read one table
+//! [`Signature`]), so the emitter and the dialects read one table
 //! below both, as upstream's passes read the `lit.struct` and `kgen`
 //! declarations of the module they run on.
 //!

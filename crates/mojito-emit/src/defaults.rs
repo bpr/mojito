@@ -78,6 +78,14 @@ impl FilledCall {
         }
     }
 
+    /// Whether the call's `*args` collector gathers its written operand
+    /// `written`.
+    pub fn gathers(&self, written: usize) -> bool {
+        self.collected
+            .as_ref()
+            .is_some_and(|collected| collected.operands.contains(&written))
+    }
+
     /// The call passing its first written operand, a receiver its callee
     /// declares no parameter for, ahead of the others, which it was placed
     /// without.

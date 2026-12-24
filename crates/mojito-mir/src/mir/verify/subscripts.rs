@@ -6,8 +6,7 @@ use super::*;
 use mojito_types::types::TyKind;
 
 /// Upstream's subscript is the `kgen.call` of its accessor, the receiver
-/// its operand 0, which MIR lowering names it as
-/// ([`crate::mir::call_subscript_accessors`]): a subscript naming an
+/// its operand 0: a subscript naming an
 /// accessor is rejected, and a storage read (`index.get` with no call)
 /// must name its intrinsic and type its operands as that intrinsic does.
 pub(super) fn verify_subscript_instruction(
@@ -38,7 +37,7 @@ pub(super) fn verify_subscript_instruction(
         },
         MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
             errors.push(format!(
-                "{prefix}: keeps the subscript `{}`{}, which MIR lowering names as the call of \
+                "{prefix}: keeps the subscript `{}`{}, which the emitter names as the call of \
                  its accessor",
                 crate::mir::text::instruction_mnemonic(instruction),
                 crate::mir::instruction_subscript_call(instruction)

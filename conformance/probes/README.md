@@ -198,7 +198,7 @@ runs where the pin rejects (`c2`, `c4`, `c5`, `l1`, `l3`) are also
 ## `finally` copies (2026-10-22, re-run at every re-pin)
 
 Found while landing R884, which copies each `finally` before every exit
-of its `try` in MIR lowering, as upstream's `lowerTryFinally` does. The
+of its `try` in the emitter, as upstream's `lowerTryFinally` does. The
 pin's own copies go wrong in three shapes Mojito runs as written; each is
 an upstream bug, not semantics to match.
 

@@ -567,7 +567,7 @@ impl Emitter<'_> {
         self.last_decl = Some(decl);
         let value = decl.deref(ctx).get_result(0);
         let label =
-            Identifier::try_from(format!("v{slot}")).map_err(|error| self.failed(&error))?;
+            Identifier::try_from(format!("s{slot}")).map_err(|error| self.failed(&error))?;
         value.set_name(ctx, Some(label));
         self.vars.push(name.to_string());
         self.slots.push(value);
@@ -909,7 +909,7 @@ impl Emitter<'_> {
                 .attributes
                 .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
             let label =
-                Identifier::try_from(format!("v{slot}")).map_err(|error| self.failed(&error))?;
+                Identifier::try_from(format!("s{slot}")).map_err(|error| self.failed(&error))?;
             pending.value.set_name(ctx, Some(label));
             self.vars.push(name);
             self.slots.push(pending.value);

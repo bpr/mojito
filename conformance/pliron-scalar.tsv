@@ -81,6 +81,7 @@ assets/ok/associated_value_type_name_read.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/atomic_byte_view.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/atomic_scalar_ops.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_bitwise_assignment.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/augmented_collected_indexes.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_lambda_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_shift_assignment.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/augmented_store_copies_nothing.mojo	-	ineligible	no-scalar-entry-shape
@@ -469,6 +470,7 @@ assets/ok/dict_value_view_second_lookup.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_views_iteration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discard_slots_typed_per_statement.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discarded_call_result_drop_order.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/discarded_expressions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discarded_result_destruction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discarded_transfer_destroyed_in_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/display_argument_at_bound_parameter.mojo	-	ineligible	no-scalar-entry-shape

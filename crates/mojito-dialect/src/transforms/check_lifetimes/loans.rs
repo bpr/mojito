@@ -17,7 +17,7 @@
 //!
 //! Forms the import never makes before the check are not read: MIR's
 //! `ref.store` (no lowering builds it), a closure's captured places (the
-//! import refuses them), and the subscript forms MIR lowering rewrites
+//! import refuses them), and the subscript forms the emitter rewrites
 //! into their accessors' calls before it verifies.
 
 use std::collections::{BTreeMap, HashMap, HashSet};

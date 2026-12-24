@@ -12,15 +12,10 @@
 //! value copy, or a struct's call of its copy initializer. The elaborator's
 //! fold writes that construction as the instructions here.
 
-use crate::mir::{
-    FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg, addressed_operand,
-    instruction_regions_mut,
-};
+use crate::mir::{FuncRef, MirDeclarations, MirInstr, MirWitness, Reg, addressed_operand};
 pub use mojito_ir::construction::TypeConstructionError;
-use mojito_ir::construction::{
-    InitializerConstruction, copy_construction, initializer_construction,
-};
-use mojito_types::types::{Ty, TyKind};
+use mojito_ir::construction::{InitializerConstruction, initializer_construction};
+use mojito_types::types::Ty;
 use std::collections::HashMap;
 
 /// The bindings an initializer witness's type closes under.
@@ -40,7 +35,7 @@ pub struct RegisterTable<'a> {
     pub n_regs: &'a mut u32,
     pub reg_types: &'a mut HashMap<u32, Ty>,
     /// Whether the function's memory is lowered, so the read is a
-    /// `pop.load` rather than the `ref.read` MIR lowering writes, which
+    /// `pop.load` rather than the `ref.read` the emitter writes, which
     /// copy elision reads before `lower-lit`.
     pub lowered: bool,
 }
@@ -151,80 +146,6 @@ pub fn initializer_witness_call(dest: Reg, witness: MirWitness, args: Vec<Reg>) 
         instantiated_args: Vec::new(),
         spread: None,
     }
-}
-
-/// Name the witness of each initializer call `function` read from MIR
-/// text older than 1.278.
-///
-/// Such text's `type.construct` named the type alone: the witness takes
-/// the type its destination register holds, a pack element's selection
-/// among them, and the trait declaring its requirement among a type
-/// parameter's bounds or the traits they refine, `Defaultable` otherwise.
-pub fn upgrade_initializer_witnesses(function: &mut MirFunction, declarations: &MirDeclarations) {
-    fn upgrade(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>, declarations: &MirDeclarations) {
-        for instruction in &mut block.instrs {
-            for region in instruction_regions_mut(instruction) {
-                upgrade(region, reg_types, declarations);
-            }
-            let MirInstr::CallParam {
-                dest,
-                callee,
-                recv: None,
-                ..
-            } = &mut **instruction
-            else {
-                continue;
-            };
-            if callee.ty.is_error()
-                && let Some(ty) = reg_types.get(&dest.0)
-            {
-                callee.ty = ty.clone();
-            }
-            if callee.trait_name.is_empty() {
-                let bounds = match callee.ty.kind() {
-                    TyKind::Param { bounds, .. } => bounds.as_slice(),
-                    _ => &[],
-                };
-                callee.trait_name = declarations
-                    .declaring_trait(bounds, &callee.requirement)
-                    .map_or_else(
-                        || {
-                            mojito_ast::lang_items::LangItem::Defaultable
-                                .linked()
-                                .to_string()
-                        },
-                        |(name, _)| name,
-                    );
-            }
-        }
-    }
-    let mut body = std::mem::take(&mut function.body);
-    upgrade(&mut body, &function.reg_types, declarations);
-    function.body = body;
-}
-
-/// The copy construction (`S(copy=source)`) of the struct `ty` into `dest`.
-///
-/// It is a call of the copy initializer the struct's member table records
-/// ([`mojito_ir::construction::copy_construction`]) passing the source at its one
-/// `copy` slot, which passes the struct's arguments as its `instantiated_args`; a struct whose
-/// copy is its trivial fieldwise copy records none, and copies by
-/// [`MirInstr::CopyValue`].
-pub fn struct_copy(dest: Reg, ty: &Ty, source: Reg, declarations: &MirDeclarations) -> MirInstr {
-    constructed(dest, copy_construction(ty, declarations), &[source])
-}
-
-/// A `SIMD` built as its initializers build it: `op`, a `pop` op writing
-/// the `!kgen.simd` register `storage`, then the struct `dest` created over
-/// that storage (`struct.create`).
-pub fn storage_construction(dest: Reg, storage: Reg, op: MirInstr) -> [MirInstr; 2] {
-    [
-        op,
-        MirInstr::MakeStruct {
-            dest,
-            fields: vec![storage],
-        },
-    ]
 }
 
 /// The instruction building `construction` into `dest` from the operands

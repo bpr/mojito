@@ -78,6 +78,5 @@ reject  assets/type_error/implicit_copy_field_store.mojo
 # schema, and the native backend's own tests. `--suites` only.
 suite   dialect_pass_test
 suite   mir_disassembler_test
-suite   mir_assembler_test
 suite   mir_text_schema_test
 suite   pliron_backend_test

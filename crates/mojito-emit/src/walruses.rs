@@ -99,11 +99,12 @@ impl<'a> Emitter<'a> {
             .is_some_and(|target| !self.stores_through_setter(target))
     }
 
-    /// Whether `expression` is a field chain over a walrus that yields its
-    /// value.
-    pub fn rooted_at_value_walrus(&self, expression: &HirExpr) -> bool {
+    /// Whether `expression` is a field chain over a value no slot holds: a
+    /// walrus that yields its value, a literal, or a chained comparison.
+    pub fn rooted_at_value(&self, expression: &HirExpr) -> bool {
         self.walrus_root(expression)
             .is_some_and(|(walrus, node)| !self.yields_destination(walrus, node))
+            || self.rooted_at_literal(expression)
     }
 
     /// Store the walrus the place `operand` designates is rooted at, where
@@ -214,6 +215,30 @@ impl<'a> Emitter<'a> {
             CheckedOp::Member { .. } => self.walrus_root(used.children.first()?),
             _ => None,
         }
+    }
+
+    /// Whether `expression` is a field chain over a literal or a chained
+    /// comparison.
+    fn rooted_at_literal(&self, expression: &HirExpr) -> bool {
+        let used = self.handled(expression);
+        let Some(CheckedOp::Member { .. }) = self.tables.expression(used.node).map(|node| &node.op)
+        else {
+            return false;
+        };
+        used.children.first().is_some_and(|object| {
+            let root = self.handled(object);
+            matches!(
+                self.tables.expression(root.node).map(|node| &node.op),
+                Some(
+                    CheckedOp::Bool(_)
+                        | CheckedOp::Int(_)
+                        | CheckedOp::Float(_)
+                        | CheckedOp::Str(_)
+                        | CheckedOp::None
+                        | CheckedOp::Compare { .. }
+                )
+            ) || self.rooted_at_literal(root)
+        })
     }
 
     /// Build the store of the walrus `expression` evaluates, and answer the

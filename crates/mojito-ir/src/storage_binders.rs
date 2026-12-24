@@ -5,10 +5,8 @@
 //! emitted replaces every use of the enclosing binders in what the storage
 //! holds with the struct's. [`StorageBinders`] is that replacement's rule
 //! at each kind of site: the declaration pass applies it to what is
-//! declared under a storage ([`crate::declare::nested`]), the MIR lowering
-//! to the instructions there (`mir/nested.rs`'s
-//! `own_storage_binders`), and the emitter to the ops it built there, by
-//! the dialects' replacer (`attr_type_replacer`).
+//! declared under a storage ([`crate::declare::nested`]), and the emitter
+//! to the ops it built there, by the dialects' replacer (`attr_type_replacer`).
 
 use std::collections::HashMap;
 

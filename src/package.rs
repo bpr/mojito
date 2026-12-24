@@ -1,11 +1,11 @@
 //! The bundled standard library as a compiled package.
 //!
-//! The library's bodies are checked, lowered, and ownership-verified once
+//! The library's bodies are checked, emitted, and ownership-verified once
 //! per compiler build, and kept as checked in one `std` package file
-//! (`mir::text::package`), one record per lowering unit. Every compilation
+//! (`mir::text::package`), one record per emission unit. Every compilation
 //! after that imports it instead of reading the library again, as upstream
 //! imports its precompiled `std.mojoc`: its link reads each library
-//! module's record (`module::package`), and it lowers a body's unit and
+//! module's record (`module::package`), and it emits a body's unit and
 //! inserts the body's drops when its elaboration first reaches it, as
 //! upstream's importer lowers and runs its lifetime pass on each body it
 //! materializes from a package that holds each body as checked.
@@ -21,6 +21,7 @@
 
 use crate::checked_package::PackagedModule;
 use crate::compiler::{Compiler, CompilerError};
+use crate::emission::emit_package_unit;
 use crate::lang_items::{LangItem, LangMethod};
 use crate::mir::MirProgram;
 use crate::mir::text::package::{
@@ -178,8 +179,8 @@ pub fn installed_package(prefix: &Path) -> PathBuf {
 type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 
 /// The package seam's finishing hook: the dialects' drop elaboration,
-/// `lower-lit`, and pre-elaboration pipeline over a body as the MIR
-/// lowering left it, from the pass at index `from`, with the stages it
+/// `lower-lit`, and pre-elaboration pipeline over a body as the
+/// emitter left it, from the pass at index `from`, with the stages it
 /// recorded
 /// ([`crate::dialect::transforms::pre_elaboration::finish_package_body`]).
 ///
@@ -210,7 +211,7 @@ pub(crate) fn finish_package_body(
 
 /// The package seam's finishing hook with the pre-elaboration pipeline
 /// off: the dialects' drop elaboration and `lower-lit` over a body as the
-/// MIR lowering left it
+/// emitter left it
 /// ([`crate::dialect::transforms::pre_elaboration::lower_package_body`]).
 /// A `_REMOVED_ARG` clone is made by the pipeline only, so `from` is zero.
 pub(crate) fn lower_package_body(
@@ -320,7 +321,8 @@ fn import(
     root: &LibraryRoot,
     pre_elaboration: bool,
 ) -> Result<ImportedPackage, String> {
-    let package = read_package(bytes, root).map_err(|error| error.to_string())?;
+    let package =
+        read_package(bytes, root, emit_package_unit).map_err(|error| error.to_string())?;
     if package.header != *header {
         return Err(format!(
             "the package was built by compiler `{}`, not this one",
@@ -359,7 +361,7 @@ fn import(
 /// Build the package of the library under `root`: compile a program that
 /// imports every one of its modules, keep each module's link record, its
 /// checked effect summaries, the MIR declarations of its declarations, and
-/// each lowering unit as the check left it, and write them, every file
+/// each emission unit as the check left it, and write them, every file
 /// named relative to `root`.
 ///
 /// The build refuses a package that names `root` itself anywhere, so that
@@ -379,7 +381,7 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
     let (linked, records) = link_source_recording(&source, &entry, LinkOptions::default())
         .map_err(CompilerError::Module)?;
     // The link resolved each lang item of every module it loaded; one whose
-    // module no link loaded, or whose method the library does not lower, is
+    // module no link loaded, or whose method the library does not emit, is
     // a library the compiler cannot name.
     if let Some(item) = LangItem::ALL.iter().find(|item| {
         !records
@@ -482,41 +484,30 @@ fn refuse_install_paths(bytes: &[u8], root: &LibraryRoot) -> Result<(), Compiler
     })
 }
 
-/// Each lowering unit of the library's checked program, with the names of
+/// Each emission unit of the library's checked program, with the names of
 /// the functions it places: every
-/// function the library lowers it to, unless an earlier unit lowers to the
+/// function the library emits of it, unless an earlier unit emits the
 /// same one.
 fn packaged_units(
     compiled: &crate::compiler::CompiledProgram,
 ) -> Result<Vec<(crate::checked_unit::CheckedUnit, Vec<String>)>, String> {
-    let checked = compiled.checked();
-    let (lowered, ranges) = crate::mir::lower_checked_program_units(checked);
-    let mut placed = std::collections::HashSet::new();
-    Ok(checked
+    Ok(compiled
+        .checked()
         .units()?
         .into_iter()
-        .zip(ranges)
-        .map(|(unit, range)| {
-            let names = lowered.functions[range]
-                .iter()
-                .map(|(name, _)| name)
-                .filter(|name| placed.insert(name.as_str()))
-                .cloned()
-                .collect();
-            (unit, names)
-        })
+        .zip(compiled.unit_functions())
         .collect())
 }
 
-/// Refuse the package `bytes` unless each of its units, lowered alone as
-/// an importer lowers it, gives every function it places exactly as the
+/// Refuse the package `bytes` unless each of its units, emitted alone as
+/// an importer emits it, gives every function it places exactly as the
 /// library's `program` holds it, so importing the package changes no body.
 fn refuse_unequal_units(
     bytes: &[u8],
     program: &MirProgram,
     root: &LibraryRoot,
 ) -> Result<(), CompilerError> {
-    let package = read_package(PackageBytes::Owned(bytes.to_vec()), root)
+    let package = read_package(PackageBytes::Owned(bytes.to_vec()), root, emit_package_unit)
         .map_err(|error| CompilerError::Verify(vec![error.to_string()]))?;
     let findings: Vec<String> = program
         .functions
@@ -721,7 +712,6 @@ mod tests {
                     callee_removed_params: Vec::new(),
                     callee_removed_args: Vec::new(),
                     removed_args: Vec::new(),
-                    lowered_calls: Vec::new(),
                     fresh_splices: Vec::new(),
                 },
             )],
@@ -1057,7 +1047,7 @@ mod tests {
         let mut bytes = std::fs::read(&path).expect("the package is cached");
         let root = bundled_root().expect("a bundled library").join("stdlib");
         let root = LibraryRoot::new(&root);
-        let clean = read_package(PackageBytes::Owned(bytes.clone()), &root)
+        let clean = read_package(PackageBytes::Owned(bytes.clone()), &root, emit_package_unit)
             .expect("the cached package reads");
         let directory = clean.declarations.directory();
         let (entry, declaration) = (0..directory.declaration_count())
@@ -1073,8 +1063,8 @@ mod tests {
         let start = header + 8 + usize::try_from(length).expect("a length");
         let lowered = start + declaration.record.start;
         bytes[lowered..lowered + declaration.residue].fill(0xFF);
-        let package =
-            read_package(PackageBytes::Owned(bytes), &root).expect("the corrupted package reads");
+        let package = read_package(PackageBytes::Owned(bytes), &root, emit_package_unit)
+            .expect("the corrupted package reads");
         (package, entry)
     }
 
@@ -1119,7 +1109,7 @@ mod tests {
             .and_then(|file| PackageBytes::map(&file))
             .expect("the package is cached");
         let root = bundled_root().expect("a bundled library").join("stdlib");
-        read_package(bytes, &LibraryRoot::new(&root))
+        read_package(bytes, &LibraryRoot::new(&root), emit_package_unit)
             .expect("the cached package reads")
             .bodies
     }

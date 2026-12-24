@@ -19,7 +19,7 @@ use std::process::ExitCode;
 /// mojito emit-mir [FILE] # compile and print the program's artifact module
 /// mojito import-mojo [FILE] # print the module the compile's first pass reads
 /// mojito emit-dialect [FILE] # print the program's Pliron dialect module
-/// mojito exec  [FILE]   # execute an artifact (a module, or MIR text)
+/// mojito exec  [FILE]   # execute an artifact
 /// mojito opt [--pass NAME]... [--emit-dialect] [FILE] # run named passes, print the result
 /// mojito demo           # the built-in showcase (also the no-arg default)
 /// ```
@@ -922,8 +922,7 @@ fn format_warning(warning: &mojito::checked::Warning, file: &str, source: &str) 
     }
 }
 
-/// `exec`: read an artifact (a dialect module, or MIR text) and execute it
-/// on the selected backend. Artifacts carry no imports, so the module-root
+/// `exec`: read an artifact and execute it on the selected backend. Artifacts carry no imports, so the module-root
 /// options are irrelevant here; the reader's verifiers are the artifact's
 /// semantic gate.
 fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
@@ -943,34 +942,6 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
             eprint!("{}", execution.stderr);
             ExitCode::SUCCESS
         }
-        Err(mojito::ArtifactRunError::Load(report)) => {
-            let source = std::str::from_utf8(&bytes).ok();
-            for diagnostic in &report.diagnostics {
-                let message = source.map_or_else(
-                    || {
-                        format!(
-                            "{label}: bytes {}..{}: {}",
-                            diagnostic.span.0, diagnostic.span.1, diagnostic.message
-                        )
-                    },
-                    |source| {
-                        let mut message = format_source_error(
-                            label,
-                            source,
-                            diagnostic.span.0,
-                            &diagnostic.message,
-                        );
-                        for context in &diagnostic.context {
-                            message.push_str("\n  in ");
-                            message.push_str(context);
-                        }
-                        message
-                    },
-                );
-                eprintln!("exec error: {message}");
-            }
-            ExitCode::FAILURE
-        }
         Err(error) => {
             eprintln!("exec error: {error}");
             ExitCode::FAILURE
@@ -985,13 +956,12 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 /// (`dialect::transforms::pass_named`), and none runs unasked. The input is
 /// dialect text (`emit-dialect`'s or `import-mojo`'s form,
 /// `tests/dialect_passes`) or an artifact (`dialect::artifact`), whose
-/// module the passes run on in place. An artifact prints as an artifact, so
-/// `opt` with no pass upgrades MIR text to the module; `--emit-dialect`
-/// prints it as plain dialect text.
+/// module the passes run on in place. An artifact prints as an artifact;
+/// `--emit-dialect` prints it as plain dialect text.
 fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCode {
     let printed = read_bytes(file)
         .map_err(|e| format!("cannot read input: {e}"))
-        .and_then(|bytes| opt_input(bytes, file.unwrap_or("-"), names, emit_dialect));
+        .and_then(|bytes| opt_input(&bytes, names, emit_dialect));
     match printed {
         Ok(text) => {
             print!("{text}");
@@ -1007,27 +977,16 @@ fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCo
 /// The module `bytes` spells, run through the passes `names` and printed.
 /// Dialect text is an artifact when its module carries an artifact version,
 /// which `emit_dialect` takes off.
-fn opt_input(
-    bytes: Vec<u8>,
-    source_name: &str,
-    names: &[String],
-    emit_dialect: bool,
-) -> Result<String, String> {
-    use mojito::dialect::artifact::{
-        artifact_module, artifact_version, clear_artifact_version, read_module,
-    };
+fn opt_input(bytes: &[u8], names: &[String], emit_dialect: bool) -> Result<String, String> {
+    use mojito::dialect::artifact::{artifact_version, clear_artifact_version, read_module};
     let passes = dialect_passes(names)?;
     let mut ctx = dialect_context()?;
-    let module = if is_dialect_text(&bytes) {
-        let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-        mojito::dialect::print::parse_module(&mut ctx, &text)
-            .map_err(|e| e.disp(&ctx).to_string())?
-    } else {
-        let program = mojito::mir::text::load_artifact(&bytes, source_name)
-            .map_err(|report| describe_report(&report))?
-            .program;
-        artifact_module(&mut ctx, &program, &|_| None).map_err(|e| e.to_string())?
-    };
+    if !is_dialect_text(bytes) {
+        return Err("the input is not dialect text: it opens no `builtin.module`".to_string());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let module = mojito::dialect::print::parse_module(&mut ctx, text)
+        .map_err(|e| e.disp(&ctx).to_string())?;
     if artifact_version(&ctx, module).is_none() {
         return run_dialect_passes(&mut ctx, module, &passes);
     }
@@ -1040,19 +999,6 @@ fn opt_input(
         clear_artifact_version(&ctx, module);
     }
     run_dialect_passes(&mut ctx, module, &passes)
-}
-
-/// `report`'s summary, then each finding on a line of its own.
-fn describe_report(report: &mojito::mir::text::ArtifactReport) -> String {
-    std::iter::once(report.to_string())
-        .chain(
-            report
-                .diagnostics
-                .iter()
-                .map(|diagnostic| format!("  {}", diagnostic.message)),
-        )
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Whether `bytes` is dialect text: a `builtin.module`.
@@ -1183,7 +1129,7 @@ fn print_usage() {
          \x20 emit-dialect [FILE] print the Pliron dialect module\n\
          \x20 compile [FILE] native-compile via --backend pliron\n\
          \x20 link  OBJ      link a saved object via its .link.tsv manifest (--backend pliron)\n\
-         \x20 exec  [FILE]   execute an artifact (a dialect module, or MIR text)\n\
+         \x20 exec  [FILE]   execute an artifact (a dialect module)\n\
          \x20 opt   [FILE]   run the --pass passes over dialect text or an artifact\n\
          \x20 precompile DIR write the bundled library DIR's package (default ./std.mojoc)\n\
          \x20 demo           run the built-in showcase (default)\n\n\

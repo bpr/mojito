@@ -10,7 +10,7 @@
 //! `!kgen.scalar<bool>` storage, and the `lit.mojo.version` ops that fold
 //! to the language version ([`MojoVersionOp`]), with the
 //! `__mlir_attr` spellings their attributes take. The checker verifies an op's operands
-//! as upstream's op verifier does and records the [`MlirOp`]. MIR lowering
+//! as upstream's op verifier does and records the [`MlirOp`]. The emitter
 //! reads [`MlirOp::lowering`], and the backends compute a [`PopOp`] lane by
 //! [`pop_int_lane`], [`pop_float_lane`], and [`pop_bool_lane`].
 //!

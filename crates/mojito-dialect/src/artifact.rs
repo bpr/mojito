@@ -10,7 +10,7 @@
 //! register; a text with given names erased does not read back.
 //!
 //! The format's major version continues MIR text's (`mojito-mir 1.<minor>`),
-//! which [`read_artifact`] still reads.
+//! which [`read_artifact`] refuses by name.
 
 use std::fmt;
 
@@ -21,7 +21,7 @@ use pliron::op::Op;
 use pliron::operation::verify_operation;
 use pliron::printable::Printable;
 
-use mojito_mir::mir::text::{ArtifactReport, MAGIC, ParsedArtifact, load_artifact};
+use mojito_mir::mir::text::MAGIC;
 use mojito_mir::mir::{MirProgram, trim_registers};
 
 use crate::export::export_program;
@@ -55,47 +55,19 @@ pub struct ArtifactVersionAttr {
     pub minor: u64,
 }
 
-/// Why an artifact was not written or read.
+/// Why an artifact was not written or read: the module did not parse,
+/// carries no version or one this reader does not read, or the import, a
+/// verifier, or the export refused it.
 #[derive(Debug)]
-pub enum ArtifactError {
-    /// A MIR text artifact's syntax, structure, or verifier findings, at
-    /// spans of its text.
-    Load(ArtifactReport),
-    /// The module did not parse, carries no version or one this reader
-    /// does not read, or the import, a verifier, or the export refused it.
-    Refused(String),
-}
+pub struct ArtifactError(pub String);
 
 impl fmt::Display for ArtifactError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Load(report) => write!(formatter, "{report}"),
-            Self::Refused(message) => write!(formatter, "{message}"),
-        }
+        write!(formatter, "{}", self.0)
     }
 }
 
 impl std::error::Error for ArtifactError {}
-
-/// An artifact read: MIR text, or the dialects' module.
-#[derive(Debug)]
-pub enum ReadArtifact {
-    /// A MIR text artifact (major 1), with its source map.
-    MirText(Box<ParsedArtifact>),
-    /// A module artifact.
-    Module(Box<ModuleArtifact>),
-}
-
-impl ReadArtifact {
-    /// The program the artifact holds.
-    #[must_use]
-    pub fn program(self) -> MirProgram {
-        match self {
-            Self::MirText(parsed) => parsed.program,
-            Self::Module(artifact) => artifact.program,
-        }
-    }
-}
 
 /// A module artifact as it was read: the module an elaboration clones its
 /// generators from, and the program it stands for.
@@ -165,25 +137,26 @@ pub fn write_module(program: &MirProgram, locate: Locate<'_>) -> Result<String, 
     named_text(&ctx, module).map_err(|error| refused(&ctx, "the module's print failed", &error))
 }
 
-/// The artifact `input` spells, `source_name` naming it: MIR text, loaded
-/// and verified as MIR ([`load_artifact`]), or a module, parsed into a
-/// fresh context and read by [`read_module`].
+/// The artifact `input` spells, `source_name` naming it: a module, parsed
+/// into a fresh context and read by [`read_module`].
 ///
 /// # Errors
 ///
-/// MIR text that does not load, and every refusal of [`parse_module`] and
-/// [`read_module`].
+/// MIR text (format 1), which an older build's `opt` upgrades, and every
+/// refusal of [`parse_module`] and [`read_module`].
 pub fn read_artifact(
     input: &[u8],
     source_name: impl Into<String>,
-) -> Result<ReadArtifact, ArtifactError> {
+) -> Result<ModuleArtifact, ArtifactError> {
     if input.trim_ascii_start().starts_with(MAGIC.as_bytes()) {
-        return load_artifact(input, source_name)
-            .map(|parsed| ReadArtifact::MirText(Box::new(parsed)))
-            .map_err(ArtifactError::Load);
+        return Err(ArtifactError(format!(
+            "{}: the artifact is MIR text (format 1), which is no longer read; emit it again \
+             with `mojito emit-mir`",
+            source_name.into()
+        )));
     }
     let text = std::str::from_utf8(input).map_err(|error| {
-        ArtifactError::Refused(format!(
+        ArtifactError(format!(
             "{}: the artifact is not UTF-8: {error}",
             source_name.into()
         ))
@@ -192,11 +165,11 @@ pub fn read_artifact(
     let module = parse_module(&mut ctx, text)
         .map_err(|error| refused(&ctx, "the artifact does not parse", &error))?;
     let program = read_module(&ctx, module)?;
-    Ok(ReadArtifact::Module(Box::new(ModuleArtifact {
+    Ok(ModuleArtifact {
         ctx,
         module,
         program,
-    })))
+    })
 }
 
 /// The version `module` carries, when it is an artifact.
@@ -233,13 +206,13 @@ pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Artifa
     let (major, minor) = ARTIFACT_VERSION;
     match artifact_version(ctx, module) {
         None => {
-            return Err(ArtifactError::Refused(
+            return Err(ArtifactError(
                 "the module is not an artifact: it carries no `mojito_artifact_version`"
                     .to_string(),
             ));
         }
         Some((read_major, read_minor)) if read_major != major || read_minor > minor => {
-            return Err(ArtifactError::Refused(format!(
+            return Err(ArtifactError(format!(
                 "the artifact's version {read_major}.{read_minor} is not one this reader \
                  reads ({major}.0 to {major}.{minor})"
             )));
@@ -260,7 +233,7 @@ pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Artifa
     if findings.is_empty() {
         Ok(program)
     } else {
-        Err(ArtifactError::Refused(format!(
+        Err(ArtifactError(format!(
             "the artifact's program does not verify: {}",
             findings.join("; ")
         )))
@@ -315,5 +288,5 @@ fn verify_module(ctx: &Context, module: ModuleOp) -> Result<(), ArtifactError> {
 
 /// `error`, displayed in `ctx`, after `what`.
 fn refused(ctx: &Context, what: &str, error: &pliron::result::Error) -> ArtifactError {
-    ArtifactError::Refused(format!("{what}: {}", error.disp(ctx)))
+    ArtifactError(format!("{what}: {}", error.disp(ctx)))
 }

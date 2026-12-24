@@ -2171,9 +2171,8 @@ impl<'a> Specializer<'a> {
                 self.infer_receiver_call(owner, target, param_ty, ReceiverCall::default())?;
             // An instance that erased a struct parameter its constructor
             // reads names no construction for the default: each call leaving
-            // the slot out builds the struct its own application spells
-            // (`mir::fill_omitted_arguments`), as upstream's callee names no
-            // default.
+            // the slot out builds the struct its own application spells,
+            // as upstream's callee names no default.
             let removed = self.removed_params(target, false);
             if bindings
                 .removed

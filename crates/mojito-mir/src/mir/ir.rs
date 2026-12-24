@@ -1,26 +1,7 @@
-//! Flattened MIR data model shared by lowering, analysis, and execution.
+//! The MIR data model.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-
-/// Whether the callee is responsible for running a parameter's `__deinit__` when
-/// it reaches its last use still initialized — i.e. a plain consuming `var`
-/// parameter (the caller transferred ownership; the callee must destroy it).
-///
-/// A `deinit` parameter is deliberately excluded: it is the destructor/
-/// move-source convention (`__deinit__(deinit self)`, `__moveinit__(out self,
-/// deinit other)`). Such a value is *consumed* — the function body transfers
-/// its resources (move-only fields with `^`, copyable fields by copy) — so
-/// auto-running its whole-value `__deinit__` at function end would destroy a value
-/// whose resources already moved elsewhere, double-freeing it.
-#[allow(
-    clippy::ref_option,
-    clippy::trivially_copy_pass_by_ref,
-    reason = "TODO: take Option<&T>; TODO: take by value and update the call sites"
-)]
-pub(super) const fn is_owned(c: &Option<ArgConvention>) -> bool {
-    matches!(c, Some(ArgConvention::Var))
-}
 
 /// A fresh register of `function`, of type `ty`, located at `span` when it
 /// has a location.
@@ -258,54 +239,6 @@ pub fn loop_breaks_mut(
     exits_in(body, label, &mut Vec::new(), BreakSite::default(), visit);
 }
 
-/// Visit the handler index and `values` of every `raise` that enters a
-/// handler of the `try` labeled `label` whose body is `body`.
-///
-/// A raise resolves as `TryRaiseOp`'s label does: it names the nearest
-/// enclosing `try` carrying its label whose body holds it, so a nested
-/// `try` carrying the same label captures its body's raises, and its
-/// handlers', `else`'s, and `finally`'s reach this one.
-pub fn try_raises_mut(
-    block: &mut MirBlock,
-    label: TryLabel,
-    visit: &mut impl FnMut(u32, &mut Vec<Reg>),
-) {
-    for instruction in &mut block.instrs {
-        match &mut **instruction {
-            MirInstr::Try {
-                label: inner,
-                handlers,
-                orelse,
-                finally,
-                ..
-            } if *inner == label => {
-                for region in handlers
-                    .iter_mut()
-                    .map(|handler| &mut handler.block)
-                    .chain(orelse.as_deref_mut())
-                    .chain(finally.as_deref_mut())
-                {
-                    try_raises_mut(region, label, visit);
-                }
-            }
-            _ => {
-                for region in instruction_regions_mut(instruction) {
-                    try_raises_mut(region, label, visit);
-                }
-            }
-        }
-    }
-    if let MirTerm::TryRaise {
-        label: found,
-        handler,
-        values,
-    } = &mut block.term
-        && *found == label
-    {
-        visit(*handler, values);
-    }
-}
-
 /// The registers `instruction` reads, its regions' aside.
 ///
 /// That is every register it names ([`instruction_regs_mut`]) but each of
@@ -329,32 +262,6 @@ pub fn instruction_read_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             unskipped.map(|at| skipped[at] = true).is_none()
         })
         .collect()
-}
-
-/// Rewrite every read in `blocks`, at any depth, of a key of `roots` to its
-/// root; definitions are left alone.
-pub fn replace_register_reads<S: std::hash::BuildHasher>(
-    block: &mut MirBlock,
-    roots: &HashMap<u32, Reg, S>,
-) {
-    if roots.is_empty() {
-        return;
-    }
-    for instruction in &mut block.instrs {
-        for reg in instruction_read_regs_mut(instruction) {
-            if let Some(root) = roots.get(&reg.0) {
-                *reg = *root;
-            }
-        }
-        for region in instruction_regions_mut(instruction) {
-            replace_register_reads(region, roots);
-        }
-    }
-    for reg in terminator_regs_mut(&mut block.term) {
-        if let Some(root) = roots.get(&reg.0) {
-            *reg = *root;
-        }
-    }
 }
 
 /// Every compile-time argument slot an instruction carries, mutably.
@@ -485,77 +392,6 @@ pub fn store_operands<T>(mut indexes: Vec<T>, value: T, value_slot: Option<usize
     let position = value_slot.map_or(indexes.len(), |slot| slot.min(indexes.len()));
     indexes.insert(position, value);
     indexes
-}
-
-/// Rewrite a subscript read `instruction` into the call it is; returns
-/// whether it was one.
-///
-/// The call is `object.__getitem__(indexes...)` in the accessor's layout
-/// ([`placed_operands`]), as upstream's `a[i]` is that call; an accessor
-/// keyed on value parameters of its own (`__getitem_param__`) takes no
-/// runtime index. A read whose operands do not fill the accessor's slots
-/// is no call and stays as it is.
-pub fn subscript_read_call(
-    instruction: &mut MirInstr,
-    layout: &mojito_ast::call::CallLayout,
-) -> bool {
-    let operands = match &*instruction {
-        MirInstr::Index {
-            index,
-            call: Some(_),
-            ..
-        } => (!layout.is_empty()).then_some(*index).into_iter().collect(),
-        MirInstr::MultiIndex {
-            args,
-            call: Some(_),
-            ..
-        } => args
-            .iter()
-            .map(|MirSubscriptArg::Index(reg)| *reg)
-            .collect(),
-        _ => return false,
-    };
-    let Some((positional, spread)) = placed_operands(layout, operands) else {
-        return false;
-    };
-    let (MirInstr::Index {
-        dest,
-        base: recv,
-        call: Some(call),
-        ..
-    }
-    | MirInstr::MultiIndex {
-        dest,
-        object: recv,
-        call: Some(call),
-        ..
-    }) = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
-    else {
-        return false;
-    };
-    let call = *call;
-    *instruction = MirInstr::MethodCall {
-        dest,
-        recv,
-        method: "__getitem__".to_string(),
-        resolved: Some(call.target),
-        raises: call.raises,
-        reference_result: call.reference_result.map(Box::new),
-        result_adapter: None,
-        args: positional,
-        recv_writes: !matches!(
-            call.receiver_convention,
-            None | Some(mojito_ast::ast::ArgConvention::Imm)
-        ),
-        receiver_convention: call.receiver_convention,
-        capture_accesses: call.capture_accesses,
-        param_arg_regs: call.param_arg_regs,
-        param_decls: call.param_decls,
-        instantiated_args: call.instantiated_args,
-        spread,
-        refined_bound: call.refined_bound.map(MirRefinedBound::boxed),
-    };
-    true
 }
 
 /// The checker-selected `__getitem__`/`__setitem__` call a subscript
@@ -1070,15 +906,6 @@ fn places_regs_mut<'a>(
     }
 }
 
-/// Whether an argument convention is a written-back reference (`mut`/`ref`).
-#[allow(
-    clippy::ref_option,
-    clippy::trivially_copy_pass_by_ref,
-    reason = "TODO: take Option<&T>; TODO: take by value and update the call sites"
-)]
-pub(super) const fn is_ref(c: &Option<ArgConvention>) -> bool {
-    ArgConvention::is_reference(*c)
-}
 use mojito_hir::hir::VarId;
 use std::collections::HashMap;
 
@@ -1120,9 +947,8 @@ pub struct MirSubscriptCall {
 
 impl MirSubscriptCall {
     /// How many of the subscript's operands its contract still binds by
-    /// keyword: those lowering writes after the positional ones, the value
-    /// of a store among them, until [`crate::mir::fill_omitted_arguments`]
-    /// places them and names every argument by its position.
+    /// keyword, which follow the positional ones, the value of a store
+    /// among them.
     pub fn keyword_operands(&self) -> usize {
         self.arguments
             .iter()
@@ -1266,7 +1092,7 @@ pub enum MirInstr {
         target: Ty,
     },
     /// The built-in scalar conversion of a numeric scalar or literal, a
-    /// `Bool`, or a width-one SIMD value to `target`. MIR lowering emits
+    /// `Bool`, or a width-one SIMD value to `target`. The emitter emits
     /// only the `Bool` one, a scalar's truthiness test, standing for the
     /// `@always_inline("builtin")` `__bool__` upstream inlines, and
     /// `lower-lit` writes it as that body ([`super::truth_lowering`]), so
@@ -1484,8 +1310,7 @@ pub enum MirInstr {
     /// A free-function / constructor / builtin call. `args` are the
     /// callee's operands in its call layout, one per declared parameter in
     /// order, as upstream's call passes them after binding: the call has no
-    /// keyword operand ([`crate::mir::fill_omitted_arguments`] places each
-    /// written keyword at its parameter's slot).
+    /// keyword operand.
     /// An operand the callee binds by address is a `ref.make` of the
     /// caller's storage, as upstream's `lit.call` takes a `!lit.ref`
     /// operand; the call carries no other record of the places it reads
@@ -1726,10 +1551,7 @@ pub enum MirInstr {
     /// The operands are positional, one per slot of the accessor's
     /// [`mojito_ast::call::CallLayout`], as upstream's `s[byte=i]` is the
     /// call `s.__getitem__(i)` after sema: each contract argument names
-    /// its operand by position. Lowering writes the keyword operands
-    /// (`s[byte=i]`, `s[byte=a:b]`) after the positional ones, in written
-    /// order, as the contract's keyword sources name them, until
-    /// [`crate::mir::fill_omitted_arguments`] places them.
+    /// its operand by position.
     MultiIndex {
         dest: Reg,
         object: Reg,
@@ -2140,7 +1962,7 @@ pub enum MirInstr {
     /// **shares this function's registers and slots**, its block ids local.
     /// `handlers` are `lit.try`'s `exceptRegions`, of which there is at
     /// least one (`TryOp::verify`): the `except` clause's, the re-raising
-    /// one MIR lowering synthesizes for a raising `try`/`finally`, or,
+    /// one the emitter synthesizes for a raising `try`/`finally`, or,
     /// when nothing raises to the `try`, the [`MirHandler::unreachable`]
     /// stub upstream's `parseTryStmt` gives a `try`/`finally`. A
     /// [`MirTerm::TryRaise`] in `body` naming `label` enters the handler
@@ -2386,7 +2208,7 @@ impl MirInstr {
     /// upstream's `DeinitMem` operand: a `call.method`'s receiver, or the
     /// operand 0 of a `call` of a function `declarations` declares with a
     /// `deinit` receiver ([`crate::mir::passes_receiver`]).
-    pub fn deinit_receiver_operand(
+    pub(crate) fn deinit_receiver_operand(
         &self,
         declarations: &crate::mir::MirDeclarations,
     ) -> Option<Reg> {
@@ -2433,35 +2255,6 @@ impl MirInstr {
         }
     }
 
-    /// The method a `call.method` names and the symbol it selected, or a
-    /// `call.param`'s requirement name and dispatch symbol; `None` for any
-    /// other instruction.
-    pub fn method_selection(&self) -> Option<(&str, Option<&SymbolRef>)> {
-        match self {
-            Self::MethodCall {
-                method, resolved, ..
-            } => Some((method, resolved.as_ref())),
-            Self::CallParam { callee, .. } => Some((callee.method(), Some(&callee.requirement))),
-            _ => None,
-        }
-    }
-
-    /// Whether this instruction is call-shaped: a call, a method call, a
-    /// witness call, or a subscript, the instructions that bind operands to
-    /// a callee's parameters.
-    pub const fn is_call_shaped(&self) -> bool {
-        matches!(
-            self,
-            Self::Call { .. }
-                | Self::CallIndirect { .. }
-                | Self::MethodCall { .. }
-                | Self::CallParam { .. }
-                | Self::Index { .. }
-                | Self::MultiIndex { .. }
-                | Self::MultiSet { .. }
-        )
-    }
-
     /// Whether this is a `call.method` whose callee's receiver is
     /// `deinit`, upstream's `DeinitMem` convention, as the call records it
     /// (a `call`'s is its callee's: [`Self::deinit_receiver_operand`]).
@@ -2476,17 +2269,6 @@ impl MirInstr {
                 ..
             }
         )
-    }
-
-    /// The slot a `deinit`-receiver call consumes whole: its receiver place
-    /// names a root, which ends there as a `consume.var` of it would.
-    pub fn consumed_receiver_slot(
-        &self,
-        addresses: &crate::mir::OperandAddresses,
-    ) -> Option<VarId> {
-        self.consumed_receiver(addresses)
-            .filter(|place| place.is_whole_root())
-            .map(|place| place.root)
     }
 
     /// The checked error type a call instruction raises, if it raises.
@@ -2514,7 +2296,7 @@ impl MirInstr {
     }
 
     /// [`Self::raise_edge`], mutably.
-    pub fn raise_edge_mut(&mut self) -> Option<&mut Raises> {
+    pub(crate) fn raise_edge_mut(&mut self) -> Option<&mut Raises> {
         match self {
             Self::Call { raises, .. }
             | Self::CallIndirect { raises, .. }
@@ -2809,7 +2591,7 @@ impl MirHandler {
 
     /// Whether this is the [`MirHandler::unreachable`] stub: no arguments
     /// and one empty block ending in `unreachable`.
-    pub const fn is_unreachable(&self) -> bool {
+    pub(crate) const fn is_unreachable(&self) -> bool {
         self.args.is_empty()
             && self.block.instrs.is_empty()
             && matches!(self.block.term, MirTerm::Unreachable)
@@ -2959,11 +2741,6 @@ impl OpBuilder {
         self.ops.push(MirOp::located(instr, self.loc.as_ref()));
     }
 
-    /// Append `op`, kept at its own location.
-    pub fn push_op(&mut self, op: MirOp) {
-        self.ops.push(op);
-    }
-
     /// Insert `instr` at `index`, at the builder's location.
     pub fn insert(&mut self, index: usize, instr: MirInstr) {
         self.ops
@@ -3095,13 +2872,6 @@ pub struct MirFunction {
     /// `removed_params`. Empty on a concrete instance.
     #[serde(skip)]
     pub callee_removed_args: Vec<(String, Vec<VarId>)>,
-    /// Every call the body lowered from a checked call, which
-    /// [`super::fill_omitted_arguments`] binds against its callee's
-    /// declaration once every declaration is lowered, writing each omitted
-    /// argument into the call as upstream's call binding does. Not encoded;
-    /// empty once lowering is done.
-    #[serde(skip)]
-    pub lowered_calls: Vec<LoweredCall>,
     /// Each callee `inline-parametric` spliced into the body since its last
     /// `mem-2-reg`, which clears it, in splice order: the bodies upstream's
     /// `InlineParametric` holds as its splice left them, uncleaned until
@@ -3109,63 +2879,6 @@ pub struct MirFunction {
     /// a finished body has had its last `mem-2-reg`.
     #[serde(skip)]
     pub fresh_splices: Vec<FreshSplice>,
-}
-
-/// A call's keyword operands by name, as the fill binds them.
-pub type KeywordOperands = Vec<(String, Reg)>;
-
-/// A call lowered from a checked call, as the fill binds it.
-///
-/// It records the register its result writes, the callee the checked call
-/// selected, how many leading operands precede the callee's regular
-/// parameter slots, and the names of the keyword operands the call was
-/// written with.
-///
-/// `keywords` names the call's last `keywords.len()` operands, in written
-/// order: lowering appends a keyword argument's operand after the
-/// positional ones and keeps its name here, the binding state upstream's
-/// sema holds while it matches a call, until
-/// [`super::fill_omitted_arguments`] places each one at its parameter's
-/// slot and clears the record. No instruction carries a keyword.
-///
-/// `unpacked` lists the operands written as unpacks (`*args`), which
-/// the fill passes whole when one is the collector's only operand and
-/// concatenates with the collector's other operands otherwise.
-///
-/// `callee` is `None` for a call through a function value whose callee the
-/// check did not name; the fill binds it against the function whose
-/// defaults the value's type holds
-/// ([`mojito_types::types::FuncTy::defaults`]). `leading`
-/// counts a nested body's captured places, which lead its lifted body's
-/// parameters and which its declaration does not list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoweredCall {
-    pub dest: Reg,
-    pub callee: Option<SymbolRef>,
-    pub leading: usize,
-    pub keywords: Vec<String>,
-    /// The positions among the call's operands of its unpacked packs
-    /// (`*args`), upstream's operand `unpackStyle`: the fill concatenates
-    /// them with the collector's other operands.
-    pub unpacked: Vec<usize>,
-}
-
-impl LoweredCall {
-    /// `operands`, the recorded call's, split into its positional operands
-    /// and its keyword operands by name; `None` when it passes fewer
-    /// operands than it names keywords.
-    pub fn split_operands(&self, operands: &[Reg]) -> Option<(Vec<Reg>, KeywordOperands)> {
-        let positional = operands.len().checked_sub(self.keywords.len())?;
-        let (args, keywords) = operands.split_at(positional);
-        Some((
-            args.to_vec(),
-            self.keywords
-                .iter()
-                .cloned()
-                .zip(keywords.iter().copied())
-                .collect(),
-        ))
-    }
 }
 
 impl MirFunction {
@@ -3764,8 +3477,9 @@ mod tests {
     use super::*;
     use mojito_ast::ast::Dtype;
     use mojito_ast::lang_items::LangItem;
+    use mojito_checked::declaration::StructMember as MirStructMember;
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::GenericConstraint;
+    use mojito_types::types::{GenericConstraint, TyKind};
 
     #[test]
     fn only_an_instruction_free_of_effects_would_be_trivially_dead() {

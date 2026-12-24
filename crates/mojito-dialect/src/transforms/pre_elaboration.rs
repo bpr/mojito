@@ -18,7 +18,7 @@
 //! by the same index is exported back to MIR's form, which the package
 //! holds.
 //!
-//! Each seam imports the MIR lowering's bodies keeping their slots and
+//! Each seam imports the emitter's bodies keeping their slots and
 //! runs [`lower_lit_pipeline`], upstream's `buildLowerLITPipeline`, their
 //! drop elaboration then `lower-lit`, before the list runs on the same
 //! module: the program seam in `Compiler`'s driver, a package body at the
@@ -145,7 +145,7 @@ pub struct PackageInputs<'a> {
 /// The callees of a package body that a package cycle walk follows
 /// (`PackageBodies::on_cycle`).
 ///
-/// They are read from `function`, the body as the MIR lowering left it,
+/// They are read from `function`, the body as the emitter left it,
 /// after its drop elaboration and `lower-lit` ([`lower_lit_pipeline`]), as
 /// upstream's call graph is read on the module `LowerLIT` left: a
 /// destructor a death calls is an edge, and a lifecycle member `lower-lit`
@@ -185,7 +185,7 @@ pub fn package_successors(
 /// Run [`PIPELINE`] over the package body `name`, `function`, from the
 /// pass at index `from`.
 ///
-/// `from` is zero for a body, as the MIR lowering left it, which
+/// `from` is zero for a body, as the emitter left it, which
 /// [`lower_lit_pipeline`] elaborates and lowers first; and one past the
 /// run that made it for a `_REMOVED_ARG` clone, whose seed that run's
 /// module had lowered.
@@ -233,7 +233,7 @@ pub fn finish_package_body(
 /// The package seam's finish when the pre-elaboration pipeline is off.
 ///
 /// It elaborates the drops of the package body `name`, `function`, as the
-/// MIR lowering left it, and lowers it with `lower-lit`
+/// the emitter left it, and lowers it with `lower-lit`
 /// ([`lower_lit_pipeline`]), running no pipeline pass.
 ///
 /// A refusal of the import, the drop elaboration, `lower-lit`, or the
@@ -282,7 +282,7 @@ pub fn lower_package_body(
 /// Upstream's `buildLowerLITPipeline` over the generators of `module`.
 ///
 /// The parametric import ([`import::import_parametric_program`]) made them
-/// from the MIR lowering's bodies, declared by `declarations`, whose
+/// from the emitter's bodies, declared by `declarations`, whose
 /// ownership the compile has checked. So far the pipeline is
 /// `LowerSemanticCF`'s copy of each `finally`
 /// ([`crate::transforms::lower_semantic_cf`]), timed as
@@ -348,62 +348,11 @@ pub fn lower_lit_module(
     ))
 }
 
-/// `program`, a MIR text artifact `exec` runs, with its unlowered bodies
-/// lowered by `lower-lit`.
-///
-/// A body not yet lowered ([`MirFunction::is_lowered`]) goes through
-/// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]), then
-/// [`lower_lit_module`], as a compile's seams lower theirs: an artifact's
-/// bodies come with their drops elaborated.
-///
-/// The whole program is imported keeping its slots, as upstream's
-/// `LowerLIT` runs on a whole module, and a body already lowered holds no
-/// `lit` op for it to lower. Each body counts the registers it names and
-/// no more ([`trim_registers`]) before the import, which numbers a
-/// function's values as an op's are, and again after the export. A program
-/// every body of which is lowered is left as it came, and so are its
-/// `invariant_errors`.
-///
-/// # Errors
-///
-/// A refusal of the import, `lower-lit`, or the export, or the verifier's
-/// finding after `lower-lit`, naming the stage; `program`'s bodies are
-/// left as they came but for their register counts.
-pub fn lower_lit_artifact(
-    program: &mut MirProgram,
-    locate: Locate<'_>,
-) -> std::result::Result<(), String> {
-    if program
-        .functions
-        .iter()
-        .all(|(_, function)| function.is_lowered())
-    {
-        return Ok(());
-    }
-    for (_, function) in &mut program.functions {
-        trim_registers(function);
-    }
-    let ctx = &mut Context::new();
-    crate::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
-    let module = import::import_parametric_program(ctx, program, locate)
-        .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
-    lower_artifact_module(ctx, module, &program.declarations)?;
-    let imported = program.declarations.imported.clone();
-    let mut lowered = export_program(ctx, &ExportContext::default(), module, &|_| {
-        imported.clone()
-    })
-    .map_err(|error| format!("the `lower-lit` export refused: {}", error.disp(ctx)))?;
-    for (_, function) in &mut lowered.functions {
-        trim_registers(function);
-    }
-    lowered.invariant_errors = std::mem::take(&mut program.invariant_errors);
-    *program = lowered;
-    Ok(())
-}
-
 /// Lower the bodies of the artifact module `module`, declared by
-/// `declarations`, that keep their slots, as [`lower_lit_artifact`] lowers
-/// a program's: a body already lowered holds nothing to lower.
+/// `declarations`, that keep their slots.
+///
+/// Their drops are elaborated already: `lower-semantic-cf` runs, then
+/// [`lower_lit_module`]. A body already lowered holds nothing to lower.
 ///
 /// # Errors
 ///
@@ -459,7 +408,7 @@ pub fn run_pipeline(
     Ok(findings)
 }
 
-/// The package body `name`, `function`, as the MIR lowering left it,
+/// The package body `name`, `function`, as the emitter left it,
 /// imported as the one generator of a module of its own keeping its slots,
 /// whose drops [`lower_lit_pipeline`] then elaborates and which it lowers;
 /// a verifier finding after it is returned as the inner error.

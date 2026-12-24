@@ -86,9 +86,9 @@ cargo run -- <command> [FILE]
 | `check` | parse and type-check |
 | `own` | parse, type-check, and run ownership analysis |
 | `run` | compile and execute on the register VM |
-| `emit-mir` | compile and print canonical executable MIR |
-| `exec` | execute a verified textual MIR artifact |
-| `opt` | run named MIR passes (`--pass NAME`) over a textual artifact and print it |
+| `emit-mir` | compile and print the program's artifact, a dialect module |
+| `exec` | execute an artifact |
+| `opt` | run named passes (`--pass NAME`) over a dialect module or an artifact and print it |
 
 For example:
 
@@ -162,8 +162,7 @@ Rust library API.
 - [`docs/grammar.md`](docs/grammar.md) — accepted surface syntax
 - [`docs/vm-instruction-set.md`](docs/vm-instruction-set.md) — VM transition
   and instruction model
-- [`docs/mir-text-format.md`](docs/mir-text-format.md) — textual MIR artifact
-  format
+- [`docs/artifact-format.md`](docs/artifact-format.md) — artifact format
 - [`docs/roadmap.md`](docs/roadmap.md) — current direction and pending work
 - [`docs/non-goals.md`](docs/non-goals.md) — deliberate limits and deferred options
 - [`assets/README.md`](assets/README.md) — test fixture rules

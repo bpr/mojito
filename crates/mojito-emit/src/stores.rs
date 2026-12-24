@@ -17,6 +17,7 @@ use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
+use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::{Const, MirPlace, place_holds_reference, place_value_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
@@ -25,7 +26,7 @@ use crate::calls::{CallSetup, CallTail, binding, child, raise_conversion};
 use crate::closure_storage::CallCaptures;
 use crate::emitter::{EmitError, Emitter};
 use crate::places::read_origin;
-use crate::subscripts::{AccessorCall, AccessorEdge, ResultRegister};
+use crate::subscripts::{AccessorCall, AccessorEdge, AccessorShape, ResultRegister};
 use crate::walruses::Stored;
 
 /// The store plan of subscript `node` when it designates an element by a
@@ -240,9 +241,9 @@ impl<'a> Emitter<'a> {
     /// The lvalue subscript `target`, whose core is `node`, forms over its
     /// value `getter` and `setter`, as upstream forms a `SubscriptDLValue`:
     /// the receiver as the getter takes it, then each raw index, each
-    /// evaluated once for both accessors. An index a variadic getter's
-    /// collector would take from the setter, which the lowering cannot
-    /// build either, is refused (`store.collected_index`).
+    /// evaluated once for both accessors. An index a variadic getter
+    /// collects is held where both can read it ([`Self::raw_indexes`]),
+    /// since a collector takes over the value it is given.
     pub fn subscript_dlvalue(
         &mut self,
         ctx: &mut Context,
@@ -262,15 +263,8 @@ impl<'a> Emitter<'a> {
             target,
             (&indexes, &sources),
             [Some(getter), Some(setter)],
-            true,
+            Some(&shape),
         )?;
-        if shape.collects.is_some()
-            && raw
-                .iter()
-                .any(|(_, value, _)| self.collector_takes(ctx, *value))
-        {
-            return self.refuse("store.collected_index");
-        }
         Ok(SubscriptDLValue {
             receiver,
             place,
@@ -908,7 +902,7 @@ impl<'a> Emitter<'a> {
             target,
             (&indexes, &sources),
             [Some(getter), None],
-            held,
+            held.then_some(&shape),
         )?;
         let mut written = Vec::new();
         for ((operand, value, held), source) in raw.into_iter().zip(&sources) {
@@ -942,20 +936,23 @@ impl<'a> Emitter<'a> {
     /// `lower_augmented_argument_source` evaluates each once for the
     /// accessors `accessors` with none of either's adjustments: a call's
     /// reference result read through its handle and copied, any other the
-    /// value of its core. When `held`, a temporary either accessor reads
-    /// by address is held in a hidden `$mat_r<N>` slot of its own
-    /// ([`Self::hold_index`]). An index either accessor takes as a place is
-    /// held by its place ([`Self::retained_index`]).
+    /// value of its core. When `held`, by the shape of the getter's call, a
+    /// temporary either accessor reads by address is held in a hidden
+    /// `$mat_r<N>` slot of its own ([`Self::hold_index`]), and an index the
+    /// getter collects is held by its place, a temporary's being such a
+    /// slot. An index either accessor takes as a place is held by its place
+    /// ([`Self::retained_index`]).
     fn raw_indexes<'e>(
         &mut self,
         ctx: &mut Context,
         target: &'e HirExpr,
         (indexes, sources): (&[CheckedNodeId], &[CheckedCallArgumentSource]),
         accessors: [Option<&CheckedCallContract>; 2],
-        held: bool,
+        held: Option<&AccessorShape<'_>>,
     ) -> Result<Vec<(&'e HirExpr, Value, Held)>, EmitError> {
         let mut raw = Vec::new();
-        for (index, source) in indexes.iter().zip(sources) {
+        for (written, (index, source)) in indexes.iter().zip(sources).enumerate() {
+            let collected = held.is_some_and(|shape| shape.filled.gathers(written));
             let Some(operand) = child(target, *index) else {
                 return self.refuse("call.operand");
             };
@@ -963,12 +960,18 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .flatten()
                 .any(|accessor| requires_place(accessor, *source));
+            let retained = retained || collected;
             let read = self
                 .converted(operand)
                 .map_or(operand, |(_, source)| source);
             if retained && (self.lends_place(read) || self.reaches_reference_result(read)) {
                 let (value, place) = self.retained_index(ctx, read, (accessors[0], *source))?;
-                raw.push((operand, value, Held::Place(place)));
+                let held = if collected {
+                    Held::Collected(place)
+                } else {
+                    Held::Place(place)
+                };
+                raw.push((operand, value, held));
                 continue;
             }
             let value = if let Some((reference, call)) = self.read_reference(operand) {
@@ -992,7 +995,23 @@ impl<'a> Emitter<'a> {
                 let core = self.core(operand);
                 self.value(ctx, core)?
             };
-            if held
+            if collected
+                && let Some(ty) = self.value_tys.get(&value).cloned()
+                && owns_droppable_storage(&ty)
+            {
+                let place = self.materialized_place(ctx, value, &ty)?;
+                let Some(location) = self
+                    .tables
+                    .expression(operand.node)
+                    .map(CheckedExpr::location)
+                else {
+                    return self.refuse("expr.unchecked");
+                };
+                let value = self.reload(ctx, &place, &location)?;
+                raw.push((operand, value, Held::Collected(place)));
+                continue;
+            }
+            if held.is_some()
                 && self.held_by_address(value, *source, accessors)
                 && let Some(ty) = self.value_tys.get(&value).cloned()
             {
@@ -1112,7 +1131,8 @@ impl<'a> Emitter<'a> {
     /// accessor that takes the place, or once `earlier`, the accessor
     /// called before this one, may have written it, as the lowering's
     /// `setter_rereads_index` decides; else an accessor takes what the
-    /// index was read as.
+    /// index was read as. One `earlier` collected is read again, since the
+    /// collector took over the value it read.
     fn adapted_index(
         &mut self,
         ctx: &mut Context,
@@ -1141,8 +1161,8 @@ impl<'a> Emitter<'a> {
             .map_or(&[][..], |argument| argument.adjustments.as_slice());
         let by_address = OperandBinding::of_argument(contract, source)
             == Some(OperandBinding::Read { by_address: true });
-        if let Held::Place(place) = held {
-            let retains = requires_place(contract, source);
+        if let Held::Place(place) | Held::Collected(place) = held {
+            let retains = requires_place(contract, source) || matches!(held, Held::Collected(_));
             let reread = earlier.is_some_and(|earlier| retains || writes_index(earlier, source));
             let addressed = self
                 .value_tys
@@ -1264,13 +1284,15 @@ enum StoredElement<'p> {
 
 /// How a raw subscript index is held for the getter and the setter it is
 /// evaluated once for: in a slot of its own ([`Emitter::hold_index`]), or
-/// by the place an accessor takes it as ([`Emitter::retained_index`]).
+/// by the place an accessor takes it as ([`Emitter::retained_index`]) or a
+/// getter collects it from.
 #[derive(Clone)]
 enum Held {
     No,
     Reference,
     Loaded,
     Place(MirPlace),
+    Collected(MirPlace),
 }
 
 /// How mutable a reference to the place of an index typed `ty` `contract`

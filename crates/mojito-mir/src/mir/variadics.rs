@@ -40,12 +40,9 @@ use crate::mir::{FuncRef, MirInstr, MirPlace, Reg};
 use mojito_ast::lang_items::LangMethod;
 pub use mojito_checked::declarations::ListDecls;
 use mojito_hir::hir::VarId;
-use mojito_ir::collectors::{
-    array_lit_ref_type, kept_order, list_array_type, list_constructor_args,
-};
+use mojito_ir::collectors::{array_lit_ref_type, list_array_type, list_constructor_args};
 pub use mojito_ir::collectors::{element_lit_ref_type, element_origin};
-use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind, variadic_list_type};
+use mojito_types::types::{Ty, variadic_list_type};
 
 /// One element of the list a call builds.
 pub enum ListElement {
@@ -188,34 +185,6 @@ pub fn build_variadic_list(
     }
 }
 
-/// The `VariadicPack` of type `pack_ty` over `elements`, whose types are
-/// `element_types`, in order, built as the call builds it.
-///
-/// The construction ([`VariadicListConstruction`]) is a reference to each
-/// element, the `!lit.ref.pack` over them (`lit.ref.pack.create`), mutable
-/// for a `mut` collector, and the pack over that. The `!lit.ref.pack`'s
-/// origin is [`element_origin`], which `pack_ty` is over too, as upstream's
-/// `VariadicPack.__init__` is over its reference pack's.
-///
-/// What the elements refer to lives through the call: each of the `kept`
-/// places (where a borrowed element lies, or the owner a value element was
-/// read out of) is referenced again after it, and a value element's slot is
-/// kept alive, latest-declared root first, as at any one instruction. The
-/// slot of a value among the `shallow` ones, read out of storage its owner
-/// keeps, holds no value of its own and is `ended` instead.
-pub fn build_variadic_pack(
-    tables: &mut impl FrameTables,
-    pack_ty: Ty,
-    element_types: &[Ty],
-    mutable: bool,
-    elements: Vec<ListElement>,
-    (kept, shallow): (Vec<MirPlace>, Vec<Reg>),
-) -> VariadicListConstruction {
-    let mut construction = PackConstruction::default();
-    let refs = construction.run(tables, element_types, mutable, elements, &shallow);
-    construction.finish(tables, pack_ty, refs, kept)
-}
-
 /// One segment of a pack a call concatenates
 /// ([`build_concatenated_pack`]).
 pub enum PackSegment {
@@ -223,41 +192,6 @@ pub enum PackSegment {
     Run(Vec<(ListElement, Ty)>),
     /// The `!lit.ref.pack` an unpacked pack holds, already loaded.
     Unpacked(Reg),
-}
-
-/// The `VariadicPack` of type `pack_ty` a call concatenates from plain
-/// operands and unpacked packs.
-///
-/// Upstream's `emitConcatenatedPack` builds it so: each run of plain operands the `!lit.ref.pack` of their
-/// references (`lit.ref.pack.create`), as [`build_variadic_pack`] makes
-/// one, each unpacked pack the `!lit.ref.pack` it holds, their
-/// `lit.ref.pack.concat` of type `concatenated` (whose element list is the
-/// concatenation of theirs), and the pack over that. `kept` and `shallow`
-/// keep the plain operands' referents live as [`build_variadic_pack`]
-/// does.
-pub fn build_concatenated_pack(
-    tables: &mut impl FrameTables,
-    (pack_ty, concatenated): (Ty, Ty),
-    mutable: bool,
-    segments: Vec<PackSegment>,
-    (kept, shallow): (Vec<MirPlace>, Vec<Reg>),
-) -> VariadicListConstruction {
-    let mut construction = PackConstruction::default();
-    let packs = segments
-        .into_iter()
-        .map(|segment| match segment {
-            PackSegment::Unpacked(pack) => pack,
-            PackSegment::Run(run) => {
-                let (elements, types): (Vec<ListElement>, Vec<Ty>) = run.into_iter().unzip();
-                construction.run(tables, &types, mutable, elements, &shallow)
-            }
-        })
-        .collect();
-    let refs = tables.fresh_register(concatenated);
-    construction
-        .before
-        .push(MirInstr::ConcatRefPack { dest: refs, packs });
-    construction.finish(tables, pack_ty, refs, kept)
 }
 
 /// Bind `value`, of type `ty`, to fresh storage of the frame, named `name`,
@@ -293,104 +227,4 @@ fn bind_value(
         place: MirPlace::root(slot, Some(ty.clone())),
     });
     (pointer, Some(slot))
-}
-
-/// The instructions a `VariadicPack`'s construction accumulates: what
-/// goes before the call, the slots `ended` once it is built, and the value
-/// slots its references address.
-#[derive(Default)]
-struct PackConstruction {
-    before: Vec<MirInstr>,
-    ended: Vec<MirInstr>,
-    slots: Vec<VarId>,
-}
-
-impl PackConstruction {
-    /// The `!lit.ref.pack` of references to `elements`, whose types are
-    /// `element_types`: a borrowed element's own reference, a value bound
-    /// to a slot of its own, whose slot is ended at once when the value is
-    /// among the `shallow` ones.
-    fn run(
-        &mut self,
-        tables: &mut impl FrameTables,
-        element_types: &[Ty],
-        mutable: bool,
-        elements: Vec<ListElement>,
-        shallow: &[Reg],
-    ) -> Reg {
-        let mut references = Vec::with_capacity(elements.len());
-        for (value, element) in elements.into_iter().zip(element_types) {
-            match value {
-                ListElement::Borrowed { pointer, .. } => references.push(pointer),
-                ListElement::Value(value) => {
-                    let (pointer, slot) = bind_value(
-                        tables,
-                        format!("$pack_element_r{}", value.0),
-                        (value, element),
-                        element_lit_ref_type(element, mutable),
-                        &mut self.before,
-                    );
-                    references.push(pointer);
-                    match slot {
-                        Some(slot) if shallow.contains(&value) => {
-                            self.ended.push(MirInstr::MarkDestroyed {
-                                place: MirPlace::root(slot, Some(element.clone())),
-                            });
-                        }
-                        Some(slot) => self.slots.push(slot),
-                        None => {}
-                    }
-                }
-            }
-        }
-        let refs = tables.fresh_register(
-            TyKind::LitRefPack {
-                elements: element_types.to_vec(),
-                origin: element_origin(mutable),
-                mutability: Mutability::of(mutable),
-            }
-            .into(),
-        );
-        self.before.push(MirInstr::MakeRefPack {
-            dest: refs,
-            elems: references,
-        });
-        refs
-    }
-
-    /// The pack of type `pack_ty` over the `!lit.ref.pack` `refs`, and what
-    /// keeps its referents live through the call: each `kept` place
-    /// referenced again after it, and each value slot kept alive.
-    fn finish(
-        mut self,
-        tables: &mut impl FrameTables,
-        pack_ty: Ty,
-        refs: Reg,
-        kept: Vec<MirPlace>,
-    ) -> VariadicListConstruction {
-        let pack = tables.fresh_register(pack_ty);
-        self.before.push(MirInstr::MakeStruct {
-            dest: pack,
-            fields: vec![refs],
-        });
-        let after = kept_order(kept, self.slots)
-            .into_iter()
-            .map(|(var, place)| match place {
-                Some(place) => {
-                    let referent = place.ty.clone().unwrap_or_else(Ty::none);
-                    MirInstr::MakeRef {
-                        dest: tables.fresh_register(element_lit_ref_type(&referent, false)),
-                        place,
-                    }
-                }
-                None => MirInstr::KeepAlive { var },
-            })
-            .collect();
-        VariadicListConstruction {
-            before: self.before,
-            list: pack,
-            ended: self.ended,
-            after,
-        }
-    }
 }

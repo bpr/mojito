@@ -78,7 +78,6 @@ use mojito_ir::collectors::{
     element_lit_ref_type, element_origin, kept_order, list_array_type, list_constructor_args,
     pack_value_type,
 };
-use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::{MirPlace, Proj, UseMode};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{
@@ -179,20 +178,6 @@ impl Emitter<'_> {
             let passed = PackPassing { owned, mutable };
             this.reference_pack(ctx, &values, (&pack_ty, &element_types, passed), location)
         })
-    }
-
-    /// Whether a borrowed collector takes `value` from any later reader: it
-    /// addresses the place `value` was read from in the read's stead, or
-    /// moves the storage `value` owns into a slot of its own.
-    pub fn collector_takes(&self, ctx: &Context, value: Value) -> bool {
-        let Some(ty) = self.value_tys.get(&value) else {
-            return false;
-        };
-        if self.owns_value(ctx, value) {
-            return owns_droppable_storage(ty);
-        }
-        !self.reads_value_parameter(ctx, value)
-            && self.element_address(ctx, value, ty, None).is_some()
     }
 
     /// The `lit.ownership.use` of each whole root `postlude` keeps and

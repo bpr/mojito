@@ -704,7 +704,7 @@ impl<'a> Emitter<'a> {
                     let place = self.lvalue(ctx, core)?;
                     return self.place_receiver(ctx, &place, (&location, core_node), wanted);
                 }
-                if self.rooted_at_value_walrus(core) {
+                if self.rooted_at_value(core) {
                     let value = self.value(ctx, core)?;
                     return self.addressed_value(ctx, core, value, wanted);
                 }

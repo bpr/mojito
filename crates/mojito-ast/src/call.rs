@@ -318,7 +318,7 @@ pub enum LayoutSlot {
     KwVariadic,
 }
 
-/// The operand layout of a call below MIR lowering.
+/// The operand layout of a call below the emitter.
 ///
 /// As upstream's call passes one operand per declared parameter in
 /// declaration order, it holds the regular parameters, the positional

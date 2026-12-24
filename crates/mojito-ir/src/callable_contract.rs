@@ -2,7 +2,7 @@
 //!
 //! It is the value's `def[...]` type at the arguments the check solved, as
 //! upstream's `#kgen.bind_params` instantiates a generator's signature. The
-//! call's op carries it, so the MIR lowering and the emitter both derive it
+//! call's op carries it, so the emitter derives it
 //! here ([`call_instantiation`]), and MIR's verifier derives it again to
 //! check what a call carries.
 

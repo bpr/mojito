@@ -342,7 +342,7 @@ fn an_error_return_from_a_fieldless_typed_error_slot_converts() {
 
 /// `R3210`'s probe: `Tuple$mono.__moveinit__` binds its zero-sized `take`
 /// at an address its signature passes nothing for, so its entry gives the
-/// parameter one-byte storage, as the MIR lowering's
+/// parameter one-byte storage, as the emitter's
 /// `bind_entry_registers` does.
 #[test]
 fn an_address_bound_parameter_of_no_slot_converts() {

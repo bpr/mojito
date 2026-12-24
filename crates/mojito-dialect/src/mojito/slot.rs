@@ -626,7 +626,7 @@ pub fn declare_slots(
             decl.get_operation().insert_at_back(block, ctx);
             decl.get_result(ctx)
         };
-        value.set_name(ctx, Some(Identifier::try_from(format!("v{slot}"))?));
+        value.set_name(ctx, Some(Identifier::try_from(format!("s{slot}"))?));
         values.push(value);
     }
     let params = slots.iter().take(params).map(|(var, _)| var.clone());

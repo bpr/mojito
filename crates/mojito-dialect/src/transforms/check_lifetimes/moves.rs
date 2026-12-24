@@ -17,7 +17,7 @@
 //!
 //! Forms the import never makes before the check are not read: MIR's
 //! `ref.store` (no lowering builds it), a closure's captures (the import
-//! refuses them), and the subscript forms MIR lowering rewrites into
+//! refuses them), and the subscript forms the emitter rewrites into
 //! their accessors' calls before it verifies.
 
 use pliron::context::{Context, Ptr};

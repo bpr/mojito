@@ -1,6 +1,6 @@
 //! What a scalar's truth test lowers to: the `__bool__` body it stands for.
 //!
-//! `scalar.cast` to `Bool` is the truthiness test MIR lowering emits for a
+//! `scalar.cast` to `Bool` is the truthiness test the emitter emits for a
 //! numeric scalar, a numeric literal, or a `Bool`, where upstream's IR
 //! generation calls the operand's `@always_inline("builtin")` `__bool__`
 //! and inlines it on the spot, so `LowerLIT`'s output holds only that body.

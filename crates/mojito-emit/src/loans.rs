@@ -33,6 +33,7 @@ use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
 use mojito_types::types::Ty;
 
 use crate::calls::child;
+use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 
@@ -74,7 +75,8 @@ impl Emitter<'_> {
     /// ([`Self::subscript_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
     /// borrows, else its source's; and a materialized temporary, a loan of
-    /// its owner's slot, else its operand's. A borrow is refused.
+    /// its owner's slot, else its operand's; and a borrow, those of the place it lends
+    /// ([`Self::borrowed_loans`]).
     pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
@@ -103,22 +105,13 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(used.node) else {
             return self.refuse("expr.unchecked");
         };
-        if borrow.is_some() {
-            return self.refuse("bind.aggregate_borrow");
+        if let Some(mutable) = borrow
+            && let Some(loans) = self.borrowed_loans((used, node), mutable)?
+        {
+            return Ok(loans);
         }
         let holds_references = node.ty.as_ref().is_some_and(carries_references);
         match &node.op {
-            CheckedOp::Bool(_)
-            | CheckedOp::Int(_)
-            | CheckedOp::Float(_)
-            | CheckedOp::Str(_)
-            | CheckedOp::None
-            | CheckedOp::EmptySubscript
-            | CheckedOp::IsRunInComptimeInterpreter
-            | CheckedOp::ParamConstant { .. }
-            | CheckedOp::Implicit { .. }
-            | CheckedOp::Spread(_)
-            | CheckedOp::Comprehension { .. } => Ok(Vec::new()),
             CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {
                     CheckedOp::IfExpr { .. } => used.children.get(1..).unwrap_or_default(),
@@ -146,7 +139,6 @@ impl Emitter<'_> {
             {
                 Ok(Vec::new())
             }
-            CheckedOp::Mlir { .. } => Ok(Vec::new()),
             CheckedOp::Address {
                 op: AddressOp::MvalueAsLitRef { mutable },
                 ..
@@ -163,15 +155,9 @@ impl Emitter<'_> {
                 }
                 Ok(loans)
             }
-            CheckedOp::Address { .. } | CheckedOp::Variant { .. } | CheckedOp::Named { .. } => {
-                Ok(Vec::new())
-            }
             CheckedOp::Call { .. } => self.call_loans(used, node),
             op if op.is_method_call() || op.operator_call().is_some() => {
                 self.method_loans(used, node)
-            }
-            CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..) => {
-                Ok(Vec::new())
             }
             CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
@@ -201,7 +187,55 @@ impl Emitter<'_> {
                 Some(_) => Ok(Vec::new()),
                 None => self.refuse("bind.aggregate_borrow"),
             },
-            _ => self.refuse("bind.aggregate_borrow"),
+            CheckedOp::ListLit(..) | CheckedOp::TupleLit(..) => {
+                let mut loans = Vec::new();
+                for element in &used.children {
+                    loans.extend(self.aggregate_borrows(element)?);
+                }
+                Ok(loans)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// The loans a borrow of `expression`, node `node`, takes at `mutable`:
+    /// the ones a name's slot holds or its `ref` binding aliases, else a
+    /// loan of the slot; or, of a field, an element, or a payload, its
+    /// storage's ([`Self::storage_loans`]). `None` when it is no place.
+    fn borrowed_loans(
+        &mut self,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        mutable: bool,
+    ) -> Result<Option<Vec<MirLoan>>, EmitError> {
+        match &node.op {
+            CheckedOp::Identifier(name, _)
+                if self.function_name(node, name).is_none()
+                    && self.named_closure(node).is_none()
+                    && !self.comptime_name(node) =>
+            {
+                let slot = self.local_slot(node)?;
+                let held = match self.aggregate_loans.get(&slot) {
+                    Some(loans) => loans.clone(),
+                    None => vec![self.aliases.get(&slot).cloned().unwrap_or_else(|| MirLoan {
+                        place: self.root_place(slot),
+                        mutable,
+                        interior: None,
+                        shared: false,
+                        setup: false,
+                    })],
+                };
+                let lent = held.into_iter().map(|loan| MirLoan { mutable, ..loan });
+                Ok(Some(lent.collect()))
+            }
+            CheckedOp::Member { .. }
+            | CheckedOp::Index { .. }
+            | CheckedOp::Variant {
+                op: VariantOp::Project { .. },
+                ..
+            } if callable_value(node).is_none() && !fresh_temporary(node) => {
+                self.storage_loans(expression, mutable, false).map(Some)
+            }
+            _ => Ok(None),
         }
     }
 

@@ -1673,19 +1673,12 @@ mod tests {
     #[test]
     fn a_raise_naming_a_missing_handler_is_a_finding() {
         let mut function = valued_try(vec![Reg(1)], vec![Reg(2)], vec![Reg(5)]);
-        let mut raised = 0;
-        if let MirInstr::Try { body, .. } = &mut *function.body.instrs[0] {
-            crate::mir::try_raises_mut(body, crate::mir::TryLabel(0), &mut |handler, _| {
-                raised += 1;
-                assert_eq!(handler, 0);
-            });
-            if let MirInstr::If { then, .. } = &mut *body.instrs[0]
-                && let MirTerm::TryRaise { handler, .. } = &mut then.term
-            {
-                *handler = 1;
-            }
+        if let MirInstr::Try { body, .. } = &mut *function.body.instrs[0]
+            && let MirInstr::If { then, .. } = &mut *body.instrs[0]
+            && let MirTerm::TryRaise { handler, .. } = &mut then.term
+        {
+            *handler = 1;
         }
-        assert_eq!(raised, 1);
         assert_finding(
             &try_value_findings(&function),
             "`try.raise` names handler 1 of try0, which has 1 handlers",

@@ -62,15 +62,15 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier main, mojito_symbol: builtin.string "main", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>, mojito_slots: mojito.slots <[]>]: <() -> ()>
     {
       ^block12v1():
-        v0_v9 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r2", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !4;
-        v1_v10 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r6", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !5;
+        s0_v9 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r2", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !4;
+        s1_v10 = lit.var_decl () [] [mojito_var: mojito.var <"$drop_r6", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !5;
         r0_v11 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("operand"))>)]> | Constant(Str("operand"))>]: <() -> (lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("operand"))>)]>)> !6;
         r1_v12 = kgen.call (r0_v11) [] [callee: kgen.func_symbol <"Error1", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("operand"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("operand"))>)]>) -> (lit.struct <"Error" []>)> !7;
         hlcf.loop (r1_v12) [] []: <(lit.struct <"Error" []>) -> ()>
         {
           ^block13v1(r2_v17: lit.struct <"Error" []>) !8:
-            lit.ref_store (r2_v17, v0_v9) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Error" []>), false>]: <(lit.struct <"Error" []>, lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
-            mojito.destroy (v0_v9) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            lit.ref_store (r2_v17, s0_v9) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Error" []>), false>]: <(lit.struct <"Error" []>, lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            mojito.destroy (s0_v9) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
             hlcf.break () [] []: <() -> ()>
         };
         r3_v13 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !9;
@@ -88,8 +88,8 @@ builtin.module @main
             r5_v21 = kgen.call (r8_v20) [] [callee: kgen.func_symbol <"Error3", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("else"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("else"))>)]>) -> (lit.struct <"Error" []>)> !13;
             hlcf.yield (r5_v21) [] []: <(lit.struct <"Error" []>) -> ()>
         } !14;
-        lit.ref_store (r6_v14, v1_v10) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Error" []>), false>]: <(lit.struct <"Error" []>, lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !15;
-        mojito.destroy (v1_v10) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !16;
+        lit.ref_store (r6_v14, s1_v10) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Error" []>), false>]: <(lit.struct <"Error" []>, lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !15;
+        mojito.destroy (s1_v10) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !16;
         r9_v15 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("after"))>)]> | Constant(Str("after"))>]: <() -> (lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("after"))>)]>)> !17;
         r10_v16 = kgen.call (r9_v15) [] [callee: kgen.func_symbol <"print2", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("after"))>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("after"))>)]>) -> (kgen.none )> !18;
         hlcf.return 
@@ -106,8 +106,8 @@ outlined_attributes:
 !1 = @[fused[?, fused<mojito.span <143, 148, Absent>>["register_region_values.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
 !2 = @[fused[?, fused<mojito.span <150, 157, Some(0)>>["register_region_values.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
 !3 = @[fused[?, fused<mojito.span <137, 158, Absent>>["register_region_values.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
-!4 = [builtin_given_names = builtin.given_names [v0]]
-!5 = [builtin_given_names = builtin.given_names [v1]]
+!4 = [builtin_given_names = builtin.given_names [s0]]
+!5 = [builtin_given_names = builtin.given_names [s1]]
 !6 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0]]
 !7 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r1]]
 !8 = @[fused[?]], [builtin_given_names = builtin.given_names [r2]]

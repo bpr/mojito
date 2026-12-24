@@ -191,18 +191,18 @@ fn checked_hir_and_mir_retain_selected_trait_call_effects() {
         Some("Error".to_string())
     );
 
-    let mir = mojito::mir::lower_checked_program(program.checked());
-    assert!(mir.functions.iter().any(|(_, function)| {
+    assert!(program.mir().functions.iter().any(|(_, function)| {
         mojito::mir::nested_instructions(&function.body)
             .into_iter()
             .any(|instruction| {
                 matches!(
                     instruction,
-                    mojito::mir::MirInstr::MethodCall {
-                        method,
+                    mojito::mir::MirInstr::CallParam {
+                        callee,
                         raises: Some(raises),
                         ..
-                    } if method == "run" && raises.ty.to_string() == "Error"
+                    } if callee.requirement == "__trait_dispatch.run$ov$"
+                        && raises.ty.to_string() == "Error"
                 )
             })
     }));
@@ -3980,6 +3980,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     use mojito::checked_package::{
         DeclarationRecords, DeclaringModules, InterfaceTable, PackagedModule,
     };
+    use mojito::emission::emit_package_unit;
     use mojito::mir::text::package::{
         LibraryRoot, PackageBytes, PackageHeader, read_package, write_package,
     };
@@ -4057,7 +4058,8 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     };
     let modules = records().modules;
     let bytes = write_package(&header, &root, program, &[], || Ok(records())).expect("write");
-    let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
+    let package =
+        read_package(PackageBytes::Owned(bytes.clone()), &root, emit_package_unit).expect("read");
     assert!(!modules.is_empty());
     assert_eq!(package.declarations.modules().len(), modules.len());
     for (position, (read, written)) in package.declarations.modules().zip(&modules).enumerate() {
@@ -4092,7 +4094,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         bytes
     );
     let truncated = bytes[..bytes.len() - 4].to_vec();
-    assert!(read_package(PackageBytes::Owned(truncated), &root).is_err());
+    assert!(read_package(PackageBytes::Owned(truncated), &root, emit_package_unit).is_err());
 }
 
 #[test]

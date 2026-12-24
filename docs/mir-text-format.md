@@ -1,29 +1,17 @@
 # Mojito Textual MIR Format, Version 1.291
 
-This document is the normative specification of Mojito's textual verified-MIR
-artifact, artifact format 1. Since R3285 an artifact is written in format 2,
-the dialects' module (`docs/artifact-format.md`): nothing writes a format 1
-artifact, and its minor stays 1.291. `exec` and `opt` still read one
-(`dialect::artifact::read_artifact`), and `mojito opt FILE` upgrades it. The
-text below stays the normative description of what they read, and of the
-MIR text the package format's bodies spell. The Rust data model in
+This document describes the text `mir::text::disassemble` prints verified
+MIR as. It was artifact format 1, which is retired (`docs/non-goals.md`):
+an artifact is the dialects' module (`docs/artifact-format.md`), no command
+writes this text, and nothing reads it. It stays for the tests that print
+MIR until they move to ops (R3508), and its version stays 1.291. What it
+says below of a reader, of an older artifact, and of an upgrade describes
+the reader R3286 deleted. The Rust data model in
 `crates/mojito-mir/src/mir.rs` and
-`crates/mojito-mir/src/mir/ir.rs` remains the in-memory authority; this format
-is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
-explains execution semantics, while this document defines syntax and
-serialized data.
+`crates/mojito-mir/src/mir/ir.rs` is the in-memory authority.
+`docs/vm-instruction-set.md` explains execution semantics.
 
-Version 1.291 is implemented end to end for inspection and loading: canonical
-in-memory disassembly, full-grammar assembly parsing, and artifact-loading
-verification (`mir::text::load_artifact`, which reports canonical-verifier
-findings at artifact source spans). Lossless print → parse → print round trips
-are enforced byte-for-byte over the drop-elaborated MIR of every executable
-corpus fixture's own bodies by the `roundtrip::*` group of
-`tests/corpus_test.rs`, and
-`mojito exec [FILE]` loads a verified artifact, elaborates it to concrete MIR
-from `main` and module initialization, and runs it on the register VM
-(`artifact::run_artifact`). The artifact itself stays drop-elaborated MIR,
-which may be generic; it is always elaborated before it runs.
+The writer rejects unverified MIR, and its output is deterministic.
 
 ## Compatibility
 

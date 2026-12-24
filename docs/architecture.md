@@ -15,7 +15,7 @@ When the compiler is running from a file path, the first post-parse stage may
 also parse imported modules and link them into that same shape. Lexing and
 parsing are intentionally out of scope here; see [the frontend guide](frontend.md).
 This file starts where the parser stops and follows a program through module
-linking, compile-time elaboration, semantic checking, HIR lowering, MIR lowering,
+linking, compile-time elaboration, semantic checking, HIR lowering, emission,
 compiler analyses, drop elaboration, and execution on the register VM.
 
 ## Workspace Layout
@@ -72,7 +72,7 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 binders), and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. The dialects take from `mojito-mir` only what
 the program seams import and export (`pre_elaboration`,
-`check_lifetimes::check_program`, `print`, `measure`, `inventory`), which R3286 deletes. The root,
+`print`, `measure`, `inventory`), which R3499 to R3510 delete. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -85,8 +85,8 @@ builds the frame of every lowering unit the program spells (a top-level
 `def`, a struct's method or initializer, a trait default, and the
 wrapper of one a struct inherits, with its receiver and its named
 result) and of the module initializer, a function taking `*args` or
-`**kwargs` binding each collector's one slot by the rule the lowering
-shares (`mojito_ir::declare::body_parameter_ty`), the statements and
+`**kwargs` binding each collector's one slot by one rule
+(`mojito_ir::declare::body_parameter_ty`), the statements and
 structured control flow, places, leaf expressions, operators (an `and`
 or `or` whose result is an operand's value included), and direct calls
 (their operands, call-result slots, error regions, and transfers of
@@ -94,20 +94,18 @@ their arguments' loans, `copy=` constructions, and `external_call`s),
 method calls, calls through a trait bound and constructions through an
 initializer's witness (each the `kgen.call_param` of its
 `#kgen.get_witness`, picked at the call site as upstream's `emitCall`
-picks it, by the rule the lowering's `call_witnesses` shares,
+picks it, by
 `mojito_ir::call_contract::method_witness`), a truthiness test's
 `__bool__` call, built as any method call on its operand, membership
 tests, and
 subscript reads through an accessor (the call `a.__getitem__(i)` is, a
 compile-time index passed as the call's parameter, its expression read by
-the rule the lowering's `record_index_parameter` shares,
 `mojito_ir::call_contract::index_parameter`), and the reference an
 accessor or a method returns (its call typed as the reference, read
 through its bare handle or, when its origin borrows an argument or its
-consumer's setup reads it, through a hidden slot holding its loans, as
-the lowering's `reference_result_value` picks), and each argument a
+consumer's setup reads it, through a hidden slot holding its loans), and each argument a
 call leaves to its default (built right before the call op by the rules
-the lowering's argument fill shares, `mojito_ir::call_defaults`), and the
+of `mojito_ir::call_defaults`), and the
 `VariadicPack` a call passes its callee's `*args` (each element's
 address, or a value bound to a slot of the call's, gathered in a
 `lit.ref.pack.create` right after the defaults, its referents kept live
@@ -128,7 +126,7 @@ upstream's `ClosureEmitter` emits a closure where its declaration
 stands, the walk emits each nested `def` or lambda there, its lifted
 body's generator framed in the scope its declaration sees and returned
 beside the body's, over the closure
-analysis it shares with the lowering (`mojito_ir::closures`). It builds a
+analysis (`mojito_ir::closures`). It builds a
 capturing closure's storage in a slot, by its `__init__` over the
 captures, and calls and reads it there. The lifted body is that storage's
 method: it takes the storage as its leading `read` parameter, and binds
@@ -136,8 +134,7 @@ each capture, at its head, to a reference to the field keeping it
 (`Emitter::capture_storage_prologue`), as upstream's
 `liftClosureIntoMethod` does. The storage's synthesized members and its
 `__call__` witness are emitted beside that method (`storage_members.rs`),
-by the rules `mojito_ir::closures`' `ClosureStorage` states for both
-lowerings. Once everything lifted under a storage is
+by the rules `mojito_ir::closures`' `ClosureStorage` states. Once everything lifted under a storage is
 emitted, each reference to an enclosing binder the storage declares as its
 own moves to it (`Emitter::own_storage_binders`), as `liftClosure` replaces
 them. A call of any other closure is
@@ -149,22 +146,21 @@ inflated type (`Emitter::inflated_value`), a temporary the call's operand
 rules then place. A closure the walk never evaluates, a lambda
 in a compile-time argument, is emitted once the walk ends, and a body's
 closures are returned in declaration order wherever the walk reached each,
-so the emitter lists a unit's functions as the lowering does. A unit's
+so a unit's functions are listed in one order. A unit's
 emission is every function it lowers to (`emit_unit`): its body, or the
 fieldwise constructor and lifecycle members the compiler synthesizes for a
 struct, built field by field, with the functions lifted for its
 parameters' evaluated defaults and for its compile-time expressions, which
-the emitter and the lowering find by one rule
+the declaration pass and the emitter find by one rule
 (`mojito_ir::comptime_thunks::ComptimeThunks::of`). A local `comptime`
 binding of a parameter expression has no slot and no op: each read is the
 expression, as upstream's alias is its value attribute, and a display is
 built where it crosses to run time. It refuses
-every other construct by a stable label. Until the stage's last
-slice no pipeline reads its ops: the MIR lowering stays the program's, and
-the emitter shadows it, checked by `tests/emit_test.rs`, whose
-`library_bodies_emit_as_they_lower` sweeps every unit of the `std`
-package, and by the heavy corpus sweep `tests/heavy/emit.rs`, each emitted
-body exporting to the MIR lowering's text (`tests/emit_support`). In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
+every other construct by a stable label, which fails the compile. It is the
+production lowering: `src/emission.rs` emits the program's module, runs
+`check_lifetimes::check_emitted` over it, and exports it as the MIR the
+later seams import, until each reads the module itself.
+In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
 it shares: signatures, types, thunks, globals, and the atomic and foreign
 call helpers
@@ -366,7 +362,7 @@ import (every compilation that links the bundled library):
   its checked program (`CheckedUnit::program`, `CheckedProgram::installed`,
   over the package's own overload sets and constants, rebuilding no
   arena and no syntax: the installed program holds the unit's nodes alone,
-  which HIR and MIR walk), lowers it (`mir::lower_package_unit`), and then inserts drops, as
+  which HIR and MIR walk), lowers it (`mir::emit_package_unit`), and then inserts drops, as
   upstream's importer lowers its semantic control flow and runs its
   lifetime pass on a body it materializes.
 - **A declaration's record** (`checked::package`) holds the declaration
@@ -544,7 +540,7 @@ import (every compilation that links the bundled library):
   `declare.rs`) declares the program's structs and frames before any
   body, as upstream's emitter declares each symbol first, and links the
   package's declarations (`declarations::link_declarations`).
-  **Lowering** (`mir::lower_declared_program`) lowers the checked
+  **Lowering** (`mir::emit_program`) lowers the checked
   statements against them, reads the checker's overload sets
   (`CheckedProgram::overloads`: a shared `package::ProgramOverloads`, which
   asks the program's own sets and then the reached package declaration
@@ -686,14 +682,13 @@ with `pop.load`. The concrete pipelines run these passes, and so
 does the elaborator's input: `lower-lit` lowers memory, as upstream's
 `LowerLIT` does, at both seams, on the dialects
 (`dialect::transforms::pre_elaboration::lower_lit_pipeline`, upstream's
-`buildLowerLITPipeline`). Each seam imports the MIR lowering's bodies
+`buildLowerLITPipeline`). Each seam imports the emitter's bodies
 keeping their slots (`import_parametric_program`), elaborates their drops
 (`check_lifetimes::elaborate_drops`), and lowers them on the module the
 pre-elaboration pipeline then runs on: the program seam in
 `CompiledProgram::pre_elaborate_generators`, the package seam at the start
 of each body's finish (`finish_package_body`, or `lower_package_body` with
-the pipeline off). `lower_lit_artifact` lowers the MIR text `exec` loads,
-and `lower_artifact_module` a module artifact in place, whose bodies come
+the pipeline off). `lower_artifact_module` lowers a module artifact in place, whose bodies come
 with their drops elaborated. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
@@ -892,7 +887,7 @@ rejects everything else with a contextual diagnostic — never a silent VM
 fallback. Origin and ownership facts erase after validation, while explicit
 drop instructions remain executable behavior. Errors and `try` lower as
 tagged outcomes and explicit CFG edges, each `finally` already copied
-before the exits crossing it by MIR lowering; platform
+before the exits crossing it by the emitter; platform
 unwinding stays out until it has its own semantic, ABI, and portability
 specification.
 
@@ -958,11 +953,10 @@ calls, checked traps, explicit error propagation, target-independent
 aggregate constants, or lifecycle normalization. Do not reproduce the MIR
 schema as a second operation set, except as a migration bridge. The
 `hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
-bridge: the MIR lowering's bodies are imported into them as
+bridge: the emitter builds its bodies in them as
 `kgen.generator` ops keeping their slots, which `check-lifetimes`,
 `lower-lit`, and the pre-elaboration pipeline run on, the elaborator imports the pipeline's exported output
-(`elaborated_mir`) again until generators are built from the checked
-program, and its `kgen.func` ops are the concrete
+(`elaborated_mir`) again until it reads the module itself, and its `kgen.func` ops are the concrete
 program the VM runs and the native lowering lowers; the shadow of
 `lit_lowered_mir` is imported, verified, and exported back to byte-equal
 MIR text ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
@@ -1008,8 +1002,8 @@ policy or data-model responsibilities to focused children:
 - `call.rs` is the phase-neutral function-call contract: it normalizes parser
   marker indexes and matches positional, keyword, default, `*args`, and
   `var **kwargs` collector inputs to parameter slots. The checker adapts its
-  structural errors and matched slots to types, and MIR lowering's
-  `fill_omitted_arguments` uses it to write each call positionally. Below
+  structural errors and matched slots to types, and the emitter's
+  `filled_defaults` uses it to write each call positionally. Below
   lowering a call passes one operand per slot of its callee's
   `CallLayout` (the regular parameters, the positional collector at its
   declared index, the keyword collector last), as upstream's call is
@@ -1027,8 +1021,8 @@ policy or data-model responsibilities to focused children:
   over the callee `resolve_callee` finds): the emitter evaluates a call's
   keyword operands in source order after its positional ones and passes
   them at the parameters they name, as upstream's call emission does,
-  its setup's reads and forwards ranked by parameter as the lowering's
-  `close_call_setup` ranks them. A
+  its setup's reads and forwards ranked by parameter
+  (`Emitter::close_setup`). A
   compile-time bracket list binds through its `match_parameter_slots`, as
   Mojo binds one: positional arguments first, each to the next parameter
   that is not infer-only (a pack takes the rest), then each keyword by
@@ -1146,7 +1140,7 @@ policy or data-model responsibilities to focused children:
   method forwarding to the closure's method
   (`declare::nested::declare_call_witness`, upstream's
   `emitStorageCallWitness`), so the storage conforms to its closure trait.
-  MIR lowering builds the bodies of each (`nested::{lower_storage_members,
+  the emitter builds the bodies of each (`nested::{lower_storage_members,
   lower_storage_call_witness}`). The lifted body is the storage's
   method `<lifted>$__storage.<name>` (`symbol::closure_method_name`), as
   upstream's `liftClosureIntoMethod` nests it in `fn::__storage`: its
@@ -1155,19 +1149,19 @@ policy or data-model responsibilities to focused children:
   named under it, as an ordinary method's are. It binds each capture to a
   frame local holding a reference to the field keeping it, made at the
   head of the body (`CaptureStorage`,
-  `Flatten::capture_storage_prologue`), as `liftClosureIntoMethod`
+  `Emitter::capture_storage_prologue`), as `liftClosureIntoMethod`
   rewires a capture's uses to a field reference of `self`, and it reads
   the enclosing binders, now its struct's parameters, as frame locals
   bound from the receiver's instance: `mir::binder_scope` puts a closure
   method's struct parameters ahead of its scope. A call by name, or
   through a sibling capturing it, is a `method_call` on the storage
-  (`Flatten::lower_direct_nested_call`): by value when it is
+  (`Emitter::nested_call`): by value when it is
   register-passable, so a moved capture the body writes is written in
   that call's copy, and as an immutable reference to the storage's place
   otherwise, through which a body owning a moved capture writes the
   caller's storage, as upstream's `read self` takes a `!lit.ref`. A call
   through a `def(...)` bound passes its callee's place the same way
-  (`Flatten::address_bound_callee`), the reference formed where the callee
+  (`Emitter::bound_callee`), the reference formed where the callee
   is written, ahead of the arguments, from its own place: a local's or a
   parameter's slot, or a field of the object's. A first-class use is the storage itself, as
   upstream's `emitClosure` returns it: the check types the value as a
@@ -1183,7 +1177,7 @@ policy or data-model responsibilities to focused children:
   (`CheckedProgram::type_closures_by_storage`, over the
   `checked/rewrite_types.rs` walk). MIR therefore lowers struct-typed
   closure values, reading the declaration's slot as any local
-  (`Flatten::closure_storage_read`) and a call's signature from the
+  (`Emitter::named_closure`) and a call's signature from the
   closure trait the check records (`CheckedClosureStorage::contract`). A
   `F: def(...)` binder is therefore instantiated at the struct, and
   `native::mono` folds the requirement call through `f` to the witness. The
@@ -1191,7 +1185,7 @@ policy or data-model responsibilities to focused children:
   error, so no type names a capturing environment and no use converts the
   storage to a closure of its body. A generic closure's `__call__` witness
   takes the closure's own parameters and forwards them
-  (`lower_storage_call_witness`), so a call through a generic binder with
+  (`emit_call_witness`), so a call through a generic binder with
   explicit parameters (`f[2](40)`) folds to it. Every body with
   storage is its storage's method (`ClosureStorage::method`), one naming
   an enclosing callable binder too, the storage taking the binder as a
@@ -1200,19 +1194,19 @@ policy or data-model responsibilities to focused children:
   `imm`), builds its storage the same way where it stands, once per
   evaluation, as upstream's `resolveAnonymousClosure` sends every
   non-thin lambda through `emitClosureInstance`
-  (`Flatten::build_closure_storage`, into a hidden slot,
-  `Flatten::lambda_storage_slot`): an immediately invoked lambda calls
-  its method on the storage (`lower_direct_nested_call`), a lambda used
+  (`Emitter::closure_storage`, into a hidden slot,
+  `Emitter::lambda_slot`): an immediately invoked lambda calls
+  its method on the storage (`nested_call`), a lambda used
   as a value is that storage variable, which a `read` parameter borrows
   and an owning use copies, so the check asks its storage for
-  `ImplicitlyCopyable` there (`Flatten::lambda_storage_variable`,
-  `Flatten::lambda_storage_value`); no use converts it to a run-time
+  `ImplicitlyCopyable` there (`Emitter::lambda_slot`,
+  `Emitter::lambda_value`); no use converts it to a run-time
   callable, so every `closure.make` captures places by reference and a
   closure value owns nothing. The storage's `__init__` takes a moved capture
   by forwarding its storage to the `var` parameter, as an owned argument
   binds it, so the capture moves once, into the field. The path that
   passes a storage-less body its captures as leading reference
-  parameters (`Flatten::lower_nested_call`) served only the removed
+  parameters (`Emitter::nested_call`) served only the removed
   `@parameter` closure and awaits deletion (R1889); one without storage a
   sibling captures keeps its closure in a slot (`NestedInfo::slotted`).
 - `machine/mod.rs` drives execution over byte-addressed memory at the
@@ -1438,7 +1432,7 @@ exceptions, the constructs that cross the waist as themselves. The template
 keeps a `comptime if`, the checker types every arm with the binders symbolic
 and records each condition's `Bool` parameter value, which the seal installs
 as the op's attribute (`CheckedStmtOp::ComptimeIf::values`,
-`CheckedMatchCase::condition_value`, `CheckedStmtOp::ComptimeAssert::value`,
+`CheckedMatchCase::condition`, `CheckedStmtOp::ComptimeAssert::value`,
 `CheckedOp::IfExpr::comptime`), HIR and MIR lower it as the
 `ComptimeIf` region op (`hlcf.comptime.if`), every value first, then one
 region per arm, each value the `i1` attribute upstream's op takes — a
@@ -1464,7 +1458,7 @@ evaluated leaf is the expression its truthiness test reads. A leaf the one
 builder does not read is an explicit checker error. The constraint the
 check also compiles never crosses the waist: it is the knowledge the arm
 assumes. MIR mints no function for a condition
-(`Flatten::comptime_condition` reads the op's value into the
+(`Emitter::comptime_test` reads the op's value into the
 `values` of `ComptimeIf` and the `value` of `ComptimeAssert`; a `comptime
 for` stop test's value is its sequence's `has_next`); the
 elaborator evaluates an application on the VM
@@ -1610,7 +1604,7 @@ compiled for it, as upstream reads sema's `kgen.param.constant`: a
 binding, or a crossing reads (`flag[h(L[0]) > 2]()`, `comptime(len(L))`),
 which the check records on the expression when it applies a function
 (`Checker::record_compiled_expression`) and MIR carries as a parameter
-constant (`Flatten::display_read`); MIR lifts no function of its own. Each
+constant (`Emitter::display_read`); MIR lifts no function of its own. Each
 lifted function begins with the statements of the
 local `comptime` bindings its expression reads that denote no parameter
 expression — a list display, and a value with no compile-time construction
@@ -1621,7 +1615,7 @@ application wherever it evaluates one — a condition, a loop header, a
 parameter constant, a bracket argument's expression
 (`Specializer::applied`). `materialize[L]()`, and a value
 read off the display that is no `Int` or `Bool`, build the display where
-they cross to runtime (`Flatten::crossing_display`, `build_display`). An `Int` or a `Bool` that a type or a parameter argument, or a local
+they cross to runtime (`Emitter::crossing`, `build_display`). An `Int` or a `Bool` that a type or a parameter argument, or a local
 `comptime` value, computes some way the parameter domain does not express
 (`g[h(L[0])]()`, `flag[n > 2]()`, `SIMD[DType.int32, h(n)]`, `comptime e =
 h(n)`) is an application too, of a function the check names for the
@@ -1740,7 +1734,7 @@ parameter, one per element for a pack), and name no argument by its source
 position; only a bracket no declared-parameter binder binds (a compiler
 rule's) is a parameter per argument after the declared ones, naming none.
 MIR lowers each argument as a `MirParamArg` named by its parameter's
-declaration (`Flatten::param_arg_regs`; a subscript contract's by
+declaration (`Emitter::unnamed_param_args`; a subscript contract's by
 its `param_decls`), so no consumer binds an argument by position again:
 `mir::supplied_parameter_arguments` and the verifier pair each with the
 declaration it names (`MirParamArg::declaration_index`). A call through a
@@ -1821,7 +1815,7 @@ R378, where upstream evaluates a `comptime`
 alias. A thunk reads a local `comptime` value bound before it (`comptime k
 = n + 1`) as the parameter expression it denotes
 (`EnclosingBinders::comptime_bindings`). HIR lowers the
-loop as an `HirInstr::ComptimeFor` region op, MIR lowering as the
+loop as an `HirInstr::ComptimeFor` region op, the emitter as the
 `ComptimeFor` region op —
 the binder, the slot the body reads it through, and the
 sequence, as upstream's `hlcf.comptime.for` iterates a compile-time sequence —
@@ -1951,7 +1945,7 @@ symbol, `Checker::record_default_construction`, or `Copyable`'s
 `__init__(out self, *, copy: Self)` for `T(copy=x)`,
 `CheckedInitializer::copy`) and MIR lowers every one as a receiverless
 `call.param` over `get_witness` of the type, trait, and requirement
-(`Flatten::initializer_witness_call`, schema 1.278), as upstream builds
+(`Emitter::initializer_witness_call`, schema 1.278), as upstream builds
 `kgen.call_param` over `#kgen.get_witness<T, @Trait, "__init__">` with
 the result as the initializer's `out self`. The
 elaborator's `Instantiation::fold_initializers`
@@ -2368,7 +2362,7 @@ pointer to storage its context uniques (`mojito_types::types`):
   a callable's transfer effects, a dictionary or set value's display
   spelling) is never uniqued, since sharing its node would hand one
   occurrence another's decoration.
-- Below the check (mono, HIR, MIR lowering, the MIR text reader) types are
+- Below the check (mono, HIR, the emitter, the artifact reader) types are
   still built without the context, so identity stays structural there:
   equal types may be distinct nodes, and equality falls back to comparing
   them.
@@ -2627,8 +2621,8 @@ passes an argument, `ImplicitOp::{Retain, Read, Consume}`, read as
 `Node::{retains_place, reads_in_place, reads_by_value,
 consumes_by_value}`), and `lower_call_receiver`
 stores it in its storage so the result handle roots at real frame
-storage. Every anchor binds the storage `Flatten::temporary_storage`
-(`mir/call_results.rs`) picks: a memory-only temporary's one call-result slot,
+storage. Every anchor binds the storage `Emitter::temporary_slot`
+(`mojito-emit/src/calls.rs`) picks: a memory-only temporary's one call-result slot,
 as upstream's borrowers all sit on its `__call_result_tmp__`, and a
 register-passable one's own hidden slot (`$mat_r`, `$arg_loan_r`,
 `$view_recv_r`, `$conv_view_r`), upstream's `anonymous` materialization; the
@@ -2638,9 +2632,9 @@ temporary's own loans
 self-loan), so storage a materialized view borrows outlives every borrower of
 the slot (`it.peek_next().value()`). A value a subscript's accessor returned
 lends only what its own type borrows, never the receiver it was read from
-(`reads_owned_subscript`), and a `var self` call takes a loan-carrying
+(`retains`), and a `var self` call takes a loan-carrying
 receiver out of its slot, which then does not destroy it
-(`lower_method_receiver`). A conditional's result slot, which each arm moves
+(`anchored_receiver`). A conditional's result slot, which each arm moves
 into as upstream emits an arm into its destination buffer, holds each
 arm's loans, and the conditional lends their union. The slot is lent with the capability the
 borrow that forced the materialization needs, which
@@ -2652,18 +2646,18 @@ local. A borrow of a field chain over an owned temporary (`V(1).xs` at
 materializes the chain's root, never the field, and lends the field's
 projection inside it (`Checker::materialize_borrow_place` over
 `temporary_field_chain`), as upstream's `!lit.ref` field projection of an
-rvalue: MIR's `lower_projected_reference_place` projects the field off
-`materialized_temporary_base_place`, so the temporary lives as long as the
+rvalue: MIR's `reference_result_place` projects the field off
+`temporary_root_place`, so the temporary lives as long as the
 borrower. A subscript view temporary
 (`MultiIndex`/`Slice`/`Index` whose callee records a `view_result`) in any argument
 list or operator operand anchors in `$arg_loan_r` like a loan-carrying call
 temporary in a plain call — no consumer channel retains it, so the anchor
 never duplicates a loan. An operator's operands anchor under the operator
-call's own permission (`lower_operator_operand`), so `s.rstrip() == "ab"`
+call's own permission (`operator_operand`), so `s.rstrip() == "ab"`
 keeps `s` alive through the dunder. The builtin `String(view)` conversion lets its arguments anchor like a
 plain call, because its result is a fresh owned string carrying no loans, and
 a call temporary at a place-retaining argument slot, which has no place to
-retain, anchors through the same `anchor_temporary_argument` decision. A
+retain, anchors through the same `temporary_operand` decision. A
 binding's argument anchors stay live through its store, so assigning a call
 straight back to the local a temporary view argument borrows
 (`head = f(head[byte=1:4])`) is an ownership conflict, as upstream rejects it.
@@ -2672,7 +2666,7 @@ than on temporary lifetime, so it also rejects a named view and accepts a
 plain-origin one (`s = f(StringSpan(s))`); the roadmap tracks both gaps. An
 argument anchored inside an expression region (an `or`/`and` operand, a
 ternary arm, a comparison chain link, a comprehension body) ends in that
-region (`Flatten::region`), as upstream's temporary dies in the region that
+region (`Emitter::region`), as upstream's temporary dies in the region that
 makes it. A tuple unpack
 gives every loan-carrying element (`CheckedTupleUnpackElement::carries_loans`)
 the unpacked value's loans, as binding the whole value would. A discarded
@@ -3016,7 +3010,7 @@ folds its operators through the shared folder (`folds_as_struct`,
 `TrivialRegisterPassable`, owns no droppable storage
 (`owns_droppable_storage`, `may_alias_owned_storage`, by
 `types::copy_is_identity`); and a read its use materializes is the
-conversion's value, never a borrowed place (`lower_borrowed_name_read`).
+conversion's value, never a borrowed place (`place_read`).
 An `IntLiteral` reaches a `FloatLiteral` through the declared `@implicit
 FloatLiteral.__init__(IntLiteral[_])`, an initializer declaring its result
 (`-> FloatLiteral[…]`), which the parser reads as an `out self` of that type
@@ -3035,7 +3029,7 @@ ranks (`comptime MAX = Self(_max_or_inf[Self.dtype]())`) ranks its tied
 candidates as the pin does, by conversion count, then variadics, then own
 parameters (`selected_application`), so the exact `Scalar[Self.dtype]`
 splat ranks above the dtype cast its argument would convert into. Every
-`SIMD` MIR lowering builds
+`SIMD` the emitter builds
 itself — an explicit splat, an `index` conversion, a `SIMD[dt, _](x)`
 construction, a literal default — takes that storage shape
 (`type_construction::storage_construction`); a `SIMD`'s default
@@ -3066,7 +3060,7 @@ as upstream's call binding writes the callee's default attribute into the
 call: the lowering of each checked call records the callee it selected and
 the operands preceding its regular slots (`MirFunction::lowered_calls`,
 a `LoweredCall` per call), and once every declaration is lowered and
-linked, before ownership analysis, `mir::fill_omitted_arguments` binds each
+linked, before ownership analysis, `mir::filled_defaults` binds each
 recorded call against its callee's declaration and writes every omitted
 argument into the call: a literal's constant materialized at the parameter
 type, a conversion's constructor run on it, or the compile-time
@@ -3116,25 +3110,25 @@ handler.
 A call argument the checker bound to a `mut` or `ref` parameter
 (`RetainCallPlace`) is lowered as its place's address, a `ref.make`, as
 upstream emits the `!lit.ref` while lowering the operand
-(`Flatten::address_operand`, `mir/calls.rs`), and so is one bound to a
+(`Emitter::retained_operand`, `mojito-emit/src/calls.rs`), and so is one bound to a
 `read` parameter the check judged by address
 (`CheckedCallArgument::by_address`, `CheckedArgumentConvention::by_address`:
 the parameter's *declared* type, before the call's substitution, is not
-proven register-passable), immutably, which `lower_call_operand` reads
+proven register-passable), immutably, which `call_operand` reads
 from the operand's `OperandBinding::Read`: a borrowed place and a
 memory-only temporary's call-result slot, a slice literal's construction
 among them, alike. An implicit conversion's
-source is addressed where `Flatten::apply_conversion` emits the
+source is addressed where `Emitter::convert_value` emits the
 constructor call (mutably for a view constructor's `ref [origin]`
 parameter, `ConversionSource::Borrow`, immutably for a memory-only `read`
 one, `ConversionSource::Read`), and a closure storage's reference capture
-where `Flatten::build_closure_storage` emits its `__init__`, as is a
+where `Emitter::closure_storage` emits its `__init__`, as is a
 `var` capture's value there when the check judged the `__init__`'s `read`
 parameter by address (`CheckedStorageField::by_address`). A copy
 construction's source (`S(copy=x)`, `T(copy=x)`) is passed as the check
-bound it (`Flatten::copy_construction_keywords`), and where
+bound it (`Emitter::copy_source`), and where
 `name_constructors` folds `S(copy=x)` to a value copy
-(`struct_named_copy`), the copy reads the addressed source through a
+(`copy_source`), the copy reads the addressed source through a
 `ref.read` (`RegisterTable::read_through`), as `construct_type_parameters`
 does for a `T(copy=x)` witness call. A materialized conversion source is addressed in its
 slot where the converting constructor reads it by address
@@ -3142,53 +3136,52 @@ slot where the converting constructor reads it by address
 becomes the `ref.make`, or a fresh one follows it, as mutable as a `read`
 parameter's storage or an immutable reference the place is reached
 through allows, and, rooted at the function's own bare `ref` parameter,
-carrying that parameter's inferred binder (`Flatten::place_handle_ty`).
+carrying that parameter's inferred binder (`Emitter::place_handle_ty`).
 A method call's or subscript accessor's receiver is addressed the same
-way where `Flatten::lower_receiver_value` lowers it: a declared `mut` or
+way where `Emitter::consuming_receiver` lowers it: a declared `mut` or
 `ref` receiver (`receiver_requires_place`) mutably, a `read` one the check
 did not prove register-passable (`RegisterPassableRead`) immutably. So
-are an in-place dunder's `mut self` (`Flatten::emit_in_place_dunder`), a
+are an in-place dunder's `mut self` (`Emitter::in_place_dunder`), a
 `for` loop's `__next__` iterator, and its borrowed `__iter__` source as
 the checked `IterationProtocol::prepare_receiver` says. A `Tuple` element
-accessor's receiver (`t[0]`, `type_keyed_accessor_read`) goes through
-`lower_receiver_value` too. A subscript store's, an augmented store's, and
+accessor's receiver (`t[0]`, `type_keyed_read`) goes through
+`consuming_receiver` too. A subscript store's, an augmented store's, and
 a write-back's getter receiver is addressed by the
-getter's own checked contract (`Flatten::address_receiver`), and the
-setter takes a fresh `ref.make` of the base (`Flatten::setter_receiver`),
+getter's own checked contract (`Emitter::anchored_receiver`), and the
+setter takes a fresh `ref.make` of the base (`Emitter::setter_receiver`),
 as upstream's `SubscriptDLValue` store forms its own `!lit.ref`, so a
 getter's reference never reaches a by-value setter; an augmented setter's
 `read` stored value is addressed by its `OperandBinding`. A closure
 storage's `read self` is passed by address when the storage is
-memory-only (`Flatten::lower_direct_nested_call`, the synthesized
+memory-only (`Emitter::nested_call`, the synthesized
 `__call__` witness), and the witness forwards each parameter the check
 judged by address (`CheckedClosureStorage::parameters_by_address`) as its
 own slot's address. A comprehension's insertion
-(`Flatten::insert_nominal_collection`) and a `**kwargs` collector's
-`_insert` (`build_keyword_collector`) pass their collection slot's
+(`Emitter::insert_element`) and a `**kwargs` collector's
+`_insert` (`keyword_collector`) pass their collection slot's
 address as the `mut self` receiver. An index operand an augmented store
 or a written-back subscript evaluates once for its getter and setter is
 held in one slot when either takes a temporary by address
-(`Flatten::hold_shared_temporary`, `mir/calls.rs`), and each call passes
-that slot's address (`Flatten::address_index_operand`), as upstream passes
+(`Emitter::temporary_operand`, `mojito-emit/src/calls.rs`), and each call passes
+that slot's address (`Emitter::hold_index`), as upstream passes
 the one temporary's `!lit.ref` to both. An index either accessor takes by
 `mut` or `ref` is held by its place, and the setter reads that place again,
 or takes its own reference to it, when the getter may have written it or
-the setter takes the place (`Flatten::setter_rereads_index`). A destructured tuple place is
-addressed per element extraction (`Flatten::destructured_base`,
-`mir/lower_stmt.rs`), one a reference reaches (`h.l[0]`, `p[]`) or a field
+the setter takes the place (`Emitter::passes_as_is`). A destructured tuple place is
+addressed per element extraction (`Emitter::destructured_source`,
+`mojito-emit/src/stmts.rs`), one a reference reaches (`h.l[0]`, `p[]`) or a field
 of a temporary (`H().p`) through the place that reference or temporary
 designates. So every by-address operand is a reference when
 lowering finishes, as upstream's `lit.call` takes a `!lit.ref` operand
-and loads nothing, and no pass after lowering rereads a call to address
-one (`mir/call_addresses.rs` keeps that rewrite,
-`address_call_operands`, only for the MIR text reader's upgrade). A `read`
-operand the check judged by address (`Flatten::read_by_address_binding`)
+and loads nothing, and no pass after it rereads a call to address
+one. A `read`
+operand the check judged by address (`Emitter::retained_operand`)
 is addressed whatever its own type, a template's `read x: T` passed an
 `Int` included: a place read where written keeps its place, a load the
 operand's lowering just emitted (`p[]`) names its storage, and an operand
 with no storage is materialized in a hidden `$mat_r` slot
-(`Flatten::materialize_in_slot`), upstream's anonymous temporary. The fill
-of an omitted argument (`fill_omitted_arguments`) passes a by-address
+(`Emitter::materialize_in_slot`), upstream's anonymous temporary. The fill
+of an omitted argument (`filled_defaults`) passes a by-address
 default as its call-result slot's `ref.make` (`Omitted::by_address`, by
 `by_address_parameter` on the callee's declared parameter). A borrowed read is not
 materialized: a pointer's pointee (`p[]`, `p[i]`) passes a `ref.make` of
@@ -3204,22 +3197,22 @@ augmented subscript store whose setter converts the getter's result by a
 constructor that reads it by address
 (`CheckedCallValueAdjustment::ImplicitConversion::source_by_address`)
 passes the getter result slot's `ref.make` to the constructor and
-destroys the slot after the setter (`Flatten::augmented_setter_value`),
+destroys the slot after the setter (`Emitter::augmented_setter_value`),
 as upstream's caller destroys the getter's `__call_result_tmp__`. A
 setter's converted value its memory-only `read` parameter takes, in an
 augmented store and a plain one (`s[0] = k` into `value: W`), is bound to
 the conversion's call-result slot and passed as that slot's `ref.make`,
 the caller destroying the slot after the setter, as upstream passes the
 `!lit.ref` of the conversion's `__call_result_tmp__`
-(`Flatten::augmented_setter_value`, `Flatten::lower_subscript_set`). A
+(`Emitter::augmented_setter_value`, `Emitter::setter_store`). A
 function constant or capture-free closure at a by-address `read` slot (a
 `def(...)` bound, which does not refine `RegisterPassable` at the pin) is
 materialized in a hidden `$mat_r` slot and passed by address like any
-other temporary (`Flatten::materialize_operand`), as upstream passes the
+other temporary (`Emitter::materialize_operand`), as upstream passes the
 `!lit.ref` of its callable-bound `read` parameter. A retained place that holds a
 reference, a `ref` binding's slot, passes the reference it holds, as
 upstream passes the `!lit.ref` the binding is
-(`Flatten::forward_stored_handle`, `mir::call_addresses::stored_handle`,
+(`Emitter::stored_handle_operand`, `mir::call_addresses::stored_handle`,
 `StoredHandle`): the read through it becomes a `ref.make` of its slot
 through itself, and a subscript store's setter takes the same reference
 of its base. No field holds a reference by declaration, as upstream has
@@ -3230,7 +3223,7 @@ therefore always borrows the storage its place designates and never
 forwards a handle that storage holds. A closure body's by-reference
 capture loads the reference its storage's `!lit.ref` value field holds,
 a `ref.make` of the field's slot and a `ref.read` of that borrow
-(`capture_storage_prologue`, `Flatten::load_field_handle`). Neither
+(`capture_storage_prologue`, `Emitter::store_handle`). Neither
 backend reads or writes through a projected place's stored reference:
 only a whole `ref` binding's slot reads and writes its referent
 (`lower-memory`'s `holds_reference`, whose loads and stores both
@@ -3307,11 +3300,11 @@ it by address (`verify_by_address_receiver`, over
 `mir::by_address_receiver`): lowering gives such a receiver its storage
 wherever it has none, the place its load read, a conditional's result
 slot or a capturing lambda's storage slot, a temporary's hidden `$mat_r`
-slot (`Flatten::materialize_operand`), and a chained comparison's left
-operand its place (`Flatten::chain_link_address`), and a truthiness
+slot (`Emitter::materialize_operand`), and a chained comparison's left
+operand its place (`Emitter::chain_address`), and a truthiness
 test's operand, the receiver of its `__bool__` call, the address of
 its place, its temporary's storage, or its
-held `and`/`or` slot (`Flatten::truthiness_operand`, `hold_tested_operand`).
+held `and`/`or` slot (`Emitter::hold_tested_operand`, `hold_tested_operand`).
 A memory-only `and`/`or` and a memory-only conditional expression are each
 the result slot their arms move into (`Node::owns_result_slot`), which
 every such reader addresses. A `call.indirect`, and a `def(...)` bound's
@@ -3319,8 +3312,7 @@ every such reader addresses. A `call.indirect`, and a `def(...)` bound's
 `verify_callable_contract_call` rejects a value at every slot
 `mir::signature_by_address_operands` takes by address, at every verify
 point. No call can pass a keyword operand: the fill places each recorded
-keyword at its parameter's slot or reports an invariant error naming it,
-and the MIR text reader rejects a call spelling `kwargs`. A `call.method` or checked subscript
+keyword at its parameter's slot or reports an invariant error naming it. A `call.method` or checked subscript
 accessor through a trait bound (`__trait_dispatch.…`) binds the requirement
 `MirDeclarations::call_requirement` finds over its recorded `refined_bound`
 (a pack element's always records its element bound), else the receiver type
@@ -3351,22 +3343,7 @@ nested lambda binds its callee's signature, the inflated type's
 arguments bind the binders in scope where it is declared
 (`mir::nested_application_scope`, which the elaborator applies the
 nested generator over), and the verifier checks the call against the
-result (`mir::inflated_bound_call_contract`). A MIR text
-artifact older than 1.192 is upgraded as it loads
-(`call_addresses::upgrade_call_operands`), and one older than 1.198 has its
-operands over a `ref` binding's slot forwarded
-(`call_addresses::upgrade_stored_handles`). A struct an artifact older
-than 1.241 declares with a `ref` field (a `ref_fields` list, or before
-1.225 a `ref`-tagged field) is rejected at load, as upstream has no such
-field and its older loads and stores have no value-field reading
-(`parse/decls.rs`). Every load-time upgrade reads an
-older call's operand places from the reader's side table
-(`mir/legacy_places.rs`, `LegacyOperandTables`), paired with the
-call-shaped instructions of each function in decode order, as an MLIR
-dialect's bytecode upgrade reads an old encoding inside the reader: no
-place field remains in the IR: MIR text 1.202 writes none, and the reader
-requires an older artifact's place fields and keeps them only in that side
-table (`Decoder::legacy_call_places`). `mir::call_operand_parameters` maps each operand
+result (`mir::inflated_bound_call_contract`). `mir::call_operand_parameters` maps each operand
 to its parameter. A method call's receiver is one more such operand
 (`mir::by_address_receiver`): a `mut`/`ref` receiver, or a `read` one of a
 memory-only type, is a `ref.make` of the receiver's storage,
@@ -3411,26 +3388,26 @@ address on the VM, so a reference to a pointer slot is the slot's address
 and the pointer is the address the slot holds; whether a slot's reference
 is read through is its declaration's question (`MirFunction::binds_address`, and
 `mir::address_parameters_of` for a parameter), never the runtime tag's. A memory-only `read` temporary (one
-its call binds to a `read` parameter, `Flatten::operand_reads`, that the
+its call binds to a `read` parameter, `Emitter::awaits_setup_read`, that the
 checker did not prove register-passable, `RegisterPassableRead`, judged at its converted type
 when an implicit conversion made it) retains its storage as its place:
 its call-result slot, argument-anchor slot, or a capturing lambda's
-storage slot (`Flatten::temporary_operand`), so lowering passes that
+storage slot (`Emitter::temporary_operand`), so lowering passes that
 slot's address. A conversion that borrows its source has already put its
 result in such a slot with its loans, so the call uses it there
-(`Flatten::held_conversion_operand`): a `read` parameter takes the slot's
+(`Emitter::held_result`): a `read` parameter takes the slot's
 address and an owning one the value forwarded out of it, and neither the
 type's copy nor its move initializer runs. Copy elision's read lend
 renames the retained place to the dying source with the load. A reference result at such a parameter
 retains its hidden handle slot's place, `through` that handle
-(`Flatten::lower_borrowed_read_operand`), so lowering passes the
+(`Emitter::retained_operand`), so lowering passes the
 reference the call returned, as upstream passes the `!lit.ref` itself. A
 method call through a trait bound binds its operands by the requirement
 the bound declares (`MirDeclarations::bound_requirement`), its receiver
 by the call's recorded `receiver_convention`, as upstream's call of a
 requirement reads the requirement's signature, and a memory-only
 temporary a `read` receiver takes retains its call-result slot as its
-place (`Flatten::lower_method_receiver`). Where an instance's receiver is
+place (`Emitter::anchored_receiver`). Where an instance's receiver is
 a compiler-modeled type the elaborator answers itself, the elaborator
 reads each reference operand through ahead of the call: the receiver
 when it is passed as a
@@ -3478,9 +3455,9 @@ operands, an owned one's `tuple.make` of them, each typed by a bound type
 pack's elements under the call's bindings (a binder the call records no
 argument for is read off the operands), or a homogeneous collector's
 `VariadicList[T, is_owned]` over pointers to them, and `spread` names that
-operand's position (`mir/call_defaults.rs`'s private `build_collector`).
+operand's position (`mir/call_defaults.rs`'s private `collector`).
 The `VariadicPack` is built as upstream's call builds it
-(`mir::variadics::build_variadic_pack`): a reference per element, their
+(`mir::variadics::reference_pack`): a reference per element, their
 `!lit.ref.pack` (`lit.ref.pack.create`, `MirInstr::MakeRefPack`, which
 `lower-lit` makes the `struct.create` of the references, as `LowerLIT`
 makes it a `kgen.struct.create` of pointers), and the
@@ -3517,8 +3494,8 @@ upstream's constructor argument check fixes `Self.origin` to the array's
 The array holds the elements' `!lit.ref`s, and an empty call's is the
 zero-size `!pop.array<0, …>`, which the constructor's `array.gep` addresses
 without reading. A `read` collector's element is the caller's own place, its
-read load turned into the `ref.make` (the private `borrowed_element`), or a
-variable it reads by copy, addressed in place (`copied_variable`), kept
+read load turned into the `ref.make` (the private `element_address`), or a
+variable it reads by copy, addressed in place (`copied_slot`), kept
 live past the call by a `KeepAlive` per place, last to first; a
 register-passable `read` parameter, like any other
 element, and every element of an owned collector, is moved into a fresh
@@ -3553,15 +3530,15 @@ element, which pointer arithmetic (`pop.offset`) moves along that array. A sprea
 (`show(*args)`, `take(*args^)`) passes the caller's pack itself: Pliron
 passes a `read` collector as the caller's storage in place and an owning one
 as the moved pack (`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`). A call spreading the caller's
-pack fills its omitted defaults as any call does (`fill_omitted_arguments`).
+pack fills its omitted defaults as any call does (`filled_defaults`).
 
 A call that mixes plain arguments and unpacked packs in one collector
 (`show("[", *args, "]")`) binds the callee's pack to the checker's
 `param_list.concat` of the segments' element lists, as upstream's
 `ParamInf::inferForCall` does, and builds the pack as upstream's
 `CallEmitter::emitConcatenatedPack` does
-(`mir::variadics::build_concatenated_pack`, from the private
-`concatenated_collector`): a `!lit.ref.pack` per run of plain operands,
+(`mir::variadics::concatenated_pack`, from the private
+`concatenates`): a `!lit.ref.pack` per run of plain operands,
 each unpacked pack's `_value`, and their `lit.ref.pack.concat`
 (`MirInstr::ConcatRefPack`). The segments, each `_value`'s type, and the
 type an owned pack forwarded whole is rebuilt at are rules the emitter
@@ -3735,7 +3712,7 @@ re-spells a call the check typed as another call before that
 (`Seal::respelled`): an instance method called through its type
 (`List[Int].__len__(xs)`, `NodeFacts::receiver_from_first_argument`) is
 the method call on its first argument, and a method-call spelling of a
-callable field (`holder.callback(1)`, `NodeFacts::field_invocation`) is
+callable field (`holder.callback(1)`, `NodeFacts::invocation`) is
 the `Invoke` of the field's read, the seal allocating the member read no
 syntax spells (`S.gen[3](s)`'s `s.gen`, `holder.callback`) after its
 object (`SynthesizedMember`), sets a chained comparison's per-link
@@ -3778,7 +3755,7 @@ result_convention, raises, interior_invalidations, …}`): none for an
 implicit operation but an `@implicit` conversion's raised error and
 result convention, which its `ImplicitConstruct` records, as upstream's
 conversion is a call of its own; the invalidations a value's evaluation
-makes are its core's (`Flatten::emit_interior_invalidations`). A temporary's slot is no op MIR lowers on its own: its
+makes are its core's (`Emitter::interior_invalidations`). A temporary's slot is no op MIR lowers on its own: its
 consumer stores the value there, so MIR's handle of the slot's node is its
 operand's carrying the slot (`Node::new`, `Node::materialized`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the
@@ -3878,47 +3855,41 @@ each; it holds no syntax and no copy of a node attribute. MIR rebuilds no syntax
 for a body expression or statement; a local name is spelled as the slot
 `Cfg::slots` resolved it to (`Cfg::spelling`) only where MIR names a slot,
 which is its checked binding's slot (`Cfg::bindings`), the one MIR reads.
-MIR reads every checked fact off a node handle,
-`Node` (`mir/node.rs`): HIR's tree for the expression with its checked node,
-operand `i` being the `i`th of the op's `CheckedOp::operands`, as upstream
-lowering holds an operation and reads its operands and attributes off it. The
-node's type, owner, call contract, adjustments, and operand shapes are `Node`
-methods, and the loans and capture accesses that also need the function being
-lowered are `Flatten` methods taking one (`mir/facts.rs`). `Flatten::expr`, its adjustments, `reference_handle`, the place
-lowerers, the compile-time argument slots, and the call-site argument,
-receiver, anchor, and invalidation lowering take a handle and read operands
-off it, and so does every expression family `expr_op` dispatches
-to, the call family's callee (`Node::callee`), receiver, arguments,
-keywords, and compile-time arguments included, and so does statement
-lowering: a binding's value, a store's place and value, an augmented
+The emitter reads every checked fact off the checked node HIR's tree
+names, operand `i` being the `i`th of the op's `CheckedOp::operands`, as
+upstream's emitter reads an operation's operands and attributes off it, and
+the loans and capture accesses that also need the function being
+emitted are `Emitter` methods (`loans.rs`). `Emitter::value`, its adjustments, `reference_handle`, the place
+builders, the compile-time argument slots, and the call-site argument,
+receiver, anchor, and invalidation emission take a node's id and read
+operands off it, and so does every expression family `core` dispatches
+to, and so does statement emission: a binding's value, a store's place and value, an augmented
 assignment's place and operand, a subscript store's slice bounds and
 multi-subscript arguments (the ids the op names), and a parameter default's
 binder scan (`EnclosingBinders::named_by`, a `CheckedTables::walk_expression`
 over the default's node that reads only resolved attributes: a bracket
 argument's `TyArg`, a type operand's `Ty`, and a lambda's checked function
-type, never a nested signature's annotation syntax). `Flatten` borrows its CFG's
-tables and HIR for its own lifetime, so a handle outlives the `&mut self`
-calls it is passed to; a local display binding holds its value's handle,
-which every crossing lowers in place, and a `try` region's bindings go out
-of scope with its CFG, as the check scopes them (`Flatten::displays`).
+type, never a nested signature's annotation syntax). A local display binding holds
+its value's node, which every crossing builds in place
+(`Emitter::display_read`).
 Literals and name
 reads lower by matching the node's `CheckedOp`, reading the node's own
-attributes (`Flatten::literal_or_name`); a name's slot is its binding's
+attributes (`Emitter::constant`); a name's slot is its binding's
 (`binding_var`), and HIR's `Cfg::slots` entry for the name is that same slot, and the name predicates of the
 other families match the op too. Calls, callable-value invocations, method
 calls, and callable type applications dispatch the same way
-(`Flatten::call_family`): the op decides, the entry points read the callee,
+(`Emitter::core`): the op decides, the entry points read the callee,
 the method, and every adjustment from the node, and a call's loans
 transferred to its arguments are the node's own `call_transfers`, which
 the emitter installs in the call's own emission (`Emitter::call_op`),
-after the call and before its error region, as the lowering does. Member
+after the call and before its error region. Member
 reads, subscripts, slices, multi-subscripts, and `Variant` projections
-dispatch the same way (`Flatten::access_family`), reading the field name,
+dispatch the same way (`Emitter::core`), reading the field name,
 the subscript arguments' kinds and keywords, and every adjustment from the
 node; the place builders, the subscript stores, and the projection
 predicates decide by the op too, and each operand (a slice bound, a
 subscript argument) is the handle of the id the op names. List, brace, and tuple displays and comprehensions dispatch
-the same way (`Flatten::display_family`): the constructor and a
+the same way (`Emitter::core`): the constructor and a
 comprehension's insertion method come from the node's
 construction adjustment (a list or set display reaches lowering as the
 construction the check spelled for it, so none carries a literal marker) (an empty `{}` whose literal constructor's `where`
@@ -3928,7 +3899,7 @@ clause's kind, binder, and iterable come from the op, and a display without
 a checked construction is an explicit `Unsupported` boundary, never a
 collection guessed from its delimiters. Operators, comparison chains,
 ternaries, transfers, spreads, and lambdas dispatch the same way
-(`Flatten::operator_family`): the operator comes from the op, and each
+(`Emitter::core`): the operator comes from the op, and each
 operand is the handle of the id the op names, so no
 expression family is chosen from syntax and an expression without its
 checked node is one explicit `Unsupported` boundary. A static
@@ -4187,7 +4158,7 @@ Whether a slot binds a reference is a fact of its own,
 value itself: the binding position decides it, never the slot's type.
 Lowering records each `ref` local, borrowed iteration source, call-result
 reference slot, and capture reference where it binds it
-(`Flatten::bind_reference`), and a loop's or comprehension's yield slot
+(`Emitter::bind_reference`), and a loop's or comprehension's yield slot
 when the checked iteration plan says `__next__` returns by its `ref` result
 convention (`CheckedIterationBinding::yields_reference`); every pass that makes,
 splices, renumbers, or retires a slot keeps the set (`retire`,
@@ -4230,7 +4201,7 @@ it with the pin's words. A field whose type is a reference is an ordinary
 stores one, and a fieldwise parameter's convention is its type's
 (`fieldwise_conventions`).
 
-MIR lowering decides by the same declarations. Whether a place holds a
+the emitter decides by the same declarations. Whether a place holds a
 reference that a read goes through and a borrow forwards is
 `place_holds_reference`, MIR's `place_reference_storage`: a whole root
 holds one when it is a `ref` binding (`MirFunction::binds_reference`),
@@ -4340,7 +4311,7 @@ bodyless requirement's over the abstract `Self`, as upstream's trait
 declares each requirement's function type; its trait's checked op holds
 each as `CheckedTraitMethod::signature` and a default's body as
 `CheckedTraitMethod::default` (a `CheckedTraitDefault`), and MIR lowers it
-through `lower_struct_member` as a method with a receiver
+through `member_functions` as a method with a receiver
 (`LoweringUnit::TraitMember`, `MemberOwner::Trait`), its receiver
 typed by the trait's binder and its calls on `self` dispatching through the
 bound. MIR's method-owner binder lookup (`mir::method_owner_params`) reads
@@ -4380,7 +4351,7 @@ receiver, which binds the trait's `_Self`, with every argument and
 forwarded binder passed on (`populateDefaultedTraitFunction`). The wrapper is never syntax of
 its struct: its sites follow the spelled methods' indexes, and
 `CheckedProgram::default_wrappers` carries it to MIR, which lowers it
-through the same `lower_struct_member` as a spelled method. Its
+through the same `member_functions` as a spelled method. Its
 declaration is `nodebug` (`CheckedDefaultWrapper::INLINE`), whatever its
 struct, as `synthesizeDefaultTraitMethodWrapper` sets it, so
 `inline-parametric` replaces a statically resolved call with the wrapper's
@@ -4628,7 +4599,7 @@ its instantiated arguments alone, an accessor taking no index
 (`__getitem_param__`, `p[]`) passed none and the index's effect-free
 definition chain removed (`mir::call_subscript_accessors`,
 `mir/subscript_calls.rs`), and `mir::verify` rejects one that survives.
-MIR lowering then emits a method call that resolves to a
+the emitter then emits a method call that resolves to a
 declared method taking its receiver as the `call` of that method's symbol
 (`mir::call_resolved_methods`, `mir/method_calls.rs`, rerun after an
 `inline-parametric` splice, before the splice's lifecycle sites are named
@@ -4701,8 +4672,8 @@ anything when no candidate takes the operands, as upstream's speculative
 contract (`CheckedCallee::contract`): its receiver convention, its raise effect, and its right operand
 typed and converted by the selected parameter, so a display or a
 leading-dot operand there is built as that parameter's type. MIR lowers it
-through the spelled call's own lowering (`ordinary_method_call`; a reflected
-one through `reflected_operator_call`, which lowers the left operand, its
+through the spelled call's own lowering (`method_call`; a reflected
+one through `operator_call`, which lowers the left operand, its
 argument, before its receiver, in source order), so every pass that reads
 calls reads it as one, a `var`/`deinit self` dunder included. Its result
 lends what the method's does (`CheckedOp::operator_call` names its receiver
@@ -4724,14 +4695,14 @@ chain's occurrence after each link), and MIR emits each link as that
 dunder's method call whatever its receiver's type, as a lone operator is,
 with the contract's receiver convention and result type; through a bound
 (a `where`-refined one included) it is the call of the requirement the
-bound declares (`Flatten::emit_comparison`). A `reflected`
+bound declares (`Emitter::chain_link`). A `reflected`
 link is its right operand's mirrored comparison (`0 < v < 9` links
 `v.__gt__(0)`), so MIR swaps the two operands' roles: the right one is
 the receiver, bound, addressed, or lent as one, and the left one the
 argument, both still evaluated in source order. A middle operand is
 evaluated once, unconverted: the conversion each link's check records at it
 moves onto that link (`left_adjustments`, `right_adjustments`), and MIR
-applies it to the link's own read (`Flatten::apply_call_value_adjustments`),
+applies it to the link's own read (`Emitter::value_adjustments`),
 as upstream's call binding converts an argument per call. Right after the first link, the first middle
 operand becomes an owned temporary in a hidden `$chain_middle` slot (a
 place copied, a temporary or `^` moved), which drop elaboration destroys
@@ -4740,8 +4711,8 @@ place is read where it lies by both of its links. That temporary is an
 rvalue, so the check rejects a second link whose dunder takes `mut self`
 (`infer_compare_chain`). A link whose dunder takes a `mut` or `ref`
 receiver or argument lends that operand's place by its mutable address,
-as any call does (`Flatten::mutable_receiver_operand`,
-`lower_call_argument`), and records the link's argument conventions,
+as any call does (`Emitter::in_place_operand`,
+`call_operand`), and records the link's argument conventions,
 receiver write, and its own interior invalidations
 (`CheckedCompareLink::interior_invalidations`), which the check moves
 off the chain's occurrence per link. A middle a link lent is read again
@@ -4749,15 +4720,14 @@ from its place by the next link (`ChainMiddle::Lent`), and the first
 middle's copy reads what the link wrote. An operand a link passes by
 address passes its place's reference unread, the read it was lowered as
 converted in place, as a lone operator's operand is
-(`Flatten::chain_link_address`), and a middle so addressed is read again
+(`Emitter::chain_address`), and a middle so addressed is read again
 from that place by the next link. A `read` receiver of a register-passable
 type passes as a value, a computed middle (`m > k + 50 < 1000`) included:
 the link records it (`CheckedCompareLink::receiver_by_value`), since a
 middle, held for both of its links, has no read of its own. Which operands a link lends or takes by
-address, and how a chain binds each operand, is one rule the lowering and
-the emitter share (`mojito_ir::call_bindings::{chain_link_sides,
+address, and how a chain binds each operand, is one rule (`mojito_ir::call_bindings::{chain_link_sides,
 chain_link_binding, chain_operand_binding}`); the emitter builds the chain
-link by link as the lowering does (`Emitter::compare_chain`,
+link by link (`Emitter::compare_chain`,
 `crates/mojito-emit/src/operators.rs`).
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to the
@@ -4859,7 +4829,7 @@ parameter, a `#kgen.param.decl.ref` or a converted value included, as its
 callee attribute, the call carries each in its instantiated arguments, and
 each `MirParamArg` slot of a call (`call`, `call.method`, `call.indirect`)
 names its declaration and holds no register and no expression
-(`Flatten::param_arg_regs`). That holds for a closed argument
+(`Emitter::unnamed_param_args`). That holds for a closed argument
 (`tup[(1, Tag(8, "x"))]()`, `s[1 + 2]()`, `f["x"]()`), one over the
 caller's own value binders (`successor[n, 1 + n]()`, `below[Self.n,
 k]()`), one an `@implicit` constructor converted (`dbl[4](x)` over `w:
@@ -4882,7 +4852,7 @@ generic lambda or nested `def`, an expression callee
 (`(hook.value())(x)`), or a value of a `def[...]` bound (`func(a, b)`
 binding `width = 4`), carries the check's complete solution, spelled or
 inferred, as its instantiated arguments together with the contract they
-instantiate (`Flatten::indirect_instantiation`), as Mojo's
+instantiate (`Emitter::value_target`), as Mojo's
 `#kgen.bind_params` does; the verifier rejects one that carries none. The
 caller's binders those arguments name stay bound in the instantiated
 contract. The checked call carries a closed argument as a parameter
@@ -4985,7 +4955,7 @@ Implicit conversion lookup first resolves the contextual target struct. For a
 parameterized target such as `Box[Int]`, Mojito substitutes those checked
 arguments into converting constructors before testing source compatibility and
 constraints. It diagnoses ambiguity after substitution and records the selected
-specialized constructor identity for MIR lowering. The same deterministic
+specialized constructor identity for the emitter. The same deterministic
 ranking compares exact/coercing candidates, user conversions, variadic use,
 the implicit copies a place costs a `var` parameter, signature length, and
 generic/concrete specialization; the VM never repeats overload or conversion
@@ -5092,7 +5062,7 @@ an origin names, `Origin::{single_place, multi_element, ends_in_subtree}`
 the address rules, and `Mutability::known` the static permission. A union
 origin argument over concrete members (`origin_of(x, y)`) is read as the
 `Origin::Union` value: its loans are each place member's
-(`Flatten::construction_origin_loans` for a construction,
+(`Emitter::construction_loans` for a construction,
 `mojito_ir::origin_loans::pointer_origin_loans` for a method's pointer
 result), its
 coercion is `origin::provenance_coerces`'s, which accepts a field or
@@ -5209,7 +5179,7 @@ call's type, not an adjustment; the `_mlir_value` field read lowers to
 Borrowed views (`Span`, `StringSpan`) are pointer-plus-length structs over
 that capability. A construction (a `T.__init__*` call, or a static call
 whose callee records `borrowed_arguments`) lends the storage its result type's origins
-name (`Flatten::construction_origin_loans`, and the emitter's
+name (`Emitter::construction_loans`, and the emitter's
 `Emitter::call_loans`, over `origin_loans::construction_origin_places`), as
 upstream keeps an origin's memory live while a value whose type names it
 is; one rule covers `Pointer(to=)`, `Span(list)`, and a user view alike. A
@@ -5316,7 +5286,7 @@ The `else` body lowers outside its loop's frame, so its own
 `break`/`continue` name the enclosing loop (`lowerLITLoop`). A `comptime for`
 is an `HirInstr::ComptimeFor` (`hlcf.comptime.for`), left with
 `ComptimeBreak` and iterated with `ComptimeContinue`; its `orelse` is the
-stop arm, ended by `ComptimeBreak`, which MIR lowering puts in the else arm
+stop arm, ended by `ComptimeBreak`, which the emitter puts in the else arm
 of the `ComptimeIf` on `has_next` the op's body opens with, as
 `LowerSemanticCF` leaves upstream's body. The elaborator unrolls the body
 N+1 times, the exhausted iterator's copy keeping only the stop arm. A `comptime if` is
@@ -5377,8 +5347,8 @@ whose every arm ends that way, a `while True` with no `break` of its own,
 or a `try` whose `finally`, or whose normal path and every handler, end
 that way are erased before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlock` erases the
 ops after a terminator, so they reach no slot, block, or nested function
-(`CheckedTables::nested_defs` reads the same rule). MIR lowering builds the matching
-MIR region ops (`Flatten::hir_region`), which every MIR phase reads; only
+(`CheckedTables::nested_defs` reads the same rule). The emitter builds the matching
+MIR region ops (`Emitter::region`), which every MIR phase reads; only
 Pliron lowers them to blocks (`kgen_to_llvm/lower_control_flow.rs`), as upstream's
 `LowerControlFlow` lowers `hlcf` on its way to LLVM.
 
@@ -5852,30 +5822,25 @@ loop sits. Pliron resolves it by
 the same rule while lowering region ops, branching to the loop's exit
 block, wherever the loop sits.
 
-## Stage 5: MIR Lowering
+## Stage 5: Emission
 
-Module:
-
-```rust
-crates/mojito-mir/src/mir.rs
-```
+The emitter (`crates/mojito-emit`) builds the program, and MIR
+(`crates/mojito-mir/src/mir.rs`) is the form its ops are exported to.
 
 Main entry points:
 
 ```rust
-lower_cfg(cfg: &hir::Cfg) -> MirFunction
-lower_program(program: &[Stmt]) -> Result<MirProgram, TypeError>
-lower_checked_program(program: &CheckedProgram) -> MirProgram
-lower_declared_program(program: &CheckedProgram, declared: Declared) -> MirProgram
+mojito_emit::emit_program(ctx: &mut Context, input: ..) -> EmittedProgram
+emission::emit_declared_program(ctx, checked: &CheckedProgram, declared: Declared)
+emission::emitted_program(checked: &CheckedProgram) -> MirProgram
+emission::emit_package_unit(unit: &UnitProgram, declarations: &MirDeclarations)
 ```
 
-Normal compilation declares the program first (`declare_program`, crate
-`mojito-ir`) and lowers it with `lower_declared_program`;
-`lower_checked_program` does both for a program importing no package. The compatibility
-`lower_program` entry point performs semantic checking and propagates any
-`TypeError`; it never manufactures unchecked semantic data. VM-backed CTFE
-fragments also pass through `check_program`; the former source-type approximation
-path has been removed.
+Compilation declares the program first (`declare_program`, crate
+`mojito-ir`) and emits it with `emit_declared_program`, which also checks
+its lifetimes; `emitted_program` does both for a program importing no
+package. A construct the emitter refuses fails the compile by name.
+VM-backed CTFE fragments pass through the same path.
 
 MIR is the stable pre-elaboration waist of the compiler. HIR still has nested
 expressions; MIR flattens them into A-normal form / three-address code.
@@ -5962,8 +5927,8 @@ pub struct InlinedAt {
 ```
 
 Each op carries its own location, as every MLIR op does, whether or not
-it defines a register. Lowering locates an op at the statement or
-expression it lowers (`Flatten`'s current location, which each HIR
+it defines a register. The emitter locates an op at the statement or
+expression it emits (its current location, which each HIR
 instruction and statement sets). A rewrite gives the ops it builds the
 location of the op they replace (`MirOp::replacing`, `MirBlock::splice_for`,
 `OpBuilder`), as an MLIR rewrite pattern does. An op's location is
@@ -5999,10 +5964,10 @@ enclosing region for the handler it indexes (`$handlerIndex`, MIR text
 1.108) raises the error its function's error slot holds out of the
 function, as upstream's `LowerSemanticCF` lowers a `raise`; both may end
 any region. Neither carries an error. A raising function names its error
-slot (`MirFunction::error_slot`, a `$error` local `lower_cfg_nested`
+slot (`MirFunction::error_slot`, a `$error` local `emit`
 declares typed as its error), upstream's error argument, the slot
 `findNearestErrorSlot` returns outside every `try`, and a raise out of it
-first stores its error there (`Flatten::raise_exit`); the slot holds
+first stores its error there (`Emitter::raise_exit`); the slot holds
 nothing on entry, so drop elaboration demands it at each `error_return`
 alone (`ExitDemands::error`), as upstream's error argument is initialized
 on error, and destroys at its death an error a `finally`'s `return`
@@ -6034,10 +5999,10 @@ which takes it as its `$err` operand, each handler of a `MirInstr::Try`
 names its error slot (`MirHandler::error`; the `except` binding's own slot
 when the clause binds one,
 else a `$try_error<N>` (`$try_error<N>_<i>` for handler `i` past the
-first) MIR lowering declares with a `var.declare` before the `try`,
-`Flatten::try_error_slot`), and a raise naming the `try` first stores its
+first) the emitter declares with a `var.declare` before the `try`,
+`Emitter::try_error_slot`), and a raise naming the `try` first stores its
 error in the slot of the handler its type routes to, with a `var.store`,
-and names that handler (`Flatten::raise_exit`, `TryTarget::handler`). A
+and names that handler (`Emitter::raise_exit`, `TryTarget::handler`). A
 handler's slot takes the type the check gave its clause
 (`HirExcept::error_ty`) before the body lowers, a re-raising `try`'s the
 type its body's raises unify to (`HirInstr::Try::error_ty`); any other
@@ -6054,10 +6019,10 @@ store into the function's error slot stages its raise the same way,
 logging no catch: the VM keeps the error in the slot until
 `error_return` moves it out into the caller's raise edge, and Pliron's
 `lit.error_return` copies the slot into the function's outcome under the
-error tag (`convert_error_return`, `kgen_to_llvm/lower_kgen_to_llvm.rs`). MIR lowering labels each `try` with the
-function's next `try` number (`Flatten::next_try`, upstream's
+error tag (`convert_error_return`, `kgen_to_llvm/lower_kgen_to_llvm.rs`). The emitter labels each `try` with the
+function's next `try` number (`Emitter::next_or_break`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
-(`Flatten::raise_target`, a `TryTarget`), and one in its handler, `else`, or `finally`
+(`Emitter::raise_exit`, a `TryTarget`), and one in its handler, `else`, or `finally`
 naming the enclosing `try`, or none. The ownership walks
 treat a `try.raise` as an exit to its `try`'s body frame
 (`RegionFrame::Try`, `region_walk.rs`: a forward walk joins its state into
@@ -6072,13 +6037,13 @@ callee raises) carries its error contract as `Raises { ty, flag, error }`
 `error` is the slot it writes its error into when it raises, the one
 upstream's `findNearestErrorSlot` returns and its throwing `lit.call`
 passes as the callee's `ByRefError` argument: the enclosing `try`'s error
-slot, else the function's (`Flatten::raises`). MIR lowering follows it,
+slot, else the function's (`Emitter::raises_to`). The emitter follows it,
 past its call tail (keep-alives, transferred loans, an explicit
 destructor's consume of its receiver), with its error region, an `if` on
 the flag whose `then` region marks the slot initialized
 (`ownership.mark_initialized`, which drop elaboration's liveness takes as
 a definition and `lower-lit` erases) and raises through it, storing
-nothing (`Flatten::error_region`, upstream's `addErrorRegions`), so every
+nothing (`Emitter::error_region`, upstream's `addErrorRegions`), so every
 raise point is a `raise` terminator, the ownership walks see the slot
 initialized on the raise path alone, and drop elaboration destroys at
 that arm's entry what the raise holds, out of the function too. After
@@ -6097,7 +6062,7 @@ its context propagates carries the checker's conversion
 initializers): its edge writes a slot of its own (`$edge_error<N>`), and
 its region moves the error out of it and calls that initializer on it
 before storing it into the nearest slot and raising
-(`Flatten::convert_raised`), as upstream's `emitRaise` converts the
+(`Emitter::raise_edge`), as upstream's `emitRaise` converts the
 raised value to its error slot's type. The VM sets the flag and writes
 the slot when the instruction raises, a child frame's `raise` popping
 into its caller's call; Pliron compares the callee's outcome tag with the error tag after
@@ -6110,13 +6075,13 @@ edge slot, keeping a call with no edge, so the body's
 raises write it and break the wrapper loop with the flag, whose results
 carry it, a raise naming a `try` of the callee staying.
 
-MIR lowering emits a `try` with its `finally` region, as upstream's
-`IREmitter` builds `lit.try` (`Flatten::emit_try`), and the import carries
+the emitter emits a `try` with its `finally` region, as upstream's
+`IREmitter` builds `lit.try` (`Emitter::try_region`), and the import carries
 it into `lit.try`'s `finally` region. The dialects' `lower-semantic-cf`
 (`transforms/lower_semantic_cf.rs`), upstream's `lowerTryFinally`, then
-copies it, at the head of upstream's `buildCheckLITPipeline`: wherever a
-compile imports the MIR lowering's bodies before `check-lifetimes`
-(`check_lifetimes::check_program`, `pre_elaboration::lower_lit_pipeline`,
+copies it, at the head of upstream's `buildCheckLITPipeline`: ahead of the
+check and of drop elaboration
+(`check_lifetimes::check_emitted`, `pre_elaboration::lower_lit_pipeline`,
 `lower_artifact_module`), or where `mojito opt --pass lower-semantic-cf`
 asks. It lowers each
 `lit.try` after those it holds, so an inner `finally` stands first, and
@@ -6134,7 +6099,7 @@ upstream's `CheckLifetimes` does. A trivial `finally` is copied nowhere,
 and every `finally` region ends as one `hlcf.unreachable` block, which is
 all a `kgen.func`'s may hold. A raising body without an `except` gets the
 handler upstream's parser synthesizes in a raising context
-(`Flatten::reraising_handler`, `mir/try_handlers.rs`): it moves the error
+(`Emitter::reraising_handler`, `mir/try_handlers.rs`): it moves the error
 out of the `try`'s slot into the nearest error slot outside it, the
 enclosing `try`'s handler's its type routes to or the function's,
 converted first when the check recorded a conversion, and raises it
@@ -6420,9 +6385,8 @@ argument conventions/place requirements, result ABI, effects, generic
 arguments, and any result adapter) and verified as the abstract declaration of
 record. Concrete targets are additionally checked against `MirDeclarations`. The
 pipeline composes it with
-`dialect::transforms::check_lifetimes::check_program`, upstream's
-`CheckLifetimes` over the `kgen.generator` ops the parametric import makes
-of the MIR lowering's output, which owns the ownership dataflow:
+`dialect::transforms::check_lifetimes::check_emitted`, upstream's
+`CheckLifetimes` over the `kgen.generator` ops the emitter built, which owns the ownership dataflow:
 per function, the move and initialization scan, carrying interior origins
 as upstream's `TrackedAndInteriorLiveness`, walks the structured body as
 upstream's `CheckLifetimes` walks `hlcf`, and the loan check walks it backward
@@ -6489,7 +6453,7 @@ reference-pointer boundary: a `MakeRef` of a slot holding a pointer is a handle
 to that slot, and a `ReadRef`/`WriteRef` through it reads or writes the pointer
 itself, as `Pointer(to=result[i]).unsafe_write(p)` stores `p` into the element.
 A `ref` binding whose referent is a pointer is read through the binding
-(`Flatten::read_slot`), as any referent is, so its subscript dereferences the
+(`Emitter::slot_handle`), as any referent is, so its subscript dereferences the
 pointer it designates.
 
 ### Important MIR Instructions
@@ -6678,15 +6642,15 @@ storage, so it runs the type's move initializer. `Forward` hands the slot's
 storage to an owned (`var`/`deinit`) parameter of the call that consumes the
 register, so no move initializer runs, as Mojo's owned argument convention
 binds the caller's storage. MIR emits `Forward` for a whole-slot `x^` its
-consumer binds `OperandBinding::Owned` (`Flatten::bind_operand`): an
+consumer binds `OperandBinding::Owned` (`Emitter::call_operand`): an
 argument, a receiver, or an operator operand whose call's selected callee
 declares a regular owned parameter for it, read off the call's checked
 contract or its `CheckedCallee::conventions`
-(`Flatten::bind_call_operands`), an element an owning (`var *xs`)
+(`Emitter::call_operands`), an element an owning (`var *xs`)
 collector gathers, so the pack holds the caller's storage as upstream's
 owned `VariadicList` does, a discarded transfer (`_ = x^`, `x^` as a
 statement), and a `Variant` payload. MIR also emits `Forward` for a conditional expression's merge read
-(`Flatten::ternary`): each arm initializes the result temporary (a `^` arm
+(`Emitter::conditional`): each arm initializes the result temporary (a `^` arm
 by a move, a place arm by a copy the checker marks
 `copy_place_value_use`), and the consumer takes it as any other rvalue.
 
@@ -6840,7 +6804,7 @@ expression, a display, or an `==` of types only when they declare equal
 defaults: `Checker::shared_defaults` gives functions of one signature and equal
 defaults one representative, as upstream's structurally equal attributes are
 one. No conversion reads it (`types::coerces`), but an argument of a nominal
-type keeps it (`types::arguments_coerce`). `mir::fill_omitted_arguments` and
+type keeps it (`types::arguments_coerce`). `mir::filled_defaults` and
 the emitter bind a call through a value against that function
 (`mojito_ir::call_defaults::value_bindings`), and the fill then erases it from
 every type a body names (`types::EraseDefaults`), so no pass, dialect type, or
@@ -7270,7 +7234,7 @@ The structure is upstream's `lit.try`:
   verifier rejects an index out of range (`TryRaiseOp::verify`); each
   handler names its own error slot and arguments; a `try` nothing raises
   to and without an `except` holds `MirHandler::unreachable`, the stub
-  region upstream's `parseTryStmt` gives a `try`/`finally`; MIR lowering
+  region upstream's `parseTryStmt` gives a `try`/`finally`; the emitter
   emits one handler per `try` today
 - `else` runs only when the body completes normally
 - `finally` is `lit.try`'s `finally` region, which the dialects'
@@ -7339,7 +7303,7 @@ bindings through, and the read-only `TypeVisitor`, as its
 `AttrTypeWalker`, which the verifier's scope and concrete modes read every
 site through, so no mode keeps a narrower list of its own.
 
-MIR lowering builds `and`/`or`, conditional expressions, comparison
+the emitter builds `and`/`or`, conditional expressions, comparison
 chains, and comprehensions as `If`/`Loop`, each region one block (a
 conditional expression whose condition the checker found a parameter value,
 `CheckedOp::IfExpr::comptime`, is a `ComptimeIf` with results,
@@ -7355,10 +7319,10 @@ the move scan walks its regions (`analysis/moves.rs`, upstream's
 from its predecessors' `match.next` states, a loop iterates its body until
 its continue set stops changing, its break set being the live-out, and a
 `break`/`continue` joins its state into the loop it names, after the
-`finally` copies MIR lowering put before it. The interior-origin check is part of that scan, and
+`finally` copies the emitter put before it. The interior-origin check is part of that scan, and
 the loan check reads the same regions (`analysis/region_walk.rs`).
 Every analysis after the ownership check, the elaborator, and
-the VM read the same structured MIR; `lower_checked_program` and its
+the VM read the same structured MIR; `emit_program` and its
 importing and per-unit forms are the one lowering entry point.
 
 ### Spans
@@ -7407,7 +7371,7 @@ an instance's declaration beside its body, as upstream instantiates the
 generator, and the elaborator reads an instance's signature from the
 declaration it records for it (`Specializer::instance_signature`). A
 parameter's slot keeps its declared type through a whole assignment
-(`lower_bind`), and a refined `out self` (`out self: W[2]`) types the
+(`bind`), and a refined `out self` (`out self: W[2]`) types the
 receiver by its declared type (`CheckedSignature::receiver`).
 
 ## Stage 6: Ownership Analysis
@@ -7421,19 +7385,19 @@ crates/mojito-dialect/src/transforms/check_lifetimes.rs
 Production entry points:
 
 ```rust
-check_program(program: &MirProgram) -> Result<(), OwnershipError>
+check_emitted(ctx: &mut Context, module: ModuleOp, declarations: &Declarations) -> Result<(), OwnershipError>
 elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &MirDeclarations) -> Result<()>
 ```
 
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
-rechecks through compatibility lowering. Production compilation lowers the
-existing `CheckedProgram` to MIR, imports it as `kgen.generator` ops keeping
-their slots (`import_parametric_program`), and runs move/init and
-persistent-loan analysis on each function (`check_program`, in
-`Compiler::compile_importing`). Drop elaboration runs on a module the same
-import makes, before `lower-lit`, at both seams
-(`pre_elaboration::lower_lit_pipeline`). No ownership analysis or drop
-elaboration runs on MIR.
+rechecks and emits. Production compilation emits the existing
+`CheckedProgram` as `kgen.generator` ops keeping their slots
+(`mojito_emit::program::emit_program`), and runs move/init and
+persistent-loan analysis on each function (`check_emitted`, in
+`Compiler::compile_importing`). Drop elaboration runs on an import of what
+those ops export to, before `lower-lit`, at both seams
+(`pre_elaboration::lower_lit_pipeline`, R3499). No ownership analysis or
+drop elaboration runs on MIR.
 
 The core state is:
 
@@ -7485,7 +7449,7 @@ The lifetime scan, moves and interior origins in one walk, the check of
 loans of places, and drop elaboration run on the dialects,
 `dialect::transforms::check_lifetimes` (`crates/mojito-dialect`), upstream's
 `LowerLIT/CheckLifetimes.cpp`. It reads the `kgen.generator` module
-`import_parametric_program` makes of the MIR lowering's output:
+`import_parametric_program` makes of the emitter's output:
 
 - `check_lifetimes/region_walk.rs` is the forward walk (`walk_forward`,
   `ForwardScan`, `ForwardObserver`) over `hlcf.if`, `hlcf.loop`,
@@ -7644,14 +7608,15 @@ move lattice
 `interior_origin_display`, `first_use_per_reference`) is
 `mojito_ir::interior_lattice`.
 
-`check_program` imports the program and runs `check_module`, per function
-in module order, the program's: the lifetime scan, then the check of
+`check_emitted` runs `check_module` over the emitted module, per function in
+order: the lifetime scan, then the check of
 loans, which reads the callee table the module's generators build
 (`CalleeRefParams::of`). `elaborate_drops` runs, per function, the
 destructor insertion, copy elision, the destructor calls, and the
-lowering of copies and moves. The check and drop elaboration import the
-program separately, where upstream's `CheckLifetimes` checks and then
-inserts destructors in one pass over one module (R3286).
+lowering of copies and moves. Drop elaboration
+runs on an import of the checked module's export, where upstream's
+`CheckLifetimes` checks and then inserts destructors in one pass over one
+module (R3499).
 
 ### Persistent local loans
 
@@ -7780,7 +7745,7 @@ binder `m` as its `Mutability::Param` (`register_reference_binder`). A write thr
 is refused as through any function-own binder (`require_writable_reference`),
 and `automatic-inline`'s splice binds it to the call's mutability (R1339).
 MIR spells both the same way: the `ref.make` that lowering
-(`Flatten::place_handle_ty`) forms for an operand
+(`Emitter::place_handle_ty`) forms for an operand
 rooted at the function's own `ref` parameter carries the mutability its
 handle has (`FunctionDeclaration::handle_mutability`): the mutability of
 the argument's declared `!lit.ref<T, o>` type, as upstream types a `ref`
@@ -7916,7 +7881,7 @@ environment retains their frame slots — while direct nested calls keep the
 loan-free declaration-to-call capture model. A method-call spelling of a
 callable field (`holder.callback(1)`) is the `Invoke` of the field's read,
 which the seal allocates (`Seal::respelled`), and MIR calls through the
-field's place (`Flatten::field_invocation`), so a closure environment
+field's place (`Emitter::invocation`), so a closure environment
 rehydrates from stable storage; `def(...)`-typed fields and elements are
 rejected at declaration to match current Mojo, so no production path
 reaches it from a field today, and it stays only as the invocation shape
@@ -8280,7 +8245,7 @@ they follow a call's callee, and neither backend looks it up from the
 type. Every struct whose destruction may run code has one: a struct
 declaring no `__deinit__` over droppable fields gets a synthesized
 `S.__deinit__(deinit self)` with an empty body, marked `nodebug` and
-`synthesized` (`mir::lower_unit` for `LoweringUnit::Destructor`), as
+`synthesized` (`mir::emit_unit` for `LoweringUnit::Destructor`), as
 upstream synthesizes a `__del__` for every struct that declares none;
 drop liveness, which lays out a `deinit` parameter per field, then destroys
 each field at entry by its own named `drop.place`, so a drop of the struct names the destructor and reaches its
@@ -8372,15 +8337,15 @@ move scan's replay says the replaced value is initialized on every path
 rejects a refill of a field only some paths moved out
 (`module_scope_maybe_moved_refill`; upstream rejects every file-scope
 statement). A temporary an expression region's argument makes dies in
-that region: `Flatten::region` ends its anchors' `lifetime.keep_alive`s
-inside the region (`mir/lower_expr/ctrl.rs`), so an `or`'s operand
+that region: `Emitter::region` ends its anchors' `lifetime.keep_alive`s
+inside the region (`mojito-emit/src/operators.rs`), so an `or`'s operand
 temporary is not kept live past the join where only one arm defined it.
 A storage destroy, a variant store (one
 `destructors` entry per alternative, the `__deinit__` the replaced payload
 runs under that tag, as upstream's `Variant.__del__` names each under its
 tag test), and an owned closure capture (released at the closure's death)
 name theirs from their types, respelled by the same `lower_lifecycle`.
-A storage destroy's is named from MIR lowering on
+A storage destroy's is named from the emitter on
 (`mir::name_teardown_destructors`, `mir/teardown_calls.rs`, rerun by
 drop elaboration's `LifetimeCheck::emit_destructor_calls` and by a pass
 that retypes one). A storage destroy, `pointer.destroy`, and a
@@ -8430,8 +8395,8 @@ from the type (`mir::destroyed_structs`, and the drop glue of
 `kgen_to_llvm/lower_kgen_to_llvm/drops.rs`); a named drop's fields are its
 destructor's to name.
 
-Copies and moves name their constructor the same way, from MIR lowering on:
-`mir::name_constructors` (`mir/constructor_calls.rs`) sets each copying or
+Copies and moves name their constructor the same way, from the emitter on:
+`mir::name_constructors` (`mojito-emit/src/calls.rs`) sets each copying or
 moving `UseVar`, each `CopyValue`, each owned `MakeClosure` capture, each
 `MakeVariant` payload store, and each
 `MethodCall` result adapter's `constructor` to the
@@ -8443,7 +8408,7 @@ resolves to no written constructor) becomes `mir::struct_copy`'s: the call
 of the struct's recorded `__copyinit__` with its arguments as
 `instantiated_args`, or a `CopyValue` where its copy is trivial, which
 leaves the binding no longer in place. Lowering runs it on every body once the member tables exist (the
-`close_register_types` loops of `lower_program` and `lower_package_unit`),
+`close_register_types` loops of `lower_program` and `emit_package_unit`),
 and each later producer of a copy or move reruns it: drop elaboration after
 copy elision, `inline-parametric` after a splice substitutes a callee's
 types (which names the drops it substitutes the same way,
@@ -8455,7 +8420,7 @@ struct whose every field copies or moves without running code) name none
 and stay a value copy. A struct declaring none over fields whose copy or
 move may run code gets a synthesized `S.__copyinit__(out self, *, copy:
 Self)` and `S.__moveinit__(out self, deinit existing: Self)`
-(`mir::lower_unit` for `LoweringUnit::{CopyConstructor, MoveConstructor}`,
+(`mir::emit_unit` for `LoweringUnit::{CopyConstructor, MoveConstructor}`,
 listed by `CheckedProgram::{synthesizes_copy_constructor,
 synthesizes_move_constructor}` where the struct's `IsTriviallyCopyable` or
 `IsTriviallyMovable` conformance is possible but not unconditional; the
@@ -8478,7 +8443,7 @@ fields only of a struct recording no such member).
 
 An `@fieldwise_init` struct declaring no `__init__` gets a synthesized
 `S.__init__` (`declare::fieldwise_declaration` and
-`mir::lower_fieldwise_members` for `LoweringUnit::FieldwiseConstructor`), as upstream's
+`mir::fieldwise_frame` for `LoweringUnit::FieldwiseConstructor`), as upstream's
 `StructEmitter::synthesizeFieldwiseInit` declares one: `nodebug` and
 `synthesized`, its declaration restating the struct's parameters as a
 written constructor's does, one parameter per field named after it, and
@@ -8495,7 +8460,7 @@ copied place is copied in the caller and moved in, a transfer or temporary
 is moved in once, as the pin runs them
 (`assets/ok/fieldwise_init_owned_arguments.mojo`). MIR lowers the
 construction as any call, keeping its keyword operands, and
-`fill_omitted_arguments` places them by the parameter names of the
+`filled_defaults` places them by the parameter names of the
 `S.__init__` declaration, as upstream binds keywords against the selected
 `__init__`'s signature. The constructor inlines like any `nodebug` one,
 so `sroa` and `mem-2-reg` see its field stores and an unread struct
@@ -8685,9 +8650,9 @@ current Mojo:
   call-result slot when the converting constructor reads it; a conditional
   expression not proven register-passable is one too
   (`Node::indirect_result`). A consumer with a destination (a declaration,
-  a `return`, an aggregate element) lowers through `Flatten::expr` and
+  a `return`, an aggregate element) lowers through `Emitter::value` and
   takes the value into it. Every other consumer lowers through
-  `Flatten::expr_c` (`mir/call_results.rs`), which returns upstream's
+  `Emitter::materialize` (`mojito-emit/src/calls.rs`), which returns upstream's
   `CValue`: such a result is bound right after its producer to one hidden
   slot (`$call_result_tmp_r<N>`, `mir::CALL_RESULT_SLOT`), in place when
   the call cannot raise, and a conditional expression's value is the
@@ -8695,12 +8660,12 @@ current Mojo:
   convention: a read argument, receiver, or operand reads it once
   (`read_c`, a whole `LoadPlace`), an owned one takes it (`take_c`, a
   `UseVar Forward` its call setup moves to the call), a `ref self` receiver
-  binds its place, a field read projects it (`load_temporary_field`), a
+  binds its place, a field read projects it (`copied_field`), a
   field transfer (`mk().s^`) moves out of its projection
-  (`temporary_field_place`), leaving a hole the slot's destruction reports
+  (`unstored_place`), leaving a hole the slot's destruction reports
   as upstream's `(expression temporary)`, a
-  condition reads it for its `x.__bool__()` test (`condition_value` over
-  `truthiness_operand`, which passes an operand the check did not prove
+  condition reads it for its `x.__bool__()` test (`condition` over
+  `hold_tested_operand`, which passes an operand the check did not prove
   register-passable, an `ImplicitOp::Read { by_address: true }` on the
   operand an `ImplicitOp::Truthy` node wraps, as the address of its place or storage, the
   `!lit.ref` upstream's `x.__bool__()` takes, and reads a register-passable
@@ -8709,7 +8674,7 @@ current Mojo:
   its contract on the `Truthy` node, `checked::CheckedTruthinessCall`, so a
   raising `__bool__` raises from a condition, a `not`, or an `and`/`or`
   operand as upstream's does), and a discarded
-  statement leaves it dead at its definition (`discard_result`). The call
+  statement leaves it dead at its definition (`eval`). The call
   is the slot's last use, so its `DropVar` follows the call, before the
   enclosing expression continues. A call operand's convention is its
   call's, as upstream's call emission reads each argument's off the
@@ -8720,26 +8685,26 @@ current Mojo:
   `not`'s — records `CheckedCallee::conventions`
   (`record_call_conventions`, `record_operand_convention` in
   `checker/places.rs`). Lowering binds each operand by it before lowering
-  it (`Flatten::bind_call_operands`, `OperandBinding`), and
-  `Flatten::operand_c` reads a temporary (`Node::binds_temporary`, a
+  it (`Emitter::call_operands`, `OperandBinding`), and
+  `Emitter::operand` reads a temporary (`Node::binds_temporary`, a
   recorded parameter value included) its call binds to a `read`
   parameter and takes any other. A receiver returned in registers that a `ref
   self` binds is materialized in a `$mat_r` slot, as upstream's
   `getLValueForResult` gives an rvalue storage. An implicitly copied
   memory-only `deinit self` receiver owning droppable storage is copied
   into a slot of its own whose `ref.make` the call takes and consumes
-  (`Flatten::copy_consuming_receiver`), as upstream's `DeinitMem` operand
+  (`Emitter::consumed_copy`), as upstream's `DeinitMem` operand
   is the copy's temporary; a register-passable copy is the owned value
   the call takes. A loan-carrying memory-only temporary is bound
   to its call-result slot with its loans on that slot: by its argument
   anchor where the call lets arguments anchor, and otherwise by
-  `Flatten::loaned_call_result`, so a construction's argument, a condition,
+  `Emitter::loaned_call_result`, so a construction's argument, a condition,
   a subscript base, or a discarded view destroys it through that slot. A
   register-passable one keeps its `$arg_loan_r` anchor or `$mat_r` slot.
 - A named place bound to a read parameter (`BorrowReadArgument`) is read
   where it lies, and a memory-only one is passed by address, as upstream
-  passes a memory-only `read` argument: `lower_call_operand`
-  (`mir/calls.rs`) passes it as the place's immutable `ref.make` when the
+  passes a memory-only `read` argument: `call_operand`
+  (`mojito-emit/src/calls.rs`) passes it as the place's immutable `ref.make` when the
   check judged the parameter by address, so the ownership analysis
   classifies a shared read of that place and the VM binds the parameter to
   the caller's storage. The checker marks a read argument
@@ -8755,7 +8720,7 @@ current Mojo:
   `Node::is_fresh_temporary` answers yes for them: `count([M(1)])` reads
   the list's call-result slot, which dies after the call, `take([M(1)])`
   takes it, and `_ = [M(1)]` discards it. An `in` test's container is its
-  `__contains__` receiver, lowered by `lower_method_receiver`, so
+  `__contains__` receiver, lowered by `anchored_receiver`, so
   `"b" in strs()` destroys the list after the test. A `Bool(x)`
   conversion is `Bool.__init__[T: Boolable]`'s call, so it reads its
   argument as that read parameter, as `Int(x)` and `Float64(x)` do
@@ -8778,15 +8743,15 @@ current Mojo:
 - A struct operator is its dunder's method call, so its operands bind as a
   receiver and an argument do. An operand a comparison's requirement, a
   `not`'s `__bool__`, or a chain link's dunder binds to a `read`
-  parameter or receiver is read by `lower_operator_operand` in its
+  parameter or receiver is read by `operator_operand` in its
   call-result slot when it is a temporary, so it dies when the dunder
   returns. A chained comparison's middles are never read so: the chain
-  owns them (`chain_middle`, `bind_chain_operands`). A place operand a chain
+  owns them (`chain_middle`, `chain_middle`). A place operand a chain
   link's dunder or a bound's requirement reads — a named struct, or an
   element an accessor returns by reference (`xs[0]`, `t[0]`) — is marked
   `BorrowReadArgument` (`borrow_operator_operand`, which a link applies to
   its receiver, the method call having marked its argument), and
-  `lower_operator_operand` reads it where it lies, as a read call argument
+  `operator_operand` reads it where it lies, as a read call argument
   is read: no copy, so nothing to destroy. An
   operator's result is a fresh temporary as a call's is
   (`Node::is_fresh_temporary`), for this binding and for a field read off it.
@@ -8799,13 +8764,13 @@ current Mojo:
   borrowable-argument filters, the copy demands, the chain middle, the
   `.copy()` receiver, and `^`, which is a no-op on it — and
   `Node::is_fresh_temporary` reads the same contract, so a read argument,
-  an operator operand, a method receiver (`lower_method_receiver`), a field
+  an operator operand, a method receiver (`anchored_receiver`), a field
   read, a chain middle (`chain_middle`), and a discarded statement
-  (`discard_result`) use it as a call result. A `ref` getter, a
+  (`eval`) use it as a call result. A `ref` getter, a
   pointer subscript, and a storage read stay places.
 - A field read off an expression temporary (`print(B(1).x)`,
   `var n = B(9).name`, `(a + b).v`, `show(R(5).x)`, `W(R(1)).r.x`)
-  projects its storage (`load_temporary_field`), as `p.x` does off a named
+  projects its storage (`copied_field`), as `p.x` does off a named
   local: its call-result slot, or for a value held in a register a hidden
   `$mat_r` slot (`temporary_root_place`), as upstream materializes every
   expression temporary. The load is a place read like any other, so the
@@ -8814,8 +8779,8 @@ current Mojo:
   `read` parameter loads it at call setup — and a consuming context's
   `ImplicitOp::Copy` copies an owning field out before the slot dies. A
   field of a reference result or of a materialized temporary, which
-  `load_temporary_field` leaves alone, projects that reference's place
-  (`lower_projected_reference_place`, from `Flatten::member_expr`), so its
+  `copied_field` leaves alone, projects that reference's place
+  (`reference_result_place`, from `Emitter::member_read`), so its
   copy passes the field's place as upstream's copy of a `!lit.ref` field
   does. Only a base no storage holds keeps the register `GetField`.
 - A scalar `LoadPlace` borrows its owner for the one instruction consuming
@@ -8878,20 +8843,20 @@ current Mojo:
   move capture) removes that root from every register's provenance: the
   slot's storage backs no register any more, so `two(h^, h.v)` drops no `h`
   after the `forward` has ended it.
-- MIR lowering places the load itself at call setup, as Mojo evaluates
+- The emitter places the load itself at call setup, as Mojo evaluates
   every argument to an lvalue in source order and reads each once the last
   is evaluated. Each call lowerer opens a setup frame (`CallSetup`,
   `open_call_setup`) before its operands and closes it after its last one;
   a by-value operand that is a simple place (`setup_read`: a root or field
   chain with no reference alias, callable, or folded constant) has no lvalue
   work, so its whole read sequence — `UseVar`/`LoadPlace`, a `var` copy, an
-  implicit conversion — moves into the frame, and `close_call_setup` emits
+  implicit conversion — moves into the frame, and `close_setup` emits
   it, the receiver first and then the arguments in the contract's parameter
   order. A by-value operand with a reference result (`setup_reference`: an
   accessor subscript or a `ref`-returning call over a named root) has lvalue
   work: the receiver, index, and accessor or call run where written and
   leave the reference in a hidden `$call_ref_r` slot with setup loans
-  (`SetupReference`, `materialize_reference_result_place`), the chain's root
+  (`SetupReference`, `reference_result_place`), the chain's root
   receiver among them, and only what follows the slot — the `LoadPlace`,
   copy, conversion, and temporary binding — moves into the frame. A static
   call's receiver is a type, never a root, so a static call ends its chain
@@ -8909,7 +8874,7 @@ current Mojo:
   Mojo's call does: an operand whose lowering ends in a `UseVar Forward` (a
   `^` transfer, a forwarding slot, a conditional's result) has that forward
   moved into the frame's transfers (`CallSetup::forwards`), which
-  `close_call_setup` emits after every read, immediately before the call.
+  `close_setup` emits after every read, immediately before the call.
   So `two(x^, look(x))` and `owe(k.v, k^)` read the value before it moves,
   and a raise in a later operand finds every earlier owned operand still in
   its slot, where the `try` cleanup destroys it. A display is its
@@ -8933,7 +8898,7 @@ current Mojo:
   `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and
   `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A
   tuple display, a comprehension, a display used as a receiver or operator
-  operand (`lower_setup_operand`'s `bound` is false), and a display inside a
+  operand (`setup_operand`'s `bound` is false), and a display inside a
   nested call keep their natural types and are built where written. The
   emitter keeps the same rule: `Emitter::bound_operand` defers a display
   (`Emitter::setup_display`) for an argument and a subscript's index, and
@@ -8943,7 +8908,7 @@ current Mojo:
   register-passable type yields the value stored
   (`CheckedOp::Named`'s `yields_value`), read there too; any other yields
   its destination, whose read or copy is the call's setup's, as a plain
-  name's is. `defer_to_setup` asks `setup_read` before it marks where the
+  name's is. `defer` asks `setup_read` before it marks where the
   deferred read starts, so the store stays behind, and the emitter stores
   first by `Emitter::store_walrus_root`.
 - An element read out of pack storage (an intrinsic `TupleStorage` or
@@ -9193,7 +9158,7 @@ verifier checks against the callee's declaration; a `deinit` one
 (upstream's `DeinitMem`) makes the call consume the storage its receiver
 operand addresses (`MirInstr::consumed_receiver` over
 `OperandAddresses::made`): a memory-only receiver is a mutable `ref.make`
-of that storage (`Flatten::consume_receiver`, and drop elaboration's
+of that storage (`Emitter::consuming_receiver`, and drop elaboration's
 destructor call for a dying part), and a register-passable one, which the check marks
 `ImplicitOp::Consume { by_address: false }`, is the owned value moved
 out of it (`MirInstr::take_place`), consuming no place at the call; the
@@ -9223,7 +9188,7 @@ transfers) once they all ran, and only then raises, so a raising callee has
 consumed its operands while a later operand's raise abandons them. At a
 raise point every value still owned must already be consumed: with no
 enclosing `try`, all of them; inside one, those declared in the region,
-while the rest flow to its target. An `except` arm, the one MIR lowering
+while the rest flow to its target. An `except` arm, the one the emitter
 synthesizes for a `try`/`finally` without one included, starts from the
 join of the states the raises naming its `try` reach it with; an arm no
 raise point reaches is unreachable and unchecked, and the raise the
@@ -9290,7 +9255,7 @@ The backward walk enters a `try` as `checkTryOp` walks it: the handler and
 `else` from the `try`'s live-out, then the body from the `else`'s live-in,
 or the live-out, under a frame whose leave set is the handler's live-in less
 its error binding. Each part's live-in is taken as the `try` sees it, its
-loan-generation owners added at the part's entry. MIR lowering copied each
+loan-generation owners added at the part's entry. The emitter copied each
 `finally` before the exits that cross it (*Stage 5*), so every exit is an
 ordinary terminator preceded by real instructions:
 
@@ -9450,7 +9415,7 @@ passes after it leave alone and the concrete pipelines lower per
 instance.
 
 `lower-lit` also writes each `scalar.cast` to `Bool`, the truthiness test
-MIR lowering emits for a numeric scalar, a numeric literal, or a `Bool`,
+the emitter emits for a numeric scalar, a numeric literal, or a `Bool`,
 as the `@always_inline("builtin")` `__bool__` body upstream inlines where
 it emits the call (`mir::truth_lowering`, `mojito_ir::scalar_truth`):
 `SIMD.__bool__`'s `pop.cmp ne` of the operand's `_mlir_value` against
@@ -9745,7 +9710,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`mojito_dialect::transforms::canonicalize`, R3228 and R3229), with the
   same patterns in the same order. A `lit.ref_to_pointer` that reads a
   conversion `forward` folds to a value of another type becomes the
-  `mojito.pointer_convert` of the same address it then is
+  `mojito.converted_pointer` of the same address it then is
   (`retype_reference_readers`), as upstream's `LowerLIT` lowers
   `lit.ref.to_pointer` to its operand, so the chain forwards as MIR's one
   `pointer.convert` does. A fold to a value of another type stays only
@@ -10341,7 +10306,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   removals join that function's `callee_removed_params`, a lifted body's
   even when empty; one whose run is not at hand reads every parameter. A
   runtime default is no read, since every call omitting it evaluates it at
-  the call (`mir::fill_omitted_arguments`), as upstream's callee names no
+  the call (`mir::filled_defaults`), as upstream's callee names no
   default (R1005). A nested function's candidates are its own parameters
   beside its enclosing declarations' (R973), and the binders of the
   `comptime for` regions it and each of them is declared in (R974).
@@ -10475,7 +10440,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   or a call no rewrite fits keeps (a store whose operands do not fill the
   setter's slots; a resolved `mojito.operator_call` passing a value where
   its dunder takes the operand by address, which only dialect text spells,
-  since MIR lowering makes every resolved operator a call), until `eliminate-dead-symbols` finds nothing names
+  since the emitter makes every resolved operator a call), until `eliminate-dead-symbols` finds nothing names
   it. A later round rewrites a direct call a pass made since (a function
   value a fold turned into a call), and the generator's record then keeps
   the arguments its clone removed. The package seam clones too, as
@@ -10615,7 +10580,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   upstream's lifecycle calls are static; a value carries no instance name
   of its own.
 - **Two seams, once per body.** `CompiledProgram::elaborated_mir` imports
-  the program's own bodies, as the MIR lowering left them, as
+  the program's own bodies, as the emitter left them, as
   `kgen.generator` ops keeping their slots (`import_parametric_program`),
   elaborates their drops and lowers them with the dialects' `lower-lit`
   (`lower_lit_pipeline`, the `drops.elaborate` and `lower-lit` spans), and
@@ -10630,7 +10595,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   finishing hook (`package::finish_package_body`, a
   `mir::text::package::BodyFinish`) runs
   `dialect::transforms::pre_elaboration::finish_package_body` as each body
-  is first materialized, importing the body as the MIR lowering left it,
+  is first materialized, importing the body as the emitter left it,
   keeping its slots, and elaborating its drops and lowering it with
   `lower_lit_pipeline` first; with the pipeline off,
   `package::lower_package_body` runs drop elaboration and `lower-lit`
@@ -10701,9 +10666,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   analog, runs the named passes over a module in dialect text
   (`dialect::print::parse_module`), verifying after each, and prints it
   (`print::named_text`); no pass runs unasked. Given an artifact
-  (`dialect::artifact`: the module `emit-mir` prints, or format 1 MIR text,
-  which is imported first), it runs the passes on the artifact's module in
-  place and prints an artifact, so `opt` with no pass upgrades MIR text;
+  (`dialect::artifact`: the module `emit-mir` prints), it runs the passes
+  on the artifact's module in place and prints an artifact;
   `--emit-dialect` takes the version off. An artifact every function of
   which is concrete is imported as `kgen.func`s when it is given only
   passes that run over them. `tests/dialect_pass_test.rs` pins each case
@@ -10807,7 +10771,7 @@ its reference pack (a slot whose stored value differs from its type only
 in that pack's erased origin) and then the element's slot, and `sccp` folds
 `Int64(n)`, or `is.fpclass`'s class test `a | b` over two typed `comptime`
 bindings, each read as its declared type's constant
-(`Flatten::param_value_register_at`). With the pipeline off, nothing
+(`Emitter::param_constant_at`). With the pipeline off, nothing
 folds, and the check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation
@@ -10980,7 +10944,7 @@ its body, whose terminator ends the enclosing block (`tryRemovingLoop`):
 every `inlined_cf_scope` loop an inlined body leaves goes, so `cse` sees
 the inlined values in one scope. Each `try` no raise names is then
 replaced by its body and, when the body completes, its `else`
-(`removeTrivialTry`), a `try` whose `finally` MIR lowering copied out
+(`removeTrivialTry`), a `try` whose `finally` the emitter copied out
 among them. Last, after an `if` whose `then` arm cannot fall through, the
 condition reads `false` in the rest of its block, and `true` after one
 with no elifs whose `else` arm cannot
@@ -11457,7 +11421,7 @@ For a homogeneous `var **kwargs: T` collector, the checker leaves explicit param
 binding unchanged and type-checks unmatched keyword values as `T`. The same
 logic participates in generic inference and in free, instance, static, and
 bounded-trait method selection. As upstream's call emission does, the call
-builds the collector: `mir::fill_omitted_arguments` emits the implicitly
+builds the collector: `mir::filled_defaults` emits the implicitly
 linked, self-hosted `StringDict[T]`'s empty constructor into a forwarding
 slot, one `_insert` per unmatched keyword in call-site order (keyed by the
 keyword's `StringLiteral`), and passes the slot at the collector's
@@ -11470,7 +11434,7 @@ beside it is rejected, as at the pin
 operand to the collector's slot whole, an owned argument, and the verifier rejects a call of a
 keyword-collecting callee that passes none at its slot. A call through a
 function value or a `def(...)` bound is filled by its function type, its
-`*args` collector included (`collect_through_contract`), and the emitter builds the same ops
+`*args` collector included (`call_operands_into`), and the emitter builds the same ops
 (`mojito_ir::collectors::{keyword_collector_type, collected_keywords}`).
 `mut`, `ref`, and memory-only `read` parameters bind the address their
 operand is, as upstream's callee binds the `!lit.ref` its `lit.call` passes;
@@ -11497,7 +11461,7 @@ Method calls are normal function calls with a receiver convention:
 - ordinary `mut` and `ref` method parameters bind their operands' addresses
 
 A subscript is such a call of the instance the elaborator selected, since
-MIR lowering names it as its accessor's call; the VM never chooses a dunder
+the emitter names it as its accessor's call; the VM never chooses a dunder
 by name or arity.
 
 ### Moves And Drops At Runtime
@@ -11544,7 +11508,7 @@ arguments or the `try`'s results. A raise naming a `try`
 that handler's arguments, and binds the error to the handler's variable; the label names a `try` of the same
 function, so the frame stack is untouched. A `return`, `break`, or
 `continue` crosses `try` levels as it crosses any other, and each
-`finally` it crosses already ran before it, copied there by MIR lowering.
+`finally` it crosses already ran before it, copied there by the emitter.
 A raise out of the function takes its call's raise edge in the caller,
 untouched by every `try`.
 
@@ -11672,7 +11636,7 @@ comprehension clause binds the same hidden binder, but lowers in MIR as an
 expression, so the splice keeps its tuple target's `Destructure` as the
 clause's `unpack` (`CheckedComprehensionUnpack`) and MIR's
 `comprehension_clauses` lowers it right after the binder, through
-`lower_destructure`. The splice is a `MutVisitor` that reaches every block
+`destructure`. The splice is a `MutVisitor` that reaches every block
 before the walk descends into it, lambda bodies included. HIR declares the
 leaves of a destructuring statement, in source order and after its value
 (`HirStmt::declared`), so a leaf that shadows a parameter has a slot of its
@@ -11696,11 +11660,11 @@ reads it, and its own binders in scope, so a conversion
 (`None` into `Optional[Int]`) is recorded at the trait. A trait method
 declaring a parameter default is a lowering unit (`LoweringUnit::TraitMember`)
 whether or not it has a body, and MIR lowers a bodiless one's defaults
-(`lower_requirement_defaults`) into `TraitRequirement::defaults`: a literal
+(`emit_defaults`) into `TraitRequirement::defaults`: a literal
 or a conversion of one as its constant, any other default as the lifted
 `$default$Trait.method$param` function over the binders it reads, the
 trait's `_Self` and the requirement's own.
-`mir::fill_omitted_arguments` then fills a call of a trait-dispatch symbol,
+`mir::filled_defaults` then fills a call of a trait-dispatch symbol,
 a method call or a subscript, from the trait member's declaration when the
 requirement has a body, else from the requirement the bound declares
 (`DefaultedCallee`), binding the requirement's own binders to the
@@ -11720,7 +11684,7 @@ solved type (`CallableOriginSignature::default_solves`,
 `MethodSig::default_solves`), which a call omitting the argument adds to
 its own solve as an argument of that type. The checked declaration records
 it at `AnnotationSite::{FunctionParamDefault, MethodParamDefault}`
-(`CheckedSignature::default_param`), the type `lower_default` evaluates
+(`CheckedSignature::default_param`), the type `emit_defaults` evaluates
 the default at.
 
 The VM is a consumer of the elaborator's concrete `kgen.func` ops at the
@@ -11822,39 +11786,22 @@ declarations, verified, carrying `mojito.artifact_version`, and printed
 once in a fresh context with its given names kept
 (`dialect::artifact::write_artifact`). `dialect::artifact::read_artifact`
 reads it back (parse, version, op and symbol verifiers, export, MIR
-verifier) or reads a format 1 MIR text artifact through `load_artifact`;
-nothing writes format 1 since R3285. The rest of this section describes
-MIR text, format 1, which the pass goldens and the package format's bodies
-still spell.
+verifier). Format 1, MIR text, is retired (`docs/non-goals.md`): the rest
+of this section describes MIR's printed text, which `disassemble` writes
+for inspection and tests, and which nothing reads.
 
 `mir::text` owns the matching version constants, closed mnemonic vocabulary,
 and the canonical `disassemble` entry point. The printer rejects MIR invariant
 or verifier findings before emitting any text, serializes checked semantic
 metadata directly without AST or `Debug` reconstruction, and normalizes
-unordered tables through sorted borrowed views. The later parser must share
-this vocabulary.
+unordered tables through sorted borrowed views.
 
-`mir::text::parse_artifact` owns the inverse syntax boundary. It validates UTF-8
-bytes, parses a Mojo-independent spanned schema tree, and decodes the complete
-schema — every instruction, terminator, type, origin, and declaration-metadata
-form the printer emits — while retaining an `ArtifactSourceMap` separate from
-serialized Mojo source locations. Nested `try` regions decode through their
-own dense per-region block namespaces and are deliberately absent from the
-source map: the enclosing instruction path brackets them, and the canonical
-verifier resolves only function-level block paths. Parsing does not invoke semantic MIR verification:
-`mir::text::verify_artifact` composes the canonical `mir::verify` pass on the
-returned `ParsedArtifact` and maps each finding to its assembly span (block,
-then function, then artifact-root precision) by parsing the verifier's
-canonical `MIR function '<name>' [block <n>]` message prefixes — the one
-sanctioned consumer of that spelling. `load_artifact` bundles parse-then-verify
-as the loading gate artifact execution sits behind; verification policy itself
-never moves out of `mir::verify`. `artifact::run_artifact` composes the
-artifact reader, whose format 1 gate that is,
+`artifact::run_artifact` composes the
+artifact reader
 with the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`
 (the CLI `exec` subcommand's engine): the artifact is a drop-elaborated
 program, which may be generic. A module's generators are elaborated where
-they were read (`native::elaborate::elaborate_module`), and MIR text is
-imported as a module first (`elaborate`). Either becomes the
+they were read (`native::elaborate::elaborate_module`) and become the
 elaborator's `kgen.func` ops from its entry roots, finished with the
 optimizing pipeline, as a compiled source program is. It is not drop-elaborated or
 ownership-analyzed again. The composition lives in

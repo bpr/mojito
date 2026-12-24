@@ -322,7 +322,7 @@ impl FuncRef {
 ///
 /// Upstream's throwing `lit.call` returns an `i1` error flag as its result
 /// 0 and takes the error slot `findNearestErrorSlot` returns as its
-/// `ByRefError` argument, which the callee's raise writes. MIR lowering
+/// `ByRefError` argument, which the callee's raise writes. The emitter
 /// follows the instruction with an `if` on `flag` whose `then` region
 /// marks `error` initialized and raises (`addErrorRegions`), so each raise
 /// point is its own region exit; `flag` is a result of the instruction,

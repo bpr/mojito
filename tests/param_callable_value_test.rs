@@ -1,5 +1,5 @@
 use mojito::ct::CtValue;
-use mojito::mir::{MirInstr, lower_checked_program, nested_instructions};
+use mojito::mir::{MirInstr, emitted_program, nested_instructions};
 use mojito::{BackendKind, Compiler, LinkOptions, TyArg, elaborate};
 
 const PARAMETRIC_CAPTURE: &str = r"
@@ -44,7 +44,7 @@ fn callable_value_parameter_is_a_hidden_typed_mir_local() {
     .expect("link callable value parameter");
     let elaborated = elaborate(linked).expect("elaborate callable value parameter");
     let checked = mojito::check_program(&elaborated).expect("check callable value parameter");
-    let mir = lower_checked_program(&checked);
+    let mir = emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -95,7 +95,7 @@ fn nested_callable_symbol_is_named_wherever_declared() {
     .expect("link nested callable symbols");
     let elaborated = elaborate(linked).expect("elaborate nested callable symbols");
     let checked = mojito::check_program(&elaborated).expect("check nested callable symbols");
-    let mir = lower_checked_program(&checked);
+    let mir = emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -249,7 +249,7 @@ fn generic_callable_contract_defaults_override_implementation_defaults() {
     .expect("link generic callable conformance");
     let elaborated = elaborate(linked).expect("elaborate generic callable conformance");
     let checked = mojito::check_program(&elaborated).expect("check generic callable conformance");
-    let mir = lower_checked_program(&checked);
+    let mir = emitted_program(&checked);
     let function = mir
         .functions
         .iter()

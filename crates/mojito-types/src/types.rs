@@ -2695,7 +2695,7 @@ pub fn mlir_value_operand(arg: &mojito_ast::ast::ParamArg) -> Option<mojito_ast:
 ///
 /// This form exists only in the discovery round: the specialization fixpoint
 /// rewrites every occurrence into a construction of the linked range struct
-/// at its dtype before MIR lowering.
+/// at its dtype before the emitter.
 pub fn scalar_range_parts(ty: &TyKind) -> Option<(&'static str, mojito_ast::ast::Dtype)> {
     let TyKind::Struct(name, arguments) = ty else {
         return None;

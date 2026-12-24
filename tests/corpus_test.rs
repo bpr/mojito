@@ -26,12 +26,9 @@
 //! - `verify::<category>::<name>` — the production `Compiler`'s
 //!   drop-elaborated MIR (`elaborated_mir`), re-verified, over every
 //!   executable fixture category.
-//! - `roundtrip::<category>::<name>` — canonical-text round trips over the
-//!   production `Compiler`'s drop-elaborated MIR of every executable
-//!   fixture's own bodies: disassemble → parse →
-//!   re-disassemble must reproduce the text byte-for-byte. The second
-//!   disassembly re-runs the canonical verifier and schema findings on the
-//!   parsed program, so it is also the artifact-side semantic gate.
+//! - `roundtrip::<category>::<name>` — the module the emitter built of
+//!   every executable fixture, printed, parsed, and reprinted, which must
+//!   reproduce the text byte-for-byte.
 //! - `origin_ok::<name>` / `origin_error::<name>` — production `Compiler`
 //!   accept/reject for checked-origin fixtures.
 //! - `ownership_ok::<name>` / `ownership_error::<name>` — the standalone
@@ -50,7 +47,10 @@
 //! corpus.
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use mojito::mir::text::{disassemble, parse_artifact};
+use mojito::dialect;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::print::{named_text, parse_module};
 use mojito::{Compiler, CompilerError, OwnershipError};
 use std::collections::HashSet;
 use std::fs;
@@ -585,16 +585,16 @@ fn compile(path: &Path) -> Result<mojito::CompiledProgram, Failed> {
         .map_err(|error| fail(format!("compile: {error}")))
 }
 
-/// Canonical executable MIR for a fixture: its own drop-elaborated bodies,
-/// beside the imported package's declarations they name. The package
-/// bodies its elaboration reaches are reprinted with the whole artifact by
-/// the `artifact` group's `emit_mir`.
+/// The module the emitter built of a fixture's own functions (`mojito
+/// import-mojo`). The whole artifact, package bodies and all, is written,
+/// read, and run by the `artifact` group.
 fn roundtrip_text(path: &Path) -> Result<String, Failed> {
-    disassemble(compile(path)?.elaborated_mir())
-        .map_err(|error| fail(format!("disassemble: {error}")))
+    compile(path)?
+        .import_mojo()
+        .map_err(|error| fail(format!("print the module: {error}")))
 }
 
-/// The first line where two disassemblies diverge, for a readable failure.
+/// The first line where two prints diverge, for a readable failure.
 fn first_divergence(first: &str, second: &str) -> String {
     for (number, (left, right)) in first.lines().zip(second.lines()).enumerate() {
         if left != right {
@@ -618,30 +618,14 @@ fn roundtrip_trials(trials: &mut Vec<Trial>) {
             total += 1;
             let name = format!("roundtrip::{label}::{}", stem(&path));
             trials.push(Trial::test(name, move || {
-                // A program schema 1.0 cannot represent is exactly the finding
-                // this group exists to surface.
                 let first = roundtrip_text(&path)?;
-                let parsed = parse_artifact(first.as_bytes(), stem(&path)).map_err(|report| {
-                    let details: Vec<String> = report
-                        .diagnostics
-                        .iter()
-                        .map(|diagnostic| {
-                            format!(
-                                "{} at bytes {}..{}: {:?}",
-                                diagnostic.message,
-                                diagnostic.span.0,
-                                diagnostic.span.1,
-                                &first[diagnostic.span.0.min(first.len())
-                                    ..diagnostic.span.1.min(first.len())]
-                            )
-                        })
-                        .collect();
-                    fail(format!("parse: {report}\n{}", details.join("\n")))
-                })?;
-                // Reprinting re-runs the canonical verifier plus schema
-                // findings on the parsed program — the artifact-side gate.
-                let second = disassemble(&parsed.program)
-                    .map_err(|error| fail(format!("re-disassemble: {error}")))?;
+                let mut ctx = Context::new();
+                dialect::register(&mut ctx)
+                    .map_err(|error| fail(format!("register: {}", error.disp(&ctx))))?;
+                let module = parse_module(&mut ctx, &first)
+                    .map_err(|error| fail(format!("read: {}", error.disp(&ctx))))?;
+                let second = named_text(&ctx, module)
+                    .map_err(|error| fail(format!("reprint: {}", error.disp(&ctx))))?;
                 if first != second {
                     return Err(fail(first_divergence(&first, &second)));
                 }

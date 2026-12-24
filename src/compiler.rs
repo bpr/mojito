@@ -19,6 +19,7 @@ use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use mojito_dialect::pliron::printable::Printable;
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -37,6 +38,9 @@ use std::sync::{Arc, OnceLock};
 pub struct CompiledProgram {
     checked: CheckedProgram,
     mir: MirProgram,
+    /// The functions of [`Self::mir`] each emission unit defined, in unit
+    /// order.
+    units: Vec<std::ops::Range<usize>>,
     /// [`Self::mir`] after the dialects' drop elaboration and `lower-lit`,
     /// exported.
     lit_lowered: OnceLock<MirProgram>,
@@ -55,7 +59,7 @@ pub struct CompiledProgram {
     /// The compile-time defines the elaborator's `get_env` folds read.
     defines: CompileTimeDefines,
     /// The compiled package the program imports, whose bodies were checked
-    /// and lowered when it was built.
+    /// and emitted when it was built.
     package: Option<Arc<ImportedPackage>>,
     /// Run the pre-elaboration pipeline over the program's own bodies, and
     /// the post-elaboration pipeline over the concrete program.
@@ -81,21 +85,33 @@ impl CompiledProgram {
 
     /// The program's declarations: built from the checked program before
     /// any body ([`crate::mir::declare_program`]), linked with an imported
-    /// package's, and holding what the lowering lifts as it lowers (nested
-    /// `def`s, closure storages, compile-time expression functions). The
-    /// emitter reads them as MIR's lowering does.
+    /// package's, and holding what the emitter lifts as it emits (nested
+    /// `def`s, closure storages, compile-time expression functions).
     pub const fn declarations(&self) -> &crate::mir::MirDeclarations {
         &self.mir.declarations
     }
 
-    /// Parametric MIR: the ownership-verified, pre-drop MIR produced by the
-    /// authoritative compiler pipeline, whose generic bodies still name their
-    /// parameters and whose control flow is still structured. The later phases derive from it. With an imported
+    /// Parametric MIR: the emitted `kgen.generator`s exported, their
+    /// ownership checked and no drop inserted, whose generic bodies still
+    /// name their parameters and whose control flow is still structured. The
+    /// later phases derive from it. With an imported
     /// package it holds the program's own functions and declarations, with
     /// the package's declarations attached, each resolved the first time a
     /// lookup names it; the package's bodies stay in the package.
     pub const fn mir(&self) -> &MirProgram {
         &self.mir
+    }
+
+    /// The names of the functions each emission unit
+    /// ([`CheckedProgram::lowering_units`]) defined, in unit order: a
+    /// function two units lift is the first one's.
+    pub(crate) fn unit_functions(&self) -> impl Iterator<Item = Vec<String>> {
+        self.units.iter().map(|range| {
+            self.mir.functions[range.clone()]
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
     }
 
     /// The compiled package the program imports, if any.
@@ -400,6 +416,27 @@ impl CompiledProgram {
                     .invariant_errors
                     .extend_from_slice(package.bodies.findings(name));
             }
+            // An own body no entry reaches still names the clones it
+            // calls, whose generators the elaboration never asked for.
+            let called: BTreeSet<&str> = artifact
+                .functions
+                .iter()
+                .flat_map(|(_, function)| crate::mir::nested_instructions(&function.body))
+                .filter_map(crate::mir::direct_call_target)
+                .filter(|name| {
+                    mojito_symbol::symbol::removed_argument_generator(name) != *name
+                        && !artifact
+                            .declarations
+                            .functions
+                            .iter()
+                            .any(|declaration| declaration.lowered_name == **name)
+                })
+                .collect();
+            let clones: Vec<_> = called
+                .into_iter()
+                .filter_map(|name| package.declarations.function(name).cloned())
+                .collect();
+            artifact.declarations.functions.extend(clones);
             // The artifact materializes every declaration, so its verdict
             // is the whole package's.
             artifact
@@ -426,7 +463,7 @@ impl CompiledProgram {
             .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
-    /// This program as the lowering built it ([`Self::mir`]), as text: the
+    /// This program as the emitter built it ([`Self::mir`]), as text: the
     /// dialects' module `lower-semantic-cf` and `check-lifetimes` read, its
     /// bodies keeping their slots, holding no drop, after upstream's
     /// `kgen-translate -import-mojo`. It is no artifact, so `exec` refuses
@@ -683,7 +720,7 @@ pub enum CompilerError {
     Ownership(OwnershipError),
     /// Typed-MIR semantic verification findings — compiler invariant
     /// violations, never user errors: the checker accepted the program, so an
-    /// entry here means lowering produced metadata the backend must refuse.
+    /// entry here means the emitter produced metadata the backend must refuse.
     Verify(Vec<String>),
     /// The elaborator refused to instantiate a body the entry roots reach.
     Elaborate(MonoError),
@@ -904,7 +941,7 @@ impl Compiler {
     /// Link in-memory source as `entry` and check it, importing the bundled
     /// library's package when there is one: the program is checked against
     /// the package's installed declaration interfaces, as upstream checks a
-    /// module against an imported package, and nothing is lowered.
+    /// module against an imported package, and nothing is emitted.
     pub fn check_source(&self, source: &str, entry: &Path) -> Result<CheckedSource, CompilerError> {
         let (statements, package) = self.link_importing(|package| match package {
             Some(package) => {
@@ -920,7 +957,7 @@ impl Compiler {
     }
     /// Elaborate, check, verify, and ownership-verify an already linked
     /// statement set. Verification, ownership, artifact emission, and backend
-    /// execution all consume the one cached `MirProgram` lowered here.
+    /// execution all consume the one cached `MirProgram` emitted here.
     ///
     /// `linked` is a source link, whose library declarations are as their
     /// source spells them, so the program compiles with the library from
@@ -1020,10 +1057,8 @@ impl Compiler {
                 package.as_deref().map(|package| &package.declarations),
             )
         };
-        let mir = {
-            let _lower = timing::span("mir.lower");
-            crate::mir::lower_declared_program(&checked, declared)
-        };
+        let ctx = &mut crate::dialect::pliron::context::Context::new();
+        let (emitted, mir) = crate::emission::emit_declared_program(ctx, &checked, declared);
         timing::count("mir_functions", mir.functions.len() as u64);
         let param_stats = context.param_context().stats();
         timing::count("param_expr.interned", param_stats.interned);
@@ -1049,12 +1084,19 @@ impl Compiler {
         }
         {
             let _ownership = timing::span("ownership");
-            crate::dialect::transforms::check_lifetimes::check_program(&mir)
+            if let Some(emitted) = &emitted {
+                crate::dialect::transforms::check_lifetimes::check_emitted(
+                    ctx,
+                    emitted.module,
+                    &mir.declarations,
+                )
                 .map_err(CompilerError::Ownership)?;
+            }
         }
         Ok(CompiledProgram {
             checked,
             mir,
+            units: emitted.map_or_default(|emitted| emitted.units),
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
             complete: OnceLock::new(),
@@ -1073,7 +1115,7 @@ impl Compiler {
     /// Prepare, elaborate, and check `linked` against `package`'s installed
     /// declaration interfaces when there is one, as upstream checks a module
     /// against an imported package: the front half every package-importing
-    /// entry point shares, which lowers nothing.
+    /// entry point shares, which emits nothing.
     fn check_importing(
         &self,
         linked: &[Stmt],

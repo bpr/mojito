@@ -26,11 +26,13 @@ additional target. Pliron is a required, Rust-only dependency of the default
 build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
 `kgen.func` ops in `mojito-dialect`, which the dialects' verifier checks, are
 the concrete program both the VM and the native lowering consume, and the VM
-remains the executable semantic oracle. MIR remains the pre-elaboration form
-the elaborator's `kgen.generator` ops are imported from. The serialized
+remains the executable semantic oracle. The emitter (`mojito-emit`) builds
+every body as `kgen.generator` ops from the checked program. MIR is what
+those ops are exported to and imported from between stages, until the
+`waist-w4c` tracks of the roadmap delete it. The serialized
 backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
-elaborates as `run` does; MIR text artifacts are still read.
+elaborates as `run` does. MIR text artifacts are no longer read.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
 below `CheckedProgram`, from the native lowering upward. The arrangement here
@@ -83,7 +85,8 @@ mojito-ir          the values an op holds, below MIR and the dialects
                    the ownership, call, inlining, and folding rules
                    both crates' passes read, and the program's
                    declarations, built before any body
-mojito-mir         MIR lowering, verifier, textual round-trip
+mojito-mir         the MIR the emitted ops export to, its verifier and its
+                   text (no lowering, no reader)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)
@@ -123,14 +126,14 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    rejects, and compile-and-trap what `runtime_error` claims, per fixture in
    `conformance/assets-mojo-errors.tsv`.
 2. Unsupported semantics fail explicitly. Prefer an early, contextual checker
-   error; use `MirInstr::Unsupported` or `RuntimeError::Unsupported` only for a
+   error; use `EmitError` or `RuntimeError::Unsupported` only for a
    genuine later-phase boundary.
 3. `Compiler` owns the production pipeline:
 
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
-          -> one check (CheckedProgram) -> declarations -> HIR region tree -> MIR
-          -> kgen.generator ops
+          -> one check (CheckedProgram) -> declarations -> HIR region tree
+          -> emitter: kgen.generator ops
           -> lower-semantic-cf (each `finally` copied)
           -> check-lifetimes (ownership/liveness, drop elaboration) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops
@@ -139,10 +142,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 
 4. `CheckedProgram` is the semantic handoff. Later phases consume checked facts;
    they do not silently re-check or recover unchecked execution.
-5. MIR is the stable *pre-elaboration* waist. The elaborator consumes
-   register-typed MIR that has passed `mir::verify`, imported as
-   `kgen.generator` ops whose ownership `check-lifetimes` checked,
-   with checked declaration metadata, rather than rediscovering language
+5. The emitted `kgen.generator` ops are the *pre-elaboration* waist. The
+   elaborator consumes them, their ownership checked by `check-lifetimes`
+   and their export by `mir::verify` until the ops' verifiers hold its
+   rules, with checked declaration metadata, rather than rediscovering language
    rules from AST syntax. The VM and the native backend both run the
    elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
    no concrete MIR program is built. Moving the waist further
@@ -350,7 +353,7 @@ Every executing test goes through `Compiler` (`compile_source`,
 snippet programs that keep executable statements at module scope): the VM
 runs concrete MIR only, and no test seam runs a checked program without
 the elaborator. The raw phase functions (`link`/`parse` → `elaborate` →
-`check_program` → `lower_checked_program`) are for phase tests only, and
+`check_program` → `emission::emitted_program`) are for phase tests only, and
 a std-linked checker test checks through `Compiler::check_source`, against
 the cached package, never the whole library from source.
 - DO NOT generate narrative comments that merely restate what the code does.

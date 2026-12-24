@@ -572,7 +572,7 @@ fn a_body_with_an_untyped_slot_is_refused() {
     refused(&program, "types each of its 5 slots and no other");
 }
 
-/// The subscripts MIR lowering names as their accessors' calls have no
+/// The subscripts the emitter names as their accessors' calls have no
 /// op, by name.
 #[test]
 fn a_subscript_naming_its_accessor_is_refused_by_name() {

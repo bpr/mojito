@@ -26,8 +26,8 @@
 //! A `kgen.call_param` and a `mojito.call_method` are calls through a
 //! trait bound that elaboration resolves to a `kgen.call`, so one left in
 //! a concrete body is refused by name, as an elaboration bug. A call
-//! leaving a default is refused too: MIR writes every omitted argument
-//! into its call (`fill_omitted_arguments`), as upstream's call binding
+//! leaving a default is refused too: the emitter writes every omitted
+//! argument into its call, as upstream's call binding
 //! does. A raise edge into the slot of a typed error with fields is
 //! refused naming its owner (R2093).
 

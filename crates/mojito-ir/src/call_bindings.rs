@@ -14,9 +14,8 @@
 //! ([`loaded_call_operands`], [`spilled_call_operands`]). A checked
 //! call's operands bind as its contract says ([`OperandBinding`]), its
 //! receiver read at the call's setup ([`reads_receiver_by_value`]) and
-//! passed by address ([`receiver_by_address`]) as the MIR lowering and the
-//! emitter both pass it. A chained comparison's link binds its operands as
-//! its dunder's call does ([`chain_link_sides`]), and a middle operand
+//! passed by address ([`receiver_by_address`]) as the emitter passes it. A
+//! chained comparison's link binds its operands as its dunder's call does ([`chain_link_sides`]), and a middle operand
 //! takes the binding both of its links agree on
 //! ([`chain_operand_binding`]).
 
@@ -284,9 +283,7 @@ pub fn lends_receiver_immutably(declaration: &FunctionDeclaration, receiver_writ
 /// immutably: neither a written-back reference (`mut`/`ref`) nor an owned
 /// `var` one, so a `read`, an unspelled, and a `deinit` parameter.
 ///
-/// A reference to such a parameter's storage is immutable, the rule the
-/// MIR lowering's `read_parameters` implements from its parameters'
-/// reference and owned flags, and the emitter's from their conventions.
+/// A reference to such a parameter's storage is immutable.
 #[must_use]
 pub const fn lends_parameter_immutably(convention: Option<ArgConvention>) -> bool {
     !ArgConvention::is_reference(convention) && !matches!(convention, Some(ArgConvention::Var))

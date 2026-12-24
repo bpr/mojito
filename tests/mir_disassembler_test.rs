@@ -45,7 +45,6 @@ fn identity_program() -> MirProgram {
         callee_removed_params: Vec::new(),
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
         fresh_splices: Vec::new(),
     };
     MirProgram {
@@ -134,7 +133,6 @@ fn control_flow_program() -> MirProgram {
         callee_removed_params: Vec::new(),
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
         fresh_splices: Vec::new(),
     };
     MirProgram {
@@ -160,9 +158,9 @@ fn identity_declaration() -> MirFunctionDeclaration {
 /// The bundled library's `SIMD` declaration, which a `struct.create` of
 /// an `Int` names.
 fn simd_declaration() -> MirStructDeclaration {
-    let artifact = include_bytes!("snapshots/mir/simd_declaration.mir");
-    mir::text::parse_artifact(artifact, "simd_declaration.mir")
-        .expect("parse the SIMD declaration's artifact")
+    let artifact = include_bytes!("snapshots/artifacts/simd_declaration.mlir");
+    mojito::dialect::artifact::read_artifact(artifact, "simd_declaration.mlir")
+        .expect("read the SIMD declaration's artifact")
         .program
         .declarations
         .structure("SIMD")

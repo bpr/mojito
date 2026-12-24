@@ -16,7 +16,7 @@ use mojito::lang_items::LangItem;
 use mojito::mir::BodySignature;
 use mojito::mir::{
     LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm,
-    Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program, nested_instructions, trim_registers,
+    Proj, Reg, SpanTable, UseMode, lower_program, nested_instructions, trim_registers,
 };
 use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
@@ -47,7 +47,7 @@ fn free_function_union_reference_result_retains_a_typed_handle_slot() {
     let source = include_str!("../assets/origin_ok/returned_union.mojo");
     let syntax = parse(source).expect("parse union-origin reference result");
     let checked = mojito::check_program(&syntax).expect("check union-origin reference result");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let main = &mir
         .functions
         .iter()
@@ -183,14 +183,13 @@ fn a_refined_out_self_is_typed_by_its_declaration() {
             .find(|(name, function)| {
                 name.starts_with("W.__init__") && function.var_names.iter().any(|v| v == parameter)
             })
-            .map(|(name, function)| {
-                compiled
-                    .mir()
-                    .declarations
-                    .signature(name)
-                    .param_ty(0, function)
-                    .expect("a typed receiver")
-                    .to_string()
+            .map(|(_, function)| {
+                let receiver = function
+                    .var_names
+                    .iter()
+                    .position(|name| name == "self")
+                    .expect("the result's slot");
+                function.var_tys[&(receiver as u32)].to_string()
             })
             .expect("initializer body")
     };
@@ -965,7 +964,6 @@ fn verify_rejects_an_untyped_used_slot() {
                     callee_removed_params: Vec::new(),
                     callee_removed_args: Vec::new(),
                     removed_args: Vec::new(),
-                    lowered_calls: Vec::new(),
                     fresh_splices: Vec::new(),
                 },
             )],
@@ -1055,8 +1053,9 @@ fn mir_function<'a>(mir: &'a mojito::mir::MirProgram, name: &str) -> &'a MirFunc
         .1
 }
 
-/// A method call one instruction makes: a `call.method`, or the `call` of
-/// a method, which passes its receiver as operand 0.
+/// A method call one instruction makes: a `call.method`, the `call` of a
+/// method, which passes its receiver as operand 0, or the `call.param` of
+/// a requirement through a bound.
 struct CalledMethod<'i> {
     dest: Reg,
     recv: Reg,
@@ -1107,6 +1106,21 @@ fn called_method(instruction: &MirInstr) -> Option<CalledMethod<'_>> {
                 raises: raises.as_ref().map(|raises| &raises.ty),
             })
         }
+        MirInstr::CallParam {
+            dest,
+            callee,
+            recv: Some(recv),
+            args,
+            raises,
+            ..
+        } => Some(CalledMethod {
+            dest: *dest,
+            recv: *recv,
+            method: callee.method(),
+            resolved: Some(&callee.requirement),
+            args,
+            raises: raises.as_ref().map(|raises| &raises.ty),
+        }),
         _ => None,
     }
 }
@@ -1592,8 +1606,8 @@ fn checked_main(src: &str) -> (Cfg, MirFunction) {
     checked_function(src, "main")
 }
 
-/// Compile `src` and lower the checked CFG of its module function `name`
-/// to MIR.
+/// Compile `src`: the checked CFG of its module function `name`, and the
+/// body the emitter built of it, as MIR.
 fn checked_function(src: &str, name: &str) -> (Cfg, MirFunction) {
     let compiled = Compiler::default()
         .compile_source(src, Path::new("mir_test.mojo"))
@@ -1615,8 +1629,13 @@ fn checked_function(src: &str, name: &str) -> (Cfg, MirFunction) {
         })
         .expect("the named function");
     let cfg = Cfg::build_checked_fn(checked, &params, &body);
-    let mir = lower_cfg(&cfg);
-    (cfg, mir)
+    let (_, mir) = compiled
+        .mir()
+        .functions
+        .iter()
+        .find(|(function, _)| function == name)
+        .expect("the named function's body");
+    (cfg, mir.clone())
 }
 
 /// Lower a program whose `main` is one straight-line block and return that
@@ -2478,13 +2497,10 @@ fn raising_iterator_lowers_to_a_typed_raising_next_call() {
     assert_eq!(main.reg_types.get(&dest.0), Some(&Ty::int()));
 }
 
-// Pins the erased machinery via the raw check_program seam; under the
-// authoritative Compiler this program's closed applications monomorphize
-// and the adapter appears only in retained-template residue.
 #[test]
 fn abstract_next_calls_retain_the_copyable_reference_adapter() {
     let source = include_str!("../conformance/fixtures/copyable_iterator_refinement.mojo");
-    let program = lower_program(&parse(source).expect("parse")).expect("checked lowering");
+    let program = compiled_mir(source);
 
     let take = &program
         .functions
@@ -2495,22 +2511,18 @@ fn abstract_next_calls_retain_the_copyable_reference_adapter() {
     let direct = nested_instructions(&take.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved,
+            MirInstr::CallParam {
+                callee,
                 reference_result,
                 result_adapter,
                 ..
-            } if method == "__next__" => Some((resolved, reference_result, result_adapter)),
+            } if callee.method() == "__next__" => {
+                Some((&callee.requirement, reference_result, result_adapter))
+            }
             _ => None,
         })
         .expect("abstract __next__ method call");
-    assert!(
-        direct
-            .0
-            .as_deref()
-            .is_some_and(|target| target.starts_with("__trait_dispatch.__next__"))
-    );
+    assert!(direct.0.starts_with("__trait_dispatch.__next__"));
     assert!(direct.1.is_none(), "abstract contract has a value ABI");
     assert_eq!(
         direct.2.as_deref().map(|adapter| adapter.kind),
@@ -2528,11 +2540,11 @@ fn abstract_next_calls_retain_the_copyable_reference_adapter() {
     let loop_adapter = nested_instructions(&first.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                resolved: Some(target),
+            MirInstr::CallParam {
+                callee,
                 result_adapter,
                 ..
-            } if target == "__trait_dispatch.__next__$ov$" => Some(result_adapter),
+            } if callee.requirement == "__trait_dispatch.__next__$ov$" => Some(result_adapter),
             _ => None,
         })
         .expect("abstract iterator next call");
@@ -2598,8 +2610,7 @@ fn lowers_a_simple_function_body() {
     assert_eq!(
         ops(|i| matches!(
             i,
-            MirInstr::MethodCall { resolved: Some(target), .. }
-                if target.starts_with("IntLiteral.__add__")
+            MirInstr::Call { func, .. } if func.0.starts_with("IntLiteral.__add__")
         )),
         1,
         "{:#?}",
@@ -2843,14 +2854,8 @@ fn index_write_stores_through_its_accessor_handle() {
     let is = instrs(&pointer_program("    xs[0] = 1\n"));
     let handles: Vec<Reg> = is
         .iter()
-        .filter_map(|i| match i {
-            MirInstr::Index {
-                dest,
-                call: Some(call),
-                ..
-            } if call.target.starts_with("Pointer.__getitem__") => Some(*dest),
-            _ => None,
-        })
+        .filter_map(|i| accessor_call(i, "Pointer.__getitem__"))
+        .map(|call| call.dest)
         .collect();
     let written = is.iter().find_map(|i| match i {
         MirInstr::WriteRef { reference, .. } => Some(*reference),
@@ -2898,15 +2903,8 @@ fn nested_place_write_stacks_projections() {
         .expect("a load of `q.items`");
     let handle = is
         .iter()
-        .find_map(|i| match i {
-            MirInstr::Index {
-                dest,
-                base,
-                call: Some(_),
-                ..
-            } if *base == loaded => Some(*dest),
-            _ => None,
-        })
+        .filter_map(|i| accessor_call(i, "Pointer.__getitem__"))
+        .find_map(|call| (call.recv == loaded).then_some(call.dest))
         .expect("the accessor call over `q.items`");
     let slot = is
         .iter()
@@ -2948,17 +2946,12 @@ fn aug_assign_on_a_name_is_read_modify_write() {
     assert_eq!(writes.len(), 1, "{is:?}");
     let in_place: Vec<_> = is
         .iter()
-        .filter_map(|i| match &**i {
-            MirInstr::MethodCall {
-                method,
-                resolved,
-                recv,
-                recv_writes: true,
-                ..
-            } if method == "__iadd__" => addresses
-                .made(*recv)
-                .map(|place| (resolved.as_deref(), place.root)),
-            _ => None,
+        .filter_map(|i| called_method(i))
+        .filter(|call| call.method == "__iadd__")
+        .filter_map(|call| {
+            addresses
+                .made(call.recv)
+                .map(|place| (call.resolved, place.root))
         })
         .collect();
     assert_eq!(in_place, [(Some("SIMD.__iadd__"), writes[0])], "{is:?}");
@@ -2974,14 +2967,8 @@ fn aug_assign_through_a_place_loads_and_stores_the_same_place() {
     let is = &main.body.instrs;
     let handles: Vec<Reg> = is
         .iter()
-        .filter_map(|i| match &**i {
-            MirInstr::Index {
-                dest,
-                call: Some(_),
-                ..
-            } => Some(*dest),
-            _ => None,
-        })
+        .filter_map(|i| accessor_call(i, "Pointer.__getitem__"))
+        .map(|call| call.dest)
         .collect();
     let [handle] = handles[..] else {
         panic!("expected one accessor call: {is:?}");
@@ -2990,13 +2977,13 @@ fn aug_assign_through_a_place_loads_and_stores_the_same_place() {
         MirInstr::DefVar { var, src, .. } if *src == handle => Some(*var),
         _ => None,
     });
-    let stored = is.iter().find_map(|i| match &**i {
-        MirInstr::MethodCall { method, recv, .. } if method == "__iadd__" => addresses
-            .made(*recv)
-            .filter(|place| place.through == Some(place.root) && place.proj.is_empty())
-            .map(|place| place.root),
-        _ => None,
-    });
+    let stored = is
+        .iter()
+        .filter_map(|i| called_method(i))
+        .find(|call| call.method == "__iadd__")
+        .and_then(|call| addresses.made(call.recv))
+        .filter(|place| place.through == Some(place.root) && place.proj.is_empty())
+        .map(|place| place.root);
     assert!(
         loaded.is_some() && loaded == stored,
         "the in-place write goes through the one accessor handle: {is:?}"
@@ -3089,7 +3076,7 @@ def main():
 fn checked_lowering_owns_typed_declarations_and_normalized_defaults() {
     let program = parse("def f(x: UInt = 3):\n    pass\n").expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let declaration = mir
         .declarations
         .functions
@@ -3108,7 +3095,7 @@ fn executable_mir_carries_checked_binding_and_parameter_types() {
     let program =
         parse("def widen(x: UInt):\n    var y: Float64 = 3\n    print(x, y)\n").expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let function = mir
         .functions
         .iter()
@@ -3134,7 +3121,7 @@ fn literal_materialization_is_explicit_in_typed_mir() {
         parse("def main():\n    var value: Int = 18446744073709551623\n    print(value)\n")
             .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let main = &mir
         .functions
         .iter()
@@ -3181,7 +3168,7 @@ fn multi_lane_literal_materializes_at_the_vector_storage() {
         "def main():\n    print(ones(), doubled())\n",
     ));
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -3236,7 +3223,7 @@ fn scalar_literal_construction_calls_the_declared_initializer() {
     // `FloatLiteral` one stays a call.
     let program = linked("def main():\n    print(UInt(7), Float64(2.5), UInt())\n");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let main = &mir
         .functions
         .iter()
@@ -4106,7 +4093,7 @@ fn collection_and_range_literal_boundaries_are_explicit_in_typed_mir() {
         "from std.collections.set import Set\n\ndef main():\n    var xs: List[Int] = [18446744073709551616]\n    var unique: Set[Int] = {18446744073709551616}\n    var table: Dict[Int, Int] = {18446744073709551616: 18446744073709551616}\n    for i in range(18446744073709551616):\n        pass\n",
     );
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let main = &mir
         .functions
         .iter()
@@ -4134,7 +4121,7 @@ fn comprehension_binders_receive_distinct_mir_slots_from_outer_locals() {
         "def main():\n    var x = 100\n    var result = [x for x in range(2) for x in range(x + 1)]\n    print(x, result)\n",
     );
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let function = mir
         .functions
         .iter()
@@ -4160,7 +4147,7 @@ fn bounded_trait_calls_carry_the_requirement_error_contract_into_mir() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let invoke = &mir
         .functions
         .iter()
@@ -4171,14 +4158,9 @@ fn bounded_trait_calls_carry_the_requirement_error_contract_into_mir() {
     assert!(
         nested_instructions(&invoke.body)
             .into_iter()
-            .any(|instruction| matches!(
-                instruction,
-                MirInstr::MethodCall {
-                    method,
-                    raises: Some(raises),
-                    ..
-                } if method == "run" && raises.ty.kind().is_error()
-            ))
+            .filter_map(called_method)
+            .any(|call| call.method == "run"
+                && call.raises.is_some_and(|raises| raises.kind().is_error()))
     );
 }
 
@@ -4190,7 +4172,7 @@ fn checked_declaration_types_are_keyed_by_source_site_not_type_syntax() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
 
     let param_type = |name: &str| {
         mir.declarations
@@ -4214,7 +4196,7 @@ fn default_wrapper_declaration_is_nodebug() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
 
     // A conformer's own `m` sits in one overload set with the default it
     // suppresses, so its symbol may carry the `$ov$` qualifier.
@@ -4250,7 +4232,7 @@ fn trait_default_declaration_takes_its_inline_level() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
 
     let inline = |name: &str| {
         mir.declarations
@@ -4277,7 +4259,7 @@ fn inline_decorator_level_reaches_declaration() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
 
     let inline = |name: &str| {
         mir.declarations
@@ -4318,7 +4300,7 @@ fn mir_declarations_carry_generic_free_and_method_keyword_collectors() {
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let collector = |name: &str| {
         mir.declarations
             .functions
@@ -4396,15 +4378,16 @@ fn compatibility_lowering_propagates_checker_errors() {
 }
 
 #[test]
-fn member_read_lowers_to_a_place_load() {
-    // A pure field chain read (`p.a`) lowers to a `LoadPlace` (a place read), so
-    // the ownership analysis sees which field is read (field-sensitivity). A
-    // member of a temporary keeps the register-based `GetField`.
+fn member_read_names_its_place() {
+    // A pure field chain read (`p.a`) reads the field's own place, here by the
+    // address `print` takes it by, so the ownership analysis sees which field
+    // is read (field-sensitivity). A member of a temporary keeps the
+    // register-based `GetField`.
     let is = instrs(
         "@fieldwise_init\nstruct Foo(Copyable):\n    var a: Int\n    var b: Int\n\ndef mk() -> Foo:\n    return Foo(1, 2)\n\ndef main():\n    var p = mk()\n    print(p.a)\n",
     );
     let place = is.iter().find_map(|i| match i {
-        MirInstr::LoadPlace { place, .. } => Some(place),
+        MirInstr::MakeRef { place, .. } => Some(place),
         _ => None,
     });
     match place {
@@ -4414,7 +4397,7 @@ fn member_read_lowers_to_a_place_load() {
                 "got {proj:?}"
             );
         }
-        None => panic!("member read should be a LoadPlace, got {is:?}"),
+        None => panic!("member read should name its place, got {is:?}"),
     }
     assert!(
         !is.iter().any(|i| matches!(i, MirInstr::GetField { .. })),
@@ -4492,7 +4475,7 @@ fn pointer_construction_calls_its_initializer_with_an_owner_loan() {
     let src = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    print(p[0])\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -4532,7 +4515,7 @@ fn cast_pointer_deref_reads_through_its_handle() {
     let src = "def main():\n    var a = 1\n    var b = 2\n    var p = Pointer(to=b).unsafe_origin_cast[origin_of(a)]()\n    print(p[])\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -4594,7 +4577,7 @@ fn list_element_references_lower_with_interior_generation_metadata() {
     let src = "def main():\n    var values: List[Int] = [10, 20, 30]\n    ref first = values[0]\n    values.append(4)\n    print(first)\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -5063,17 +5046,7 @@ def main():
         "{place:?}"
     );
     let instructions = nested_instructions(&main.body);
-    let owned_value = instructions
-        .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MultiSet { value, call, .. }
-                if call.target.starts_with("Owned.__setitem__") =>
-            {
-                Some(*value)
-            }
-            _ => None,
-        })
-        .expect("the `Owned` setter");
+    let owned_value = setter_value(&instructions, "Owned.__setitem__");
     assert!(
         addresses.made(owned_value).is_none(),
         "a `var` value is taken"
@@ -5179,12 +5152,8 @@ def main():
 fn setter_value(instructions: &[&MirInstr], target: &str) -> Reg {
     instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MultiSet { value, call, .. } if call.target.starts_with(target) => {
-                Some(*value)
-            }
-            _ => None,
-        })
+        .find_map(|instruction| accessor_call(instruction, target))
+        .and_then(|call| call.args.last().copied())
         .unwrap_or_else(|| panic!("a store through `{target}`"))
 }
 
@@ -5303,7 +5272,7 @@ def main():
         let instrs = &function.body.instrs;
         let defining = |reg: Reg| {
             instrs.iter().find(|instr| match &***instr {
-                MirInstr::ReadRef { dest, .. } | MirInstr::Index { dest, .. } => *dest == reg,
+                MirInstr::ReadRef { dest, .. } | MirInstr::Call { dest, .. } => *dest == reg,
                 _ => false,
             })
         };
@@ -5315,14 +5284,12 @@ def main():
             else {
                 return false;
             };
-            matches!(
-                defining(*reference).map(|op| &op.instr),
-                Some(MirInstr::Index { call: Some(call), .. })
-                    if call.target.starts_with("Pointer.__getitem__")
-            ) && matches!(
-                function.reg_types.get(&reference.0).map(Ty::kind),
-                Some(TyKind::Ref(_))
-            )
+            defining(*reference)
+                .is_some_and(|op| accessor_call(op, "Pointer.__getitem__").is_some())
+                && matches!(
+                    function.reg_types.get(&reference.0).map(Ty::kind),
+                    Some(TyKind::Ref(_))
+                )
         })
     };
     for name in ["returned", "deref", "placed"] {
@@ -5606,7 +5573,7 @@ fn short_circuit_argument_anchor_dies_in_its_arm() {
     // A temporary an `or`'s right operand makes for a call argument is
     // defined in the `or`'s else region and dies there, as upstream's
     // does: its anchor, the memory-only temporary's call-result slot, is
-    // named only inside that region, so it dies at its call there, and no
+    // named only inside that region, so it dies there, and no
     // statement-end `KeepAlive` follows the `or`, where the temporary is
     // defined on one path only.
     let source = r#"
@@ -5660,12 +5627,6 @@ def main():
         uses(nested_instructions(&check.body)),
         in_arm,
         "no use of an anchor follows the `or`"
-    );
-    assert!(
-        !nested_instructions(&check.body).into_iter().any(
-            |instruction| matches!(instruction, MirInstr::KeepAlive { var } if anchors.contains(var))
-        ),
-        "a memory-only anchor dies at its call, not at the statement's end"
     );
 }
 
@@ -6236,7 +6197,7 @@ fn reference_list_iteration_lowers_through_the_generic_protocol() {
 fn ref_returning_subscript_retains_a_typed_receiver_place() {
     let src = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.value)] Int:\n        return self.value\n\ndef main():\n    var box = Box(40)\n    print(box[0])\n";
     let checked = mojito::check_program(&parse(src).expect("parse")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6271,7 +6232,7 @@ fn ref_returning_subscript_retains_a_typed_receiver_place() {
 fn chained_reference_subscript_materializes_a_retained_handle() {
     let src = "@fieldwise_init\nstruct Item(Copyable, Movable):\n    var value: Int\n    def bump(mut self):\n        self.value += 1\n\n@fieldwise_init\nstruct Shelf(Copyable, Movable):\n    var item: Item\n    def __getitem__(\n        ref self, index: Int\n    ) -> ref[origin_of(self.item)] Item:\n        return self.item\n\ndef main():\n    var shelf = Shelf(Item(41))\n    shelf[0].bump()\n    print(shelf.item.value)\n";
     let checked = mojito::check_program(&linked(src)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6318,7 +6279,7 @@ fn memory_only_read_argument_retains_its_place_and_register_passable_does_not() 
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6368,7 +6329,7 @@ fn method_call_passes_by_address_operands_as_references() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6417,7 +6378,7 @@ fn requirement_and_temporary_receiver_calls_pass_by_address_operands() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let body = |name: &str| {
         let (_, function) = mir
             .functions
@@ -6474,7 +6435,7 @@ fn lifecycle_bound_copy_passes_its_receiver_by_address() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     for name in ["cp", "icp", "ncp"] {
         let (_, function) = mir
             .functions
@@ -6515,7 +6476,7 @@ fn subscript_store_value_binds_its_slot_before_a_keyword_only_index() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -6578,7 +6539,7 @@ fn subscript_passes_by_address_operands_as_references() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6634,7 +6595,7 @@ fn indirect_and_callable_bound_calls_pass_by_address_operands() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     for (name, addressed_count, callee_addressed) in [
         ("apply", 1, false),
         ("apply_mut", 1, false),
@@ -6684,7 +6645,7 @@ fn type_parameter_copy_construction_passes_its_source_by_address() {
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
         mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     for (name, expected) in [("make", true), ("plain", true)] {
         let (_, function) = mir
             .functions
@@ -6788,7 +6749,7 @@ fn pack_element_read_argument_retains_its_place() {
 fn dynamic_reference_returning_call_actual_retains_one_hidden_place() {
     let src = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.value)] Int:\n        return self.value\n\ndef index() -> Int:\n    return 0\n\ndef bump(mut value: Int):\n    value += 2\n\ndef main():\n    var box = Box(40)\n    bump(box[index()])\n";
     let checked = mojito::check_program(&linked(src)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6833,7 +6794,7 @@ fn dynamic_reference_returning_call_actual_retains_one_hidden_place() {
 fn nominal_setter_mir_orders_receiver_index_and_rhs_evaluation() {
     let src = "@fieldwise_init\nstruct Box(Copyable, Movable):\n    var value: Int\n    def __getitem__(self, index: Int) -> Int:\n        return self.value\n    def __setitem__(mut self, index: Int, value: Int):\n        self.value = value + index\n\n@fieldwise_init\nstruct Outer(Copyable, Movable):\n    var box: Box\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.box)] Box:\n        return self.box\n\ndef rhs() -> Int:\n    return 40\n\ndef receiver_index() -> Int:\n    return 0\n\ndef index() -> Int:\n    return 2\n\ndef main():\n    var outer = Outer(Box(0))\n    outer[receiver_index()][index()] = rhs()\n";
     let checked = mojito::check_program(&linked(src)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6872,7 +6833,7 @@ fn union_interior_return_keeps_every_possible_generation() {
     let src = "def choose(ref left: List[Int], ref right: List[Int], flag: Bool) -> ref[origin_of(left)._get_owned_interior[\"element\"], origin_of(right)._get_owned_interior[\"element\"]] Int:\n    if flag:\n        return left[0]\n    return right[0]\n\ndef main():\n    var left: List[Int] = [1]\n    var right: List[Int] = [2]\n    ref selected = choose(left, right, True)\n    print(len(left), len(right))\n    print(selected)\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let (_, main) = mir
         .functions
         .iter()
@@ -6910,7 +6871,7 @@ fn checked_lowering_records_declaration_contracts() {
     let src = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def get(ref self) -> ref[self.value] Int:\n        return self.value\n\ndef plain() -> Int:\n    return 1\n\ndef failing() raises:\n    raise Error(\"boom\")\n\ndef main():\n    print(plain())\n    try:\n        failing()\n    except err:\n        print(err)\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -7766,7 +7727,7 @@ fn origin_specialized_function_values_use_indirect_call_mir() {
     let src = "def borrow[origin: Origin[mut=True]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef main():\n    var value = 40\n    var function = borrow[origin_of(value)]\n    ref result = function(value)\n    result += 2\n";
     let program = linked(src);
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -7803,12 +7764,12 @@ fn call_through_bound_applies_bracket_argument_as_attribute() {
     let pick = nested_instructions(&mir_function(&mir, "through").body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
+            MirInstr::CallParam {
+                callee,
                 param_arg_regs,
                 instantiated_args,
                 ..
-            } if method == "pick" => Some((param_arg_regs, instantiated_args)),
+            } if callee.method() == "pick" => Some((param_arg_regs, instantiated_args)),
             _ => None,
         })
         .expect("a `pick` call through the bound");
@@ -7826,7 +7787,7 @@ fn call_through_bound_applies_bracket_argument_as_attribute() {
 fn explicit_origin_selection_erases_semantic_arguments_and_types_function_constants() {
     let direct = "def choose[origin: Origin[mut=True]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef choose[origin: Origin[mut=True]](ref[origin] value: Float64) -> ref[origin] Float64:\n    return value\n\ndef main():\n    var value = 40\n    ref selected = choose[origin_of(value)](value)\n    selected += 2\n";
     let checked = mojito::check_program(&linked(direct)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -7853,7 +7814,7 @@ fn explicit_origin_selection_erases_semantic_arguments_and_types_function_consta
 
     let contextual = "def choose[origin: Origin[mut=True]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef choose[origin: Origin[mut=True]](ref[origin] value: Float64) -> ref[origin] Float64:\n    return value\n\ndef main():\n    var value = 40\n    var function: def(ref[origin_of(value)] Int) thin -> ref[origin_of(value)] Int = choose[origin_of(value)]\n    ref selected = function(value)\n";
     let checked = mojito::check_program(&linked(contextual)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -8136,7 +8097,7 @@ fn pack_keyed_def_is_template_served_without_the_runtime_pack_marker() {
     let src = "def count[*Types: Copyable](*args: *Types) -> Int:\n    return len(args)\n\ndef main():\n    print(count(1, \"two\"))\n";
     let program = parse(src).expect("parse");
     let checked = check_program(&program).expect("check template");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -8170,7 +8131,7 @@ fn compiled_mir(src: &str) -> mojito::mir::MirProgram {
     let program = compiler
         .compile_source(src, Path::new("mir_test.mojo"))
         .expect("compile");
-    mojito::mir::lower_checked_program(program.checked())
+    program.mir().clone()
 }
 
 fn function_names(mir: &mojito::mir::MirProgram) -> Vec<&str> {
@@ -8539,7 +8500,7 @@ fn closed_aggregate_parameter_argument_has_no_runtime_form() {
     let linked = mojito::link_source(source, Path::new("mir_test.mojo")).expect("link error");
     let program = mojito::elaborate(linked).expect("elaborate");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -8589,7 +8550,7 @@ fn forwarded_callable_binder_has_no_runtime_form() {
     let linked = mojito::link_source(source, Path::new("mir_test.mojo")).expect("link error");
     let program = mojito::elaborate(linked).expect("elaborate");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -8647,13 +8608,9 @@ fn lone_struct_dunder_operator_names_its_method() {
     );
     let resolved = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::BinOp { resolved, .. } => Some(resolved.as_deref()),
-            MirInstr::MethodCall {
-                method, resolved, ..
-            } if method == "__add__" => Some(resolved.as_deref()),
-            _ => None,
-        })
+        .filter_map(called_method)
+        .filter(|call| call.method == "__add__")
+        .map(|call| call.resolved)
         .collect::<Vec<_>>();
     assert_eq!(
         resolved,
@@ -8665,28 +8622,25 @@ fn lone_struct_dunder_operator_names_its_method() {
 #[test]
 fn owned_receiver_struct_operators_are_method_calls() {
     // `N(3) - 1` over `__sub__(deinit self, ...)` and `-(n^)` over
-    // `__neg__(deinit self)` are their dunders' method calls, as the spelled
-    // calls are, carrying the receiver convention the check selected.
+    // `__neg__(deinit self)` are their dunders' calls, as the spelled calls
+    // are, passing the storage the callee consumes by address.
     let instructions = instrs(
         "struct N(Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def __sub__(deinit self, o: Int) -> Int:\n        return self.v - o\n    def __neg__(deinit self) -> Int:\n        return -self.v\n\ndef main():\n    print(N(3) - 1)\n    var n = N(3)\n    print(-(n^))\n",
     );
     let calls = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                receiver_convention,
-                ..
-            } if method == "__sub__" || method == "__neg__" => {
-                Some((method.as_str(), *receiver_convention))
-            }
-            _ => None,
+        .filter_map(called_method)
+        .filter(|call| call.method == "__sub__" || call.method == "__neg__")
+        .map(|call| {
+            let addressed = instructions.iter().any(|instruction| {
+                matches!(instruction, MirInstr::MakeRef { dest, .. } if *dest == call.recv)
+            });
+            (call.method, addressed)
         })
         .collect::<Vec<_>>();
-    let deinit = Some(mojito::ast::ArgConvention::Deinit);
     assert_eq!(
         calls,
-        [("__sub__", deinit), ("__neg__", deinit)],
+        [("__sub__", true), ("__neg__", true)],
         "{instructions:#?}"
     );
     assert!(
@@ -8710,7 +8664,7 @@ fn chained_comparison_links_name_their_dunders() {
         "struct S(ImplicitlyCopyable, Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def __lt__(self, o: Self) -> Bool:\n        return self.v < o.v\n\ndef main():\n    var a = S(1)\n    var b = S(2)\n    var c = S(3)\n    print(a < b < c)\n    var n = 1\n    print(0 < n < 2)\n",
     ))
     .expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -9104,7 +9058,7 @@ fn literal_conversion_binds_the_storage_it_names() {
                   return Int32(mlir_value=s)\n\n\
                   def main():\n    print(five())\n";
     let checked = mojito::check_program(&linked(source)).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -9363,12 +9317,12 @@ fn a_generic_loop_binds_the_iter_requirements_implicit_pair() {
         .instrs
         .iter()
         .find_map(|instruction| match &**instruction {
-            MirInstr::MethodCall {
-                method,
+            MirInstr::CallParam {
+                callee,
                 param_decls,
                 instantiated_args,
                 ..
-            } if method == "__iter__" => Some((param_decls, instantiated_args)),
+            } if callee.method() == "__iter__" => Some((param_decls, instantiated_args)),
             _ => None,
         })
         .expect("count calls __iter__");

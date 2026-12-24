@@ -35,7 +35,7 @@ mojito currently has:
   floating runtime scalars
 - a HIR lowering of each checked body into a tree of structured region ops
   (`hlcf`)
-- a MIR/A-normal lowering pass with explicit registers, variables, places, moves,
+- an emitter of dialect ops with explicit registers, variables, places, moves,
   drops, calls, method calls, exceptions, and loop control
 - complete checked contracts for method-dispatched nominal subscripts,
   including raising/reference results and one-evaluation augmented assignment
@@ -118,10 +118,10 @@ Infrastructure and backend boundaries:
   schedule yet; GPU is a stretch goal, intended but not near
 - whether MLIR (or any backend IR) becomes an internal compiler layer is a
   staged question, not a standing exclusion
-- optimization is upstream's two MIR pass pipelines, pre-elaboration
-  (`analysis::PIPELINE`: inlining, unused-parameter and dead-symbol removal,
+- optimization is upstream's two pass pipelines, pre-elaboration
+  (`transforms::pre_elaboration::PIPELINE`: inlining, unused-parameter and dead-symbol removal,
   `sroa`, `mem-2-reg`, `sccp`, canonicalization, `cse`) and post-elaboration
-  (`analysis::POST_ELABORATION_PIPELINE`: `lower-arg-conventions`,
+  (`lower-arg-conventions`,
   `automatic-inline`, `sroa`, `mem-2-reg`, `sccp`, `canonicalize`, `cse`),
   plus LLVM's own at `--native-opt release`; there is no other optimizer
 - native code generation only through the Pliron backend (Cranelift and a
@@ -153,10 +153,11 @@ source
   -> comptime elaboration
   -> check
   -> HIR region tree
-  -> MIR
+  -> emitter: kgen.generator ops
   -> ownership / borrow / liveness analysis
   -> drop elaboration
-  -> elaboration to concrete MIR (native::mono)
+  -> pre-elaboration passes
+  -> elaboration to concrete kgen.func ops
   -> register VM / native backend
 ```
 
@@ -177,12 +178,13 @@ are:
   matching, and value-parameter checks, producing the `CheckedProgram`
   handoff (`mojito-checked`)
 - `mojito-hir`: lowering of checked bodies into structured region ops
-- `mojito-mir`: flattened register/place MIR, its verifier, and its textual
-  form
-- `mojito-analysis`: ownership, borrow, and liveness analysis, drop
-  elaboration, and the MIR passes
-- `mojito-native`: the elaborator to concrete MIR (`native::mono`), which
-  runs compile-time applications on the VM
+- `mojito-dialect`: the Pliron dialects shaped like upstream's, with
+  ownership, borrow, and liveness analysis, drop elaboration, and the passes
+- `mojito-emit`: the emitter, which builds a checked body's ops
+- `mojito-mir`: the MIR the ops still pass through between stages, with its
+  verifier
+- `mojito-native`: the elaborator to concrete ops, which runs compile-time
+  applications on the VM
 - `mojito-vm`: register VM execution
 - `mojito-pliron`: the native backend, with `mojito-runtime` its C-ABI
   runtime
@@ -224,7 +226,7 @@ over a small MIR instead of being scattered through an interpreter.
 ## Comptime
 
 `comptime` is implemented as an elaboration phase before runtime checking and
-MIR lowering.
+emission.
 
 Supported pieces include:
 

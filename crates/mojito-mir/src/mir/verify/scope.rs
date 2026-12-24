@@ -1169,7 +1169,6 @@ pub(super) mod tests {
             callee_removed_params: Vec::new(),
             callee_removed_args: Vec::new(),
             removed_args: Vec::new(),
-            lowered_calls: Vec::new(),
             fresh_splices: Vec::new(),
         }
     }
@@ -1590,7 +1589,6 @@ pub(super) mod tests {
             n_params: 1,
             var_tys: HashMap::from([(0, Ty::int())]),
             removed_args: vec![0],
-            lowered_calls: Vec::new(),
             fresh_splices: Vec::new(),
             ..function_with(vec![Ty::int()])
         };
@@ -1658,7 +1656,6 @@ pub(super) mod tests {
             n_params: 1,
             var_tys: HashMap::from([(0, Ty::int())]),
             removed_args: vec![0],
-            lowered_calls: Vec::new(),
             fresh_splices: Vec::new(),
             callee_removed_args: snapshot,
             ..function_with(vec![Ty::int(), Ty::int()])

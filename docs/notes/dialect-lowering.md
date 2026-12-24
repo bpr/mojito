@@ -1528,7 +1528,7 @@ against the MIR lowering:
   (0.79 to 0.77 of the MIR path).
 - **What is left** of `place-for-lowering` on ×16 is mostly inherent while
   the elaborator names values: about 9 ms first touching each op and 10
-  freeing the name lists. W4.11 (R3286) retires the placement with the
+  freeing the name lists. W4.11l (R3510) retires the placement with the
   import and the export.
 - **The objects.** Over 403 sampled `assets/ok` programs at `O0` through
   `--native-lowering dialects`, every object is byte-identical to the one

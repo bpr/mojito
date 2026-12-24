@@ -82,7 +82,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// they keep; one `nested` does not answer reads them all.
 ///
 /// A runtime default is not a read, since every call omitting it evaluates
-/// it at the call ([`crate::mir::fill_omitted_arguments`]), as upstream's
+/// it at the call, as upstream's
 /// callee names none. `__toplevel__` has no candidates. A callable value
 /// parameter is a candidate like any other: a call through it reads it, and
 /// the elaborator binds no runtime closure or environment for one it

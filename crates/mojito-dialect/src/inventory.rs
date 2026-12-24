@@ -1249,9 +1249,8 @@ pub enum Family {
     /// A form `lower-memory` or the pipeline before it removes, which
     /// `lit_lowered_mir`'s own bodies never hold (the note's §Census).
     Absent,
-    /// A form MIR lowering rewrites before it verifies, which no verified
-    /// body holds: a subscript naming its accessor, which lowering names as
-    /// that accessor's call (`mir::call_subscript_accessors`), as
+    /// A form no verified body holds: a subscript naming its accessor,
+    /// which the emitter builds as that accessor's call, as
     /// upstream's parser emits `a[i]` as the call of `__getitem__`.
     Rewritten,
 }

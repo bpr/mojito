@@ -62,7 +62,7 @@ with `<case>.error`. A `check-lifetimes` error case is a compile's module
 with an operand edited by hand, since `import-mojo` prints a program only
 once its ownership is checked; its `<case>.mojo` says which
 (`check-lifetimes/use_after_move.mojo`). A rule only MIR's verifier holds,
-which no op's verifier does yet (R3286), is tested in
+which no op's verifier does yet (R3502), is tested in
 `tests/verify_test.rs`.
 
 ## Adding a case

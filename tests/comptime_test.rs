@@ -638,7 +638,7 @@ fn whole_pack_forwarding_reaches_mir_as_one_tuple_move() {
     let src = "def sink[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return len(values)\n\ndef relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return sink(*values^)\n\ndef main():\n    print(relay(42))\n";
     let program = elaborate(parse(src).expect("parse")).expect("specialize");
     let checked = mojito::check_program(&program).expect("check");
-    let mir = mojito::mir::lower_checked_program(&checked);
+    let mir = mojito::mir::emitted_program(&checked);
     let relay = mir
         .functions
         .iter()
@@ -1732,7 +1732,7 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
         panic!("one trait member: {:?}", compiled.checked().trait_members());
     };
     assert_eq!((member.trait_name.as_str(), member.method_index), ("T", 1));
-    let mir = mojito::mir::lower_checked_program(compiled.checked());
+    let mir = compiled.mir();
     let declaration = mir
         .declarations
         .functions
@@ -1806,7 +1806,7 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
             .is_none(),
         "the receiver is its trait's `Self`, no custom receiver"
     );
-    let mir = mojito::mir::lower_checked_program(checked);
+    let mir = compiled.mir();
     let (_, function) = mir
         .functions
         .iter()

@@ -2,7 +2,7 @@
 //!
 //! These tests pin the Pliron/`pliron-llvm` API surface this crate depends on,
 //! so a revision bump that changes upstream behavior fails here — against a
-//! small hand-built module — rather than deep inside MIR lowering.
+//! small hand-built module — rather than deep inside the emitter.
 
 #![allow(
     dead_code,

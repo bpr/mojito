@@ -626,7 +626,7 @@ pub(super) fn bound_operands(
 /// parameter's type in `param_types`, a borrowed one (any convention in
 /// `conventions` but `var`, `deinit`, or `out`, at a non-reference type)
 /// compared by its referent, since a parameter received by address takes
-/// a reference to the caller's storage (`Flatten::address_operand`). So is
+/// a reference to the caller's storage. So is
 /// an owned one `lower-arg-conventions` keeps in memory, which takes a
 /// reference to the caller's temporary (`mir::owned_in_memory`).
 ///

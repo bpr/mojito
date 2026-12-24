@@ -272,7 +272,7 @@ fn spill_register_deaths(
         }
         last = Some(declared);
         let slot = declared.deref(ctx).get_result(0);
-        slot.set_name(ctx, Some(Identifier::try_from(format!("v{count}"))?));
+        slot.set_name(ctx, Some(Identifier::try_from(format!("s{count}"))?));
         let access = Access::Store(VarStoreAttr {
             binding_ty: OptionalType::Some(value.get_type(ctx)),
             in_place: false,

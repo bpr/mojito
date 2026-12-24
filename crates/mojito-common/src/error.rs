@@ -83,7 +83,7 @@ impl ParseError {
     }
 }
 
-/// Errors from semantic checking, produced before HIR/MIR lowering. These cover
+/// Errors from semantic checking, produced before HIR lowering. These cover
 /// type, declaration, call, trait, convention, and locally decidable borrow rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeError {

@@ -69,8 +69,6 @@ use mojito_types::types::{Ty, TyKind, default_literal};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
-use crate::exprs::op_label;
-use crate::operators::contracted;
 use crate::stores::element_store;
 use crate::walruses::Stored;
 
@@ -1214,23 +1212,25 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Evaluate the call, inline op, or conditional `expression` for its
-    /// effects, as the lowering's `discard_result` does: its value held in
+    /// Evaluate `expression` for its effects, its value held in
     /// its call-result slot when its call returns it through memory
     /// ([`Self::result_storage`]), or in a conditional's own result slot
     /// ([`Self::own_result_slot`]); a
     /// call's reference result is the reference alone, its referent
-    /// neither read nor copied. A subscript through a value getter is that
+    /// neither read nor copied, and a name or a field of one is a place
+    /// nothing reads. A subscript through a value getter is that
     /// accessor's call, and a `pop.array` value op is its operands alone
     /// ([`Self::discard_array_op`]). A transfer is owned, and dropped in a
     /// hidden slot of its own when its type owns storage. Any other
-    /// expression is refused.
+    /// expression is read and its value dropped.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
             return Ok(());
         }
-        if self.discard_array_op(ctx, expression)? {
+        if self.discard_array_op(ctx, expression)?
+            || (self.names_place(expression) && self.field_chain(expression))
+        {
             return Ok(());
         }
         let (_, evaluated) = self.assertions(expression);
@@ -1243,29 +1243,6 @@ impl Emitter<'_> {
         );
         if conditional && self.own_result_slot(ctx, evaluated)?.is_some() {
             return Ok(());
-        }
-        let operator_call = matches!(
-            node.op,
-            CheckedOp::Prefix(..) | CheckedOp::Infix(..) | CheckedOp::Reflected(..)
-        ) && contracted(node);
-        if !operator_call
-            && !conditional
-            && !node.op.is_method_call()
-            && !matches!(
-                node.op,
-                CheckedOp::Call { .. }
-                    | CheckedOp::Invoke { .. }
-                    | CheckedOp::Index { .. }
-                    | CheckedOp::MultiIndex { .. }
-                    | CheckedOp::Mlir { .. }
-                    | CheckedOp::Address { .. }
-                    | CheckedOp::Variant { .. }
-                    | CheckedOp::Named { .. }
-                    | CheckedOp::Transfer { .. }
-                    | CheckedOp::ParamConstant { .. }
-            )
-        {
-            return self.refuse(&format!("eval.{}", op_label(&node.op)));
         }
         if node
             .op
