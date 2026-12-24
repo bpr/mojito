@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`two`: `pop.stack_allocation`: __mlir_type.`!kgen.pointer<AnyType>` is a parameter's type alone

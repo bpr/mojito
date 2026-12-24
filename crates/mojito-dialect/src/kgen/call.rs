@@ -36,6 +36,8 @@
 //! [`verify`] holds a call to its callee: the op's own verifier to the
 //! signature that types the callee, and the symbol uses to its declaration.
 
+use std::collections::HashSet;
+
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
@@ -65,7 +67,7 @@ use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
-use crate::export::{Packages, export_declarations};
+use crate::export::{Packages, export_declarations, export_type_declarations};
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
@@ -877,6 +879,42 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
     let declarations = export_declarations(ctx, &params, module, packages)?;
     verify::verify_call_uses(ctx, &params, module, &declarations)?;
     verify_place_uses(ctx, &params, module, &declarations)
+}
+
+/// Check that each member a struct instance of `module`, the elaborator's
+/// output, records is a function of it.
+///
+/// An op names the member it runs, which [`verify_symbol_uses`] resolves,
+/// but a site a pass writes later takes its member from the record. A module
+/// cut down by hand may record members it left out, so no op's rule asks
+/// this.
+///
+/// # Errors
+///
+/// The first member that is no function of `module`.
+pub fn verify_recorded_members(ctx: &Context, module: ModuleOp) -> Result<()> {
+    let block = module.get_body(ctx, 0);
+    let defined: HashSet<String> = block
+        .deref(ctx)
+        .iter(ctx)
+        .filter(|op| Operation::is_op::<FuncOp>(*op, ctx))
+        .map(|op| Ok(Signature::of(ctx, op)?.symbol))
+        .collect::<Result<_>>()?;
+    let declarations = export_type_declarations(ctx, &ExportContext::default(), module)?;
+    for structure in &declarations.structs {
+        for member in &structure.members {
+            if !defined.contains(member.symbol.as_str()) {
+                return verify_err!(
+                    module.loc(ctx),
+                    "struct `{}` records `{}` as its `{}`, which the module does not define",
+                    structure.name,
+                    member.symbol,
+                    member.member
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The function symbol `op` calls or holds: a `kgen.call`'s callee, a

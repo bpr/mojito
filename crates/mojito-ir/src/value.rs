@@ -201,6 +201,14 @@ impl Const {
         }
     }
 
+    /// The value of a parameter expression that is a constant.
+    pub fn as_closed_param(&self) -> Option<CtValue> {
+        match self {
+            Self::Param(expr) => expr.as_constant().cloned(),
+            _ => None,
+        }
+    }
+
     /// Whether this is a scalar constant `sccp` tracks: a built-in scalar or
     /// literal, a `UInt` value, or a one-lane SIMD value.
     pub const fn is_folded_scalar(&self) -> bool {

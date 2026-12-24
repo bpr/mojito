@@ -3509,50 +3509,6 @@ impl<'a> Specializer<'a> {
     }
 }
 
-/// `program`, the elaborated output, admitted as concrete MIR, or the
-/// verifier's findings as the elaboration's failure.
-pub(super) fn verified_output(program: MirProgram) -> Result<ConcreteMir, MonoError> {
-    ConcreteMir::verified(program).map_err(|findings| MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: format!(
-            "specialized MIR that does not verify: {}",
-            findings.join("; ")
-        ),
-    })
-}
-
-/// Why the closed atomic `instruction` fails its instance: an ordering
-/// that is no closed ordering, or one its op refuses
-/// ([`mojito_types::mlir::AtomicOp::ordering_error`]), as the pin's
-/// verifier rejects the reached op; `None` for any other instruction.
-pub(super) fn atomic_failure(instruction: &MirInstr) -> Option<String> {
-    use mojito_types::mlir::AtomicOrdering;
-    let MirInstr::Atomic {
-        op,
-        ordering,
-        failure_ordering,
-        syncscope,
-        ..
-    } = instruction
-    else {
-        return None;
-    };
-    let closed = |constant: &Const| match constant {
-        Const::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
-        _ => None,
-    };
-    let failure = failure_ordering.as_ref().map(closed);
-    match (closed(ordering), failure) {
-        (None, _) | (_, Some(None)) => Some(format!(
-            "Invalid attribute `ordering` in property conversion: {ordering:?}"
-        )),
-        (Some(success), failure) => {
-            op.ordering_error(success, failure.flatten(), syncscope.is_some())
-        }
-    }
-}
-
 /// The constraint a proposition node of a parameter value states, which
 /// the oracle deciding a `where` clause answers: a pack query, or an
 /// `IsTrivially*` over a type. `None` for any other node, or an operand
@@ -3695,20 +3651,16 @@ fn constraint_expressions(constraint: &GenericConstraint) -> Vec<ParamExpr> {
 
 /// The pass statistics of a finished elaboration: every instance minted under
 /// a name other than its template's is a generator instance. `sizes` holds
-/// the instructions and the blocks of each instance's template body.
+/// the instructions and the blocks of each instance's template body, and
+/// `output` those of each function of the output.
 pub(super) fn elaboration_counts(
     instances: &[(InstanceKey, String)],
     sizes: &HashMap<String, (usize, usize)>,
-    program: &MirProgram,
+    output: &HashMap<String, (usize, usize)>,
 ) -> ElaborationCounts {
-    let output: HashSet<&str> = program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
     let mut generators: BTreeMap<&str, GeneratorCount> = BTreeMap::new();
     for (key, name) in instances {
-        if *name == key.template || !output.contains(name.as_str()) {
+        if *name == key.template || !output.contains_key(name.as_str()) {
             continue;
         }
         let row = generators.entry(key.template.as_str()).or_insert_with(|| {
@@ -3729,7 +3681,7 @@ pub(super) fn elaboration_counts(
         concrete_instructions: 0,
         concrete_blocks: 0,
     };
-    counts.recount(program);
+    counts.recount(output);
     counts
 }
 

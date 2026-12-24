@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`two`: it declares the parameter `T` post-elaboration

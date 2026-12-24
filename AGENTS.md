@@ -353,8 +353,7 @@ holds the cases of the dialects' verifiers, a clean module and the refused
 ones edited from it, run by the same binary
 (`tests/dialect_verifier/README.md`): a new rule of an op's verifier or a
 symbol use adds its cases there. A rule of a value's end is a case of
-`tests/dialect_passes/check-lifetimes/`. `tests/verify_test.rs` holds what only
-MIR's verifier checks of the concrete program.
+`tests/dialect_passes/check-lifetimes/`.
 
 `tests/emission/<directory>/` holds the tests of what the emitter builds, in
 the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with

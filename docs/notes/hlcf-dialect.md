@@ -2479,7 +2479,7 @@ Each op verifies upstream's rule; an ordering, a dtype, or a width a
 template's parameter leaves open is judged by the instance that closes
 it. Upstream's atomic rmw and cmpxchg rules on orderings are LLVM's,
 which the pin reaches only in translation, so the ops leave them to
-MIR's concrete verifier. Each rule has a malformed-op test in
+`check-llvm-translation`. Each rule has a malformed-op test in
 `pop/atomic/tests.rs` or `pop/call/tests.rs`:
 
 | Rule | Op | Check |
@@ -2487,6 +2487,7 @@ MIR's concrete verifier. Each rule has a malformed-op test in
 | AL1 | `pop.load` | an atomic load's closed ordering is one a load takes, and a `syncscope` sits beside an atomic one (upstream's verifier) |
 | AS1 | `pop.store` | an atomic store's closed ordering is one a store takes, and a `syncscope` sits beside an atomic one |
 | SC1 | atomics | a `syncscope` is a `!kgen.string` constant (`AttrOfType<KGEN_StringType>`) |
+| AO1 | atomics | a closed ordering is a `#pop.atomic_ordering<…>`, as the property takes no other attribute |
 | RM1 | `pop.atomic_rmw` | it carries its `bin_op` and `ordering` |
 | RM2 | `pop.atomic_rmw` | the value is the address's element (`PointerElementType`) |
 | RM3 | `pop.atomic_rmw` | the result is the value's type (`AllTypesMatch`) |

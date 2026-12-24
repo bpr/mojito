@@ -1912,11 +1912,11 @@ fn elaborating_fails_a_lane_gather() {
     }
 }
 
-/// The elaborator fails the program at `path`, its error holding the
-/// fixture's `# expect:` substring.
+/// The elaborator gives no whole program for the one at `path`, its error
+/// holding the fixture's `# expect:` substring.
 fn assert_elaboration_fails_as_pinned(path: &str) {
     use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
+    use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
 
     let source = std::fs::read_to_string(path).expect("the fixture reads");
@@ -1945,7 +1945,8 @@ fn assert_elaboration_fails_as_pinned(path: &str) {
             target: target.as_ref(),
             optimize_interpreter: false,
         },
-    ) else {
+    )
+    .and_then(Elaborated::whole) else {
         panic!("{path} elaborates");
     };
     assert!(error.to_string().contains(expected), "{path}: {error}");
@@ -2467,8 +2468,8 @@ fn elaborates_removed_arguments() {
 
 /// An instance the elaborator cannot close fails it with the message its
 /// fixture pins: a reached atomic ordering its op refuses, a laneless SIMD
-/// lane, a constraint or a field its bindings disprove, and an output the
-/// verifier's concrete mode refuses.
+/// lane, a constraint or a field its bindings disprove, and a vector length
+/// the `kgen-verifier` pass refuses.
 #[test]
 fn elaborating_fails_an_instance_as_its_fixture_expects() {
     for path in [
@@ -2481,6 +2482,31 @@ fn elaborating_fails_an_instance_as_its_fixture_expects() {
     ] {
         assert_elaboration_fails_as_pinned(path);
     }
+}
+
+/// A struct instance records only members the elaborated module defines. A
+/// module cut down to one function still records those of the structs it
+/// kept, which only this check of the elaborator's own output refuses.
+#[test]
+fn a_recorded_member_the_module_does_not_define_is_refused() {
+    use mojito::dialect::kgen::call::verify_recorded_members;
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::dialect::print::parse_module;
+
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let text = include_str!("dialect_passes/automatic-inline/lowered_erased_instance.mlir");
+    let module = parse_module(&mut ctx, text)
+        .unwrap_or_else(|error| panic!("the case parses: {}", error.disp(&ctx)));
+    symbol_uses(&ctx, module, None).unwrap();
+    let refusal = verify_recorded_members(&ctx, module)
+        .expect_err("a member was cut")
+        .disp(&ctx)
+        .to_string();
+    assert!(
+        refusal.contains("which the module does not define"),
+        "{refusal}"
+    );
 }
 
 /// A generator module linking `std` reads the package's struct

@@ -8,6 +8,26 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The elaborator checks the instances it builds as ops, by two passes of
+  upstream's: `kgen-verifier` (`KGENVerifier`) in every build, and
+  `ensure-no-parameters` (`EnsureNoParameters`) in debug builds. No build
+  exports an instance or a finished program to MIR to check it (R3503,
+  `tests/dialect_passes/{kgen-verifier,ensure-no-parameters}/`).
+
+- A `SIMD` value whose length is not a power of two is refused wherever it
+  survives to an instance, itself or in a field, with the pin's words. `print`
+  of a three-lane vector ran, and a length computed per instance was reported
+  as unverifiable MIR (R2034, R499,
+  `assets/type_error/simd_non_power_of_two_vector_survives.mojo`).
+
+- A lane extracted at a constant position from a constant vector folds, and an
+  extract from a one-lane vector is the vector, as upstream's
+  `SIMDExtractElementOp` folds (R3503).
+
+- An erased instance of a conditionally conforming struct keeps the members
+  that satisfy its traits, so `_DictEntryIter`'s `bounds` elaborates (R3204,
+  `assets/ok/iterator_bounds.mojo`, `assets/ok/list_from_iterable.mojo`).
+
 - `check-lifetimes` refuses an owned register or a slot that ends twice on
   some path, and a read of one after its end, as upstream's `CheckLifetimes`
   scan does, an op's operands read and taken in their order. The dialects'

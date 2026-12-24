@@ -46,16 +46,13 @@ const ROUND_TRIPS: usize = 2118;
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2115;
+const CONCRETE_ROUND_TRIPS: usize = 2117;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
 /// roadmap entry that owns its cause, as [`NOT_ROUND_TRIPPED`] lists them.
-const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
-    ("iterator_bounds", "R3204"),
-    ("list_from_iterable", "R3204"),
-    ("span_mutable_converts_to_immutable_view", "R3205"),
-];
+const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] =
+    &[("span_mutable_converts_to_immutable_view", "R3205")];
 
 #[test]
 fn the_corpus_round_trips_through_the_dialects() {

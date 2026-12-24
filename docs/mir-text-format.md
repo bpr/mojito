@@ -2969,10 +2969,9 @@ one composed from the struct's name. MIR lowering records a template's
 declared lifecycle members (`S.__deinit__`); the elaborator records each
 concrete struct's instances, so an owner-less member shared by every
 instance of its struct (`DBox.__deinit__$mono`, `WBox.write_to$mono`)
-appears in each instance's table. The concrete verifier reports a table
-naming a function the program does not define, a key that is no
-lifecycle member nor reached from the struct's type, or a second entry for
-a lifecycle member.
+appears in each instance's table. A table that names a function the
+elaborated program does not define is refused
+(`kgen::call::verify_recorded_members`, in debug builds).
 The writer omits the field when it is empty, the reader takes an absent
 field as empty.
 
@@ -2991,8 +2990,7 @@ entry keyed by the requirement's dispatch symbol
 that satisfies it, a written method or a synthesized trait default, its
 parents' requirements included. A call through a bound whose receiver
 `inline-parametric`'s substitution made the struct names the member its
-table records. Elaborated MIR carries none, which the concrete verifier
-checks. The writer omits the field when it is empty, the reader takes an
+table records. An elaborated program carries none. The writer omits the field when it is empty, the reader takes an
 absent field as empty.
 
 ### Function declarations

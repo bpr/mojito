@@ -425,6 +425,24 @@ impl ExtractElementOp {
     }
 }
 
+/// `SIMDExtractElementOp::fold`: the vector itself when it is one lane, or
+/// the lane a constant position picks of a constant vector.
+#[op_interface_impl]
+impl FoldInterface for ExtractElementOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let (vector, position) = {
+            let operation = self.get_operation().deref(ctx);
+            (operation.get_operand(0), operation.get_operand(1))
+        };
+        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+        if adaptor.ty(ctx, vector)? == dest {
+            return adaptor.forward(ctx, vector);
+        }
+        let (vector, position) = (adaptor.held(ctx, vector)?, adaptor.held(ctx, position)?);
+        rules::simd_extract(&vector.operand(), &position.operand(), &dest).map(FoldResult::Constant)
+    }
+}
+
 /// Upstream's `KGEN_SIMDType` vector (EE1), `IndexScalar` position (EE2),
 /// and `SIMDSizeOneOfSameDType` between the vector and the result (EE3).
 impl Verify for ExtractElementOp {

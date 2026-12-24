@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <688, 689, Absent>>["instances.mojo": line: 0, column: 0], fused<mojito.span <688, 689, Absent>>["instances.mojo": line: 0, column: 0]]] Compilation error: invalid input program.
+`two`: `kgen.param_constant`: dangling parameter reference post-elaboration: n

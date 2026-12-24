@@ -30,6 +30,7 @@ use crate::kgen::call::tests::{
     body, crosses, effects_cross, first, invalid, module, program, refused,
 };
 use crate::pop::memory::{LoadOp, StoreOp};
+use crate::transforms::translation_check::atomic_ordering;
 use crate::types::{ExportContext, import_type};
 
 fn element() -> Ty {
@@ -605,4 +606,52 @@ fn a_fence_at_a_monotonic_ordering_is_refused() {
         module,
         "can be given only acquire, release, acq_rel, and seq_cst orderings",
     );
+}
+
+/// LLVM's verifier refuses these orderings, not the op's: an rmw that is
+/// unordered, and a cmpxchg whose failure ordering releases.
+#[test]
+fn translation_refuses_an_ordering_llvm_does() {
+    let rmw = AtomicOp::Rmw(AtomicBinOp::Add);
+    let verdict = |ordering| {
+        let access = atomic(3, rmw, Some(1), &[2], ordering);
+        let (ctx, module) = module(&accesses(&[(3, element())], vec![access]));
+        let op = first::<AtomicRmwOp>(&ctx, module.get_operation()).unwrap();
+        atomic_ordering(&ctx, op)
+    };
+    assert_eq!(verdict(AtomicOrdering::Monotonic), None);
+    assert_eq!(
+        verdict(AtomicOrdering::Unordered).as_deref(),
+        Some("atomicrmw instructions cannot be unordered.")
+    );
+    let verdict = |failure| {
+        let access = atomic(
+            3,
+            AtomicOp::Cmpxchg { weak: false },
+            Some(1),
+            &[2, 2],
+            AtomicOrdering::SeqCst,
+        );
+        let access = with_failure(access, Some(order(failure)));
+        let (ctx, module) = module(&accesses(&[(3, exchanged())], vec![access]));
+        let op = first::<AtomicCmpxchgOp>(&ctx, module.get_operation()).unwrap();
+        atomic_ordering(&ctx, op)
+    };
+    assert_eq!(verdict(AtomicOrdering::Acquire), None);
+    assert_eq!(
+        verdict(AtomicOrdering::Release).as_deref(),
+        Some("cmpxchg failure ordering cannot include release semantics")
+    );
+}
+
+/// AO1: a closed attribute that is no ordering, which only an instance's
+/// closed parameter spells.
+#[test]
+fn a_closed_attribute_that_is_no_ordering_is_refused() {
+    let mut fence = atomic(3, AtomicOp::Fence, None, &[], AtomicOrdering::SeqCst);
+    if let MirInstr::Atomic { ordering, .. } = &mut fence {
+        *ordering = Const::Value(CtValue::MlirAttr("#pop.fmf<fast>".into()));
+    }
+    let (ctx, module) = module(&accesses(&[], vec![fence]));
+    invalid(&ctx, module, "'pop.fence' op requires attribute 'ordering'");
 }

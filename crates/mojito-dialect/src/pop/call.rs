@@ -36,6 +36,7 @@ use mojito_ir::Const;
 use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::ffi;
+use mojito_types::types::is_symbolic;
 
 use super::memory::index_attr;
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -47,7 +48,7 @@ use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
 use crate::kgen::types::{StringType, StructType};
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
-use crate::types::{ExportContext, read};
+use crate::types::{ExportContext, export_type, read};
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`
@@ -138,7 +139,8 @@ impl SideEffects for ExternalCallOp {
 /// and its `Optional<AnyType>` result (EC2).
 ///
 /// The callee is one of [`ffi::CALLEES`], at its prototype's arity, and
-/// yields a value when its prototype returns one. The table is
+/// yields a value when its prototype returns one, each operand and the value
+/// of a type its prototype takes there once the type is closed. The table is
 /// Mojito's own: upstream's `ExternalCallOp::verify` lets the linker decide
 /// the symbol.
 impl Verify for ExternalCallOp {
@@ -172,6 +174,33 @@ impl Verify for ExternalCallOp {
                 self.loc(ctx),
                 "`pop.external_call` of `{symbol}` yields {results} results, unlike its prototype"
             );
+        }
+        let params = ExportContext::default();
+        let operation = self.get_operation().deref(ctx);
+        for (index, operand) in operation.operands().enumerate() {
+            let ty = export_type(ctx, &params, operand.get_type(ctx))?;
+            if let Some(kind) = row.param(index)
+                && !is_symbolic(&ty)
+                && !ffi::accepts_arg(kind, &ty)
+            {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`pop.external_call` of `{symbol}` passes {ty} as argument {}, where it \
+                     takes {}",
+                    index + 1,
+                    kind.describe()
+                );
+            }
+        }
+        for result in operation.results() {
+            let ty = export_type(ctx, &params, result.get_type(ctx))?;
+            if !is_symbolic(&ty) && !ffi::accepts_ret(row.ret, &ty) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`pop.external_call` of `{symbol}` returns {}, not {ty}",
+                    row.ret.describe()
+                );
+            }
         }
         Ok(())
     }

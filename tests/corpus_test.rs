@@ -458,9 +458,9 @@ const fn on_off(run: bool) -> &'static str {
 }
 
 /// The fixtures the pre-elaboration pipeline itself decides: the pin's
-/// output for each differs between `mojo run -O0` and `mojo run`, since it
-/// runs `RemoveUnusedParams` only at `-O2` and above, so only the run with
-/// the pipeline is checked.
+/// outcome for each differs between `mojo run -O0` and `mojo run`, since it
+/// optimizes a program only above `-O0` (`RemoveUnusedParams` runs at `-O2`
+/// and above), so only the run with the pipeline is checked.
 const PIPELINE_DECIDES: &[&str] = &[
     // `RemoveUnusedParams` drops an unused argument's default, which prints.
     "unused_argument_instances",
@@ -474,6 +474,9 @@ const PIPELINE_DECIDES: &[&str] = &[
     // The read past the element list is undefined: it reads the frame slot
     // the pipeline left beside the array.
     "simd_element_list_too_few",
+    // The pipeline folds away the three-lane vectors, whose length the
+    // elaborated program may not hold.
+    "simd_non_power_of_two_width",
 ];
 
 /// Require the pre-elaboration pipeline to leave what the VM observes of the

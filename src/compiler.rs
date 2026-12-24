@@ -15,7 +15,7 @@ use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
 };
-use crate::native::elaborate::{Elaborated, Placing};
+use crate::native::elaborate::{Elaborated, Placing, concrete_program, concrete_sizes};
 use crate::native::mono::{ElaborationCounts, MonoError, MonoErrorKind};
 use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
@@ -1509,9 +1509,9 @@ fn exported(
     elaborated: Elaborated,
 ) -> Result<FinishedProgram, MonoError> {
     let params = crate::dialect::types::ExportContext::from(crate::param_expr::ParamContext::new());
-    let program = crate::native::elaborate::concrete_program(ctx, &params, elaborated.module)?;
+    let program = concrete_program(ctx, &params, elaborated.module)?;
     let mut counts = elaborated.counts;
-    counts.recount(&program);
+    counts.recount(&concrete_sizes(ctx, elaborated.module));
     Ok(FinishedProgram {
         program,
         entries: elaborated.entries,

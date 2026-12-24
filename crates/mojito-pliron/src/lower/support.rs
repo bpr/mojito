@@ -148,8 +148,8 @@ pub fn c_abi_type(ctx: &Context, ty: mojito_native::native::rt_abi::CAbiTy) -> T
 /// The concrete lane dtype and width of a register type as LLVM
 /// translation sees it: a `SIMD` struct is its `!kgen.simd` storage
 /// (`types::storage_ty`), and the builtin `index` is held as the `Int` it
-/// casts from. A symbolic slot never reaches lowering: the MIR verifier
-/// refuses it.
+/// casts from. A symbolic slot never reaches lowering: the
+/// elaborator closes every type of an instance.
 pub fn simd_dims(ty: &Ty) -> Option<(Dtype, i64)> {
     match mojito_types::types::storage_ty(ty).kind() {
         TyKind::Index => Some((Dtype::Int, 1)),

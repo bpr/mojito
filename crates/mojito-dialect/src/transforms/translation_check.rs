@@ -4,9 +4,7 @@
 //! Upstream has no such pass: its conversion to LLVM and the LLVM verifier
 //! report these, and `mojo build` prints each as a failed function
 //! instantiation. The driver refuses them in the final concrete program
-//! before either backend runs it (`mojito_mir`'s
-//! `llvm_translation_findings`), so a module imported above the final
-//! passes asks the same here, once its dead functions are gone: a dead
+//! before either backend runs it, once its dead functions are gone: a dead
 //! function's finding refuses nothing.
 //!
 //! An unresolved `kgen.source_loc` has no check: `lower-kgen-to-llvm`
@@ -28,10 +26,12 @@ use pliron::utils::table::HMap;
 use pliron::value::Value;
 
 use mojito_ir::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
+use mojito_types::mlir::AtomicOp;
 
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};
+use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::types::{ExportContext, export_type};
 
@@ -55,7 +55,8 @@ pub struct Untranslatable {
 /// It refuses the first function, in the module's order, that LLVM
 /// translation rejects, by its first finding: a signature, a call's
 /// result, or another op's value whose type LLVM has none for, then an
-/// intrinsic's index its call cannot take.
+/// intrinsic's index its call cannot take or an atomic read-modify-write's or
+/// compare-exchange's ordering LLVM's verifier refuses.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranslationCheckPass;
 
@@ -97,6 +98,24 @@ impl Pass for TranslationCheckPass {
     }
 }
 
+/// Why LLVM's verifier refuses the ordering of `op`, a `pop.atomic_rmw` or a
+/// `pop.atomic_cmpxchg`. The other atomic ops verify their own, as upstream's
+/// do.
+pub(crate) fn atomic_ordering(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
+    let known = |ordering: Option<Ordering>| ordering.and_then(|ordering| ordering.known());
+    if let Some(rmw) = Operation::get_op::<AtomicRmwOp>(op, ctx) {
+        let ordering = known(ordering(ctx, op))?;
+        return AtomicOp::Rmw(rmw.bin_op(ctx)?).ordering_error(ordering, None, false);
+    }
+    let exchange = Operation::get_op::<AtomicCmpxchgOp>(op, ctx)?;
+    let weak = exchange.weak(ctx);
+    AtomicOp::Cmpxchg { weak }.ordering_error(
+        known(exchange.success_ordering(ctx))?,
+        known(exchange.failure_ordering(ctx)),
+        false,
+    )
+}
+
 struct Check<'c> {
     ctx: &'c Context,
     params: ExportContext,
@@ -123,19 +142,19 @@ impl Check<'_> {
                 return Ok(Some("failed to convert func signature".to_string()));
             }
         }
-        let mut index = None;
-        Ok(self.regions(func, true, &mut index)?.or(index))
+        let mut operand = None;
+        Ok(self.regions(func, true, &mut operand)?.or(operand))
     }
 
     /// The first value the ops `op`'s regions nest define that LLVM has no
-    /// type for, the first index an intrinsic among them cannot take left
-    /// in `index`. An `entry` block's arguments are its function's
+    /// type for, the first index or atomic ordering one of them cannot take
+    /// left in `operand`. An `entry` block's arguments are its function's
     /// signature.
     fn regions(
         &mut self,
         op: Ptr<Operation>,
         entry: bool,
-        index: &mut Option<String>,
+        operand: &mut Option<String>,
     ) -> Result<Option<String>> {
         let ctx = self.ctx;
         for region in op.deref(ctx).regions() {
@@ -153,10 +172,12 @@ impl Check<'_> {
                             return Ok(Some(defined_by(ctx, inner)));
                         }
                     }
-                    if index.is_none() {
-                        *index = self.intrinsic_index(inner)?;
+                    if operand.is_none() {
+                        *operand = self
+                            .intrinsic_index(inner)?
+                            .or_else(|| atomic_ordering(ctx, inner));
                     }
-                    if let Some(value) = self.regions(inner, false, index)? {
+                    if let Some(value) = self.regions(inner, false, operand)? {
                         return Ok(Some(value));
                     }
                 }

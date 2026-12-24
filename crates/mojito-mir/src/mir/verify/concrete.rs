@@ -134,8 +134,8 @@ pub fn llvm_translation_findings(function: &MirFunction, signature: Signature) -
 /// clauses and conformance conditions are decided when it is instantiated,
 /// and an instance has no enclosing binders, so none survives. A `call`
 /// names a function the program defines, as upstream's `kgen.call` names a
-/// `kgen.func` symbol. A struct's member table names only lifecycle members
-/// the program defines, and its witness tables, which name template members,
+/// `kgen.func` symbol. A struct's member table names only members the
+/// program defines, and its witness tables, which name template members,
 /// are gone.
 pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<String>) {
     for (name, function) in &program.functions {
@@ -196,27 +196,8 @@ pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<Str
                 "{head} still carries witness tables, which elaborated MIR carries none of"
             ));
         }
-        for (position, entry) in declaration.members.iter().enumerate() {
-            let lifecycle = crate::mir::LIFECYCLE_MEMBERS.contains(&entry.member.as_str());
-            if crate::mir::table_member(&entry.member).is_none()
-                && !program
-                    .declarations
-                    .reached_from_type(&declaration.name, &entry.member)
-            {
-                errors.push(format!(
-                    "{head} names `{}` as its member `{}`, which no backend reaches from its type",
-                    entry.symbol, entry.member
-                ));
-            } else if lifecycle
-                && declaration.members[..position]
-                    .iter()
-                    .any(|known| known.member == entry.member)
-            {
-                errors.push(format!(
-                    "{head} names `{}` as a second `{}`",
-                    entry.symbol, entry.member
-                ));
-            } else if !defined.contains(entry.symbol.as_str()) {
+        for entry in &declaration.members {
+            if !defined.contains(entry.symbol.as_str()) {
                 errors.push(format!(
                     "{head} names `{}` as its `{}`, which the program does not define",
                     entry.symbol, entry.member

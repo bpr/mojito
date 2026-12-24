@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <341, 374, Absent>>["external_call.mojo": line: 9, column: 41], fused<mojito.span <341, 374, Absent>>["external_call.mojo": line: 9, column: 41]]] Compilation error: verification failed.
+`pop.external_call` of `close` passes Float32 as argument 1, where it takes a C int (Int32 or an integer scalar)

@@ -334,7 +334,7 @@ the type's `__moveinit__` (through its witness for a parameter type). The
 elaborator names each instance's constructor and calls it with the register
 (`lower_move`); a move naming none moves the register's bits,
 so it reads `dest` as `value`. Concrete MIR, the VM,
-and the native backend never see it: `verify_concrete` rejects one.
+and the native backend never see it.
 
 ### `value.rebind` — Rebind a register to its target type
 
@@ -348,8 +348,7 @@ holds one. The elaborator asserts the two types equal for each instance a
 call reaches, after deciding its `comptime if`s, and replaces `dest` by
 `value`; a mismatch fails the instance ("rebind input type 'String' does not
 match result type 'Int'"). Concrete MIR, the VM, and the native backend
-never see it: `verify_concrete` rejects one, and the VM reports it as an
-invariant error. A rebound place needs no instruction: its terminal type
+never see it, and the VM reports one as an invariant error. A rebound place needs no instruction: its terminal type
 is `Dest`.
 
 ### `var.move` — Move Variable

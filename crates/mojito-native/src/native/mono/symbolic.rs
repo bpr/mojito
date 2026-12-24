@@ -419,33 +419,6 @@ pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
     }
 }
 
-/// Reject an instance the verifier's concrete mode refuses, naming the
-/// template it came from. Materialization asks per instance, ahead of the
-/// whole-program verification, so the failure names its instance.
-pub(super) fn ensure_concrete_function(
-    template: &str,
-    name: &str,
-    (function, signature): (&MirFunction, Signature),
-) -> Result<(), MonoError> {
-    if let Some(dtype) = mojito_mir::mir::verify::laneless_simd_lane(function, signature) {
-        return Err(MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: Some(template.to_string()),
-            construct: mojito_types::types::laneless_simd_message(dtype),
-        });
-    }
-    let findings =
-        mojito_mir::mir::verify::concrete_function_findings(name, function, signature, None);
-    if findings.is_empty() {
-        Ok(())
-    } else {
-        Err(MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: Some(template.to_string()),
-            construct: format!("{} after monomorphization", findings.join("; ")),
-        })
-    }
-}
 pub(super) fn collect_nested_types(ty: &Ty, output: &mut Vec<Ty>) {
     match ty.kind() {
         struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {

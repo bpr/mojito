@@ -24,6 +24,7 @@ pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod eliminate_duplicate_functions;
+pub mod ensure_no_parameters;
 pub mod finish;
 pub mod fold_utils;
 pub(crate) mod forward_view;
@@ -34,6 +35,7 @@ pub mod inline_cost;
 pub mod inline_parametric;
 pub mod inlining_utils;
 pub mod instantiation;
+pub mod kgen_verifier;
 pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
 pub mod lower_lit;
@@ -80,8 +82,10 @@ use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
 use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
+use ensure_no_parameters::EnsureNoParametersPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use inline_parametric::InlineParametricPass;
+use kgen_verifier::KgenVerifierPass;
 use lower_arg_conventions::LowerArgConventionsPass;
 use lower_lit::LowerLitPass;
 use lower_semantic_cf::LowerSemanticCfPass;
@@ -226,6 +230,12 @@ const REGISTERED: &[RegisteredPass] = &[
         concrete: true,
     },
     RegisteredPass {
+        name: ensure_no_parameters::PASS_NAME,
+        build: |_| Box::new(EnsureNoParametersPass),
+        generators: false,
+        concrete: true,
+    },
+    RegisteredPass {
         name: hoist_trivial_invariants::PASS_NAME,
         build: |_| Box::new(on_each_function(HoistTrivialInvariantsPass)),
         generators: false,
@@ -236,6 +246,12 @@ const REGISTERED: &[RegisteredPass] = &[
         build: |_| Box::new(InlineParametricPass::default()),
         generators: true,
         concrete: false,
+    },
+    RegisteredPass {
+        name: kgen_verifier::PASS_NAME,
+        build: |_| Box::new(KgenVerifierPass),
+        generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: lower_arg_conventions::PASS_NAME,

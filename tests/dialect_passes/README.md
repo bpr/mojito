@@ -23,7 +23,8 @@ upstream's `buildLowerLITPipeline`, `lower-semantic-cf`,
 `verify-parameters`, which reads them at any point; a
 pass of the concrete pipeline alone (`automatic-inline`, `always-inline`,
 `dead-argument-elimination`, `eliminate-dead-concrete-symbols`,
-`eliminate-duplicate-functions`, `lower-arg-conventions`) reads funcs; a
+`eliminate-duplicate-functions`, `ensure-no-parameters`, `kgen-verifier`,
+`lower-arg-conventions`) reads funcs; a
 pass upstream nests on either reads the case's own form. Values keep the
 names the import gives them, `r<N>` after the register each stands for,
 since a pass over generators reads a value's register by its name. The
@@ -54,10 +55,11 @@ register-passable struct, which stays in its register
 (`check-lifetimes/register_drop_named.mlir`). A `lower-lit` case needs the
 markers that pass erases, so it holds a module `check-lifetimes` left.
 
-`verify-parameters` changes nothing, so its clean cases print as they read.
-Each of its refused cases is a clean module beside it with one name or one
-record edited by hand, listed atop the clean case's `.mojo`. A slot added to
-hold a refused type is named `probe`.
+`verify-parameters`, `ensure-no-parameters`, and `kgen-verifier` change
+nothing, so their clean cases print as they read. Each of their refused cases
+is a clean module beside it with one name, one type, or one record edited by
+hand, listed atop the clean case's `.mojo`. A slot added to hold a refused
+type is named `probe`.
 
 ## Error cases
 

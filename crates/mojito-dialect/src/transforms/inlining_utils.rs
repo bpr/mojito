@@ -57,8 +57,8 @@
 //! - **Elaborated**, `automatic-inline`'s over `kgen.func` ops. A callee
 //!   with compile-time parameters, a call passing compile-time registers,
 //!   and a callee forwarding to removed arguments keep the call: no
-//!   concrete program has one at the splice (`verify_concrete` refuses the
-//!   first two, and the elaborator drops the third's forwards). The clones
+//!   concrete program has one at the splice (`ensure-no-parameters` refuses
+//!   the first two, and the elaborator drops the third's forwards). The clones
 //!   are numbered past every register the callee names.
 //! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
 //!   call the pass found binds nothing

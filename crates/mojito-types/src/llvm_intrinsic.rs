@@ -3,9 +3,9 @@
 //! Upstream's `std.sys.intrinsics.llvm_intrinsic[name, T]` calls any LLVM
 //! intrinsic by name, and LLVM translation rejects a name it does not know
 //! or a signature the intrinsic does not take. Mojito computes a table of
-//! them: the checker rejects a closed name outside it, the elaborator a
-//! reached instance's, and the concrete verifier a signature
-//! [`LlvmIntrinsic::signature_error`] refuses. A shuffle's index operand
+//! them: the checker rejects a closed name outside it, and the elaborator a
+//! reached instance's and a signature [`LlvmIntrinsic::signature_error`]
+//! refuses. A shuffle's index operand
 //! ([`LlvmIntrinsic::index_operand`]) must hold a value
 //! [`LlvmIntrinsic::index_error`] admits. Both VM engines compute a call
 //! by [`evaluate`], over [`int_lane`], [`float_lane`], [`reduce_ints`],

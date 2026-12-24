@@ -231,6 +231,25 @@ pub fn simd_make<'a>(
     ct_const(CtValue::Simd { dtype, lanes }, dest)
 }
 
+/// The lane at a constant `position` of a constant `vector`, upstream's
+/// `SIMDExtractElementOp::fold`. A position outside the vector folds to
+/// nothing, as sparse propagation may ask about a value no run reaches.
+pub fn simd_extract(vector: &Operand, position: &Operand, dest: &Ty) -> Option<Const> {
+    let (dtype, lanes) = constant_lanes(&vector.value()?)?;
+    let (_, index) = constant_lanes(&position.value()?)?;
+    let [CtLane::Int(index)] = index.as_slice() else {
+        return None;
+    };
+    let lane = lanes.get(usize::try_from(*index).ok()?)?.clone();
+    ct_const(
+        CtValue::Simd {
+            dtype,
+            lanes: vec![lane],
+        },
+        dest,
+    )
+}
+
 /// The constant a host integer cast into one integer lane of `dtype` is: it
 /// wraps, as [`simd_make`] builds it (`Int64(n)` through `SIMD`'s cast
 /// initializer over a folded `n`).
@@ -664,4 +683,46 @@ fn lanes_constant(operand: &CtValue, dtype: Dtype, lanes: Vec<CtLane>) -> Option
         (CtValue::Float(_), [CtLane::Float(bits)]) => CtValue::Float(*bits),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use mojito_types::types::{kgen_simd_ty, storage_ty};
+
+    use super::*;
+
+    fn extracted(position: i64) -> Option<Const> {
+        let lanes = [5, 6, 7, 8].map(CtLane::Int).to_vec();
+        let vector = Const::Value(CtValue::Simd {
+            dtype: Dtype::Int32,
+            lanes,
+        });
+        let position = Const::Int(position);
+        simd_extract(
+            &Operand {
+                ty: &kgen_simd_ty(Dtype::Int32, 4),
+                constant: Some(vector),
+            },
+            &Operand {
+                ty: &storage_ty(&Ty::int()),
+                constant: Some(position),
+            },
+            &kgen_simd_ty(Dtype::Int32, 1),
+        )
+    }
+
+    #[test]
+    fn a_constant_position_picks_its_lane() {
+        let lane = Const::Value(CtValue::Simd {
+            dtype: Dtype::Int32,
+            lanes: vec![CtLane::Int(7)],
+        });
+        assert_eq!(extracted(2), Some(lane));
+    }
+
+    #[test]
+    fn a_position_outside_the_vector_does_not_fold() {
+        assert_eq!(extracted(4), None);
+        assert_eq!(extracted(-1), None);
+    }
 }

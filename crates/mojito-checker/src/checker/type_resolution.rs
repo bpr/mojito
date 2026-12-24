@@ -5747,8 +5747,8 @@ fn mlir_operand_mismatch(expected: &str, holder: &str) -> TypeError {
 
 /// `width` as a SIMD length, which must be positive; a symbolic one is its
 /// instantiation's to check. A length need not be a power of two: the pin
-/// admits `SIMD[DType.float32, 3]` and rejects only a value of it its code
-/// generation meets, which the MIR verifier stands in for.
+/// admits `SIMD[DType.float32, 3]` and rejects only a value of it that survives to
+/// an elaborated instance, which the `kgen-verifier` pass refuses.
 fn positive_width(width: SimdWidth) -> Result<SimdWidth, TypeError> {
     match width {
         SimdWidth::Known(w) if w < 1 => Err(TypeError::BadSimdWidth(w.to_string())),

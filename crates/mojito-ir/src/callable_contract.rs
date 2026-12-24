@@ -315,7 +315,7 @@ pub fn validate_dependent_bindings_in<S: BuildHasher>(
             // A symbolic lane or width of a vector or its `!kgen.simd`
             // storage is a parameter expression like a struct's value
             // argument; `verify-parameters` checks its binders and kind, and
-            // the concrete mode rejects it.
+            // `ensure-no-parameters` rejects it in an instance.
             kind if let Some((dtype, width)) = kind
                 .as_simd()
                 .or_else(|| mojito_types::types::kgen_simd_slots(kind)) =>

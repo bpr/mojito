@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`two`: `pop.stack_allocation`: dangling parameter reference post-elaboration: __mlir_type.`!kgen.pointer<T>`

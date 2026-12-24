@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <807, 810, Absent>>["instances.mojo": line: 0, column: 0], fused<mojito.span <807, 810, Absent>>["instances.mojo": line: 0, column: 0]]] Compilation error: invalid input program.
+`held`: `kgen.param_constant`: parameterized functions cannot be used at runtime

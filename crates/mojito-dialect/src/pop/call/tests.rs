@@ -14,7 +14,8 @@ use mojito_ir::effects::Effects;
 use mojito_ir::{Const, Reg};
 use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::CtValue;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::origin::{Mutability, Origin};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use super::{
     ATTR_KEY_EXPAND_PACK_OPERAND_IDX, ATTR_KEY_FUNC, ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN,
@@ -44,11 +45,20 @@ fn intrinsic(
     }
 }
 
+fn pointer() -> Ty {
+    Ty::pointer(
+        Ty::int(),
+        Origin::Untracked { mutable: true },
+        &Mutability::Mutable,
+        AddressSpaceSlot::GENERIC,
+    )
+}
+
 fn named(name: &str) -> Const {
     Const::Value(CtValue::KgenString(name.into()))
 }
 
-/// `f(%r0: Int, %r1: (Int, Int)) -> Int` holding every external and
+/// `f(%r0: Int, %r1: (Int, Int), %r3: Pointer[Int]) -> Int` holding every external and
 /// intrinsic call form, returning `%r0`: a call with a result and a
 /// `void` one, an intrinsic call with a result under a closed flag, one
 /// spreading a pack, and one yielding nothing under a flag MIR spells as
@@ -56,7 +66,7 @@ fn named(name: &str) -> Const {
 fn every_form() -> MirProgram {
     program(
         body(
-            &[(0, Ty::int()), (1, pair())],
+            &[(0, Ty::int()), (1, pair()), (3, pointer())],
             &[(2, Ty::int()), (4, Ty::int()), (5, Ty::int())],
             vec![
                 MirInstr::ExternalCall {
@@ -67,7 +77,7 @@ fn every_form() -> MirProgram {
                 MirInstr::ExternalCall {
                     dest: None,
                     symbol: "mjrt_free".into(),
-                    args: vec![Reg(0)],
+                    args: vec![Reg(3)],
                 },
                 intrinsic(
                     Some(4),

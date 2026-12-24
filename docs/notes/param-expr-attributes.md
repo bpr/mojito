@@ -536,8 +536,8 @@ Three decisions shaped this, against the pack precedent above.
   still recorded only for known slots, since their mask or leaf is the
   width's or the dtype's; a `def` body holding one keeps its clone. A
   symbolic slot is a register type a generator may carry (*Register types*):
-  the parametric verifier checks its binders and kind, the concrete verifier
-  rejects it, and layout refuses it. A slot holding an evaluated application
+  the parametric verifier checks its binders and kind, `ensure-no-parameters`
+  rejects it in an instance, and layout refuses it. A slot holding an evaluated application
   (`SIMD[DType.float32, M]` over an applied module constant) is concrete to
   every consumer that reads the lane count (`SimdWidth::known`) and symbolic
   to type identity.
@@ -669,7 +669,7 @@ both sides of a call and rejects `SIMD[DType.float32, 8]`
 `assets/type_error/comptime_applied_constant_mismatch.mojo`). What stays
 with the AST route is in `docs/roadmap.md` (R138, R139, R140).
 
-**Below the waist.** The concrete verifier rejects every form in the table
+**Below the waist.** `ensure-no-parameters` rejects every form in the table
 and every unanswered layout query: the elaborator answers
 `kgen.get_sizeof`/`kgen.get_alignof` from the substituted type under the
 compilation's native target (`native::mono::layout_query_answer`), and `LayoutCx::layout_of` refuses a

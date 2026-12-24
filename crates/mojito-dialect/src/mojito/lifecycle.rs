@@ -29,8 +29,7 @@
 //! constructor as `mojito_constructor`, and a death its destructor as
 //! `mojito_destructor`, each typed by its declaration as a call's callee
 //! is. Drop elaboration and `lower-lit` call each named copy, move, and
-//! `drop.reg`, so one in a lowered body ([`in_lowered_body`]) is refused, as
-//! MIR's verifier refuses a named site there.
+//! `drop.reg`, so one in a lowered body ([`in_lowered_body`]) is refused.
 
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{

@@ -19,12 +19,13 @@ use mojito_checked::declarations::Declarations;
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::type_facts::{reference_record, types_compatible};
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyKind, is_symbolic};
 
 use super::{DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
+use crate::kgen::ops::FuncOp;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::VariantCreateOp;
@@ -75,6 +76,16 @@ pub fn verify_member_use(
         return refuse(format!(
             "of a {ty} names {found}, but its {member} is {}",
             spelled(recorded)
+        ));
+    }
+    if member == "__copyinit__"
+        && named.is_none()
+        && in_an_instance(ctx, op)
+        && !is_symbolic(&ty)
+        && !declarations.copy_runs_no_code(&ty)
+    {
+        return refuse(format!(
+            "of a {ty} names no constructor, but the copy runs code"
         ));
     }
     if recorded.is_some_and(|symbol| declarations.function(symbol).is_none()) {
@@ -241,4 +252,11 @@ fn payload(ctx: &Context, op: Ptr<Operation>, variant: TypeHandle) -> Option<Typ
     };
     let VariantType(alternatives) = read(ctx, variant)?;
     alternatives.get(usize::try_from(index).ok()?).copied()
+}
+
+/// Whether `op` is beneath a `kgen.func`, where a copy that runs code names
+/// its constructor: a generator's may await the instance that knows it.
+fn in_an_instance(ctx: &Context, op: Ptr<Operation>) -> bool {
+    std::iter::successors(Some(op), |op| op.deref(ctx).get_parent_op(ctx))
+        .any(|op| Operation::is_op::<FuncOp>(op, ctx))
 }

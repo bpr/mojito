@@ -9,9 +9,8 @@
 //! the lowering").
 //!
 //! A program the elaborator left ([`SymbolUses::function`]) names each
-//! call's callee: a body holds no drop, move, method call, or witness call
-//! (`mojito_mir`'s `verify_concrete`), and a declaration is nested in
-//! none. A generator ([`SymbolUses::generator`]) is read by every part of
+//! call's callee: a body holds no drop, move, method call, or witness call,
+//! and a declaration is nested in none. A generator ([`SymbolUses::generator`]) is read by every part of
 //! its ops' attributes instead ([`crate::attr_type_walker`]).
 
 use pliron::builtin::ops::ModuleOp;

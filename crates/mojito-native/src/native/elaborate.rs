@@ -180,17 +180,14 @@
 //! `Variant` storage naming no constructor is written as the copies of its
 //! alternatives' payloads ([`by_parts`]).
 //!
-//! A built instance is checked on its body exported
-//! ([`Specializer::check_instance`]): a reached atomic ordering its op
-//! refuses fails the run, and so does a finding of the verifier's concrete
-//! mode. A failure names the instance's template.
-//!
 //! Once every instance is built, each call of an instance whose declaration
 //! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
-//! (`lower_arg_conventions::pass_result_slot`). A run that refuses no
-//! instance is exported whole and admitted by the verifier's concrete mode
-//! ([`Specializer::verified_output`]).
+//! (`lower_arg_conventions::pass_result_slot`). Each instance is then
+//! verified by upstream's `KGENVerifier` ([`KgenVerifier::function`]), in
+//! every build, and a refusal fails the instantiation of its template. A
+//! debug build also holds a run that refuses no instance to its symbol uses
+//! ([`verify_symbol_uses`]).
 //!
 //! The whole build, the generators' module and its `Context` included,
 //! runs on the elaborator's deep stack ([`on_elaborator_stack`]), since
@@ -200,9 +197,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::{
-    ExportedItem, export_body, export_items, mir_ordered_ops, value_register,
-};
+use mojito_dialect::export::{ExportedItem, export_items, mir_ordered_ops, value_register};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
@@ -212,6 +207,7 @@ use mojito_dialect::import::{GeneratorModule, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
+    verify_recorded_members, verify_symbol_uses,
 };
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
@@ -260,7 +256,7 @@ use mojito_dialect::pliron::irbuild::listener::DummyListener;
 use mojito_dialect::pliron::irbuild::rewriter::IRRewriter;
 use mojito_dialect::pliron::linked_list::ContainsLinkedList;
 use mojito_dialect::pliron::op::Op;
-use mojito_dialect::pliron::operation::{Operation, verify_operation};
+use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
@@ -274,6 +270,7 @@ use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
 use mojito_dialect::transforms::callees::Callees;
+use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
 use mojito_dialect::transforms::lifecycle_calls::{
     Destroy, LoweredDestroy, copy_source, destroy_witness, fold_destroy_witness, forward,
     lower_copy, lower_destroy, lower_drop, lower_move, spill_copied_value,
@@ -289,7 +286,7 @@ use mojito_mir::mir::{
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
-use mojito_types::types::{LaneMask, Ty, TyKind};
+use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_simd_message};
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, Construction, DirectBinding,
@@ -364,6 +361,11 @@ impl Elaborated {
             .or_else(|| self.refusals.first());
         match first {
             None => Ok(self),
+            Some(refusal) if refusal.construct == Construct::Verifier => Err(MonoError {
+                kind: MonoErrorKind::Instantiation,
+                function: Some(refusal.template.clone()),
+                construct: refusal.detail.clone(),
+            }),
             Some(refusal) => Err(MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: Some(refusal.template.clone()),
@@ -642,8 +644,7 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
 /// instance's body and declaration, and the struct and trait
 /// declarations, importing no package.
 ///
-/// A program no instance of which is refused is the whole elaboration,
-/// which the verifier's concrete mode admits.
+/// A program no instance of which is refused is the whole elaboration.
 ///
 /// # Errors
 ///
@@ -673,15 +674,25 @@ pub fn concrete_program(
         ExportedItem::Struct(declaration) => program.declarations.structs.push(declaration),
         ExportedItem::Trait(declaration) => program.declarations.traits.push(declaration),
     })
-    .map_err(|error| MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: format!(
+    .map_err(|error| {
+        module_failure(format_args!(
             "the elaborated program does not export: {}",
             error.disp(ctx)
-        ),
+        ))
     })?;
     Ok(program)
+}
+
+/// The instructions and the blocks of each `kgen.func` of `module`, by name
+/// ([`body_size`]).
+pub fn concrete_sizes(ctx: &Context, module: ModuleOp) -> HashMap<String, (usize, usize)> {
+    module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter(|op| Operation::is_op::<FuncOp>(*op, ctx))
+        .filter_map(|op| Some((Signature::of(ctx, op).ok()?.symbol, body_size(ctx, op))))
+        .collect()
 }
 
 /// [`elaborate`] over the module `generators` builds, on the elaborator's
@@ -718,17 +729,18 @@ fn elaborate_generators(
     } = shared;
     generators
         .declare_structs(ctx, specializer.output_structs())
-        .map_err(|error| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!("a struct instance does not import: {}", error.disp(ctx)),
+        .map_err(|error| {
+            module_failure(format_args!(
+                "a struct instance does not import: {}",
+                error.disp(ctx)
+            ))
         })?;
     let module = generators.module();
     let sizes = template_sizes(ctx, generators, &accepted);
-    let instances = rebuild_module(ctx, module, accepted, &mut refusals);
+    let instances = rebuild_module(ctx, module, accepted, &mut refusals)?;
     let counts = if refusals.is_empty() {
-        let output = Specializer::verified_output(concrete_program(ctx, &params, module)?)?;
-        specializer.counts(&sizes, &output)
+        verify_uses(ctx, module)?;
+        specializer.counts(&sizes, &concrete_sizes(ctx, module))
     } else {
         ElaborationCounts::default()
     };
@@ -1078,30 +1090,10 @@ impl Instantiation<'_, '_, '_, '_> {
             self.lower_lifecycle(instance)?;
         }
         if self.refusals.is_empty() {
-            self.check(instance)?;
-        }
-        if self.refusals.is_empty() {
             Ok(Some(instance))
         } else {
             Operation::erase(instance, self.ctx);
             Ok(None)
-        }
-    }
-
-    /// Check the built `instance` by the shared check
-    /// ([`Specializer::check_instance`]), on its body exported; one that does
-    /// not export is refused.
-    fn check(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
-        match export_body(self.ctx, self.params, instance) {
-            Ok((_, function, _)) => {
-                self.specializer
-                    .check_instance(&self.template, &self.name, &function)
-            }
-            Err(error) => {
-                let detail = format!("the instance does not export: {}", error.disp(self.ctx));
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                Ok(())
-            }
         }
     }
 
@@ -1110,7 +1102,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// lifecycle members its sites run without naming them, its structs
     /// discovered before its sites are named: a drop tears its value down, a
     /// destroy its element, a copy or move relocates its result, and a
-    /// `kgen.variant_create` naming no constructor copies its payload in.
+    /// `kgen.variant_create` naming no constructor copies its payload in. A
+    /// value of a `SIMD` whose dtype has no lane fails the instance.
     fn declare(
         &mut self,
         instance: Ptr<Operation>,
@@ -1145,6 +1138,13 @@ impl Instantiation<'_, '_, '_, '_> {
             .filter_map(|handle| export_type(self.ctx, self.params, handle).ok())
             .chain(destroyed)
             .collect();
+        if let Some(dtype) = types.iter().find_map(laneless_simd_dtype) {
+            return Err(MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: Some(self.template.clone()),
+                construct: laneless_simd_message(dtype),
+            });
+        }
         self.specializer.declare_instance(&self.name, declaration);
         let (template, name) = (self.template.clone(), self.name.clone());
         let discovered = self.answered(|specializer| {
@@ -2841,7 +2841,7 @@ fn rebuild_module(
     module: ModuleOp,
     accepted: Vec<Accepted>,
     refusals: &mut Vec<Refusal>,
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, MonoError> {
     let mut accepted = refuse_callers_of_refused(ctx, accepted, refusals);
     let instances: Vec<(String, String, Ptr<Operation>)> = accepted
         .iter()
@@ -2878,13 +2878,19 @@ fn rebuild_module(
             .cmp(&at(&right.template))
             .then_with(|| left.name.cmp(&right.name))
     });
+    let mut verifier = KgenVerifier::new(ctx, module).map_err(|error| {
+        module_failure(format_args!(
+            "a struct instance does not export: {}",
+            error.disp(ctx)
+        ))
+    })?;
     let mut instances = Vec::new();
     for Accepted {
         name, template, op, ..
     } in accepted
     {
         op.insert_at_back(block, ctx);
-        match verify_operation(op, ctx) {
+        match verifier.function(ctx, op) {
             Ok(()) => instances.push((name, template)),
             Err(error) => {
                 refusals.push(Refusal {
@@ -2897,11 +2903,11 @@ fn rebuild_module(
             }
         }
     }
-    instances
+    Ok(instances)
 }
 
-/// Type each call `instances` make, and each variant constructor they
-/// name, by the instance it names, as upstream's concretized callee is
+/// Type each call `instances` make, and each variant constructor and each
+/// closure's function they name, by the instance it names, as upstream's concretized callee is
 /// typed by its instance: a call of an instance among `instances` takes
 /// the callee's declared type, passing its result slot as the callee
 /// takes it. Each instance is its name, its template, and its op. The
@@ -2933,6 +2939,17 @@ fn type_by_instances(
             });
             if constructor.is_some() {
                 set_constructor(ctx, *op, constructor);
+            }
+        }
+        for closure in ops
+            .iter()
+            .filter_map(|op| Operation::get_op::<ClosureMakeOp>(*op, ctx))
+        {
+            if let Some(mut callee) = closure.callee(ctx)
+                && let Some(signature) = declared.get(&callee.symbol)
+            {
+                callee.signature = *signature;
+                closure.set_callee(ctx, callee);
             }
         }
         let calls: Vec<CallOp> = ops
@@ -3408,6 +3425,33 @@ fn template_sizes(
         }
     }
     sizes
+}
+
+/// Hold the elaborated `module` to its symbol uses, as MLIR does between two
+/// passes of a debug build ([`verify_symbol_uses`]), and each struct instance
+/// to the members it records ([`verify_recorded_members`]).
+fn verify_uses(ctx: &Context, module: ModuleOp) -> Result<(), MonoError> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    verify_symbol_uses(ctx, module, &|_| None)
+        .and_then(|()| verify_recorded_members(ctx, module))
+        .map_err(|error| {
+            module_failure(format_args!(
+                "the elaborated program does not verify: {}",
+                error.disp(ctx)
+            ))
+        })
+}
+
+/// The failure `construct` states of the elaborated module, which no one
+/// function names.
+fn module_failure(construct: impl fmt::Display) -> MonoError {
+    MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: construct.to_string(),
+    }
 }
 
 /// The failure of a package declaration the elaboration under

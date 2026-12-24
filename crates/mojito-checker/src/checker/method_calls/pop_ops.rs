@@ -767,7 +767,7 @@ fn pop_op_result(op: MlirOp, operands: &[Ty], result_type: Option<Ty>) -> Result
                     mlir_spelling(&target)
                 )));
             };
-            // A side still symbolic is the MIR verifier's per instance.
+            // A side still symbolic is the elaborator's per instance.
             let bits = |dtype: &SimdDtype, width: &SimdWidth| {
                 Some(storage_bits(dtype.known()?, width.known()?))
             };

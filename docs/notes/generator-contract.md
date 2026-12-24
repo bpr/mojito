@@ -236,7 +236,7 @@ How the elaborator uses it:
   available and does not materialize fails the compilation.
 - **An instance keeps nothing to decide.** An elaborated declaration has an
   empty `availability`, and an instance struct's rows hold `Bool(true)` or
-  nothing. `mir::verify::verify_concrete` rejects anything else.
+  nothing. `ensure-no-parameters` rejects an undecided row.
 
 Every clause form the checker compiles is decided. `IsTrivially*` reads a
 row under the predicate's spelling, which the checker builds per struct by

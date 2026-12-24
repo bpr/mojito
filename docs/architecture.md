@@ -678,8 +678,8 @@ last promoting a slot back where an instance returns the value, as
 `LowerArgConventions` rewrites a call site), so the VM, Pliron, and the
 inliner bind the callee's `out self` to the caller's storage;
 and a parametric instruction, terminator, or constant reaching it is a
-compiler invariant error, since `verify_concrete` rejects each before a
-program runs. Compile-time evaluation runs the elaborator's own instances
+compiler invariant error, since the elaborator closes each before a
+program runs and `ensure-no-parameters` refuses a survivor. Compile-time evaluation runs the elaborator's own instances
 of a fragment (`Backend::load_fragment`, `VmBackend::evaluate`), loaded
 before `lower-arg-conventions`, so a fragment's call passes a by-value
 parameter as the program's calls do. `sroa` and `mem-2-reg` dispatch on
@@ -1940,7 +1940,7 @@ read as a runtime value — `Ts.length`, `len(Ts)`, `Ts.contains[X]()`,
 `kgen.param.constant` with a symbolic attribute: the checker records the
 query as `CheckedOp::ParamConstant`, MIR lowers it as the constant
 `Const::Param` (schema 1.20) without lowering the pack operand, the
-parametric verifier checks its binders and the concrete verifier rejects a
+parametric verifier checks its binders and `ensure-no-parameters` rejects a
 survivor, and the elaborator folds it per instance
 (`Specializer::param_constant`, past the `comptime if`s before it): a length
 through `eval_ct`, a membership or conformance through the oracle that
@@ -2148,8 +2148,8 @@ in a validated body closes its `Scalar[Self.dt]` members under the
 application's values, to a concrete lane or to the caller's own symbolic
 `dt`. A symbolic slot crosses the MIR waist as a register type and in
 `MakeSimd`, `SimdCast`, and `SimdBitcast` (schema 1.18): the parametric
-verifier checks its binders and kind, the concrete verifier rejects it, and
-the elaborator closes it per instance as it closes a register type. A
+verifier checks its binders and kind, `ensure-no-parameters` rejects it in an
+instance, and the elaborator closes it per instance as it closes a register type. A
 `!pop.array`'s size slot (`types::ArraySize`, `Known` or an `index`-valued
 `Expr` such as `Self.size.__mlir_index__()`) follows the same rule, and so
 does the `index` attribute of `array.get` and `array.replace`, a MIR
@@ -2205,7 +2205,7 @@ it (`MakeVariant` through `VariantTake`, `Proj::Variant`), and
 instance at a `T` the pack lacks, as upstream's `Variant._check[T]()` does.
 Ownership keys a symbolic alternative as one that may be any
 (`Key::Variant(None)`, `VariantIndex::may_equal`), and concrete MIR holds
-only known ones (`verify_concrete`). A method with a lane binder of its
+only known ones. A method with a lane binder of its
 own is a generator too, instantiated per call.
 
 **A reflected field is symbolic too.** A body reading `reflect[T]` over a
@@ -4879,8 +4879,7 @@ A value parameter the call leaves to inference (`size(Counter[4](1))` binds
 `n = 4`) has no slot at all: its value rides the same instantiated
 arguments. The verifier accepts a value slot only where the instantiated
 arguments hold it (`verify_param_arguments`), a type argument's slot never
-holds a register, and concrete MIR keeps no slot
-(`verify_concrete`). A compile-time value is
+holds a register, and an instance keeps no slot. A compile-time value is
 checked against its declared type closed under the call's instantiated
 arguments and the receiver's (`owner_arguments`, a `SIMD`'s
 through `nominal_parts`), and the checker closes a declared contract
@@ -6209,7 +6208,8 @@ method's struct, a generic callable signature enclosing the occurrence, or a
 contract binder spelled by the contract or witness request that holds it)
 and that every expression is well-kinded for its slot
 (`docs/notes/param-expr-attributes.md` §Register types). `verify_concrete` is for
-concrete MIR, the form the elaborator's exported program takes: it applies the same rules and then rejects what only
+the MIR of an elaborated program, which only tests and `opt` over an old
+concrete program still build: it applies the same rules and then rejects what only
 parametric MIR may carry (`verify/concrete.rs`) — a symbolic type in any
 signature, slot, register, place, instruction, or declaration; a compile-time
 parameter a declaration or a call contract still declares; a parameter
@@ -6240,10 +6240,26 @@ every region, the body included, is one `MirBlock` by its type, as
 `SizedRegion<1>` constrains an op upstream, so no finding guards it and a
 finding names its function alone (`MIR function 'f': …`). `verify_concrete` rejects every compile-time region
 op and its region terminators.
-The elaborator verifies its exported program in the concrete mode
-(`Specializer::verified_output`), and asks `concrete_function_findings`
-per instance (`Specializer::check_instance`) so that a failure names the
-instance it came from. The concrete mode also rejects a declaration that
+The elaborator exports nothing to be checked. It verifies the ops it built:
+
+- `kgen-verifier` (`transforms/kgen_verifier.rs`), upstream's
+  `KGENVerifier`, runs in every build on each instance as the elaborator
+  places it (`rebuild_module`): the op verifiers, then the length of every
+  SIMD vector a value holds, itself or in a field, which must be a power of
+  two between 1 and 2^15. Its refusal is a failed function instantiation of
+  the instance's template, in upstream's words.
+- `ensure-no-parameters` (`transforms/ensure_no_parameters.rs`), upstream's
+  `EnsureNoParameters`, runs in debug builds after the first `mem-2-reg`,
+  where upstream's debug pipeline runs it. It refuses a parameter an
+  attribute, a value's type, or a declaration still names.
+- `verify_uses` (`elaborate.rs`), in debug builds, runs the walk over symbol
+  uses, and requires each member a struct instance records to be a function
+  of the module (`kgen::call::verify_recorded_members`).
+- `check-llvm-translation` holds, over the finished program, what upstream
+  leaves to LLVM: a type LLVM has none for, an intrinsic's index, and the
+  ordering of an atomic read-modify-write or compare-exchange.
+
+The concrete mode also rejects a declaration that
 still carries an availability clause or a conformance condition. It admits
 a type with no LLVM type (`types::has_no_llvm_type`, `!kgen.deferred`,
 `!kgen.target`),
@@ -6405,8 +6421,8 @@ verifiers run after every pass. A value-returning body whose end is never
 reached ends in `hlcf.unreachable`, and a `return` that names no value returns
 the function's named result, inside a `try` as elsewhere. Types compare by
 `mojito_ir::type_facts::types_compatible`, where upstream's are equal (R3085).
-MIR's verifier reads an artifact as it is read and what the elaborator
-builds (R3503, R3504), not what the emitter or a pass before it does.
+MIR's verifier reads an artifact as it is read (R3504), not what the emitter,
+a pass, or the elaborator builds.
 
 `verify-parameters` (`transforms/verify_parameters.rs`) is upstream's
 `VerifyParameters`: it checks that each parameter a body, a struct, or a trait
@@ -6906,9 +6922,7 @@ A `TyKind::GenericFunc` closed over its own binders
 (`types::has_free_binders` is false) is not symbolic: it is a concrete type
 argument (`OptionalReg[G]`, a `Pointer[G]` element, an instruction's type
 operand), as upstream's generator type is, and concrete MIR may carry it
-there. No value of it has a runtime form, so the concrete verifier still
-rejects one as the type of a parameter, a result, a variable slot, or a
-register, and the checker rejects a runtime binding of one with the pin's
+there. No value of it has a runtime form, so the checker rejects a runtime binding of one with the pin's
 "cannot use parametric function as a runtime closure", as it does one
 deduced into a type parameter or a pack element (`generics::unify`'s
 `Param` arm, which a callable-bounded binder is exempt from, and
@@ -10853,8 +10867,7 @@ sees, `MirDeclarations::translated_type` (R1547): a struct
 a `TyKind::Tuple` (upstream's `!kgen.struct<…>`, which the check
 resolves to tuple storage) is LLVM's literal struct, never unwrapped. The
 elaborator asks it of an instance's template, since the instance struct is
-declared only once its body is discovered; the concrete verifier, the VM,
-and Pliron ask the program's declarations. `kgen.struct.extract` lowers to
+declared only once its body is discovered; the VM and Pliron ask the program's declarations. `kgen.struct.extract` lowers to
 the tuple-storage `index.get` MIR already has. Each backend's own type
 translation also applies it, as `LowerKGENToLLVM`'s type converter does:
 the VM holds such a struct as its field (below), and Pliron's `lower_ty`
@@ -11082,8 +11095,7 @@ instance keeps the substituted generic register type, which types a
 whole-root load of a reference root by its referent, as lowering and both
 backends read it. An instance's register and slot types are the generic
 MIR's types with its bindings substituted, never re-derived from one
-another, as upstream's elaborator substitutes a generator body's types; the
-concrete verifier rejects a reference slot read as its handle.
+another, as upstream's elaborator substitutes a generator body's types.
 
 - **Dead symbols.** Upstream runs `EliminateDeadSymbols` straight out of
   the elaborator and again after the function pipeline (`Pipeline.cpp`).
@@ -11384,7 +11396,7 @@ alternative whose arm is the `variant.copy` naming that alternative's
 `__copyinit__`, which writes the payload's copy in place in fresh
 storage, upstream's `unsafe_write(copy=)` through `pop.variant.bitcast`,
 so no move follows it. And it refuses a
-`call` whose callee is no program function (`verify_concrete_program`),
+`call` whose callee is no program function (`verify_symbol_uses`),
 as upstream's `kgen.call` names a `kgen.func`: the runtime services a
 library body needs (`std.os.abort`'s report and trap, `_write_float`'s
 digits) are `external_call`s, and `len`, `range`, `abs`, `min`, `max`,

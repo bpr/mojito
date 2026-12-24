@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+SIMD vector length must be a power of two between 1 and 2^15, found '!kgen.simd<65536, f32>'

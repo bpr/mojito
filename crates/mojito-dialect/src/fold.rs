@@ -225,6 +225,10 @@ pub fn defining_constant(ctx: &Context, types: &TrivialTypes, value: Value) -> O
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
     export_constant(ctx, types.params(), &constant)
         .ok()
+        .map(|constant| match constant.as_closed_param() {
+            Some(value) => Const::Value(value),
+            None => constant,
+        })
         .filter(Const::is_folded)
 }
 

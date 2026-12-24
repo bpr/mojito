@@ -577,7 +577,8 @@ Three prerequisites come first. None of them moves a body.
   element included), a symbolic vector lane or width, a symbolic struct
   argument, and the new `ParamKind::Apply` — and the parametric verifier
   accepts one whose binders are in scope and whose expressions are
-  well-kinded (`verify-parameters`), while the concrete verifier rejects it.
+  well-kinded (`verify-parameters`), while `ensure-no-parameters` rejects it
+  in an instance.
   Layout is asked only of a concrete type, and the elaborator answers every
   layout query under the compilation's native target. A `def` with a value
   parameter beside its type parameters keeps its clone until the elaborator

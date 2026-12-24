@@ -20,8 +20,7 @@
 use super::gather;
 use super::method_call::ResolvedMethod;
 use super::specializer::{
-    atomic_failure, declared_operator_receiver, erase_dropped_argument_reads,
-    parameter_argument_regs, verified_output,
+    declared_operator_receiver, erase_dropped_argument_reads, parameter_argument_regs,
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -269,15 +268,15 @@ impl Specializer<'_> {
         self.functions.imported()
     }
 
-    /// What the elaboration multiplied, counted over `program`, its
-    /// output, and `sizes`, the instructions and the blocks of each
-    /// template's body.
+    /// What the elaboration multiplied, counted from the instructions and
+    /// the blocks of each function of its `output` and of each template's
+    /// body, `sizes`.
     pub(in crate::native) fn counts(
         &self,
         sizes: &HashMap<String, (usize, usize)>,
-        program: &MirProgram,
+        output: &HashMap<String, (usize, usize)>,
     ) -> ElaborationCounts {
-        super::specializer::elaboration_counts(&self.instances, sizes, program)
+        super::specializer::elaboration_counts(&self.instances, sizes, output)
     }
 
     /// Begin the instance `key`: it is active, the calls bound in it bind
@@ -340,45 +339,6 @@ impl Specializer<'_> {
                 .insert(name.to_string(), self.output_function_decls.len());
             self.output_function_decls.push(declaration);
         }
-    }
-
-    /// Check `function`, the instance `name` of `template` exported: a
-    /// reached atomic op whose
-    /// ordering it refuses fails the instance ([`atomic_failure`]), and so
-    /// does a finding of the verifier's concrete mode
-    /// ([`ensure_concrete_function`]).
-    ///
-    /// # Errors
-    ///
-    /// The instance's failure.
-    pub(in crate::native) fn check_instance(
-        &self,
-        template: &str,
-        name: &str,
-        function: &MirFunction,
-    ) -> Result<(), MonoError> {
-        if let Some(reason) = mojito_mir::mir::nested_instructions(&function.body)
-            .into_iter()
-            .find_map(atomic_failure)
-        {
-            return Err(MonoError {
-                kind: MonoErrorKind::Instantiation,
-                ..self.error(Some(template), reason)
-            });
-        }
-        ensure_concrete_function(template, name, (function, self.instance_signature(name)))
-    }
-
-    /// Admit `program`, the elaborated program exported: the verifier's
-    /// concrete mode finds nothing in it.
-    ///
-    /// # Errors
-    ///
-    /// The verifier's findings.
-    pub(in crate::native) fn verified_output(
-        program: MirProgram,
-    ) -> Result<ConcreteMir, MonoError> {
-        verified_output(program)
     }
 
     /// Declare each struct instance the signature of the instance `name` of

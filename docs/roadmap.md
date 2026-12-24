@@ -125,44 +125,14 @@ the `pmir` track, staged in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3204 An erased instance of a conditionally conforming struct
-  loses the conformance, so `cargo run -- run` refuses its witness**
-
-  `_DictEntryIter` conforms to `Iterator where conforms_to(K, Copyable)
-  and conforms_to(V, Copyable)`. Its erased instance
-  `_DictEntryIter[_REMOVED_ARG, …]` names its `bounds` override as a
-  member, and the concrete verifier refuses it: "declaration names
-  `…bounds$ov$$mono` as its member `bounds$ov$`, which no backend reaches
-  from its type".
-  - Cause: `instance_conformances` (`native/mono/availability.rs`) drops
-    a conformance row whose condition it cannot decide, and a condition
-    over an erased parameter is undecidable. `Iterator` leaves the
-    instance's `declared` list, so `reached_from_type` finds no trait
-    requiring `bounds`.
-  - At the pin a conformance condition reads the parameter it names, so
-    erasure keeps that parameter, or the instance keeps the row.
-  - Lever: erase no parameter a conformance condition reads, or keep an
-    undecided row on an erased instance as its template declares it.
-  - Probe: `cargo run -- run assets/ok/iterator_bounds.mojo` and
-    `assets/ok/list_from_iterable.mojo` fail at elaboration (2026-12-16),
-    and so never reach the concrete dialect round trip.
-  - Sweep: 2 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
-    entry. Delete it when its fixtures elaborate, and file the op the
-    dialect path then refuses them for, if any.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3205 A pre-elaboration pass passes a mutable `Span` where its
   callee takes the immutable view it converts to**
 
   `Span`'s implicit view constructor converts a `Span[mut=True]` argument
   to the `Span[mut=False]` an `ImmOrigin`-bound parameter takes. After the
   pre-elaboration passes, the call passes the unconverted span, and the
-  concrete verifier refuses it: "argument 0 of 'first' has type
-  Span$mono$Vtrue$TInt[true, Int], declared
+  call's own verifier refuses it: "`kgen.call` of `V.__init__$mono` passes a
+  Span$mono$Vtrue$TInt[true, Int] as argument #0, declared
   Span$mono$Vfalse$TInt[false, Int]".
   - At the pin the call passes the constructor's result, whatever the
     passes fold.
@@ -1358,19 +1328,6 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3503 The elaborator exports each instance and the finished program
-  to MIR only for the MIR verifier to read**
-
-  Slice W4.11e of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `Specializer::{check_instance, verified_output}`
-    (`native/mono/seam.rs`) and `elaborate::concrete_program`.
-  - List the rules of `mir/verify/{concrete, lowered}.rs` beside the op
-    verifiers, and move what is left first.
-  - `mir/lower_memory.rs` checks the lowered form and goes with them.
-  - Done when no `kgen.func` is exported for a check.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3504 The artifact's writer and reader go through MIR**
 
   Slice W4.11f of `docs/pliron-backend-pivot-plan.md`.
@@ -1391,7 +1348,7 @@ deletes it. The `waist` track's intro holds the stage's rules.
     Print the module `Compiler::import_source` returns.
   - Done when `emit-mir`, `import-mojo`, `exec`, and `opt` build no
     `MirProgram`.
-  - Depends on R3499, R3500, R3503.
+  - Depends on R3499, R3500.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: The Front End's And The Backend's Tests Read Ops
@@ -1485,7 +1442,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - `compile_mir` exists for a root requested by name, the scalar entry under
     test. Probe whether `Compiler::with_exports` gives the elaborator that
     root.
-  - Depends on R3500, R3503.
+  - Depends on R3500.
   - Model: Opus, Planned.
 
 - [ ] **R3515 The elaborator's unit tests build and read MIR**
@@ -1496,7 +1453,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - Elaborate the module, and assert on the `kgen.func` ops or their text.
   - A test that edits MIR to provoke a refusal writes the generator in dialect
     text (`print::parse_module`).
-  - Depends on R3500, R3503.
+  - Depends on R3500.
   - Model: Opus, Not Planned.
 
 - [ ] **R3516 The LLVM lowering's unit tests build MIR**
@@ -1506,7 +1463,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   import it, and lower the ops.
   - Write the `kgen.func` each lowers in dialect text, and keep every
     refusal test.
-  - Depends on R3503.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: The Dialects' Op Tests Build Ops
@@ -1601,7 +1558,7 @@ track's intro holds the stage's rules.
   - `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lists
     MIR instructions. List ops.
   - Done when only the import and the export depend on `mojito-mir`.
-  - Depends on R3501, R3503, R3504.
+  - Depends on R3501, R3504.
   - Model: Opus, Not Planned.
 
 - [ ] **R3510 `mojito-mir`, the import, and the export have no user**
@@ -7851,24 +7808,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R499 An invalid SIMD width computed per instance is reported as
-  unverifiable MIR**
-
-  Problem: `comptime w = twice(i + 1)` then `SIMD[DType.int32, w](1)` in a
-  served `comptime for` stops with "specialized MIR that does not verify:
-  ... SIMD width 6 is not a positive power of two" when a copy computes 6.
-  - The pin reports "SIMD vector length must be a power of two between 1
-    and 2^15" at the use.
-  - The same width also read under a `comptime if` over `comptime b =
-    flag(i)` reports "keeps symbolic type `SIMD[DType.int32, twice(i + 1)]`
-    in elaborated MIR" instead.
-  - A clone used to report "SIMD width must be a positive power of two, got
-    6".
-  - Both compilers reject the program; only the words differ.
-  - Found while landing R253 (2026-10-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R345 A list computed from packs still open answers only its length
   and its elements**
 
@@ -10750,31 +10689,6 @@ Track: `divergences`.
     writer that writes `|` before each piece gives `|boom|Error|(|'boom'|)`,
     where the pin gives `|boom|Error|(|'|b|o|o|m|'|)`.
   - Found while landing R1938 (2026-11-07).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2034 A non-power-of-two `SIMD` vector the pin's code generation
-  rejects runs**
-
-  The pin admits `SIMD[DType.int32, 3]` as a type and folds a construction
-  of one, but its LLVM lowering rejects every `!kgen.simd` value of a
-  non-power-of-two length that survives its optimizer: "SIMD vector length
-  must be a power of two between 1 and 2^15".
-  - Mojito's stand-in is the MIR verifier's width rule
-    (`verify_simd_instruction`, `mir/verify/instr.rs`), which checks only
-    `simd.make`, `simd.cast`, and `simd.bitcast`, so a vector built by the
-    element list initializer or carried through arithmetic, a call, a
-    field, or a `List` runs on both backends.
-  - The rule must not reach a value the pin folds or deletes first:
-    `takes_three(SIMD[DType.float32, 3](1.0))` over an unused parameter,
-    and `SIMD[DType.int32, 3](7)[2]`, print at the pin
-    (`assets/ok/simd_non_power_of_two_width.mojo`).
-  - Probe: `conformance/probes/simd_non_power_of_two_vector_survives.mojo`
-    (`print(w + w)` over a three-lane `w`) prints `[2, 4, 6]`.
-  - Probe: `print(w)`, `w.reduce_add()`, `w[1] = 9`, a function returning
-    `SIMD[DType.int32, 3]`, a struct field of that type, and
-    `List[SIMD[DType.int32, 3]]` all run, where the pin rejects each.
-  - Found while landing R1734 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14300,7 +14214,7 @@ follow-ups the landed producer stages filed come last.
     the hand-built MIR the corpus cannot reach, which `scripts/smoke
     --suites` lists (`tests/mir_test.rs`, `mono/tests.rs`).
   - The import refusal then names the rule, not this entry.
-  - Add a negative test in `tests/verify_test.rs`: a read of a register
+  - Add a negative test beside `verify/defined.rs`: a read of a register
     nothing defines, and one before its instruction.
   - Found while landing R3101 (2026-12-12).
   - Depends on R3105.
@@ -15843,8 +15757,7 @@ follow-ups the landed producer stages filed come last.
 
   The dialects' `transforms::pack_spreads` rewrites `kgen.struct_concat`,
   `kgen.struct_load_indirect`, and a spread `pop.call_llvm_intrinsic` as
-  each instance is built, before its rebinds, so the concrete verifier
-  can reject a concatenation left behind.
+  each instance is built, before its rebinds.
   - Probe: `elaborate/spreads.rs`'s `Instantiation::expand_pack_spreads`
     runs from `instantiate`, by `mir::spread_expansion` and
     `mir::concat_operand_elements`.
@@ -15853,13 +15766,11 @@ follow-ups the landed producer stages filed come last.
     (`Pipeline.cpp:184`), and the third in `LowerPOPToLLVM`
     (`LowerPOPToLLVM.cpp:1907`, `getCallLikeOperands` over
     `expandPackOperandIdx`).
-  - Probe: `mir/verify/concrete.rs` rejects a `kgen.struct.concat` in
-    elaborated MIR.
   - Lever: since R3257 deleted `mono`'s work on bodies, no oracle holds
     the elaborator to `mono`'s text. Run the concat and load
     rewrites as a `lower-calling-conventions` pass after
-    `lower-arg-conventions`, move the operand splice into the native
-    lowering, and drop the concrete verifier's concat check.
+    `lower-arg-conventions`, and move the operand splice into the native
+    lowering.
   - Found landing R3247 (2026-12-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.

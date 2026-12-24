@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1543
+# swept-count	1544
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1322,6 +1322,7 @@ assets/type_error/simd_mlir_index_float.mojo	compile-reject	agree	error: functio
 assets/type_error/simd_mlir_value_concrete_storage.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_mlir_value_int_width.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_mlir_value_literal_width.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/simd_non_power_of_two_vector_survives.mojo	compile-reject	agree	error: SIMD vector length must be a power of two between 1 and 2^15, found '!kgen.simd<3, si32>'
 assets/type_error/simd_pow_exponent_shape.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/simd_scalar_splat_dtype_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Int32' value to 'SIMD[.int64, 4]'
 assets/type_error/simd_select_non_bool_mask.mojo	compile-reject	agree	error: function instantiation failed

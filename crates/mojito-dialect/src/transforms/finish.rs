@@ -23,7 +23,10 @@ use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::eliminate_duplicate_functions::{self, EliminateDuplicateFunctionsPass};
 use super::pass_named;
 use super::translation_check::{self, TranslationCheckPass};
-use super::{automatic_inline, canonicalize, cse, lower_arg_conventions, mem_2_reg, sccp, sroa};
+use super::{
+    automatic_inline, canonicalize, cse, ensure_no_parameters, lower_arg_conventions, mem_2_reg,
+    sccp, sroa,
+};
 
 /// The pipeline the elaborator's output runs through, as upstream picks one
 /// by its optimization level.
@@ -88,10 +91,18 @@ impl ConcretePipeline {
         }
     }
 
-    /// What [`finish_concrete`] runs for this pipeline.
+    /// What [`finish_concrete`] runs for this pipeline: in a debug build,
+    /// `ensure-no-parameters` too, after the first `mem-2-reg`, as upstream
+    /// runs it with its parameter verifier on.
     pub fn plan(self) -> FinishPlan<'static> {
+        let mut body = self.final_body_passes().to_vec();
+        if cfg!(debug_assertions)
+            && let Some(promoted) = body.iter().position(|name| *name == mem_2_reg::PASS_NAME)
+        {
+            body.insert(promoted + 1, ensure_no_parameters::PASS_NAME);
+        }
         FinishPlan {
-            body: self.final_body_passes().to_vec(),
+            body,
             optimizing: self == Self::Optimizing,
         }
     }

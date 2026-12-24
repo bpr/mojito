@@ -34,8 +34,8 @@ use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_mir::mir::{
-    ConcreteMir, Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirOp, MirProgram, MirStructDeclaration, Reg, Signature,
+    Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction, MirFunctionDeclaration,
+    MirInstr, MirOp, MirStructDeclaration, Reg, Signature,
 };
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -102,16 +102,11 @@ impl ElaborationCounts {
     }
 
     /// Recount the concrete instructions and blocks, every generator's
-    /// instances' and the whole program's, over `program`, a rewrite of the
-    /// elaboration's output. An instance the rewrite removed leaves its
+    /// instances' and the whole program's, from those of each function of
+    /// `output`, a rewrite of the elaboration's. An instance the rewrite removed leaves its
     /// generator's row, and a generator left with none leaves the counts.
     /// Template sizes stay as the elaborator read them.
-    pub fn recount(&mut self, program: &MirProgram) {
-        let output: HashMap<&str, &MirFunction> = program
-            .functions
-            .iter()
-            .map(|(name, function)| (name.as_str(), function))
-            .collect();
+    pub fn recount(&mut self, output: &HashMap<String, (usize, usize)>) {
         for row in &mut self.generators {
             row.instance_names
                 .retain(|name| output.contains_key(name.as_str()));
@@ -119,17 +114,16 @@ impl ElaborationCounts {
         }
         self.generators.retain(|row| row.instances > 0);
         for row in &mut self.generators {
-            let instances = || {
+            let sizes = || {
                 row.instance_names
                     .iter()
-                    .filter_map(|name| output.get(name.as_str()))
+                    .filter_map(|name| output.get(name))
             };
-            row.instance_instructions = instances().map(|f| f.instruction_count()).sum();
-            row.instance_blocks = instances().map(|f| f.block_count()).sum();
+            row.instance_instructions = sizes().map(|size| size.0).sum();
+            row.instance_blocks = sizes().map(|size| size.1).sum();
         }
-        let functions = || program.functions.iter().map(|(_, function)| function);
-        self.concrete_instructions = functions().map(MirFunction::instruction_count).sum();
-        self.concrete_blocks = functions().map(MirFunction::block_count).sum();
+        self.concrete_instructions = output.values().map(|size| size.0).sum();
+        self.concrete_blocks = output.values().map(|size| size.1).sum();
     }
 }
 

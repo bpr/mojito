@@ -320,7 +320,10 @@ pub fn verify_access_ordering(op: &dyn Op, ctx: &Context, access: AtomicOp) -> R
     verify_scope(op, ctx)?;
     let scoped = syncscope(ctx, operation).is_some();
     let ordering = match ordering(ctx, operation) {
-        Some(ordering) => ordering.known(),
+        Some(ordering) => {
+            verify_ordering(op, ctx, access, "ordering", &ordering)?;
+            ordering.known()
+        }
         None => Some(AtomicOrdering::NotAtomic),
     };
     if let Some(ordering) = ordering
@@ -388,12 +391,13 @@ impl AtomicRmwOp {
 impl Verify for AtomicRmwOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let operation = self.get_operation();
-        if self.bin_op(ctx).is_none() || ordering(ctx, operation).is_none() {
+        let (Some(bin_op), Some(ordering)) = (self.bin_op(ctx), ordering(ctx, operation)) else {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.atomic_rmw` carries its `bin_op` and `ordering`"
             );
-        }
+        };
+        verify_ordering(self, ctx, AtomicOp::Rmw(bin_op), "ordering", &ordering)?;
         verify_scope(self, ctx)?;
         let (address, value) = {
             let operation = operation.deref(ctx);
@@ -506,12 +510,19 @@ impl AtomicCmpxchgOp {
 /// and a `!kgen.scalar<bool>` (CX5).
 impl Verify for AtomicCmpxchgOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if self.success_ordering(ctx).is_none() || self.failure_ordering(ctx).is_none() {
+        let (Some(success), Some(failure)) =
+            (self.success_ordering(ctx), self.failure_ordering(ctx))
+        else {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.atomic_cmpxchg` carries its `success_ordering` and `failure_ordering`"
             );
-        }
+        };
+        let exchange = AtomicOp::Cmpxchg {
+            weak: self.weak(ctx),
+        };
+        verify_ordering(self, ctx, exchange, "success_ordering", &success)?;
+        verify_ordering(self, ctx, exchange, "failure_ordering", &failure)?;
         verify_scope(self, ctx)?;
         let (address, expected, desired) = {
             let operation = self.get_operation().deref(ctx);
@@ -579,6 +590,7 @@ impl Verify for FenceOp {
         let Some(fence) = ordering(ctx, self.get_operation()) else {
             return verify_err!(self.loc(ctx), "`pop.fence` carries its `ordering`");
         };
+        verify_ordering(self, ctx, AtomicOp::Fence, "ordering", &fence)?;
         verify_scope(self, ctx)?;
         if let Some(ordering) = fence.known()
             && let Some(reason) = AtomicOp::Fence.ordering_error(ordering, None, false)
@@ -619,6 +631,30 @@ enum Lanes {
     Arithmetic,
     /// Upstream's `UnboundOrIndexOrInt`: index or integral.
     IndexOrInt,
+}
+
+/// `ordering`, the `attribute` of `op`, an `access`, is an ordering or a
+/// parameter an instance closes (AO1). Upstream's op has no such property
+/// when an instance closes the parameter to another attribute.
+fn verify_ordering(
+    op: &dyn Op,
+    ctx: &Context,
+    access: AtomicOp,
+    attribute: &str,
+    ordering: &Ordering,
+) -> Result<()> {
+    let Ordering::Constant(constant) = ordering else {
+        return Ok(());
+    };
+    let constant = export_constant(ctx, &ExportContext::default(), constant)?;
+    if matches!(constant, Const::Value(_)) || constant.as_closed_param().is_some() {
+        return verify_err!(
+            op.loc(ctx),
+            "'{}' op requires attribute '{attribute}'",
+            access.name()
+        );
+    }
+    Ok(())
 }
 
 /// A `syncscope` is a constant typed `!kgen.string`, upstream's
