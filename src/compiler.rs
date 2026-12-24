@@ -7,6 +7,7 @@ use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
 use crate::ct::CtValue;
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
+use crate::dialect::transforms::verify_parameters;
 use crate::emit::{Declared, EmittedProgram, declare_program};
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::mir::{MirDeclarations, MirProgram};
@@ -1473,13 +1474,21 @@ fn emit_and_check(
     }
 }
 
-/// The findings of MIR's verifier over `module`, exported for it, in debug
-/// builds, beside the dialects' verifier after each pass; none in release
-/// builds. It holds rules no op's verifier does yet: which parameters a
-/// body may name (R3524), and that an owned register ends once (R3525).
+/// The finding of `verify-parameters` over `module`, in debug builds, else
+/// those of MIR's verifier over its export; none in release builds.
+///
+/// Upstream's `kgen-translate` runs the first on the module it parsed. MIR's
+/// verifier holds a rule no op's verifier does yet: that an owned register
+/// ends once (R3525).
 pub(crate) fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
     if !cfg!(debug_assertions) {
         return Vec::new();
+    }
+    {
+        let _verify = timing::span(verify_parameters::PASS_NAME);
+        if let Err(error) = verify_parameters::verify_parameters(ctx, module) {
+            return vec![error.disp(ctx).to_string()];
+        }
     }
     let _verify = timing::span("mir.verify");
     export_module(ctx, module).map_or_else(

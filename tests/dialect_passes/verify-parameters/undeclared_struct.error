@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`lanes`: `lit.var_decl`: struct type `Crate` names no struct the module or a package it links declares

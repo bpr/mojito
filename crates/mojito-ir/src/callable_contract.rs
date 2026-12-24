@@ -314,7 +314,7 @@ pub fn validate_dependent_bindings_in<S: BuildHasher>(
             TyKind::Ref(reference) => walk(&reference.referent, bound, frames)?,
             // A symbolic lane or width of a vector or its `!kgen.simd`
             // storage is a parameter expression like a struct's value
-            // argument; `verify/scope.rs` checks its binders and kind, and
+            // argument; `verify-parameters` checks its binders and kind, and
             // the concrete mode rejects it.
             kind if let Some((dtype, width)) = kind
                 .as_simd()

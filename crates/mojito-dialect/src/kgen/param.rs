@@ -772,7 +772,7 @@ fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
 
 /// The meta-type `ty` is: the inverse of [`import_meta`], every other type
 /// a value domain.
-fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<MetaTy> {
+pub(crate) fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<MetaTy> {
     let list = |tys: &[TypeHandle]| {
         tys.iter()
             .map(|ty| export_meta(ctx, params, *ty))

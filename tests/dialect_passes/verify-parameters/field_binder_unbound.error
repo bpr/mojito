@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`Row`: field `next`: invalid use of parameter with no declaration `n` of `Box`

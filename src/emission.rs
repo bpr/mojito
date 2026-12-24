@@ -11,6 +11,7 @@ use crate::dialect::location::Locate;
 use crate::dialect::pliron::context::{Context, Ptr};
 use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
+use crate::dialect::transforms::verify_parameters::verify_parameters;
 use crate::dialect::types::ExportContext;
 use crate::emit::{Declared, EmitInput, EmittedProgram, declare_program, emit_program, emit_unit};
 use crate::mir::{MirDeclarations, MirFunction, MirProgram};
@@ -47,12 +48,14 @@ pub fn emit_declared_program(
 /// The program `checked`, declared by `declarations`, emits to, as MIR.
 ///
 /// Its bodies are exported from a context of their own, no site placed. A
-/// body that was not emitted, and a verifier finding, are its
-/// `invariant_errors`.
+/// body that was not emitted, and a finding of `verify-parameters` or MIR's
+/// verifier, are its `invariant_errors`.
 pub fn exported_program(checked: &CheckedProgram, declarations: MirDeclarations) -> MirProgram {
     let ctx = &mut Context::new();
     let functions =
         emit_declared_program(ctx, checked, &declarations, &|_| None).and_then(|emitted| {
+            verify_parameters(ctx, emitted.module)
+                .map_err(|error| vec![error.disp(ctx).to_string()])?;
             let _export = timing::span("export");
             exported_bodies(ctx, emitted.module, emitted.functions.len())
                 .map_err(|error| vec![error])

@@ -12,7 +12,7 @@ use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::result::Result;
 
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 use mojito_checked::declarations::{Declarations, ImportedDeclarations};
 use mojito_ir::lifecycle_rules::{close_over_fields, relocated_types};
 use mojito_ir::struct_reads::LIFECYCLE_MEMBERS;
@@ -33,7 +33,8 @@ use crate::types::ExportContext;
 /// every member of its overload family, every function nested in it and
 /// the one it is nested in, and the lifecycle members its drops, copies,
 /// and moves run with no op naming them. A live struct makes live every
-/// symbol its declaration names, and its other methods.
+/// symbol its declaration names, and its other methods. A trait, which the
+/// pass keeps, makes live every symbol its declaration names.
 ///
 /// # Errors
 ///
@@ -66,6 +67,7 @@ struct Symbols<'p> {
     functions: HashMap<&'p str, Ptr<Operation>>,
     declarations: HashMap<&'p str, &'p FunctionDeclaration>,
     structs: HashMap<&'p str, &'p StructDeclaration>,
+    traits: &'p [TraitDeclaration],
     /// Whether the module links a package, whose bodies the walk does not
     /// see.
     linked: bool,
@@ -130,6 +132,7 @@ impl<'p> Symbols<'p> {
             functions,
             declarations,
             structs,
+            traits: &declared.traits,
             linked: declared.imported.is_some(),
             methods,
             lifecycle,
@@ -139,7 +142,7 @@ impl<'p> Symbols<'p> {
     }
 
     /// The live functions and structs: `main`, the module initializer,
-    /// `exports`, and everything they reach.
+    /// `exports`, what the traits name, and everything they reach.
     fn live(
         &self,
         ctx: &Context,
@@ -155,6 +158,10 @@ impl<'p> Symbols<'p> {
             .filter_map(|root| self.functions.get_key_value(root))
             .map(|(&name, _)| name)
             .collect();
+        for declaration in self.traits {
+            uses.trait_declaration(declaration);
+        }
+        pending.append(&mut uses.named);
         let mut live = HashSet::new();
         let mut live_structs: HashSet<&'p str> = HashSet::new();
         // Set once a live body drops, copies, or moves a value of a

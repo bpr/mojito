@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`view`: `kgen.generator`: origin parameter `o` names raw origin #7, which its list does not declare raw

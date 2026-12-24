@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <1590, 1604, Absent>>["parameters_in_scope.mojo": line: 43, column: 17], fused<mojito.span <1590, 1604, Absent>>["parameters_in_scope.mojo": line: 43, column: 17]]] Compilation error: invalid input program.
+`lanes`: `kgen.call`: invalid use of parameter with no declaration `width` of `view`

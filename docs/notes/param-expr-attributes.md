@@ -310,7 +310,7 @@ test `param_expr_residual_is_not_false` pin this.
   dtype or width is a parameter expression a generator's MIR keeps (see
   *SIMD slots* and *Register types*).
 - MIR keeps scoped references and pure expressions that instance binding
-  supports. `verify/scope.rs` checks every binder a body names and the kind
+  supports. `verify-parameters` checks every binder a body names and the kind
   of every expression (*Register types*); `validate_dependent_bindings_in`
   rejects a hole and an out-of-range or mistyped signature slot in a
   callable contract. `types_compatible` refuses two distinct residuals over
@@ -609,7 +609,8 @@ proved, which Mojito's destruction verdict requires as upstream's does
 A register, slot, signature, place, or instruction type of a generator's MIR
 names a parameter expression through the forms above, and through nothing
 else (specified 2026-10-03 for `docs/parametric-mir-plan.md` §P3; the
-parametric verifier's rule is `crates/mojito-mir/src/mir/verify/scope.rs`):
+rule is `verify-parameters`',
+`crates/mojito-dialect/src/transforms/verify_parameters.rs`):
 
 | Slot | Payload | Kind of the expression |
 |---|---|---|

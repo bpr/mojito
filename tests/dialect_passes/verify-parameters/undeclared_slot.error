@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`lanes`: `lit.var_decl`: invalid use of parameter with no declaration `depth` of `lanes`

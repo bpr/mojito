@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`Shape`: requirement `at`: invalid use of parameter with no declaration `k` of `Row.At`

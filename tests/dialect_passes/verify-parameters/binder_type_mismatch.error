@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`lanes`: `lit.var_decl`: reference to parameter `flag` with incorrect type `Int`: it is defined with type `Bool`

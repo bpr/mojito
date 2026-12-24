@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`table`: `lit.var_decl`: index reference 1 is out of bounds: referenced signature has 1 input parameters

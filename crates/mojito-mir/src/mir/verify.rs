@@ -91,7 +91,6 @@ mod lowered;
 mod places;
 mod registers;
 mod regs;
-mod scope;
 mod signature;
 mod structure;
 mod subscripts;
@@ -122,7 +121,6 @@ use places::*;
 pub(crate) use places::{instruction_places, instruction_places_mut};
 use registers::verify_register_tables;
 pub use regs::*;
-use scope::verify_scope;
 use signature::verify_signature;
 use structure::{verify_region_terminator, verify_regions};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]

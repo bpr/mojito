@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`table`: `lit.var_decl`: type of index reference 0.0, `Bool`, does not match parameter type `Int`

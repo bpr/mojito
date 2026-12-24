@@ -719,7 +719,7 @@ and a reference it reads is a `pop.load`. So that instance is lowered MIR,
 and the elaborator fails one that keeps a slot. A body's `remove-unused-params`
 removals survive the lowering, since they name parameters, which its
 entry registers bind in order. So a lowered generator's reduced view
-(`mir::without_removed_arguments`) erases each removed parameter's dead
+(`GeneratorModule::without_removed_arguments`) erases each removed parameter's dead
 spill, and a lowered caller's view without its callees' removed
 arguments erases the allocations only their dropped operands read,
 as `mem-2-reg` erases an allocation only stored to. The parameter-use
@@ -2876,7 +2876,7 @@ arguments, `Checker::constructed_prefix`). The elaborator keys
 an instance on the `mut=` binders its body (or a body nested in it) reads
 beside the argument view's (`Specializer::mutability_arguments`,
 `nested_bindings`), and `remove-unused-params` removes an unread one
-(`candidate_parameters`, `param_uses.rs`), so only a body that reads one
+(`candidate_parameters`, `mojito_ir::parameter_reads`), so only a body that reads one
 has an instance per mutability. Code that aligns a
 declaration's binders with its arguments reads that view: in the check
 `StructInfo::decls`, `MethodSig::decls`, and
@@ -2925,8 +2925,8 @@ same way, one finding per argument with its own message ("leaves a
 placeholder (kind) nested in its compile-time argument `T`"), since the
 substitution closes it no more than a top-level one. A binder the
 application leaves undecided is the callee's own declaration reference,
-which names no binder of the caller's, so the scope rule
-(`verify::scope`) reports it, top-level or nested, and so it does a
+which names no binder of the caller's, so `verify-parameters`
+(`transforms/verify_parameters.rs`) reports it, top-level or nested, and so it does a
 struct's or associated member's own `mut=` binder anywhere outside its
 declaration: every type the check emits decides each of its parameters,
 as upstream's does, so inside the declaration that reference is the
@@ -3097,7 +3097,7 @@ are all filled; a default whose binders the call
 does not bind is an invariant error. The default of an argument the callee
 never uses is filled too, and the elaborator drops the operand as it drops a
 written one; the view of the caller it instantiates, with every call so
-rewritten (`mir::without_removed_argument_forwards`), erases the
+rewritten (`transforms::forward_view`), erases the
 default's `$default$` application and the read temporary bound to it, its
 destruction included, so the call evaluates nothing for the argument, as on
 the pin; a temporary whose destruction runs code stays, evaluated at compile
@@ -4496,13 +4496,12 @@ still meets an erased one where a generator removed the binder: the
 elaborator's `bind_value` lets `_REMOVED_ARG` yield to any value, the
 verifier's `erased_struct_agrees`
 admits the edge, and the VM thaws a frozen value of the closed instance as
-the erased one its parameter declares. The MIR
-verifier rejects an instance of a struct declaring an origin binder that holds
-other than one argument per declared parameter, each origin and each `mut=`
-value at its binder's position (`verify/scope.rs`,
-`misplaced_instance_argument`), a closure storage's capture origins and a
-static call's spelled receiver, whose instance drops the arguments of the
-parameters its callee removed, aside. It rejects an application to no
+the erased one its parameter declares. `verify-parameters`
+rejects an instance of a struct that holds other than one argument per
+declared parameter, each origin and each `mut=` value at its binder's
+position (`misplaced_argument`), as upstream's
+`LIT::StructType::verifySymbolUses` does, aside from a struct that spells its
+pack element by element (R3532). It rejects an application to no
 argument of any struct declaring parameters, unless the struct is keyed on
 one type pack (`Tuple()`): a member's receiver, like every own-type spelling
 in its body, is upstream's `Self`, the struct at every declared parameter
@@ -6204,7 +6203,7 @@ are typed `TyKind::None` by convention. Functions additionally carry their check
 canonical artifact and the elaborator's input take: a register, slot,
 signature, place, or instruction type may name a parameter expression — a
 type binder, a dependent type, a symbolic vector lane or width, a symbolic
-struct argument, a compile-time application — and `verify/scope.rs` checks
+struct argument, a compile-time application — and `verify-parameters` checks
 that every binder it names is in scope (the function's declaration, a
 method's struct, a generic callable signature enclosing the occurrence, or a
 contract binder spelled by the contract or witness request that holds it)
@@ -6403,7 +6402,19 @@ verifiers run after every pass. A value-returning body whose end is never
 reached ends in `hlcf.unreachable`, and a `return` that names no value returns
 the function's named result, inside a `try` as elsewhere. Types compare by
 `mojito_ir::type_facts::types_compatible`, where upstream's are equal (R3085).
-The rules MIR's verifier still holds alone are R3524's and R3525's.
+The rules MIR's verifier still holds alone are R3525's.
+
+`verify-parameters` (`transforms/verify_parameters.rs`) is upstream's
+`VerifyParameters`: it checks that each parameter a body, a struct, or a trait
+names is declared around it at the type it is used with, that no hole or
+unsolved parameter is left, that a struct type holds one argument per
+parameter in place, and that nothing reads a parameter or an argument
+`mojito.body` records as removed, then each symbol use. Debug builds run it
+where upstream's pipeline does: after `lower-semantic-cf`, after `lower-lit`,
+after each `inline-parametric`, and after the last pass. Every build runs it on
+an artifact it reads. Upstream's `simplifyParameters` is not ported (R3530),
+and it does not look at an origin's binder (R3068) or at an inflated
+function's declaration (R3531).
 
 `mir::verify` is the semantic verifier over MIR, of a parametric body's export
 in debug builds and of the concrete program. From MIR plus
@@ -8325,8 +8336,7 @@ available only under a `where` clause is called too, as upstream's
 destructor insertion calls `__del__` whatever its clause: the elaborator
 checks the clause where it instantiates the callee, and the call reads
 the dying value's arguments at the destructor's kept parameters for
-`remove-unused-params`, as the drop did (`param_uses.rs`,
-`member_instruction`). So after drop elaboration no drop names its
+`remove-unused-params`, as the drop did (`transforms::unused_parameters`). So after drop elaboration no drop names its
 destructor; the verifier refuses a named `drop.reg`, `value.copy`,
 `value.move`, or `pointer.destroy` in a lowered body
 (`verify_called_member`), and `lower-lit` calls a named drop a body read
@@ -8438,7 +8448,7 @@ as upstream's
 the collector's last to first. Drop elaboration refines a concrete pack's before
 it names destructors, so each element's drop names its destructor as a
 field's does; a pack whose elements are still symbolic keeps its drop. A consumed residue's fields still find their destructor
-from the type (`mir::destroyed_structs`, and the drop glue of
+from the type (`lifecycle_rules::close_over_fields`, and the drop glue of
 `kgen_to_llvm/lower_kgen_to_llvm/drops.rs`); a named drop's fields are its
 destructor's to name.
 
@@ -10153,7 +10163,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `crates/mojito-dialect/src/transforms/remove_unused_params.rs`, R782), upstream's `RemoveUnusedParams`. It
   records on each body, as `MirFunction::removed_params`, the function's own
   compile-time parameters (`ParamId::owner` is its lowered name) that
-  nothing in its body or signature reads, `mir::unread_parameters_of`'s
+  nothing in its body or signature reads, `ReducedBody::unread_parameters`'s
   answer. A read is a binder identity anywhere in the serialized blocks,
   slot and register types, signature, runtime defaults, `where` clauses,
   and the other parameters' types and constraints, found by a serde walk
@@ -10241,8 +10251,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   name their instances and generic generators by too). An application of
   a lifted body (a `comptime for` bound's `$comptime$f$k`, applied to
   every binder in scope) passes no read at a binder that body removed, as
-  upstream rewrote the application without it, and `verify/scope.rs`
-  keeps a removed binder in scope there, by the body's
+  upstream rewrote the application without it, and `verify-parameters`
+  counts none there, by the body's
   `callee_removed_params` snapshot. A
   method is a generator over its struct's parameters as well, as
   upstream's method generator lists them before its own
@@ -10403,12 +10413,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   never uses (R997), upstream's `identifyUnusedArguments`: it records as
   `MirFunction::removed_args` each parameter slot that no instruction or
   handler binding names but to drop a value whose drop
-  runs no code (`mir::used_parameters`, `MirDeclarations::drop_runs_no_code`,
+  runs no code (`transforms::unused_arguments::identify_unused_arguments`, `MirDeclarations::drop_runs_no_code`,
   upstream's `IsTriviallyDeinitable`), or, in a lowered body, whose entry
-  register nothing reads but its dead spill (`mir::read_entry_registers`),
+  register nothing reads but its dead spill,
   and reads the body and declaration
-  with them gone (`mir::without_removed_arguments`,
-  `mir::retire_parameters`, `mir::unread_parameters_of`), so a parameter
+  with them gone (`transforms::unused_parameters::ReducedBody`), so a parameter
   only an unused argument's type named is unread too: `fa[n](a: Arr[n])`
   and `fav[n](var a: Arr[n])` remove `a` and then `n`. Only a free
   function, a nested one, and a method (R1011, R1032) that is no
@@ -10526,7 +10535,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The pass is a `CallGraphPass` (R907), as upstream's walks its call graph
   callees first and rewrites each call of a generator it pruned before
   reaching the caller: a caller reads its body as that rewrite leaves it
-  (`mir::without_removed_forwards`), each call, resolved method call, or
+  (`ReducedBody::without_removed_forwards`), each call, resolved method call, or
   subscript call (R971) to
   a finished callee with removed parameters dropping their arguments (the argument's register and
   expression, the `instantiated_args` entry when those align with the
@@ -10556,11 +10565,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (R1013): before it records `removed_args`, the pass reads the body with
   each direct call, resolved method call, resolved operator, and
   subscript read of a finished callee that removed arguments passing no
-  operand for them (`mir::without_removed_argument_forwards`, binding by
+  operand for them (`transforms::forward_view`, binding by
   `mir::removed_argument_operands`, the matcher the elaborator's
   `Specializer::drop_removed_arguments` uses) and the instructions that
   only computed one erased. An operator is read as the call of its dunder
-  the elaborator rewrites it to (`mir::dunder_method_call`, the receiver
+  the elaborator rewrites it to (the receiver
   its left operand, a reflected operator's swapped in already), and a
   subscript as its accessor's call shed of the operands and contract
   arguments the removed slots bound, by the helpers
@@ -10609,7 +10618,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   type (`Instantiation::lower_lifecycle`, over `Specializer::lifecycle_member`), which the struct's concrete
   member table records, names the destructor a storage destroy, a variant
   store, and an owned capture run the same way, and demands by type only
-  what no instruction names (`destroyed_structs`), and names each copy's and move's constructor
+  what no instruction names (`close_over_fields`), and names each copy's and move's constructor
   instance the same way, by type only what no copy or move names
   (`relocated_types`); and, as for every struct, a constructor the
   calls' (R993), a `__call__` the calls' (R1009), and a copy or move
@@ -10715,7 +10724,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   materializes the body; a refusal of a package body's lowering or pass is
   a finding too, and leaves the body unfinished. A program seam's
   finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
-  rules no op's verifier does yet (R3524, R3525), reads an export of the
+  rules no op's verifier does yet (R3525), reads an export of the
   program's module in debug builds alone, after emission and after the pipeline
   (`compiler::debug_verified`), and one of each finished package body in debug
   builds, and `elaborated_mir()` verifies in every

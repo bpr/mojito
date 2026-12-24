@@ -24,7 +24,7 @@ use mojito_types::param_expr::{ParamId, ParamKind};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, mentions};
 use std::collections::BTreeSet;
 
-/// The parameters MIR's `unread_parameters_of` found unread, and the member
+/// The parameters a body's census found unread, and the member
 /// callees, called or run by a drop, copy, or move, whose removals the walk
 /// relied on.
 #[derive(Debug, Default)]
@@ -273,9 +273,7 @@ pub fn argument_candidates(
         .collect()
 }
 
-/// `declaration` with the parameter slots `removed` gone: the declaration
-/// half of MIR's `without_removed_arguments`, which a pass over another form of
-/// the body takes alone.
+/// `declaration` with the parameter slots `removed` gone.
 pub fn declaration_without_arguments(
     declaration: &FunctionDeclaration,
     removed: &[VarId],

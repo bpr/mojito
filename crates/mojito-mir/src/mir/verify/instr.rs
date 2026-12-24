@@ -924,7 +924,7 @@ fn verify_simd_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mu
         // Widths are validated during checked elaboration; this is the
         // phase-boundary backstop for assembled artifacts. A width that is
         // still a parameter expression is checked once an instance closes
-        // it; `verify/scope.rs` checks its binders and kind here.
+        // it; `verify-parameters` checks its binders and kind.
         MirInstr::MakeSimd {
             dest, dtype, width, ..
         }

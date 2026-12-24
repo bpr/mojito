@@ -13,9 +13,9 @@
 //! declare is synthesized from its fields' members, so it reads what they
 //! read.
 //!
-//! Mojito's MIR and the dialects keep the nominal type, so this module answers both
-//! questions over the declarations, and `unread_parameters_of` walks a struct
-//! type's arguments through them. A struct declaration carries no
+//! The dialects keep the nominal type, so this module answers both
+//! questions over the declarations, and the census of a body's parameters
+//! walks a struct type's arguments through them. A struct declaration carries no
 //! parametric alignment or register-passability today; one that did would
 //! read what it names as well.
 

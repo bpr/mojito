@@ -248,8 +248,7 @@ fn optimize_read_only_memory(
 }
 
 /// Remove each of `erased` from the lifetime markers among `ops`, and
-/// erase each marker that names nothing then
-/// (`mojito_mir::mir::erase_lifetime_markers`).
+/// erase each marker that names nothing then.
 fn erase_from_markers(ctx: &mut Context, ops: &[Ptr<Operation>], erased: &HashSet<Value>) {
     for &op in ops {
         if !Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)

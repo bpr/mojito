@@ -83,14 +83,11 @@ pub use mojito_ir::call_bindings::{
     requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
     spilled_call_operands, spilled_indirect_call_operands, struct_field_index_reaching,
 };
-mod call_defaults;
 mod call_operands;
 use call_operands::AddressedOperands;
 pub use call_operands::{OperandAddresses, call_operands, operand_addresses};
 pub use mojito_ir::lifecycle_rules::variant_payload_ty;
-mod destroys;
-use destroys::destroyed_structs;
-pub use destroys::{Destroyed, StructFields, close_over_fields};
+pub use mojito_ir::lifecycle_rules::{Destroyed, StructFields, close_over_fields};
 mod by_type_copies;
 pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
@@ -107,12 +104,10 @@ pub use mojito_ir::memory_rules::{
 };
 mod method_calls;
 pub use method_calls::witness_calls_as_method_calls;
-mod param_uses;
 pub use mojito_ir::parameter_rules::{
     Removals, UnreadParameters, has_parameters, is_lifecycle_constructor_call, is_view_cast,
     method_owner_params, supplied_parameter_arguments,
 };
-pub use param_uses::{unread_parameters_of, without_removed_forwards};
 mod out_results;
 pub use mojito_ir::pack_spreads::{
     SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
@@ -136,10 +131,7 @@ pub use mojito_ir::parameter_rules::{
     argument_candidates, declaration_without_arguments, removed_argument_operands,
     removed_call_operands,
 };
-pub use unused_args::{
-    CallOperands, direct_call_target, without_removed_argument_forwards, without_removed_arguments,
-};
-use unused_args::{erase_retired_spills, used_parameters};
+pub use unused_args::{CallOperands, direct_call_target};
 pub mod variadics;
 
 /// A whole program's bodies, keyed by name.

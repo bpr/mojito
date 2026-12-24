@@ -662,7 +662,7 @@ impl Instantiation<'_, '_, '_, '_> {
 
 /// What a method call holds, read off its op: a witness call once it is
 /// its requirement's method call (`witness_calls_as_method_calls`), an
-/// operator once it is its dunder's (`dunder_method_call`).
+/// operator once it is its dunder's.
 struct MethodCall {
     receiver: Value,
     /// Its run-time arguments past the receiver.

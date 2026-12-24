@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`table`: `lit.var_decl`: index reference depth 1 exceeds depth of contextual signatures: 1

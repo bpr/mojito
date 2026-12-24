@@ -679,68 +679,6 @@ fn verifier_substitutes_retained_dependent_callable_arguments() {
     assert_eq!(verify(&prog), Vec::<String>::new());
 }
 
-#[test]
-fn verifier_rejects_corrupt_or_unbound_dependent_callable_indices() {
-    let declarations = vec![value_parameter("index", Ty::int())];
-    let f = function(
-        block(
-            vec![MirInstr::CallIndirect {
-                dest: Reg(3),
-                callee: Reg(0),
-                resolved: None,
-                raises: None,
-                args: vec![Reg(2)],
-                capture_accesses: Vec::new(),
-                param_arg_regs: vec![MirParamArg {
-                    name: Some("index".to_string()),
-                    value: None,
-                    expr: None,
-                }],
-                param_decls: declarations,
-                instantiated_contract: Some(concrete_callable(Ty::int())),
-                instantiated_args: vec![TyArg::value(CtValue::Int(1))],
-                spread: None,
-            }],
-            MirTerm::Return(None),
-        ),
-        4,
-        &[
-            (0, dependent_generic_callable("index")),
-            (1, Ty::int()),
-            (2, Ty::int()),
-            (3, Ty::none()),
-        ],
-    );
-    let mut prog = program(f);
-    expect_finding(
-        &prog,
-        "checker-instantiated callable contract does not match its retained generic arguments",
-    );
-
-    let MirInstr::CallIndirect {
-        instantiated_contract,
-        instantiated_args,
-        ..
-    } = &mut *prog.functions[0].1.body.instrs[0]
-    else {
-        unreachable!()
-    };
-    *instantiated_contract = None;
-    instantiated_args.clear();
-    prog.functions[0]
-        .1
-        .reg_types
-        .insert(0, dependent_generic_callable("escaped"));
-    expect_finding(
-        &prog,
-        "dependent index references unbound parameter(s): escaped",
-    );
-    expect_finding(
-        &prog,
-        "a call through a generic callable carries no instantiation",
-    );
-}
-
 /// The slot-end findings `verify` reports for a function over slot 0 (`x`),
 /// registers r0 (Int), r1 (Bool), and r2 (Int).
 fn slot_end_findings(blocks: MirBlock) -> Vec<String> {

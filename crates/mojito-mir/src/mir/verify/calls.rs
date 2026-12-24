@@ -425,8 +425,8 @@ fn verify_witness_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Ve
 /// the caller's own binders, which the caller's instance closes: an
 /// unbound origin is neither, a copy or move constructor's application
 /// included, and a binder no argument decides, its own declaration
-/// reference, names no binder of the caller's, which the scope rule
-/// (`verify::scope`) reports. So is a placeholder
+/// reference, names no binder of the caller's, which `verify-parameters`
+/// reports over the dialects. So is a placeholder
 /// nested in an argument's own type
 /// ([`mojito_types::types::nested_placeholder`], `T = Span[?, Int, _]`),
 /// which the substitution closes no more than a top-level one: one finding
@@ -978,7 +978,6 @@ pub(super) fn verify_function(
             ));
         }
     }
-    verify_scope(name, function, declarations, errors);
     verify_slot_ends(name, function, declarations, errors);
     verify_register_destroys(name, function, declarations, errors);
     super::lowered::verify_lifetime_markers(name, function, errors);

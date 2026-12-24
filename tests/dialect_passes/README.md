@@ -19,7 +19,8 @@ A case holds `kgen.func` ops, the elaborator's concrete output, or
 pre-elaboration pipeline alone (`remove-unused-params`, `inline-parametric`,
 `eliminate-dead-symbols`) reads generators, and so do the passes of
 upstream's `buildLowerLITPipeline`, `lower-semantic-cf`,
-`check-lifetimes`, and `lower-lit`, which read them keeping their slots; a
+`check-lifetimes`, and `lower-lit`, which read them keeping their slots, and
+`verify-parameters`, which reads them at any point; a
 pass of the concrete pipeline alone (`automatic-inline`, `always-inline`,
 `dead-argument-elimination`, `eliminate-dead-concrete-symbols`,
 `eliminate-duplicate-functions`, `lower-arg-conventions`) reads funcs; a
@@ -52,6 +53,11 @@ address of its slot, so a case about a register's death borrows a
 register-passable struct, which stays in its register
 (`check-lifetimes/register_drop_named.mlir`). A `lower-lit` case needs the
 markers that pass erases, so it holds a module `check-lifetimes` left.
+
+`verify-parameters` changes nothing, so its clean cases print as they read.
+Each of its refused cases is a clean module beside it with one name or one
+record edited by hand, listed atop the clean case's `.mojo`. A slot added to
+hold a refused type is named `probe`.
 
 ## Error cases
 

@@ -29,6 +29,7 @@ use crate::import::import_parametric_program;
 use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
 use crate::print::{named_text, parse_module};
+use crate::transforms::verify_parameters::verify_parameters;
 use crate::types::ExportContext;
 
 pliron::dict_key!(
@@ -193,9 +194,12 @@ pub fn clear_artifact_version(ctx: &Context, module: ModuleOp) {
         .remove(&ATTR_KEY_MOJITO_ARTIFACT_VERSION);
 }
 
-/// The program the artifact `module` stands for: its version checked, the
-/// module verified, and exported, linking no package. The export is
-/// verified as MIR, whose verifier holds rules no op's verifier does.
+/// The program the artifact `module` stands for, exported, linking no
+/// package.
+///
+/// Its version is checked, then the module and the parameters it names are
+/// verified ([`verify_parameters`]). The export is verified as MIR, whose
+/// verifier holds rules no op's verifier does.
 ///
 /// # Errors
 ///
@@ -219,7 +223,9 @@ pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Artifa
         }
         Some(_) => {}
     }
-    verify_module(ctx, module)?;
+    verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_parameters(ctx, module))
+        .map_err(|error| refused(ctx, "the artifact does not verify", &error))?;
     let program = export_program(ctx, &ExportContext::default(), module, &|_| None)
         .map_err(|error| refused(ctx, "the artifact's export refused", &error))?;
     let mut findings = mojito_mir::mir::verify::verify(&program);

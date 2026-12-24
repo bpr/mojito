@@ -56,6 +56,7 @@ pub mod translation_check;
 pub mod trivial_types;
 pub mod unused_arguments;
 pub mod unused_parameters;
+pub mod verify_parameters;
 pub mod witness_folds;
 
 mod symbol_uses;
@@ -91,6 +92,7 @@ use simplify_cf::SimplifyCfPass;
 use sroa::SroaPass;
 use stack_reuse::StackReusePass;
 use trivial_types::TrivialTypes;
+use verify_parameters::VerifyParametersPass;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
 /// it.
@@ -288,5 +290,11 @@ const REGISTERED: &[RegisteredPass] = &[
         build: |_| Box::new(on_each_function(StackReusePass)),
         generators: false,
         concrete: true,
+    },
+    RegisteredPass {
+        name: verify_parameters::PASS_NAME,
+        build: |_| Box::new(VerifyParametersPass),
+        generators: true,
+        concrete: false,
     },
 ];

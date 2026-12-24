@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`lanes`: `lit.var_decl`: struct type `View` holds 5 arguments where `View` declares 4 parameters

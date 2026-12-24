@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`loop`: `kgen.call`: invalid use of parameter with no declaration `$iter` of `$comptime_for@loop_binder_in_loop.mojo:332..340`

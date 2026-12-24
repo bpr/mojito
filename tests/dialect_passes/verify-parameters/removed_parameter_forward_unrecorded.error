@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`forwards`: `kgen.generator`: parameter 0 of `forwards` is recorded as removed, but the body reads it

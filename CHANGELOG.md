@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `verify-parameters`, upstream's pass, checks that each parameter a body, a
+  struct, or a trait names is declared around it at the type it is used with,
+  and that a struct type holds its arguments in place. It runs in debug builds
+  where upstream's pipeline runs it, on every artifact read, and by name
+  (`mojito opt --pass verify-parameters`). Only the MIR verifier checked
+  bodies, and nothing checked declarations (R3524,
+  `tests/dialect_passes/verify-parameters/`).
+
+- `eliminate-dead-symbols` keeps a struct that only a trait's requirement
+  names. It erased the struct and kept the trait (R3524,
+  `tests/dialect_passes/eliminate-dead-symbols/trait_requirement_struct.mojo`).
+
 - The dialects' verifiers now hold a literal's conversion, a pointer
   conversion, a pointer load, a storage read, a closure's captures, and an
   external call to what each op says of itself, and each copy, move, death,

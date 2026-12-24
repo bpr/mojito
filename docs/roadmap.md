@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3529**.
+Next free ID: **R3536**.
 
 ## Ordered Work
 
@@ -1358,41 +1358,10 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3524 No pass checks the parameters a body names**
-
-  Slice W4.11d3 of `docs/pliron-backend-pivot-plan.md`. Upstream's
-  `verify-parameters` (`VerifyParameters.cpp`) checks that each parameter a
-  body names is declared with its declared type, and each symbol use. Only
-  MIR's `verify_scope` (`mir/verify/scope.rs`) checks the first here.
-  - Port it as `transforms/verify_parameters.rs`, registered by name,
-    reading an op's parameters with `attr_type_walker.rs` and calling
-    `kgen::call::verify_symbol_uses`.
-  - Run it in debug builds where upstream's pipeline does: in
-    `check_lit_pipeline`, in `lower_lit_module`, and in `run_pipeline`
-    after each `inline-parametric` and at its end.
-  - Probe: a type naming another function's binder, a binder index its
-    generator lacks, or a binder of another kind.
-  - Probe: a struct's arguments out of its binders' positions
-    (`misplaced_instance_argument`), and an origin binder that does not name
-    its raw sibling (`misnamed_raw_origins`).
-  - Probe: a struct's own `mut` binder outside its declaration, and an
-    unsolved `mut` slot.
-  - Probe: a use of a parameter `mojito_body` records as removed.
-  - Probe: a dependent callable's index that is corrupt or unbound
-    (`verifier_rejects_corrupt_or_unbound_dependent_callable_indices`).
-  - The pass's `simplifyParameters` is not part of this. File it as a
-    divergence.
-  - Done when each probe has its case under
-    `tests/dialect_passes/verify-parameters/` and the unit tests of
-    `scope.rs` are gone.
-  - Depends on R3502.
-  - Model: Opus, Planned.
-
 - [ ] **R3525 A debug build exports the module to MIR only to verify it**
 
   Slice W4.11d4 of `docs/pliron-backend-pivot-plan.md`. What is left to MIR's
-  verifier once R3524 lands is that an owned register ends once, which
-  upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
+  verifier is that an owned register ends once, which upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
   - Probe: `check-lifetimes` accepts a doubled `mojito.drop_reg`. Track
     owned registers in `check_lifetimes/moves.rs`, by `RegisterEnds`.
   - Probe: a read of an owned register after its end.
@@ -1449,6 +1418,19 @@ program with the ops it expects written beside it
 (`tests/emission/README.md`). The first 63 tests of `tests/mir_test.rs` were
 ported on 2026-12-24 (R3507). The dialect crate's own tests are the
 `waist-w4c-op-tests` track.
+
+- [ ] **R3535 A test expects a refusal its fixture no longer makes**
+
+  `elaborating_refuses_an_application_reaching_a_refused_instance`
+  (`tests/dialect_test.rs`) fails: `comptime_local_display_applications.mojo`
+  elaborates with no refusal, where the test expects "the application of
+  `$comptime$main$c…` … which is refused".
+  - Find what made the reached instance elaborate. If no program reaches the
+    refusal, delete the test, and the refusal with it if it is unreachable.
+    Otherwise name a fixture that does.
+  - Found while landing R3524 (2026-12-24), and failing before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3511 The tests of declarations, calls, and loans assert on MIR
   instructions**
@@ -1625,7 +1607,7 @@ track's intro holds the stage's rules.
     re-export of `mojito-ir` or `mojito-checked`, such as
     `MirDeclarations`, `Signature`, or `BodySignature`.
   - Name each at its own crate, and move below MIR what a pass still reads
-    of `mir/{by_type_drops, call_addresses, core, param_uses, symbols}.rs`.
+    of `mir/{by_type_drops, call_addresses, core, symbols}.rs`.
   - `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lists
     MIR instructions. List ops.
   - Done when only the import and the export depend on `mojito-mir`.
@@ -7401,7 +7383,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `def use[v: SIMD[DType.int32, 4]](var t: T[f(v)]): print("ok")`, called
   as `use[v](T[f(v)]())`, fails with "unsupported monomorphizing `use`:
   unresolved value parameter `v`", where the pin prints `ok`.
-  - `remove-unused-params` (`unread_parameters_of`, `mir/param_uses.rs`)
+  - `remove-unused-params` (`ReducedBody::unread_parameters`,
+    `transforms/unused_parameters.rs`)
     walks the body, not the runtime parameters' declared types, so it
     drops `v`, which only `t`'s type reads.
   - `Specializer::infer_call` (`native/mono/infer.rs`) then unifies `t`'s
@@ -12599,10 +12582,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   struct's origin binders when the arguments hold no origin
   (`skip_origin_binders`), so a spelling with no origin still reads as an
   instance whose origins are unbound.
-  - The lever: make the MIR verifier reject an instance of an
-    origin-declaring struct that carries no origin
-    (`misplaced_instance_argument`, `verify/scope.rs`), find its
-    producers sites-first, then delete the erased-spelling readers.
+  - `verify-parameters` refuses an instance that carries no origin
+    (`misplaced_argument`, `transforms/verify_parameters.rs`), and no
+    fixture's module holds one (2026-12-24).
+  - The lever: show that no reader meets one before the emitter either,
+    then delete the erased-spelling readers.
   - Probe: `StructDeclaration::associated_type`
     (`mojito-checked/src/declaration.rs`) returns `None` for such a
     spelling, its last erased-spelling exit.
@@ -14347,10 +14331,9 @@ follow-ups the landed producer stages filed come last.
   - Delete the unroller's `FrameTables::dangling` and
     `dangling_registers`, and `materialize_body`'s
     `shed_dropped_operand_types` and reduced view.
-  - Delete `Receivers::fresh` (`mir/unused_args.rs`).
   - Delete `MirFunction::callee_removed_args` with its text field (a MIR
-    schema bump), its `mojito.body` field, and the verifier's
-    `arguments_view`.
+    schema bump) and its `mojito.body` field, which `verify-parameters`
+    reads the body by (`GeneratorVerifier::removals`).
   - Rewrite `mono/tests.rs`' reduced-instance tests to build through
     `Compiler`.
   - Probe: `rg "dangling|callee_removed_args|reduced:"
@@ -14715,6 +14698,9 @@ follow-ups the landed producer stages filed come last.
   - Probe: `Origin::Param` names its binder by number, where upstream's
     `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
     whose `Origin[mut=m]` gives the type.
+  - Probe: `verify-parameters` looks at no origin's binder, since a number
+    names no declaration. Bodies name some that nothing declares. Verify
+    them as it does every other parameter.
   - Then type every `OriginPayload` node and register the origin
     attribute as a typed Pliron attribute.
   - Depends on nothing.
@@ -15194,6 +15180,106 @@ follow-ups the landed producer stages filed come last.
     writes the step, and emit upstream's cast where an origin is weakened.
   - The same gap at a call is R3085's.
   - Found while landing R3523 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3529 A variable a `comptime for` body declares is declared at the
+  function's head, outside the loop**
+
+  Upstream declares it in the loop's region, so its type may name the loop's
+  binder. Mojito's emitter declares every slot at the function's head, where
+  that binder is not in scope.
+  - Symptom: `verify-parameters` lets a slot's type name any loop binder of
+    its function (`is_slot`, `transforms/verify_parameters.rs`), so a slot
+    that names one wrongly is accepted.
+  - Lever: emit the `lit.var_decl` where the declaration stands, then delete
+    `is_slot`.
+  - Probe: `tests/dialect_passes/verify-parameters/loop_binder_in_loop.mojo`
+    declares `var b = Box[i]()` in such a loop.
+  - Found while landing R3524 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3530 `verify-parameters` propagates no trivial parameter**
+
+  Upstream runs the pass with `simplifyParameters` after each
+  `InlineParametric`: `propagateTrivialParameters` (`VerifyParameters.cpp`)
+  replaces each parameter bound to a constant by the constant.
+  - It also drops a `kgen.rebind` whose two types became equal, and names a
+    call's callee directly once its arguments are bound.
+  - `transforms/verify_parameters.rs` verifies and changes nothing.
+  - Measure what is left for it first: count the parameters, rebinds, and
+    calls it would rewrite over the corpus.
+  - Found while landing R3524 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3531 An inflated function's type names parameters it does not
+  declare**
+
+  The struct a function value inflates to (`$inflated$…`) names the
+  parameters of the declaration its function is nested in, where upstream's
+  declares each one it names.
+  - `verify-parameters` skips these structs (`is_inflated_function_name`,
+    `transforms/verify_parameters.rs`). Delete the skip.
+  - Probe: with the skip gone, the standard library is refused: "its
+    parameters: invalid use of parameter with no declaration `Ts` of
+    `Tuple`".
+  - Lever: declare each enclosing parameter the type names as its own, as
+    `mojito_emit::storage_binders` does for a closure's storage.
+  - Found while landing R3524 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3532 `Tuple`, `TString`, and `Variant` hold one argument per element
+  of their pack, where upstream's hold the pack's one list**
+
+  `binds_pack_elementwise` (`mojito-types/src/types.rs`) names the three. Any
+  other struct with a pack holds its list as one argument, as upstream's
+  `!lit.struct` does.
+  - `verify-parameters` cannot count the arguments of the three
+    (`misplaced_argument`, `transforms/verify_parameters.rs`), so one with an
+    argument too many is accepted.
+  - Lever: make `binds_pack_elementwise` answer no for one of them at a time,
+    and fix each reader of its arguments. Its printed name stays
+    `Variant[Int, String]`.
+  - Found while landing R3524 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3533 A trait's declaration outlives `lower-lit`**
+
+  Upstream's `LowerLIT` erases each `lit.trait_decl` once it has lowered its
+  defaulted members (`lowerTraitDecl`). Mojito keeps every one through the
+  elaborator.
+  - Symptom: `eliminate-dead-symbols` has to keep each struct a requirement
+    names, though nothing calls it (`Symbols::live`,
+    `transforms/generator_liveness.rs`).
+  - Readers: a witness call's requirement
+    (`Declarations::call_requirement`) and the elaborator's conformance
+    lookups. Each is to find what it needs in the struct's witness table.
+  - Probe: `tests/dialect_passes/eliminate-dead-symbols/trait_requirement_struct.mojo`
+    keeps `Box`.
+  - Found while landing R3524 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3534 A debug build reports an internal error where a `bool` vector's
+  arithmetic breaks its constraint**
+
+  `m % m` over a `SIMD[DType.bool, 4]` fails with "after pre-elaboration pass
+  `inline-parametric`: … verification failed", where a release build prints
+  "constraint failed: the type must be numeric".
+  - Cause: `inline-parametric` splices the operator's body beside its
+    `comptime assert`, and the verifier refuses the `pop` op before the
+    elaborator reaches the assertion.
+  - Decide what upstream's verifier does with such an op after its
+    `InlineParametric`, and follow it.
+  - Probe: `cargo run -- run assets/type_error/simd_bool_mask_mod.mojo`, and
+    the same for 15 more: the other `simd_bool_mask_*` and `simd_bool_lane_*`
+    fixtures, `simd_float_bitwise_and`, `simd_fma_bool_lanes`,
+    `bool_mask_conversion_wide`, `memory_pack_bits_width`, and `memory_bitcast_width_mismatch`.
+  - Found while landing R3524 (2026-12-24), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15905,9 +15991,8 @@ follow-ups the landed producer stages filed come last.
   recorded on the original (`RemoveUnusedParams.cpp`, `replaceCall`).
   - Readers once R3103 and R3105 land:
     `transforms/remove_unused_params.rs` (`mojito-dialect`),
-    `mir/unused_args.rs`, `verify/scope.rs`, `native/mono/infer.rs`,
-    and `unroll.rs`; each is to be shown not to need
-    the field.
+    `transforms/verify_parameters.rs`, `native/mono/infer.rs`, and
+    `unroll.rs`. Each is to be shown not to need the field.
   - Lever: delete `MirFunction::removed_args` and `BodyAttr::removed_args`.
   - Found landing R3121 (2026-12-14).
   - Depends on R3103, R3105.

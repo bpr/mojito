@@ -50,6 +50,7 @@ use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::inline_parametric::{self, inline_parametric};
 use super::pass_named;
 use super::remove_unused_params::{self, remove_unused_params};
+use super::verify_parameters::verify_parameters;
 use crate::export::body_removals;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::module::linked_package;
@@ -249,7 +250,8 @@ pub fn check_lit_pipeline(
         let _check = mojito_common::timing::span(crate::transforms::check_lifetimes::PASS_NAME);
         crate::transforms::check_lifetimes::check_and_elaborate(ctx, module, declarations)?
     };
-    Ok(checked.map(|()| verified(ctx, module, crate::transforms::check_lifetimes::PASS_NAME)))
+    let step = crate::transforms::check_lifetimes::PASS_NAME;
+    Ok(checked.map(|()| verified(ctx, module, format_args!("`{step}`"), false)))
 }
 
 /// Upstream's `buildLowerLITPipeline` over the generators of `module`, a
@@ -281,7 +283,8 @@ pub fn lower_lit_pipeline(
         let _drops = mojito_common::timing::span("drops.elaborate");
         crate::transforms::check_lifetimes::elaborate_drops(ctx, module, declarations)?;
     }
-    let findings = verified(ctx, module, crate::transforms::check_lifetimes::PASS_NAME);
+    let step = crate::transforms::check_lifetimes::PASS_NAME;
+    let findings = verified(ctx, module, format_args!("`{step}`"), false);
     if !findings.is_empty() {
         return Ok(findings);
     }
@@ -307,11 +310,8 @@ pub fn lower_lit_module(
         let _lower = mojito_common::timing::span("lower-lit");
         crate::transforms::lower_lit::lower_lit(ctx, module, declarations)?;
     }
-    Ok(verified(
-        ctx,
-        module,
-        crate::transforms::lower_lit::PASS_NAME,
-    ))
+    let step = crate::transforms::lower_lit::PASS_NAME;
+    Ok(verified(ctx, module, format_args!("`{step}`"), true))
 }
 
 /// Lower the bodies of the artifact module `module`, declared by
@@ -336,8 +336,11 @@ pub fn lower_artifact_module(
 }
 
 /// Run [`PIPELINE`] over the generators of `module`, each pass timed under
-/// its name, and return the findings of the verifier, which runs after
-/// each pass in debug builds, each naming the pass.
+/// its name, and return the first finding of the verifier.
+///
+/// The verifier runs after each pass in debug builds and names the pass,
+/// `verify-parameters` with it after each `inline-parametric` and after the
+/// last pass ([`verifies_parameters`]).
 ///
 /// # Errors
 ///
@@ -347,7 +350,6 @@ pub fn run_pipeline(
     module: ModuleOp,
     inputs: &PipelineInputs<'_>,
 ) -> Result<Vec<String>> {
-    let mut findings = Vec::new();
     for (stage, pass) in PIPELINE.iter().enumerate() {
         let name = pass.name();
         {
@@ -359,19 +361,13 @@ pub fn run_pipeline(
                 );
             }
         }
-        if cfg!(debug_assertions) {
-            let verified = verify_operation(module.get_operation(), ctx)
-                .and_then(|()| verify_symbol_uses(ctx, module, &|_| None));
-            if let Err(error) = verified {
-                findings.push(format!(
-                    "after pre-elaboration pass `{name}`: {}",
-                    error.disp(ctx)
-                ));
-                break;
-            }
+        let step = format_args!("pre-elaboration pass `{name}`");
+        let findings = verified(ctx, module, step, verifies_parameters(stage));
+        if !findings.is_empty() {
+            return Ok(findings);
         }
     }
-    Ok(findings)
+    Ok(Vec::new())
 }
 
 /// The generator of the package body `name` in its `module`.
@@ -458,16 +454,11 @@ fn finish(
                 }
             }
         }
-        if cfg!(debug_assertions) {
-            let verified = verify_operation(module.get_operation(), ctx)
-                .and_then(|()| verify_symbol_uses(ctx, module, &|_| None));
-            if let Err(error) = verified {
-                return Ok(Finish::Found(format!(
-                    "after pre-elaboration pass `{}`: {}",
-                    pass.name(),
-                    error.disp(ctx)
-                )));
-            }
+        let name = pass.name();
+        let step = format_args!("pre-elaboration pass `{name}`");
+        let findings = verified(ctx, module, step, verifies_parameters(stage));
+        if let Some(finding) = findings.into_iter().next() {
+            return Ok(Finish::Found(finding));
         }
     }
     if !changed
@@ -521,21 +512,42 @@ fn lower_semantic_cf_module(ctx: &mut Context, module: ModuleOp) -> Vec<String> 
         let _lower = mojito_common::timing::span(PASS_NAME);
         lower_semantic_cf(ctx, module);
     }
-    verified(ctx, module, PASS_NAME)
+    verified(ctx, module, format_args!("`{PASS_NAME}`"), true)
 }
 
-/// The finding of the verifier over `module` after the step `step`, in
-/// debug builds; none in release builds.
-fn verified(ctx: &Context, module: ModuleOp, step: &str) -> Vec<String> {
+/// The finding of the verifier over `module` after `step`, in debug builds;
+/// none in release builds.
+///
+/// With `parameters` that is `verify-parameters` too
+/// ([`verify_parameters`]), which reads each symbol use itself.
+fn verified(
+    ctx: &Context,
+    module: ModuleOp,
+    step: std::fmt::Arguments<'_>,
+    parameters: bool,
+) -> Vec<String> {
     if !cfg!(debug_assertions) {
         return Vec::new();
     }
     verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .and_then(|()| {
+            if parameters {
+                verify_parameters(ctx, module)
+            } else {
+                verify_symbol_uses(ctx, module, &|_| None)
+            }
+        })
         .err()
-        .map(|error| format!("after `{step}`: {}", error.disp(ctx)))
+        .map(|error| format!("after {step}: {}", error.disp(ctx)))
         .into_iter()
         .collect()
+}
+
+/// Whether `verify-parameters` runs after the pass at `stage` of
+/// [`PIPELINE`], as upstream runs it: after each `InlineParametric`, and
+/// after the last pass.
+fn verifies_parameters(stage: usize) -> bool {
+    stage + 1 == PIPELINE.len() || PIPELINE[stage] == PreElaborationPass::InlineParametric
 }
 
 /// Run `pass`, the pipeline's pass at `stage`, over `module`.

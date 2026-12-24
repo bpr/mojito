@@ -2,8 +2,9 @@
 //! part, as MLIR's `AttrTypeWalker` visits them.
 //!
 //! Pliron has no walker over an attribute's parts, so this module lists
-//! what each attribute kind an op of a lowered body carries holds
-//! ([`attribute_parts`]), each part read as the value it stands for
+//! what each attribute kind an op of a body carries holds
+//! ([`attribute_parts`]), a body keeping its slots included, each part read as
+//! the value it stands for
 //! ([`AttrPart`]). A part serializes as that value alone, so a structural
 //! walk over one ([`mojito_ir::parameter_reads`],
 //! [`mojito_ir::symbol_table`]) reads it as it reads the value elsewhere.
@@ -43,7 +44,7 @@ use crate::kgen::types::GeneratorType;
 use crate::lit::structs::TypeConventionAttr;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr, PayloadParamArg,
+    CallAttr, CallIndirectAttr, CallParamAttr, CapturesAttr, MethodCallAttr, PayloadParamArg,
     PayloadResultAdapter, export_param_args, name_of,
 };
 use crate::mojito::constant::{
@@ -53,7 +54,12 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
     ATTR_KEY_MOJITO_INTRIN_FORM, ATTR_KEY_MOJITO_ORDERING_FORM, ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
+use crate::mojito::loan::{InvalidateAttr, LoansAttr};
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_FASTMATH_FORM, OperatorCallAttr};
+use crate::mojito::slot::{
+    IntrinsicAttr, PlaceAttr, ProjectAttr, SlotsAttr, TupleMakeAttr, VarAttr, VarStoreAttr,
+    VarUseAttr,
+};
 use crate::mojito::{BodyAttr, SpanAttr, TryErrorSlotsAttr, UniquedLocAttr};
 use crate::pop::atomic::{
     ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
@@ -104,8 +110,8 @@ pub const VARIANT_INDEXED: [&str; 6] = [
 ///
 /// # Errors
 ///
-/// A part that does not export, and an attribute of a kind no op of a
-/// lowered body carries.
+/// A part that does not export, and an attribute of a kind no op of a body
+/// carries.
 pub fn attribute_parts(
     ctx: &Context,
     params: &ExportContext,
@@ -185,6 +191,10 @@ pub fn constant_keys() -> [(&'static Identifier, &'static Identifier); 11] {
 /// Whether `attribute` holds no type, parameter, or symbol but one read
 /// with another attribute: a constant's form gap, with its constant, and an
 /// operator call's method, by its op.
+///
+/// Of what a body keeping its slots carries, those are a slot's name, a
+/// use's mode and constructor, a step's or storage's kind, and an origin's
+/// path, whose spelling a replacement leaves.
 pub fn holds_no_part(attribute: &dyn Attribute) -> bool {
     attribute.is::<OperatorCallAttr>()
         || attribute.is::<ConstFormAttr>()
@@ -204,6 +214,14 @@ pub fn holds_no_part(attribute: &dyn Attribute) -> bool {
         || attribute.is::<BoolAttr>()
         || attribute.is::<UnitAttr>()
         || attribute.is::<GivenNamesAttr>()
+        || attribute.is::<SlotsAttr>()
+        || attribute.is::<VarAttr>()
+        || attribute.is::<VarUseAttr>()
+        || attribute.is::<ProjectAttr>()
+        || attribute.is::<TupleMakeAttr>()
+        || attribute.is::<IntrinsicAttr>()
+        || attribute.is::<InvalidateAttr>()
+        || attribute.is::<CapturesAttr>()
 }
 
 /// Add to `parts` those of `attribute`, which is no parameter expression.
@@ -269,13 +287,39 @@ fn push_parts(
         parts.push(AttrPart::Witness(witness.export(ctx, params)?));
     } else if let Some(call) = attribute.downcast_ref::<OperatorCallAttr>() {
         parts.push(symbol(&call.resolved));
+    } else if let Some(store) = attribute.downcast_ref::<VarStoreAttr>() {
+        parts.extend(optional_type(ctx, params, &store.binding_ty)?);
+    } else if let Some(place) = attribute.downcast_ref::<PlaceAttr>() {
+        for ty in [&place.root_ty, &place.ty] {
+            parts.extend(optional_type(ctx, params, ty)?);
+        }
+    } else if let Some(generation) = attribute.downcast_ref::<LoansAttr>() {
+        for ty in generation
+            .loans
+            .iter()
+            .flat_map(|loan| [&loan.root_ty, &loan.ty])
+        {
+            parts.extend(optional_type(ctx, params, ty)?);
+        }
     } else if !holds_no_part(attribute) {
         return input_err_noloc!(
-            "no op of a lowered body carries a `{}` attribute",
+            "no op of a body carries a `{}` attribute",
             attribute.get_attr_id()
         );
     }
     Ok(())
+}
+
+/// The type `ty` holds, when it holds one.
+fn optional_type(
+    ctx: &Context,
+    params: &ExportContext,
+    ty: &OptionalType,
+) -> Result<Option<AttrPart>> {
+    match ty {
+        OptionalType::Some(ty) => export_type(ctx, params, *ty).map(|ty| Some(AttrPart::Type(ty))),
+        OptionalType::Absent => Ok(None),
+    }
 }
 
 /// The constructor a call's `adapter` copies its result by, when it names

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`lanes`: `lit.var_decl`: lane `flag` has type `Bool`, not `DType`

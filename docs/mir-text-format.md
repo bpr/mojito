@@ -3149,7 +3149,7 @@ nested body it names that removed a parameter, sorted by callee. Upstream's
 `RemoveUnusedParams` rewrites such a call without the arguments; Mojito
 keeps the call, so the verifier reads the body with those arguments, and
 the instructions that only computed them, dropped
-(`mir::without_removed_forwards`), and a named nested body reading only
+(`ReducedBody::without_removed_forwards`), and a named nested body reading only
 what its listed removals keep, before it checks `removed_params`. The
 writer omits the field when it is empty, the reader takes an absent field as
 empty, and a package does not encode it.
@@ -3159,7 +3159,7 @@ Such a body may also carry `removed_args: [$v0, ...]` right after
 only to drop a value whose drop runs no code, ascending, which
 `remove-unused-params` found unused (upstream's `identifyUnusedArguments`).
 Its `removed_params` are those the body reads with these arguments gone
-(`mir::without_removed_arguments`), and the elaborator instantiates that
+(`ReducedBody::of`), and the elaborator instantiates that
 reduced body for a direct call, which passes no argument for them, and the
 full body, keeping every parameter, for any other use. The verifier reports
 a listed slot the body uses otherwise. The writer omits the field when it is
@@ -3173,7 +3173,7 @@ callee whose removed arguments the body's `removed_args` and
 sorted by callee. Upstream's `RemoveUnusedParams` rewrites such a call to
 the clone without them; Mojito keeps the call, so the verifier reads the
 body with their operands, and the instructions that only computed them,
-dropped (`mir::without_removed_argument_forwards`) before it checks
+dropped (`transforms::forward_view`) before it checks
 `removed_args`. The writer omits the field
 when it is empty, the reader takes an absent field as empty, and a package
 does not encode it.

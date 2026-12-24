@@ -4357,8 +4357,17 @@ impl ParameterizedMember {
     ) -> Option<mojito_checked::declaration::ParameterizedAssociatedType> {
         use mojito_checked::declaration::AssociatedParameter;
 
-        let MemberTemplate::Type { template, .. } = &self.template else {
+        let MemberTemplate::Type {
+            declared, template, ..
+        } = &self.template
+        else {
             return None;
+        };
+        let is_value = |param: &mojito_ast::ast::TypeParam| {
+            type_resolution::is_value_parameter(param)
+                || declared.iter().any(|decl| {
+                    matches!(decl, ParamDecl::Value { name, variadic: false, .. } if *name == param.name)
+                })
         };
         let params = self
             .params
@@ -4369,7 +4378,7 @@ impl ParameterizedMember {
                     AssociatedParameter::Origin(mojito_types::origin::OriginParamId(
                         (self.param_base + index) as u32,
                     ))
-                } else if type_resolution::is_value_parameter(param) {
+                } else if is_value(param) {
                     AssociatedParameter::Value(member_binder(
                         &self.binder_owner,
                         index,

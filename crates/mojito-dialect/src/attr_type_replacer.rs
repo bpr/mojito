@@ -50,14 +50,10 @@ use crate::kgen::param::{
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallParamAttr, CapturesAttr, MethodCallAttr, OptionalParam,
-    PayloadParamArg,
+    CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr, OptionalParam, PayloadParamArg,
 };
-use crate::mojito::loan::{InvalidateAttr, LoansAttr, PayloadLoan};
-use crate::mojito::slot::{
-    IntrinsicAttr, PlaceAttr, ProjectAttr, SlotsAttr, TupleMakeAttr, VarAttr, VarStoreAttr,
-    VarUseAttr,
-};
+use crate::mojito::loan::{LoansAttr, PayloadLoan};
+use crate::mojito::slot::{PlaceAttr, VarStoreAttr};
 use crate::pop::memory::index_attr;
 use crate::rewriter::region_blocks;
 use crate::types::{
@@ -584,7 +580,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
             };
             return Ok((replaced != *generation).then(|| Box::new(replaced) as _));
         }
-        if holds_no_part(attribute) || keeps_slot_gap(attribute) {
+        if holds_no_part(attribute) {
             return Ok(None);
         }
         input_err_noloc!(
@@ -690,19 +686,4 @@ impl<'r, R: Replacement> Replacer<'r, R> {
             })
             .collect()
     }
-}
-
-/// Whether `attribute` is one a body keeping its slots holds, beside those
-/// [`holds_no_part`] lists, that names no type: a slot's name, a use's mode
-/// and constructor, a step's or storage's kind, or an origin's path, whose
-/// spelling a replacement leaves.
-fn keeps_slot_gap(attribute: &dyn pliron::attribute::Attribute) -> bool {
-    attribute.is::<SlotsAttr>()
-        || attribute.is::<VarAttr>()
-        || attribute.is::<VarUseAttr>()
-        || attribute.is::<ProjectAttr>()
-        || attribute.is::<TupleMakeAttr>()
-        || attribute.is::<IntrinsicAttr>()
-        || attribute.is::<InvalidateAttr>()
-        || attribute.is::<CapturesAttr>()
 }

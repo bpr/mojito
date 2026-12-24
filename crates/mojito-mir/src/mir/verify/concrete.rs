@@ -5,7 +5,6 @@
 //! body, so every type is closed and every call names its target. These
 //! rules reject the parametric residue; the structural rules are shared.
 
-use super::scope::Family;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::BodySignature;
@@ -845,6 +844,67 @@ fn integer_constants(block: &MirBlock, constants: &mut HashMap<u32, i128>) {
     }
 }
 
+/// The instruction a site sits in, as far as the role of its finding
+/// depends on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Indirect,
+    Method,
+    Subscript,
+    /// A `const` or a parameter list address.
+    Constant,
+    /// An array element read or replacement, or a literal struct's element
+    /// read, at a constant index.
+    ArrayIndex,
+    SourceLoc,
+    Other,
+}
+
+impl Family {
+    const fn of(instruction: &MirInstr) -> Self {
+        match instruction {
+            MirInstr::CallIndirect { .. } => Self::Indirect,
+            MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } => Self::Method,
+            MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
+                Self::Subscript
+            }
+            MirInstr::Const { .. } | MirInstr::GlobalConstant { .. } => Self::Constant,
+            MirInstr::ArrayGet { .. }
+            | MirInstr::ArrayReplace { .. }
+            | MirInstr::StructExtract { .. } => Self::ArrayIndex,
+            MirInstr::SourceLoc { .. } => Self::SourceLoc,
+            _ => Self::Other,
+        }
+    }
+
+    /// The role a finding spells for a type at `site` of this instruction.
+    fn ty_role(self, site: TySite) -> String {
+        match (site, self) {
+            (TySite::Slot(slot), _) => format!("variable slot {slot}"),
+            (TySite::Register(register), _) => format!("register r{register}"),
+            (TySite::Place, _) => "place".into(),
+            (TySite::TupleElement, _) => "tuple element".into(),
+            (TySite::SubscriptParameter, _) => "subscript parameter".into(),
+            (TySite::VectorSlots, _) => "vector slots".into(),
+            (TySite::Witness, _) => "witness type".into(),
+            (TySite::Contract, Self::Indirect) => "callable contract".into(),
+            (TySite::Contract, Self::Method) => "error contract".into(),
+            (TySite::Contract | TySite::Result, Self::Subscript) => "subscript contract".into(),
+            (TySite::Result, _) => "reference result".into(),
+            (TySite::Instruction | TySite::Receiver | TySite::Contract, _) => "instruction".into(),
+        }
+    }
+
+    /// The role a finding spells for an instantiated argument of this
+    /// instruction.
+    const fn argument_role(self) -> &'static str {
+        match self {
+            Self::Indirect => "callable argument",
+            _ => "instantiated argument",
+        }
+    }
+}
+
 /// The sites of one instruction, each held to what elaborated MIR may
 /// carry there.
 struct ConcreteCx<'a> {
@@ -1037,6 +1097,7 @@ mod tests {
     use super::*;
     use crate::mir::{MirFunctionDeclaration, MirPlace, MirTerm, Reg};
     use mojito_types::origin::{Mutability, Origin, RefTy};
+    use mojito_types::symbol_ref::SymbolRef;
 
     fn ref_int() -> Ty {
         TyKind::Ref(RefTy {
@@ -1154,7 +1215,7 @@ mod tests {
 
     #[test]
     fn a_drop_named_or_not_is_refused_in_elaborated_mir() {
-        let named = Some(mojito_types::symbol_ref::SymbolRef::new("S.__deinit__"));
+        let named = Some(SymbolRef::new("S.__deinit__"));
         for drop in [
             MirInstr::DropVar {
                 var: 0,
@@ -1290,6 +1351,84 @@ mod tests {
         );
     }
 
+    /// A type naming the binder `T` of `g`, which no declaration of `f`
+    /// encloses.
+    fn foreign_param() -> Ty {
+        TyKind::Param {
+            binder: ParamRef {
+                id: mojito_types::param_expr::ParamId::new("g", 0),
+                name: "T".into(),
+            },
+            bounds: Vec::new(),
+            callable_bound: None,
+            trait_param: None,
+        }
+        .into()
+    }
+
+    fn reference_to(referent: Ty) -> RefTy {
+        RefTy {
+            referent,
+            origin: Origin::Untracked { mutable: false },
+            mutability: Mutability::Immutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        }
+    }
+
+    /// A method call returning a reference to `referent`, with `slots` for
+    /// its bracket arguments and `decls` for its contract.
+    fn method_call(referent: Ty, slots: Vec<MirParamArg>, decls: Vec<ParamDecl>) -> MirInstr {
+        MirInstr::MethodCall {
+            dest: Reg(1),
+            recv: Reg(0),
+            method: "get".into(),
+            resolved: Some(SymbolRef::new("S.get")),
+            raises: None,
+            reference_result: Some(Box::new(reference_to(referent))),
+            result_adapter: None,
+            args: Vec::new(),
+            recv_writes: false,
+            receiver_convention: None,
+            capture_accesses: Vec::new(),
+            param_arg_regs: slots,
+            param_decls: decls,
+            instantiated_args: Vec::new(),
+            spread: None,
+            refined_bound: None,
+        }
+    }
+
+    /// A subscript read whose one parameter is `parameter` and whose
+    /// reference result is to `referent`.
+    fn subscript(parameter: Ty, referent: Ty) -> MirInstr {
+        MirInstr::Index {
+            dest: Reg(1),
+            base: Reg(0),
+            index: Reg(0),
+            call: Some(Box::new(crate::mir::MirSubscriptCall {
+                target: SymbolRef::new("S.__getitem__"),
+                raises: None,
+                result_ty: Ty::int(),
+                receiver_requires_place: false,
+                receiver_convention: None,
+                arguments: vec![mojito_checked::checked::CheckedCallArgument {
+                    source: mojito_checked::checked::CheckedCallArgumentSource::Positional(0),
+                    parameter_ty: parameter,
+                    requires_place: false,
+                    convention: None,
+                    by_address: false,
+                }],
+                capture_accesses: Vec::new(),
+                reference_result: Some(reference_to(referent)),
+                param_arg_regs: Vec::new(),
+                param_decls: Vec::new(),
+                instantiated_args: Vec::new(),
+                refined_bound: None,
+            })),
+            intrinsic: None,
+        }
+    }
+
     fn concrete_findings_of(instruction: MirInstr) -> Vec<String> {
         concrete_function_findings(
             "f",
@@ -1312,7 +1451,6 @@ mod tests {
     /// subscript's parameter type, are closed in an instance.
     #[test]
     fn concrete_rejects_symbolic_call_results_and_parameters() {
-        use super::super::scope::tests::{foreign_param, method_call, subscript};
         let found = concrete_findings_of(method_call(foreign_param(), Vec::new(), Vec::new()));
         assert!(keeps_symbolic(&found, "reference result"), "{found:?}");
         let found = concrete_findings_of(subscript(foreign_param(), Ty::int()));
@@ -1369,7 +1507,7 @@ mod tests {
                 *resolved = None;
             }
         };
-        let mut call = super::super::scope::tests::method_call(Ty::int(), Vec::new(), Vec::new());
+        let mut call = method_call(Ty::int(), Vec::new(), Vec::new());
         let refused = |found: &[String]| {
             found.iter().any(|finding| {
                 finding.contains("keeps the method call `get`")
@@ -1493,7 +1631,6 @@ mod tests {
     /// the core.
     #[test]
     fn concrete_rejects_a_subscript_call() {
-        use super::super::scope::tests::subscript;
         let refused = |found: &[String]| {
             found.iter().any(|finding| {
                 finding.contains("keeps the subscript `index.get` of `S.__getitem__`")
@@ -1543,7 +1680,7 @@ mod tests {
             "n",
             mojito_types::param_expr::MetaTy::int(),
         );
-        let mut call = super::super::scope::tests::method_call(Ty::int(), Vec::new(), Vec::new());
+        let mut call = method_call(Ty::int(), Vec::new(), Vec::new());
         if let MirInstr::MethodCall {
             instantiated_args, ..
         } = &mut call

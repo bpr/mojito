@@ -225,20 +225,6 @@ pub struct BreakSite {
     pub in_try_part: bool,
 }
 
-/// Visit the `values` of every `break` that leaves the loop labeled
-/// `label` whose body is `body`, with what lies between them.
-///
-/// A break resolves as `RemoveUnusedLoopResults`' `getParentLoop` resolves
-/// it: an unlabeled one leaves the nearest loop, a labeled one the
-/// nearest carrying its label.
-pub fn loop_breaks_mut(
-    body: &mut MirBlock,
-    label: Option<LoopLabel>,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    exits_in(body, label, &mut Vec::new(), BreakSite::default(), visit);
-}
-
 /// The registers `instruction` reads, its regions' aside.
 ///
 /// That is every register it names ([`instruction_regs_mut`]) but each of
@@ -284,105 +270,6 @@ pub fn instruction_param_args_mut(instruction: &mut MirInstr) -> Vec<&mut MirPar
     }
 }
 
-/// The call of the operator method `method` on `recv` that a nominal
-/// operator, prefix, or builtin conversion is, passing `args` past the
-/// receiver, as upstream's parser spells `a + b` as `a.__add__(b)`.
-pub fn dunder_method_call(
-    dest: Reg,
-    recv: Reg,
-    method: &str,
-    resolved: Option<SymbolRef>,
-    raises: Option<Raises>,
-    args: Vec<Reg>,
-) -> MirInstr {
-    MirInstr::MethodCall {
-        dest,
-        recv,
-        method: method.to_string(),
-        resolved,
-        raises,
-        reference_result: None,
-        result_adapter: None,
-        args,
-        recv_writes: false,
-        receiver_convention: None,
-        capture_accesses: Vec::new(),
-        param_arg_regs: Vec::new(),
-        param_decls: Vec::new(),
-        instantiated_args: Vec::new(),
-        spread: None,
-        refined_bound: None,
-    }
-}
-
-/// Rewrite a subscript store `instruction` into the call it is; returns
-/// whether it was one.
-///
-/// The call is `object.__setitem__(indexes..., value)` in the setter's
-/// layout ([`placed_operands`]), its `None` result `dest`, as upstream's
-/// `a[i] = v` is that call: the value binds its own slot
-/// ([`store_operands`]), the setter's last unless a keyword-only index
-/// follows it. Where the setter, whose operands are in `layout`, collects
-/// its indexes, each with its place, the collector the store builds is the
-/// operand the call spreads, as a call building one passes it. The call
-/// takes the contract's target, compile-time parameter list and
-/// application, error edge, receiver convention, and capture accesses. A
-/// store whose operands do not fill the setter's slots is no call and
-/// stays as it is.
-pub fn subscript_store_call(
-    instruction: &mut MirInstr,
-    dest: Reg,
-    layout: &mojito_ast::call::CallLayout,
-) -> bool {
-    let MirInstr::MultiSet {
-        args,
-        value,
-        value_slot,
-        ..
-    } = &*instruction
-    else {
-        return false;
-    };
-    let operands = store_operands(
-        args.iter()
-            .map(|MirSubscriptArg::Index(reg)| *reg)
-            .collect(),
-        *value,
-        *value_slot,
-    );
-    let Some((positional, spread)) = placed_operands(layout, operands) else {
-        return false;
-    };
-    let MirInstr::MultiSet { receiver, call, .. } =
-        std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
-    else {
-        return false;
-    };
-    let call = *call;
-    *instruction = MirInstr::MethodCall {
-        dest,
-        recv: receiver,
-        method: "__setitem__".to_string(),
-        resolved: Some(call.target),
-        raises: call.raises,
-        reference_result: None,
-        result_adapter: None,
-        args: positional,
-        recv_writes: !matches!(
-            call.receiver_convention,
-            Some(mojito_ast::ast::ArgConvention::Imm)
-        ),
-        receiver_convention: call.receiver_convention,
-        capture_accesses: call.capture_accesses,
-        param_arg_regs: call.param_arg_regs,
-        param_decls: call.param_decls,
-        instantiated_args: call.instantiated_args,
-        spread,
-        refined_bound: call.refined_bound.map(MirRefinedBound::boxed),
-    };
-    true
-}
-
 /// A subscript store's operands in its setter's layout.
 ///
 /// That is `indexes` with `value` at the position its `value_slot` names
@@ -399,15 +286,6 @@ pub fn store_operands<T>(mut indexes: Vec<T>, value: T, value_slot: Option<usize
 pub fn instruction_subscript_call(instruction: &MirInstr) -> Option<&MirSubscriptCall> {
     match instruction {
         MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => call.as_deref(),
-        MirInstr::MultiSet { call, .. } => Some(call),
-        _ => None,
-    }
-}
-
-/// [`instruction_subscript_call`], mutably.
-pub fn instruction_subscript_call_mut(instruction: &mut MirInstr) -> Option<&mut MirSubscriptCall> {
-    match instruction {
-        MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => call.as_deref_mut(),
         MirInstr::MultiSet { call, .. } => Some(call),
         _ => None,
     }
@@ -622,20 +500,6 @@ pub fn renumber_block_slots(block: &mut MirBlock, renumber: &dyn Fn(VarId) -> Va
     }
 }
 
-/// Renumber every slot `function` names ([`renumber_block_slots`]), its
-/// error slot, and each span origin.
-pub fn renumber_slots(function: &mut MirFunction, renumber: &dyn Fn(VarId) -> VarId) {
-    renumber_block_slots(&mut function.body, renumber);
-    if let Some(ErrorSlot::Var(slot)) = &mut function.error_slot {
-        *slot = renumber(*slot);
-    }
-    for (_, origin) in function.spans.0.values_mut() {
-        if let Some(var) = origin {
-            *var = renumber(*var);
-        }
-    }
-}
-
 /// The registers whose span or type `function` keeps though no value of
 /// MLIR's would carry it, each list ascending: see [`stray_registers`].
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -712,45 +576,6 @@ pub fn trim_registers(function: &mut MirFunction) {
     function.body = body;
 }
 
-/// Remove the parameter slots `retired`, none still addressed, from
-/// `function`.
-///
-/// A span naming one names no slot, and every slot above one moves down
-/// past it. A lowered body ([`MirFunction::is_lowered_only`]) has no slots:
-/// it loses each retired parameter's entry register instead, and the dead
-/// spill of each ([`crate::mir::erase_retired_spills`]). An entry register
-/// an instruction still reads keeps its type.
-///
-/// # Panics
-///
-/// In debug builds, when a retired slot is no parameter or still addressed.
-pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
-    debug_assert!(
-        retired
-            .iter()
-            .all(|&slot| (slot as usize) < function.n_params),
-        "only a parameter slot is retired"
-    );
-    let lowered = function.is_lowered_only();
-    function.n_params -= retired.len();
-    if lowered {
-        let entries: Vec<Reg> = retired
-            .iter()
-            .filter_map(|&slot| function.entry_regs.get(slot as usize).copied())
-            .collect();
-        crate::mir::erase_retired_spills(function, &entries);
-        let reads = function_register_reads(function);
-        for &slot in retired.iter().rev() {
-            let reg = function.entry_regs.remove(slot as usize);
-            if reads.get(reg.0 as usize) == Some(&0) {
-                function.reg_types.remove(&reg.0);
-            }
-        }
-    } else {
-        retire(function, retired);
-    }
-}
-
 /// [`register_bound`] of `function` with `body` standing for its body,
 /// which the caller holds apart.
 fn bound_beside(body: &mut MirBlock, function: &MirFunction) -> u32 {
@@ -768,57 +593,6 @@ fn bound_beside(body: &mut MirBlock, function: &MirFunction) -> u32 {
         .chain(function.spans.0.keys())
         .for_each(|reg| note(*reg));
     highest.map_or(0, |high| high + 1)
-}
-
-/// The operands of the call a subscript passing `operands` to a function
-/// whose operands are in `layout` becomes, beside the position of the
-/// collector the subscript builds: they are in that layout already, as
-/// upstream's `a[i] = v` is the positional `__setitem__` call. `None` for
-/// a subscript whose operands do not fill every slot, which no call can
-/// pass.
-fn placed_operands(
-    layout: &mojito_ast::call::CallLayout,
-    operands: Vec<Reg>,
-) -> Option<(Vec<Reg>, Option<usize>)> {
-    (operands.len() == layout.len()).then(|| {
-        (
-            operands,
-            layout.position(mojito_ast::call::LayoutSlot::Variadic),
-        )
-    })
-}
-
-/// The renumbering of [`retire_parameters`] over a body in slot form. A
-/// span naming a retired slot names no slot.
-fn retire(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
-    for (_, origin) in function.spans.0.values_mut() {
-        if origin.is_some_and(|var| retired.contains(&var)) {
-            *origin = None;
-        }
-    }
-    let addressed = std::cell::Cell::new(false);
-    let renumber = |var: VarId| {
-        addressed.set(addressed.get() || retired.contains(&var));
-        var - retired.range(..var).count() as VarId
-    };
-    renumber_slots(function, &renumber);
-    debug_assert!(!addressed.get(), "a retired slot is still addressed");
-    for &slot in retired.iter().rev() {
-        function.var_names.remove(slot as usize);
-    }
-    function.var_tys = function
-        .var_tys
-        .iter()
-        .filter(|(var, _)| !retired.contains(var))
-        .map(|(var, ty)| (renumber(*var), ty.clone()))
-        .collect();
-    function.ref_bindings = function
-        .ref_bindings
-        .iter()
-        .filter(|var| !retired.contains(var))
-        .map(|var| renumber(*var))
-        .collect();
-    function.n_vars -= retired.len();
 }
 
 /// [`capture_accesses`], mutably.
@@ -2858,8 +2632,7 @@ pub struct MirFunction {
     /// The parameter slots nothing in its body uses but a drop that runs no
     /// code, ascending: upstream's `identifyUnusedArguments`, which
     /// `RemoveUnusedParams` drops from the generator a direct call names.
-    /// `removed_params` is read with them gone
-    /// ([`super::without_removed_arguments`]); the elaborator instantiates
+    /// `removed_params` is read with them gone; the elaborator instantiates
     /// that reduced generator for a direct call and the full one for every
     /// other use. Not encoded, as `removed_params`. Empty on a concrete
     /// instance.
@@ -2950,44 +2723,6 @@ fn region_counts(block: &MirBlock) -> (usize, usize) {
                 (instructions + held_instructions, blocks + held_blocks)
             },
         )
-}
-
-/// [`loop_breaks_mut`] over `block`, which sits inside the loops labeled
-/// `nested` (innermost last) between it and the loop labeled `label`.
-fn exits_in(
-    block: &mut MirBlock,
-    label: Option<LoopLabel>,
-    nested: &mut Vec<Option<LoopLabel>>,
-    site: BreakSite,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    for instruction in &mut block.instrs {
-        let inner = match &mut **instruction {
-            MirInstr::Loop { label, .. } => Some(*label),
-            _ => None,
-        };
-        let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
-        };
-        nested.extend(inner);
-        for region in instruction_regions_mut(instruction) {
-            exits_in(region, label, nested, site, visit);
-        }
-        if inner.is_some() {
-            nested.pop();
-        }
-    }
-    if let MirTerm::Break {
-        label: named,
-        values,
-    } = &mut block.term
-        && match named {
-            None => nested.is_empty(),
-            Some(_) => !nested.contains(named) && *named == label,
-        }
-    {
-        visit(values, site);
-    }
 }
 
 /// The registers of a `select` or a SIMD lane instruction
@@ -3099,15 +2834,6 @@ fn region_op_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         } => results.iter_mut().chain(args).chain(operands).collect(),
         _ => Vec::new(),
     }
-}
-
-/// Remove each operand `erased` holds of from the lifetime markers of
-/// `block` and its regions, and each marker the removal leaves naming none.
-///
-/// Upstream's passes erase the markers of an allocation they erase. A
-/// marker that named none already stays for `canonicalize`.
-pub fn erase_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
-    edit_lifetime_markers(block, erased, true);
 }
 
 /// The allocations a lifetime marker names, upstream's
@@ -3450,26 +3176,6 @@ fn error_return_count(block: &MirBlock) -> u32 {
             .flat_map(|op| instruction_regions(op))
             .map(error_return_count)
             .sum::<u32>()
-}
-
-/// Remove each operand `erased` holds of from the lifetime markers of
-/// `block` and its regions, and with `erase_emptied` each marker the
-/// removal empties.
-fn edit_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool, erase_emptied: bool) {
-    block.instrs.retain_mut(|instruction| {
-        for region in instruction_regions_mut(instruction) {
-            edit_lifetime_markers(region, erased, erase_emptied);
-        }
-        match &mut **instruction {
-            MirInstr::StackAllocLifetimeStart { values }
-            | MirInstr::StackAllocLifetimeEnd { values } => {
-                let named = values.len();
-                values.retain(|value| !erased(*value));
-                !erase_emptied || named == 0 || !values.is_empty()
-            }
-            _ => true,
-        }
-    });
 }
 
 #[cfg(test)]
