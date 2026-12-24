@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `run` and `compile` now keep a program's own bodies in the one module the
+  emitter built, from the ownership check to the elaborator, as upstream's
+  pass manager does. The ownership check and the insertion of destructors are
+  one pass, and the bodies are no longer exported to MIR and imported again
+  between stages (R3499).
+
+- `CompiledProgram::elaborate_generators` and `elaborate_generators_placed`
+  return the context that holds the elaborated module instead of taking one,
+  and `CompiledProgram` is no longer `Clone` (R3499).
+
 - `run`, `emit-mir`, and `compile` now build every body with the emitter
   (`mojito-emit`), upstream's `IREmitter`, straight from the checked program.
   The MIR lowering it replaces is deleted (R3286).

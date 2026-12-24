@@ -554,10 +554,10 @@ pub fn elaborate(
 }
 
 /// Elaborate the generators the module `module` of `ctx` holds, declared
-/// by `declarations`, from `entries`, as `options` ask: an artifact's, as
-/// it was read, linking no package.
+/// by `declarations`, from `entries` against `package`, as `options` ask.
 ///
-/// `locate` and `place` place them as [`elaborate`] places the ones it
+/// The module is a program's, as the passes before elaboration left it, or
+/// an artifact's, as it was read, which links no package. `locate` and `place` place them as [`elaborate`] places the ones it
 /// imports.
 ///
 /// # Errors
@@ -568,20 +568,22 @@ pub fn elaborate_module(
     locate: &Placing<'_>,
     place: Option<(&Placing<'_>, PlacementFor)>,
     (module, declarations): (ModuleOp, &MirDeclarations),
+    package: Option<&PackageBodies>,
     entries: &[String],
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
         let place = place.map(|(place, reader)| (place as _, reader));
-        GeneratorModule::of_module(ctx, module, declarations, locate, place)
+        let elaborated = GeneratorModule::of_module(ctx, module, declarations, locate, place)
             .map_err(|error| MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: None,
                 construct: format!("the module does not read: {}", error.disp(ctx)),
             })
             .and_then(|mut generators| {
-                elaborate_generators(ctx, &mut generators, None, entries, options)
-            })
+                elaborate_generators(ctx, &mut generators, package, entries, options)
+            });
+        undecodable_declarations(declarations).map_or(elaborated, Err)
     })
 }
 

@@ -153,9 +153,7 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         Ok(compiled) => compiled,
         Err(error) => return Outcome::Refused(format!("does not compile: {error}")),
     };
-    let mut context = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut context).expect("the dialects register");
-    let elaborated = match compiled.elaborate_generators(&mut context) {
+    let (context, elaborated) = match compiled.elaborate_generators() {
         Ok(elaborated) => elaborated,
         Err(error) => return Outcome::Refused(format!("does not elaborate: {error}")),
     };

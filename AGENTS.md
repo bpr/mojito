@@ -27,8 +27,9 @@ build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
 `kgen.func` ops in `mojito-dialect`, which the dialects' verifier checks, are
 the concrete program both the VM and the native lowering consume, and the VM
 remains the executable semantic oracle. The emitter (`mojito-emit`) builds
-every body as `kgen.generator` ops from the checked program. MIR is what
-those ops are exported to and imported from between stages, until the
+every body as `kgen.generator` ops from the checked program, in one module
+that every pass up to the elaborator runs on in place. MIR is what a package
+body and an artifact are exported to and imported from, until the
 `waist-w4c` tracks of the roadmap delete it. The serialized
 backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
@@ -135,7 +136,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
           -> one check (CheckedProgram) -> declarations -> HIR region tree
           -> emitter: kgen.generator ops
           -> lower-semantic-cf (each `finally` copied)
-          -> check-lifetimes (ownership/liveness, drop elaboration) -> lower-lit
+          -> check-lifetimes (ownership/liveness, then drop elaboration,
+             a function at a time) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops
           -> placement for the VM -> post-elaboration passes (finish_concrete) -> VM
    ```
@@ -144,8 +146,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    they do not silently re-check or recover unchecked execution.
 5. The emitted `kgen.generator` ops are the *pre-elaboration* waist. The
    elaborator consumes them, their ownership checked by `check-lifetimes`
-   and their export by `mir::verify` until the ops' verifiers hold its
-   rules, with checked declaration metadata, rather than rediscovering language
+   and, in debug builds, their export by `mir::verify` until the ops'
+   verifiers hold its rules, with checked declaration metadata, rather than rediscovering language
    rules from AST syntax. The VM and the native backend both run the
    elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
    no concrete MIR program is built. Moving the waist further

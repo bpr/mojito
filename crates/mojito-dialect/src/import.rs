@@ -33,8 +33,9 @@
 //! The lowering to LLVM reads its ops in another form, one location each
 //! and no names but the error slots, which
 //! [`crate::lowering_detail::place_for_lowering`] gives a module of this
-//! form. The elaborator imports its generators placed
-//! ([`GeneratorModule::placed`]), one location each, their values named.
+//! form. The elaborator places its generators as it imports them
+//! ([`GeneratorModule::placed`]) or takes their module
+//! ([`GeneratorModule::of_module`]), one location each, their values named.
 //!
 //! A constant is a `kgen.param_constant` typed by its register, and the
 //! rest of the constant family the `kgen` op of its name or its `mojito`
@@ -456,14 +457,14 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// The generators the module `module` already holds, declared by
-    /// `declarations`: an artifact's, as it was read. The module links no
-    /// package. With `place`, each is placed for that reader
-    /// ([`Self::placed`]).
+    /// `declarations`: a program's, as the emitter built it and the passes
+    /// before elaboration left it, or an artifact's, as it was read. A
+    /// package it links is one `declarations` imports. With `place`, each is
+    /// placed for that reader ([`Self::placed`]).
     ///
     /// # Errors
     ///
-    /// A module linking a package, an op that names no symbol, and a refusal
-    /// of the placement.
+    /// An op that names no symbol, and a refusal of the placement.
     pub fn of_module(
         ctx: &Context,
         module: ModuleOp,
@@ -471,9 +472,6 @@ impl<'a> GeneratorModule<'a> {
         locate: Locate<'a>,
         place: Option<(Locate<'a>, PlacementFor)>,
     ) -> Result<Self> {
-        if declarations.imported.is_some() {
-            return input_err_noloc!("a module linking a package is built from its program");
-        }
         let mut built = Self {
             module,
             declarations,

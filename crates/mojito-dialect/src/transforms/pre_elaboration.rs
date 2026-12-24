@@ -18,11 +18,12 @@
 //! by the same index is exported back to MIR's form, which the package
 //! holds.
 //!
-//! Each seam imports the emitter's bodies keeping their slots and
-//! runs [`lower_lit_pipeline`], upstream's `buildLowerLITPipeline`, their
-//! drop elaboration then `lower-lit`, before the list runs on the same
-//! module: the program seam in `Compiler`'s driver, a package body at the
-//! start of its finish ([`lower_package_body`] when the pipeline is off).
+//! A program's module runs [`check_lit_pipeline`], upstream's
+//! `buildCheckLITPipeline`, as `Compiler` compiles it, then `lower-lit`
+//! ([`lower_lit_module`]) and the list, all in place on the module the
+//! emitter built. A package body, checked when the library was built, is
+//! imported keeping its slots and runs [`lower_lit_pipeline`] at the start
+//! of its finish ([`lower_package_body`] when the pipeline is off).
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -52,6 +53,7 @@ use crate::location::Locate;
 use crate::types::ExportContext;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
+use mojito_common::error::OwnershipError;
 use mojito_ir::parameter_rules::has_parameters;
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{MirFunction, MirProgram, trim_registers};
@@ -279,18 +281,50 @@ pub fn lower_package_body(
     }
 }
 
-/// Upstream's `buildLowerLITPipeline` over the generators of `module`.
+/// Upstream's `buildCheckLITPipeline` over the generators of `module`, the
+/// emitter's, declared by `declarations`.
+///
+/// It is `LowerSemanticCF`'s copy of each `finally`
+/// ([`crate::transforms::lower_semantic_cf`]), timed as
+/// `lower-semantic-cf`, then `CheckLifetimes`
+/// ([`crate::transforms::check_lifetimes::check_and_elaborate`]), timed as
+/// `check-lifetimes`. The rest of `LowerSemanticCF` has no work here, since
+/// the emitter builds `hlcf` regions. [`lower_lit_module`] then runs on the
+/// module it leaves, as upstream's `buildLowerLITPipeline` adds `LowerLIT`.
+///
+/// The inner error is the program's first ownership violation. In debug
+/// builds the module is verified after each step, and the first finding, if
+/// any, is returned, naming the step.
+///
+/// # Errors
+///
+/// A step's refusal.
+pub fn check_lit_pipeline(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &Declarations,
+) -> Result<std::result::Result<Vec<String>, OwnershipError>> {
+    let findings = lower_semantic_cf_module(ctx, module);
+    if !findings.is_empty() {
+        return Ok(Ok(findings));
+    }
+    let checked = {
+        let _check = mojito_common::timing::span(crate::transforms::check_lifetimes::PASS_NAME);
+        crate::transforms::check_lifetimes::check_and_elaborate(ctx, module, declarations)?
+    };
+    Ok(checked.map(|()| verified(ctx, module, crate::transforms::check_lifetimes::PASS_NAME)))
+}
+
+/// Upstream's `buildLowerLITPipeline` over the generators of `module`, a
+/// package body's, whose ownership the library's build has checked.
 ///
 /// The parametric import ([`import::import_parametric_program`]) made them
-/// from the emitter's bodies, declared by `declarations`, whose
-/// ownership the compile has checked. So far the pipeline is
-/// `LowerSemanticCF`'s copy of each `finally`
-/// ([`crate::transforms::lower_semantic_cf`]), timed as
-/// `lower-semantic-cf`, then `CheckLifetimes`' drop elaboration
+/// from the emitter's bodies, declared by `declarations`. The pipeline is
+/// [`check_lit_pipeline`] with no check: `lower-semantic-cf`, then
+/// `CheckLifetimes`' drop elaboration
 /// ([`crate::transforms::check_lifetimes::elaborate_drops`]), timed as
-/// `drops.elaborate`, then its `LowerLIT` ([`lower_lit_module`]). The rest
-/// of `LowerSemanticCF` has no work here, since the import builds `hlcf`
-/// regions. [`PIPELINE`] then runs on the module it leaves.
+/// `drops.elaborate`, then its `LowerLIT` ([`lower_lit_module`]).
+/// [`PIPELINE`] then runs on the module it leaves.
 ///
 /// In debug builds the module is verified after each step, and the first
 /// finding, if any, is returned, naming the step.
@@ -303,11 +337,7 @@ pub fn lower_lit_pipeline(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<Vec<String>> {
-    {
-        let _lower = mojito_common::timing::span("lower-semantic-cf");
-        crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
-    }
-    let findings = verified(ctx, module, crate::transforms::lower_semantic_cf::PASS_NAME);
+    let findings = lower_semantic_cf_module(ctx, module);
     if !findings.is_empty() {
         return Ok(findings);
     }
@@ -655,6 +685,18 @@ fn generator(ctx: &Context, module: ModuleOp, name: &str) -> Result<Ptr<Operatio
         }
     }
     input_err_noloc!("the package body's module holds no generator `{name}`")
+}
+
+/// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) over
+/// `module`, timed under its name, with the verifier's finding after it
+/// ([`verified`]).
+fn lower_semantic_cf_module(ctx: &mut Context, module: ModuleOp) -> Vec<String> {
+    use crate::transforms::lower_semantic_cf::{PASS_NAME, lower_semantic_cf};
+    {
+        let _lower = mojito_common::timing::span(PASS_NAME);
+        lower_semantic_cf(ctx, module);
+    }
+    verified(ctx, module, PASS_NAME)
 }
 
 /// The finding of the verifier over `module` after the step `step`, in

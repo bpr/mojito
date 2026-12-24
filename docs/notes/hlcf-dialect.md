@@ -59,9 +59,9 @@ migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
    - The pre-elaboration pipeline imports it there as `kgen.generator`
      ops and runs on them (R3262, W2.5 of
      [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)).
-     `elaborated_mir()` is the pipeline's export, which the elaborator
-     imports a second time until W4 builds generators from the checked
-     program.
+     Since R3499 it runs on the module the emitter built, which the
+     elaborator then reads, and `elaborated_mir()` is an export for
+     inspection.
    - Package bodies join the elaborator's module on demand
      (`import::GeneratorModule::materialize`, W1.16), finished by MIR's
      copy of the pipeline until W2.5b.

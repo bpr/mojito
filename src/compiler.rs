@@ -5,9 +5,11 @@ use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
 use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
 use crate::ct::CtValue;
+use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
+use crate::emit::EmittedProgram;
 use crate::error::{OwnershipError, ParseError, TypeError};
-use crate::mir::MirProgram;
+use crate::mir::{Declared, MirDeclarations, MirProgram};
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
@@ -18,6 +20,8 @@ use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
+use mojito_dialect::pliron::builtin::ops::ModuleOp;
+use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,24 +29,36 @@ use std::fmt;
 use crate::locations::SourceTexts;
 use crate::package::ImportedPackage;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 /// A program that has passed linking, comptime elaboration, semantic checking,
 /// and ownership analysis and is therefore ready for any backend.
 ///
-/// It holds the two MIR phases apart: parametric MIR ([`Self::mir`]) and
+/// It holds the program's one module, as the check of lifetimes left it, its
+/// destructors inserted. The first elaboration takes the module and runs the
+/// passes left before the elaborator, and the elaborator, on it in place, as
+/// upstream's pass manager runs over one module. A second one emits the
+/// program again.
+///
+/// The MIR it answers is what a consumer inspects, no backend's input, each
+/// form exported once, on first use: parametric MIR ([`Self::mir`]),
 /// drop-elaborated MIR ([`Self::drop_elaborated_mir`], drops inserted,
-/// lifetime-only markers erased, and the pre-elaboration pipeline run),
-/// which is computed once, on first use, as is the concrete program the
-/// elaborator builds of it ([`Self::concrete_mir`]).
-#[derive(Debug, Clone)]
+/// lifetime-only markers erased, and the pre-elaboration pipeline run), and
+/// the concrete program the elaborator builds ([`Self::concrete_mir`]).
+#[derive(Debug)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
-    mir: MirProgram,
-    /// The functions of [`Self::mir`] each emission unit defined, in unit
-    /// order.
+    declarations: MirDeclarations,
+    /// The functions the emitter defined, in the module's order.
+    functions: Vec<String>,
+    /// The functions of [`Self::functions`] each emission unit defined, in
+    /// unit order.
     units: Vec<std::ops::Range<usize>>,
-    /// [`Self::mir`] after the dialects' drop elaboration and `lower-lit`,
-    /// exported.
+    /// The module `check-lifetimes` left, until a consumer takes it
+    /// ([`Self::checked_module`]).
+    module: Mutex<Option<ProgramModule>>,
+    /// The emitted program, exported.
+    mir: OnceLock<MirProgram>,
+    /// The program after drop elaboration and `lower-lit`, exported.
     lit_lowered: OnceLock<MirProgram>,
     elaborated: OnceLock<MirProgram>,
     /// With an imported package, the elaborated program with every package
@@ -51,9 +67,9 @@ pub struct CompiledProgram {
     /// With an imported package, the elaborated program with the package
     /// bodies its elaboration reached joined to it.
     artifact: OnceLock<MirProgram>,
-    concrete: OnceLock<Result<FinishedProgram, MonoError>>,
+    concrete: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
     /// The elaborator's output before its final passes, exported.
-    staged: OnceLock<Result<FinishedProgram, MonoError>>,
+    staged: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
     /// The native target the elaborator answers layout queries for.
     target: Option<crate::native::target::NativeTarget>,
     /// The compile-time defines the elaborator's `get_env` folds read.
@@ -84,34 +100,32 @@ impl CompiledProgram {
     }
 
     /// The program's declarations: built from the checked program before
-    /// any body ([`crate::mir::declare_program`]), linked with an imported
-    /// package's, and holding what the emitter lifts as it emits (nested
-    /// `def`s, closure storages, compile-time expression functions).
-    pub const fn declarations(&self) -> &crate::mir::MirDeclarations {
-        &self.mir.declarations
+    /// any body ([`crate::mir::declare_program`]), what the emitter lifts as
+    /// it emits (nested `def`s, closure storages, compile-time expression
+    /// functions) among them, and linked with an imported package's.
+    pub const fn declarations(&self) -> &MirDeclarations {
+        &self.declarations
     }
 
-    /// Parametric MIR: the emitted `kgen.generator`s exported, their
-    /// ownership checked and no drop inserted, whose generic bodies still
-    /// name their parameters and whose control flow is still structured. The
-    /// later phases derive from it. With an imported
-    /// package it holds the program's own functions and declarations, with
-    /// the package's declarations attached, each resolved the first time a
-    /// lookup names it; the package's bodies stay in the package.
-    pub const fn mir(&self) -> &MirProgram {
-        &self.mir
+    /// Parametric MIR: the emitted `kgen.generator`s exported, no drop
+    /// inserted, whose generic bodies still name their parameters and whose
+    /// control flow is still structured. With an imported package it holds
+    /// the program's own functions and declarations, with the package's
+    /// declarations attached, each resolved the first time a lookup names
+    /// it; the package's bodies stay in the package.
+    pub fn mir(&self) -> &MirProgram {
+        self.mir.get_or_init(|| {
+            crate::emission::exported_program(&self.checked, self.declarations.clone())
+        })
     }
 
     /// The names of the functions each emission unit
     /// ([`CheckedProgram::lowering_units`]) defined, in unit order: a
     /// function two units lift is the first one's.
     pub(crate) fn unit_functions(&self) -> impl Iterator<Item = Vec<String>> {
-        self.units.iter().map(|range| {
-            self.mir.functions[range.clone()]
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect()
-        })
+        self.units
+            .iter()
+            .map(|range| self.functions[range.clone()].to_vec())
     }
 
     /// The compiled package the program imports, if any.
@@ -126,74 +140,47 @@ impl CompiledProgram {
         self.sources.locate(span)
     }
 
-    /// The program's own MIR as the pre-elaboration pipeline reads it:
-    /// [`Self::mir`] imported keeping its slots, then the dialects' drop
-    /// elaboration and `lower-lit`, which erases the lifetime-only markers
-    /// and lowers its memory, exported. Upstream builds that pipeline on
-    /// the module right after `LowerLIT`, which the pipeline-on path runs
-    /// on without crossing back to MIR ([`Self::elaborated_mir`]); with the
-    /// pipeline off, this program is the elaborator's input. Each body
-    /// counts the registers it names and no more. A refusal of the import,
-    /// the drop elaboration, `lower-lit`, or the export, or a verifier
-    /// finding after a step, leaves [`Self::mir`] with the finding in
-    /// `invariant_errors`.
+    /// The program's own MIR as the pre-elaboration pipeline reads it: its
+    /// module after drop elaboration and `lower-lit`, which erases the
+    /// lifetime-only markers and lowers its memory, exported
+    /// ([`Self::lit_lowered_module`]). Each body counts the registers it
+    /// names and no more. A refusal of a pass or of the export, or a
+    /// verifier finding after a pass, leaves [`Self::mir`] with the finding
+    /// in `invariant_errors`.
     pub fn lit_lowered_mir(&self) -> &MirProgram {
         self.lit_lowered.get_or_init(|| {
-            if !self.mir.invariant_errors.is_empty() {
-                return self.mir.clone();
-            }
-            let ctx = &mut crate::dialect::pliron::context::Context::new();
-            let lowered = self.lit_lowered_module(ctx).and_then(|(module, findings)| {
-                let _export = timing::span("export");
-                let imported = self.mir.declarations.imported.clone();
-                let mut program = crate::dialect::export::export_program(
-                    ctx,
-                    &crate::dialect::types::ExportContext::default(),
-                    module,
-                    &|_| imported.clone(),
-                )
-                .map_err(|error| format!("the `lower-lit` export refused: {}", error.disp(ctx)))?;
-                for (_, function) in &mut program.functions {
-                    crate::mir::trim_registers(function);
+            let lowered = self
+                .lit_lowered_module()
+                .and_then(|program| program.exported());
+            match lowered {
+                Ok(mut program) => {
+                    for (_, function) in &mut program.functions {
+                        crate::mir::trim_registers(function);
+                    }
+                    program
                 }
-                program.invariant_errors.extend(findings);
-                Ok(program)
-            });
-            lowered.unwrap_or_else(|finding| {
-                let mut mir = self.mir.clone();
-                mir.invariant_errors.push(finding);
-                mir
-            })
+                Err(findings) => with_findings(self.mir(), findings),
+            }
         })
     }
 
-    /// The program's own drop-elaborated MIR, re-verified: its
-    /// `kgen.generator`s after the pre-elaboration pipeline, which runs on
-    /// the module the dialects' `lower-lit` left, as upstream runs it after
-    /// `LowerLIT`, exported ([`Self::lit_lowered_mir`] with the pipeline
-    /// off). Its bodies keep their structured control flow,
+    /// The program's own drop-elaborated MIR, re-verified: its module after
+    /// the pre-elaboration pipeline, exported ([`Self::elaborable_module`],
+    /// [`Self::lit_lowered_mir`] with the pipeline off). It is the
+    /// elaborator's input as a consumer inspects it, beside an imported
+    /// package's bodies, which the same passes finish as each is
+    /// materialized. Its bodies keep their structured control flow,
     /// as upstream's generators keep `hlcf`, through elaboration and the
-    /// post-elaboration pipeline; the VM runs it as it stands, and Pliron
-    /// lowers it at its entry. It is the elaborator's input, beside an
-    /// imported package's bodies, which the same passes finish as each is
-    /// materialized.
+    /// post-elaboration pipeline.
     /// Post-drop verification findings, a body's structured shape
-    /// included, and a refusal of `lower-lit` or the pipeline's import, a
-    /// pass, or its export, are folded into `invariant_errors`; consumers
-    /// refuse a non-empty list.
+    /// included, and a refusal of `lower-lit`, a pass of the pipeline, or
+    /// the export, are folded into `invariant_errors`.
     pub fn elaborated_mir(&self) -> &MirProgram {
         self.elaborated.get_or_init(|| {
-            let mut mir = if self.pre_elaboration && self.mir.invariant_errors.is_empty() {
-                let _passes = timing::span("pre_elaboration");
-                self.pre_elaborate_generators().unwrap_or_else(|finding| {
-                    // A refusal before the pipeline is the lowered
-                    // program's own finding.
-                    let mut mir = self.lit_lowered_mir().clone();
-                    if !mir.invariant_errors.contains(&finding) {
-                        mir.invariant_errors.push(finding);
-                    }
-                    mir
-                })
+            let mut mir = if self.pre_elaboration {
+                self.elaborable_module()
+                    .and_then(|program| program.exported())
+                    .unwrap_or_else(|findings| with_findings(self.mir(), findings))
             } else {
                 self.lit_lowered_mir().clone()
             };
@@ -250,7 +237,6 @@ impl CompiledProgram {
     /// package declaration that does not decode, or an instance the
     /// elaborator refuses.
     pub fn concrete_mir(&self) -> Result<&FinishedProgram, CompilerError> {
-        self.refuse_unverified()?;
         self.concrete
             .get_or_init(|| {
                 let finished = self.finished_program();
@@ -258,7 +244,7 @@ impl CompiledProgram {
                 finished
             })
             .as_ref()
-            .map_err(|error| CompilerError::Elaborate(error.clone()))
+            .map_err(|failure| failure.clone().into())
     }
 
     /// The concrete program before the final passes of its pipeline
@@ -273,24 +259,20 @@ impl CompiledProgram {
     ///
     /// As [`Self::concrete_mir`].
     pub fn concrete_before_final_passes(&self) -> Result<&FinishedProgram, CompilerError> {
-        self.refuse_unverified()?;
         self.staged
             .get_or_init(|| {
-                let mut ctx = crate::dialect::pliron::context::Context::new();
-                crate::dialect::register(&mut ctx).map_err(|error| refusal(error.disp(&ctx)))?;
-                let elaborated = self.elaborate_verified(&mut ctx, None)?;
-                exported(&ctx, elaborated)
+                let (ctx, elaborated) = self.elaborate_placed(None)?;
+                Ok(exported(&ctx, elaborated)?)
             })
             .as_ref()
-            .map_err(|error| CompilerError::Elaborate(error.clone()))
+            .map_err(|failure| failure.clone().into())
     }
 
-    /// The concrete program as `kgen.func` ops in `ctx`, whose dialects are
-    /// registered: the program's generators, imported into a module of
-    /// the dialects, elaborated from its entry roots as upstream's
-    /// `ElaborateGenerators` elaborates them
-    /// ([`crate::native::elaborate::elaborate`]), the package bodies it
-    /// reaches imported as it reaches them.
+    /// The concrete program as `kgen.func` ops, with the context that holds
+    /// them: the program's generators, elaborated in their own module from
+    /// its entry roots as upstream's `ElaborateGenerators` elaborates them
+    /// ([`crate::native::elaborate::elaborate_module`]), the package bodies
+    /// it reaches imported as it reaches them.
     ///
     /// It is where the lowering through the dialects starts, and runs the
     /// rest of the pipeline ([`Self::concrete_pipeline`]) over the module
@@ -298,19 +280,16 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// When the program's own bodies failed verification, and when it does
-    /// not elaborate or the elaborator refuses an instance
+    /// When a pass before the elaborator refuses the program's own bodies,
+    /// and when it does not elaborate or the elaborator refuses an instance
     /// ([`crate::native::elaborate::Elaborated::whole`]).
-    pub fn elaborate_generators(
-        &self,
-        ctx: &mut crate::dialect::pliron::context::Context,
-    ) -> Result<Elaborated, CompilerError> {
-        self.elaborate_generators_placed(ctx, None)
+    pub fn elaborate_generators(&self) -> Result<(Context, Elaborated), CompilerError> {
+        Ok(self.elaborate_placed(None)?)
     }
 
     /// [`Self::elaborate_generators`], each generator placed for the
-    /// lowering by `place` as it is imported, when given: the lowering's
-    /// own placement of a span, the compile's sources indexed
+    /// lowering by `place` before it is elaborated: the lowering's own
+    /// placement of a span, the compile's sources indexed
     /// (`backend::pliron::SourceLines`), so the lowering places only what
     /// elaboration made.
     ///
@@ -319,56 +298,54 @@ impl CompiledProgram {
     /// As [`Self::elaborate_generators`].
     pub fn elaborate_generators_placed(
         &self,
-        ctx: &mut crate::dialect::pliron::context::Context,
-        place: Option<&Placing<'_>>,
-    ) -> Result<Elaborated, CompilerError> {
-        self.elaborate_generators_for(
-            ctx,
-            place.map(|place| {
-                (
-                    place,
-                    crate::dialect::lowering_detail::PlacementFor::Lowering,
-                )
-            }),
-        )
+        place: &Placing<'_>,
+    ) -> Result<(Context, Elaborated), CompilerError> {
+        Ok(self.elaborate_placed(Some((place, PlacementFor::Lowering)))?)
     }
 
     /// [`Self::elaborate_generators`], each generator placed for the reader
-    /// `place` names as it is imported, when given.
-    fn elaborate_generators_for(
+    /// `place` names, when given.
+    fn elaborate_placed(
         &self,
-        ctx: &mut crate::dialect::pliron::context::Context,
-        place: Option<(&Placing<'_>, crate::dialect::lowering_detail::PlacementFor)>,
-    ) -> Result<Elaborated, CompilerError> {
-        self.refuse_unverified()?;
-        self.elaborate_verified(ctx, place)
-            .map_err(CompilerError::Elaborate)
-    }
-
-    /// [`Self::elaborate_generators_for`] of a program whose own bodies
-    /// verified.
-    fn elaborate_verified(
-        &self,
-        ctx: &mut crate::dialect::pliron::context::Context,
-        place: Option<(&Placing<'_>, crate::dialect::lowering_detail::PlacementFor)>,
-    ) -> Result<Elaborated, MonoError> {
-        let mir = self.elaborated_mir();
+        place: Option<(&Placing<'_>, PlacementFor)>,
+    ) -> Result<(Context, Elaborated), ElaborationFailure> {
+        let ProgramModule { mut ctx, module } = self
+            .elaborable_module()
+            .map_err(ElaborationFailure::Verify)?;
+        let findings = debug_verified(&ctx, module);
+        if !findings.is_empty() {
+            return Err(ElaborationFailure::Verify(findings));
+        }
+        let declarations = crate::dialect::export::export_declarations(
+            &ctx,
+            &crate::dialect::types::ExportContext::default(),
+            module,
+            &|_| None,
+        )
+        .map_err(|error| {
+            ElaborationFailure::Verify(vec![format!(
+                "the module's declarations do not read: {}",
+                error.disp(&ctx)
+            )])
+        })?;
+        let entries = crate::dialect::kgen::module::entry_roots(&ctx, module);
         let _elaborate = timing::span("elaborate");
-        with_compile_time_defines(&self.defines, || {
-            crate::native::elaborate::elaborate(
-                ctx,
+        let elaborated = with_compile_time_defines(&self.defines, || {
+            crate::native::elaborate::elaborate_module(
+                &mut ctx,
                 &|span| self.source_point(span),
                 place,
-                mir,
+                (module, &declarations),
                 self.package.as_deref().map(|package| &package.bodies),
-                &crate::mir::entry_roots(mir),
+                &entries,
                 crate::native::elaborate::ElaboratorOptions {
                     target: self.target.as_ref(),
                     optimize_interpreter: self.concrete_pipeline() == ConcretePipeline::Mandatory,
                 },
             )
         })
-        .and_then(Elaborated::whole)
+        .and_then(Elaborated::whole)?;
+        Ok((ctx, elaborated))
     }
 
     /// The pipeline this program's concrete MIR runs through.
@@ -473,101 +450,92 @@ impl CompiledProgram {
     ///
     /// When the module does not import or verify.
     pub fn import_mojo(&self) -> Result<String, CompilerError> {
-        crate::dialect::artifact::write_module(&self.mir, &|span| self.source_point(span))
+        crate::dialect::artifact::write_module(self.mir(), &|span| self.source_point(span))
             .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
-    /// Refuse a program whose own bodies failed verification.
-    fn refuse_unverified(&self) -> Result<(), CompilerError> {
-        let findings = &self.elaborated_mir().invariant_errors;
+    /// The program's module as `check-lifetimes` leaves it, its ownership
+    /// checked and its destructors inserted: the one the compile checked,
+    /// the first time, and the program emitted and checked again after.
+    fn checked_module(&self) -> Result<ProgramModule, Vec<String>> {
+        let held = self
+            .module
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        held.map_or_else(
+            || {
+                emit_and_check(&self.checked, &self.declarations, &self.sources)
+                    .map(|(program, _)| program)
+                    .map_err(|error| match error {
+                        CompilerError::Verify(findings) => findings,
+                        error => vec![error.to_string()],
+                    })
+            },
+            Ok,
+        )
+    }
+
+    /// [`Self::checked_module`] after `lower-lit`
+    /// ([`crate::dialect::transforms::pre_elaboration::lower_lit_module`]).
+    ///
+    /// # Errors
+    ///
+    /// Its refusal, or the verifier's finding after it.
+    fn lit_lowered_module(&self) -> Result<ProgramModule, Vec<String>> {
+        let ProgramModule { mut ctx, module } = self.checked_module()?;
+        let findings = crate::dialect::transforms::pre_elaboration::lower_lit_module(
+            &mut ctx,
+            module,
+            &self.declarations,
+        )
+        .map_err(|error| vec![format!("`lower-lit` refused: {}", error.disp(&ctx))])?;
         if findings.is_empty() {
-            Ok(())
+            Ok(ProgramModule { ctx, module })
         } else {
-            Err(CompilerError::Verify(findings.clone()))
+            Err(findings)
         }
     }
 
-    /// [`Self::mir`]'s bodies as `kgen.generator`s keeping their slots,
-    /// their drops elaborated and lowered by the dialects' `lower-lit`
-    /// ([`crate::dialect::transforms::pre_elaboration::lower_lit_pipeline`]),
-    /// in `ctx`, with the verifier's findings after it.
+    /// The program's module as the elaborator reads it: after the
+    /// pre-elaboration pipeline, which runs on the module `lower-lit` left
+    /// and reads a package callee's body across the package seam, or as
+    /// `lower-lit` left it with the pipeline off.
     ///
     /// # Errors
     ///
-    /// A refusal of the import, the drop elaboration, or `lower-lit`,
-    /// naming it.
-    fn lit_lowered_module(
-        &self,
-        ctx: &mut crate::dialect::pliron::context::Context,
-    ) -> Result<(crate::dialect::pliron::builtin::ops::ModuleOp, Vec<String>), String> {
-        crate::dialect::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
-        let module = {
-            let _import = timing::span("import");
-            crate::dialect::import::import_parametric_program(ctx, &self.mir, &|span| {
-                self.source_point(span)
-            })
-        }
-        .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
-        let findings = crate::dialect::transforms::pre_elaboration::lower_lit_pipeline(
-            ctx,
-            module,
-            &self.mir.declarations,
-        )
-        .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
-        Ok((module, findings))
-    }
-
-    /// The pre-elaboration pipeline over the `kgen.generator`s
-    /// [`Self::lit_lowered_module`] lowered, in a context of its own,
-    /// exported: the program seam, which reads a package callee's body
-    /// across MIR's package seam. The verifier's findings after
-    /// `lower-lit` and after a pass join the program's `invariant_errors`.
-    ///
-    /// # Errors
-    ///
-    /// A refusal of the import, `lower-lit`, a pass, or the export, naming
-    /// the stage.
-    fn pre_elaborate_generators(&self) -> Result<MirProgram, String> {
+    /// A refusal of `lower-lit` or of a pass, or the verifier's findings
+    /// after one, naming it.
+    fn elaborable_module(&self) -> Result<ProgramModule, Vec<String>> {
         use crate::dialect::transforms::pre_elaboration::{
-            PackageInputs, PipelineInputs, run_pipeline,
+            PackageInputs, PipelineInputs, package_successors, run_pipeline,
         };
-        let ctx = &mut crate::dialect::pliron::context::Context::new();
-        let (module, mut findings) = self.lit_lowered_module(ctx)?;
-        if !findings.is_empty() {
-            return Err(findings.remove(0));
+        let ProgramModule { mut ctx, module } = self.lit_lowered_module()?;
+        if self.pre_elaboration {
+            let _passes = timing::span("pre_elaboration");
+            let inputs = PipelineInputs {
+                exports: &self.exports,
+                package: self.package.as_deref().map(|package| PackageInputs {
+                    bodies: &package.bodies,
+                    successors: &package_successors,
+                    locate: &crate::locations::package_locate,
+                }),
+            };
+            let findings = run_pipeline(&mut ctx, module, &inputs)
+                .map_err(|error| vec![error.disp(&ctx).to_string()])?;
+            if !findings.is_empty() {
+                return Err(findings);
+            }
         }
-        let inputs = PipelineInputs {
-            exports: &self.exports,
-            package: self.package.as_deref().map(|package| PackageInputs {
-                bodies: &package.bodies,
-                successors: &crate::dialect::transforms::pre_elaboration::package_successors,
-                locate: &crate::locations::package_locate,
-            }),
-        };
-        let findings =
-            run_pipeline(ctx, module, &inputs).map_err(|error| error.disp(ctx).to_string())?;
-        let _export = timing::span("export");
-        let imported = self.mir.declarations.imported.clone();
-        let mut program = crate::dialect::export::export_program(
-            ctx,
-            &crate::dialect::types::ExportContext::default(),
-            module,
-            &|_| imported.clone(),
-        )
-        .map_err(|error| format!("the pre-elaboration export refused: {}", error.disp(ctx)))?;
-        program.invariant_errors.extend(findings);
-        Ok(program)
+        Ok(ProgramModule { ctx, module })
     }
 
     /// The program elaborated as `run` runs it, its module finished and
     /// exported ([`Self::concrete_mir`]).
-    fn finished_program(&self) -> Result<FinishedProgram, MonoError> {
-        use crate::dialect::lowering_detail::PlacementFor;
-        let mut ctx = crate::dialect::pliron::context::Context::new();
-        crate::dialect::register(&mut ctx).map_err(|error| refusal(error.disp(&ctx)))?;
+    fn finished_program(&self) -> Result<FinishedProgram, ElaborationFailure> {
         let locate = |span: &crate::token::SourceSpan| self.source_point(span);
-        let elaborated =
-            self.elaborate_verified(&mut ctx, Some((&locate, PlacementFor::Interpreter)))?;
+        let (mut ctx, elaborated) =
+            self.elaborate_placed(Some((&locate, PlacementFor::Interpreter)))?;
         let roots: Vec<String> = self
             .exports
             .iter()
@@ -581,12 +549,12 @@ impl CompiledProgram {
             self.concrete_pipeline(),
             &locate,
         )?;
-        exported(&ctx, elaborated)
+        Ok(exported(&ctx, elaborated)?)
     }
 
     /// Record what the elaboration of `concrete` multiplied and what it
     /// read from the imported package.
-    fn count_elaboration(&self, concrete: &Result<FinishedProgram, MonoError>) {
+    fn count_elaboration(&self, concrete: &Result<FinishedProgram, ElaborationFailure>) {
         if let Ok(concrete) = concrete {
             timing::count(
                 "concrete_functions",
@@ -903,7 +871,7 @@ impl Compiler {
     }
     /// Link and compile a source entry path through ownership verification.
     pub fn compile_path(&self, entry: &Path) -> Result<CompiledProgram, CompilerError> {
-        self.compile_linking(|package| match package {
+        self.compile_linking(SourceTexts::default(), |package| match package {
             Some(package) => link_with_package(entry, self.link_options.clone(), &package.modules),
             None => link_with_options(entry, self.link_options.clone()).map(from_source),
         })
@@ -915,21 +883,20 @@ impl Compiler {
         source: &str,
         entry: &Path,
     ) -> Result<CompiledProgram, CompilerError> {
-        let mut program = self.compile_linking(|package| match package {
+        let sources = SourceTexts::with_entry(entry.display().to_string(), source);
+        self.compile_linking(sources, |package| match package {
             Some(package) => {
                 link_source_with_package(source, entry, self.link_options.clone(), &package.modules)
             }
             None => {
                 link_source_with_options(source, entry, self.link_options.clone()).map(from_source)
             }
-        })?;
-        program.sources = Arc::new(SourceTexts::with_entry(entry.display().to_string(), source));
-        Ok(program)
+        })
     }
     /// Compile source without a module base, as used for standard input.
     pub fn compile_unlinked(&self, source: &str) -> Result<CompiledProgram, CompilerError> {
         let parsed = parse(source).map_err(CompilerError::Parse)?;
-        self.compile_linking(|package| match package {
+        self.compile_linking(SourceTexts::default(), |package| match package {
             Some(package) => inject_prelude_with_package(
                 parsed.clone(),
                 LinkOptions::default(),
@@ -956,15 +923,16 @@ impl Compiler {
         Ok(CheckedSource { own, checked })
     }
     /// Elaborate, check, verify, and ownership-verify an already linked
-    /// statement set. Verification, ownership, artifact emission, and backend
-    /// execution all consume the one cached `MirProgram` emitted here.
+    /// statement set, whose one module, emitted and checked here, artifact
+    /// emission and backend execution run on.
     ///
     /// `linked` is a source link, whose library declarations are as their
     /// source spells them, so the program compiles with the library from
     /// source: only a link that read the package's module records
     /// ([`Self::compile_path`] and its siblings) imports it.
     pub fn compile_linked(&self, linked: &[Stmt]) -> Result<CompiledProgram, CompilerError> {
-        self.compile_importing(linked, None, &mut CheckContext::new())
+        let sources = SourceTexts::default();
+        self.compile_importing(linked, None, sources, &mut CheckContext::new())
     }
 
     /// Compile `linked` from source, with what a package built from it
@@ -975,7 +943,7 @@ impl Compiler {
     ) -> Result<(CompiledProgram, crate::checker::InterfaceExport), CompilerError> {
         let mut context = CheckContext::new();
         context.record_interfaces();
-        let program = self.compile_importing(linked, None, &mut context)?;
+        let program = self.compile_importing(linked, None, SourceTexts::default(), &mut context)?;
         let interfaces = context
             .take_interfaces()
             .map_err(|error| CompilerError::Verify(vec![error]))?;
@@ -1008,17 +976,19 @@ impl Compiler {
         })
     }
 
-    /// Link with `link` and compile the result, importing the bundled
+    /// Link with `link` and compile the result, its sites placed against
+    /// `sources`, importing the bundled
     /// library's package when there is one, so the link reads each library
     /// module from its record, as upstream's importer reads `std.mojoc`: a
     /// program that cannot link against the package is an error, never a
     /// compile of the library's source.
     fn compile_linking(
         &self,
+        sources: SourceTexts,
         link: impl Fn(Option<&ImportedPackage>) -> Result<LinkedProgram, ModuleError>,
     ) -> Result<CompiledProgram, CompilerError> {
         let (statements, package) = self.link_importing(link)?;
-        self.compile_importing(&statements, package, &mut CheckContext::new())
+        self.compile_importing(&statements, package, sources, &mut CheckContext::new())
     }
 
     /// Link with `link`, importing the bundled library's package when there
@@ -1039,27 +1009,39 @@ impl Compiler {
     /// Compile `linked`, importing `package` when there is one: the
     /// package's installed declaration interfaces are read beside the
     /// program's own statements, which are all `linked` holds, and only the
-    /// program's own are prepared, elaborated, and checked.
+    /// program's own are prepared, elaborated, and checked. Its sites are
+    /// placed against `sources`.
     fn compile_importing(
         &self,
         linked: &[Stmt],
         package: Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
+        sources: SourceTexts,
         context: &mut CheckContext,
     ) -> Result<CompiledProgram, CompilerError> {
         let _compile = timing::span("compile");
         let FrontEnd {
             checked, package, ..
         } = self.check_importing(linked, package, context)?;
-        let declared = {
+        let Declared {
+            declarations,
+            invariant_errors,
+        } = {
             let _declare = timing::span("declare");
             crate::mir::declare_program(
                 &checked,
                 package.as_deref().map(|package| &package.declarations),
             )
         };
-        let ctx = &mut crate::dialect::pliron::context::Context::new();
-        let (emitted, mir) = crate::emission::emit_declared_program(ctx, &checked, declared);
-        timing::count("mir_functions", mir.functions.len() as u64);
+        if !invariant_errors.is_empty() {
+            return Err(CompilerError::Verify(invariant_errors));
+        }
+        let (
+            module,
+            EmittedProgram {
+                functions, units, ..
+            },
+        ) = emit_and_check(&checked, &declarations, &sources)?;
+        timing::count("mir_functions", functions.len() as u64);
         let param_stats = context.param_context().stats();
         timing::count("param_expr.interned", param_stats.interned);
         timing::count("param_expr.intern_hits", param_stats.hits);
@@ -1068,35 +1050,23 @@ impl Compiler {
         timing::count("param_expr.constant_folds", param_stats.constant_folds);
         timing::count("param_expr.replacements", param_stats.replacements);
         timing::count("param_expr.contexts", param_stats.contexts);
-        if !mir.invariant_errors.is_empty() {
-            return Err(CompilerError::Verify(mir.invariant_errors));
-        }
         if let Some(package) = &package {
-            let shared: Vec<String> = mir
-                .functions
+            let shared: Vec<String> = functions
                 .iter()
-                .filter(|(name, _)| package.bodies.contains(name))
-                .map(|(name, _)| format!("`{name}` is defined by the program and by its package"))
+                .filter(|name| package.bodies.contains(name))
+                .map(|name| format!("`{name}` is defined by the program and by its package"))
                 .collect();
             if !shared.is_empty() {
                 return Err(CompilerError::Verify(shared));
             }
         }
-        {
-            let _ownership = timing::span("ownership");
-            if let Some(emitted) = &emitted {
-                crate::dialect::transforms::check_lifetimes::check_emitted(
-                    ctx,
-                    emitted.module,
-                    &mir.declarations,
-                )
-                .map_err(CompilerError::Ownership)?;
-            }
-        }
         Ok(CompiledProgram {
             checked,
-            mir,
-            units: emitted.map_or_default(|emitted| emitted.units),
+            declarations,
+            functions,
+            units,
+            module: Mutex::new(Some(module)),
+            mir: OnceLock::new(),
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
             complete: OnceLock::new(),
@@ -1108,7 +1078,7 @@ impl Compiler {
             package,
             pre_elaboration: self.pre_elaboration(),
             exports: self.exports.clone(),
-            sources: Arc::default(),
+            sources: Arc::new(sources),
         })
     }
 
@@ -1216,10 +1186,6 @@ impl Compiler {
         program: &CompiledProgram,
         backend: &mut crate::backend::Backend,
     ) -> Result<Execution, Box<ExecutionFailure>> {
-        {
-            let _prepare = timing::span("prepare");
-            program.elaborated_mir();
-        }
         let compile_time = Self::execute_through_dialects(program, backend)?;
         Ok(Execution {
             output: backend.output(),
@@ -1231,25 +1197,19 @@ impl Compiler {
     }
 
     /// Run `program` on `backend` as the elaborator's `kgen.func` ops: its
-    /// generators elaborated, each placed for the VM as it is imported,
+    /// generators elaborated, each placed for the VM first,
     /// the rest of the pipeline run over them ([`finish_elaborated`]), and
     /// the module loaded and run: what its compile-time applications wrote.
     fn execute_through_dialects(
         program: &CompiledProgram,
         backend: &mut crate::backend::Backend,
     ) -> Result<Ran, Box<ExecutionFailure>> {
-        use crate::dialect::lowering_detail::PlacementFor;
-
-        let mut ctx = crate::dialect::pliron::context::Context::new();
-        crate::dialect::register(&mut ctx).map_err(|error| {
-            Ran::default().failed(CompilerError::Elaborate(refusal(error.disp(&ctx))))
-        })?;
         let locate = |span: &crate::token::SourceSpan| program.source_point(span);
-        let elaborated = {
+        let (mut ctx, elaborated) = {
             let _prepare = timing::span("prepare");
             program
-                .elaborate_generators_for(&mut ctx, Some((&locate, PlacementFor::Interpreter)))
-                .map_err(|error| Ran::default().failed(error))?
+                .elaborate_placed(Some((&locate, PlacementFor::Interpreter)))
+                .map_err(|failure| Ran::default().failed(failure.into()))?
         };
         let compile_time = Ran {
             output: elaborated.compile_time_output,
@@ -1325,6 +1285,129 @@ pub fn finish_elaborated(
             Err(other) => refusal(other),
         },
     })
+}
+
+/// A program's module, with the context that holds its ops.
+struct ProgramModule {
+    ctx: Context,
+    module: ModuleOp,
+}
+
+impl ProgramModule {
+    /// The program the module holds, exported to MIR.
+    fn exported(&self) -> Result<MirProgram, Vec<String>> {
+        let _export = timing::span("export");
+        export_module(&self.ctx, self.module)
+    }
+}
+
+impl fmt::Debug for ProgramModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProgramModule").finish_non_exhaustive()
+    }
+}
+
+/// Why a program has no concrete program, kept beside the concrete
+/// programs [`CompiledProgram`] holds.
+#[derive(Debug, Clone)]
+enum ElaborationFailure {
+    /// A pass before the elaborator refused the program's own bodies, or a
+    /// verifier found one ill-formed after it.
+    Verify(Vec<String>),
+    Elaborate(MonoError),
+}
+
+impl From<MonoError> for ElaborationFailure {
+    fn from(error: MonoError) -> Self {
+        Self::Elaborate(error)
+    }
+}
+
+impl From<ElaborationFailure> for CompilerError {
+    fn from(failure: ElaborationFailure) -> Self {
+        match failure {
+            ElaborationFailure::Verify(findings) => Self::Verify(findings),
+            ElaborationFailure::Elaborate(error) => Self::Elaborate(error),
+        }
+    }
+}
+
+/// The module of `checked`, declared by `declarations`, emitted with its
+/// sites placed against `sources`, its ownership checked, and its
+/// destructors inserted
+/// ([`crate::dialect::transforms::pre_elaboration::check_lit_pipeline`]),
+/// with what the emitter defined in it.
+///
+/// # Errors
+///
+/// The program's first ownership violation, as
+/// [`CompilerError::Ownership`]; and as [`CompilerError::Verify`] a body
+/// that was not emitted, a pass's refusal, or a verifier's finding.
+fn emit_and_check(
+    checked: &CheckedProgram,
+    declarations: &MirDeclarations,
+    sources: &SourceTexts,
+) -> Result<(ProgramModule, EmittedProgram), CompilerError> {
+    let mut ctx = Context::new();
+    let emitted =
+        crate::emission::emit_declared_program(&mut ctx, checked, declarations, &|span| {
+            sources.locate(span)
+        })
+        .map_err(CompilerError::Verify)?;
+    let module = emitted.module;
+    let mut findings = debug_verified(&ctx, module);
+    if findings.is_empty() {
+        let _ownership = timing::span("ownership");
+        findings = crate::dialect::transforms::pre_elaboration::check_lit_pipeline(
+            &mut ctx,
+            module,
+            declarations,
+        )
+        .map_err(|error| {
+            CompilerError::Verify(vec![format!(
+                "the check of lifetimes refused: {}",
+                error.disp(&ctx)
+            )])
+        })?
+        .map_err(CompilerError::Ownership)?;
+    }
+    if findings.is_empty() {
+        Ok((ProgramModule { ctx, module }, emitted))
+    } else {
+        Err(CompilerError::Verify(findings))
+    }
+}
+
+/// The findings of MIR's verifier over `module`, exported for it, in debug
+/// builds, beside the dialects' verifier after each pass; none in release
+/// builds. It holds rules no op's verifier does yet (R3502).
+fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
+    if !cfg!(debug_assertions) {
+        return Vec::new();
+    }
+    let _verify = timing::span("mir.verify");
+    export_module(ctx, module).map_or_else(
+        |findings| findings,
+        |program| crate::mir::verify::verify(&program),
+    )
+}
+
+/// The program `module` holds, exported to MIR, or the export's refusal.
+fn export_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Vec<String>> {
+    crate::dialect::export::export_program(
+        ctx,
+        &crate::dialect::types::ExportContext::default(),
+        module,
+        &|_| None,
+    )
+    .map_err(|error| vec![format!("the module's export refused: {}", error.disp(ctx))])
+}
+
+/// `mir` with `findings` among its `invariant_errors`.
+fn with_findings(mir: &MirProgram, findings: Vec<String>) -> MirProgram {
+    let mut mir = mir.clone();
+    mir.invariant_errors.extend(findings);
+    mir
 }
 
 /// The concrete program `elaborated` holds in `ctx`, exported to MIR, its

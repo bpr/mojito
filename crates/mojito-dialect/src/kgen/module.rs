@@ -15,7 +15,10 @@ use pliron::result::Result;
 
 use mojito_checked::declarations::ImportedDeclarations;
 
+use super::ops::Signature;
 use crate::export::Packages;
+use crate::transforms::lower_lit_types::module_functions;
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 pliron::dict_key!(
     /// The key of a module's [`LinkDependenciesAttr`]. Upstream hangs it on
@@ -100,6 +103,24 @@ pub fn linked_package(
             ),
         _ => input_err_noloc!("a program imports one package"),
     }
+}
+
+/// The entry roots of the program `module` holds: `main` and the module
+/// initializer `__toplevel__`, each when the module defines it.
+///
+/// They are what a run, an artifact, and a native executable elaborate
+/// from.
+pub fn entry_roots(ctx: &Context, module: ModuleOp) -> Vec<String> {
+    let defined: Vec<String> = module_functions(ctx, module)
+        .into_iter()
+        .filter_map(|op| Signature::of(ctx, op).ok())
+        .map(|signature| signature.symbol)
+        .collect();
+    ["main", MODULE_INITIALIZER]
+        .into_iter()
+        .filter(|entry| defined.iter().any(|name| name == entry))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The packages a context has loaded, by name.

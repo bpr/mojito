@@ -21,7 +21,6 @@
 use std::path::Path;
 
 use mojito::dialect::import::STD_PACKAGE;
-use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::verify_operation;
 use mojito::dialect::pliron::printable::Printable;
@@ -178,10 +177,8 @@ fn round_trip_shadow_point(compiled: &CompiledProgram) -> Result<(), String> {
 /// The elaborator's module of `compiled`, which the lowering through the
 /// dialects reads, verified, and the round trip of the program it exports.
 fn round_trip_lowered(compiled: &CompiledProgram) -> Result<(), String> {
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).map_err(|error| error.to_string())?;
-    let elaborated = compiled
-        .elaborate_generators(&mut ctx)
+    let (ctx, elaborated) = compiled
+        .elaborate_generators()
         .map_err(|error| format!("does not elaborate: {error}"))?;
     let module = elaborated.module;
     verify_operation(module.get_operation(), &ctx).map_err(|error| {

@@ -101,13 +101,16 @@ pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
 pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
     let checked = checker::check_program(program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
+    let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
+    let mir::Declared {
+        declarations,
+        invariant_errors,
+    } = mir::declare_program(&checked, None);
+    if !invariant_errors.is_empty() {
+        return Err(invalid(invariant_errors));
+    }
     let mut ctx = dialect::pliron::context::Context::new();
-    let declared = mir::declare_program(&checked, None);
-    let (emitted, mir) = emission::emit_declared_program(&mut ctx, &checked, declared);
-    let Some(emitted) = emitted.filter(|_| mir.invariant_errors.is_empty()) else {
-        return Err(error::OwnershipError::InvalidInput(
-            mir.invariant_errors.join("; "),
-        ));
-    };
-    dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module, &mir.declarations)
+    let emitted = emission::emit_declared_program(&mut ctx, &checked, &declarations, &|_| None)
+        .map_err(invalid)?;
+    dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module, &declarations)
 }

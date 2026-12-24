@@ -648,8 +648,8 @@ fn run_compile(file: Option<&str>, cli: &CliArgs) -> Result<(), String> {
     }
 }
 
-/// Compile the input through the production pipeline and hand the cached
-/// post-drop MIR to the Pliron backend, entering from `main` (plus
+/// Compile the input through the production pipeline and hand its
+/// elaborated module to the Pliron backend, entering from `main` (plus
 /// `__toplevel__` when present). The shared front half of `compile` and
 /// `run --backend pliron`.
 #[cfg(feature = "backend-pliron")]
@@ -658,7 +658,7 @@ fn compile_native_module(
     cli: &CliArgs,
 ) -> Result<mojito::backend::pliron::NativeModule, String> {
     // Read the source once (stdin cannot be re-read), compile it through the
-    // production pipeline, and hand the cached post-drop MIR to the backend.
+    // production pipeline, and hand its elaborated module to the backend.
     let source = read_source(file).map_err(|e| format!("cannot read input: {e}"))?;
     let label = file.unwrap_or("-").to_string();
     let compiler = cli
@@ -677,11 +677,6 @@ fn compile_native_module(
     for warning in compiled.warnings() {
         eprintln!("{}", format_warning(warning, &label, &source));
     }
-    // Each phase computes once and caches; time the first call as its own
-    // phase.
-    cli_timing("mir-elaborate", || {
-        compiled.elaborated_mir();
-    });
     let target = native_target(cli)?;
     compile_through_dialects(&compiled, vec![(label, source)], target)
 }
@@ -721,12 +716,10 @@ fn compile_through_dialects(
 ) -> Result<mojito::backend::pliron::NativeModule, String> {
     use mojito::backend::pliron;
 
-    let mut context = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
-    let elaborated = {
+    let (context, elaborated) = {
         let lines = pliron::SourceLines::new(&sources);
         cli_timing("elaborate", || {
-            compiled.elaborate_generators_placed(&mut context, Some(&|span| lines.point(span)))
+            compiled.elaborate_generators_placed(&|span| lines.point(span))
         })
         .map_err(|error| error.to_string())?
     };

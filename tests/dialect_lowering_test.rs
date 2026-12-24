@@ -50,10 +50,8 @@ fn lower_source(source: &str) -> Result<String, PlironError> {
 /// Elaborate `compiled` into `kgen.func` ops and run the rest of its
 /// pipeline over them.
 fn import(compiled: &CompiledProgram) -> Result<(Context, ModuleOp), PlironError> {
-    let mut context = Context::new();
-    mojito::dialect::register(&mut context).expect("the dialects register");
-    let elaborated = compiled
-        .elaborate_generators(&mut context)
+    let (context, elaborated) = compiled
+        .elaborate_generators()
         .expect("the program elaborates");
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let mut staged = StagedProgram {

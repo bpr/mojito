@@ -1083,6 +1083,23 @@ fn compiled_program_retains_and_emits_its_verified_mir() {
     assert!(!first.ends_with("\n\n"));
 }
 
+/// The first elaboration takes the module the compile checked; a consumer
+/// after it, and a second run, read the program emitted again.
+#[test]
+fn compiled_program_runs_again_after_its_module_is_taken() {
+    let compiler = Compiler::default();
+    let compiled = compiler
+        .compile_unlinked(
+            "def twice[T: Copyable](x: T) -> List[T]:\n    return [x.copy(), x.copy()]\n\n\ndef main():\n    print(len(twice(String(\"a\"))), twice(4)[1])\n",
+        )
+        .expect("compile");
+    let first = compiler.execute(&compiled).expect("execute");
+    assert_eq!(first.output, "2 4\n");
+    assert!(compiled.elaborated_mir().invariant_errors.is_empty());
+    let second = compiler.execute(&compiled).expect("execute again");
+    assert_eq!(second.output, first.output);
+}
+
 #[test]
 fn compiled_program_caches_one_elaborated_backend_artifact() {
     let compiler = Compiler::default();
@@ -4237,9 +4254,7 @@ fn comptime_for_nested_unread_binders_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
+    let (_, concrete) = program.elaborate_generators().expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4286,9 +4301,7 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
+    let (_, concrete) = program.elaborate_generators().expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4436,9 +4449,7 @@ fn fieldwise_constructions_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
+    let (_, concrete) = program.elaborate_generators().expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4461,9 +4472,7 @@ fn generic_struct_slots_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
+    let (_, concrete) = program.elaborate_generators().expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4494,9 +4503,7 @@ fn nested_method_unread_owner_parameters_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
+    let (_, concrete) = program.elaborate_generators().expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts

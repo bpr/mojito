@@ -57,9 +57,11 @@ pub fn run_artifact(
     }
     let entries = entry_roots(&program);
     let generators = (module, &program.declarations);
-    let elaborated = elaborate_module(&mut ctx, &unplaced, place, generators, &entries, options)
-        .and_then(Elaborated::whole)
-        .map_err(ArtifactRunError::Elaborate)?;
+    let elaborated = elaborate_module(
+        &mut ctx, &unplaced, place, generators, None, &entries, options,
+    )
+    .and_then(Elaborated::whole)
+    .map_err(ArtifactRunError::Elaborate)?;
     let roots: Vec<String> = elaborated.entries.values().cloned().collect();
     finish_elaborated(
         &mut ctx,

@@ -218,15 +218,15 @@ fn a_program_holding_source_locations_round_trips_concrete() {
     }
 }
 
-/// Each generator the elaborator places as it imports it
-/// (`GeneratorModule::placed`) clones into instances that lower as those
+/// Each generator placed before it is elaborated
+/// (`GeneratorModule::of_module`) clones into instances that lower as those
 /// placed after elaboration do: the same ops, each at the same one
 /// location, with the same call sites and no name but an error slot's,
-/// across a compile-time `if`'s splice and a call-site chain.
+/// across a compile-time `if`'s splice and a call-site chain. The second
+/// elaboration runs on the program emitted again.
 #[test]
-fn generators_placed_at_import_lower_as_placed_after_elaboration() {
+fn generators_placed_before_elaboration_lower_as_placed_after_it() {
     use mojito::dialect::lowering_detail::place_for_lowering;
-    use mojito::dialect::pliron::context::Context;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::printable::Printable;
     use mojito::native::elaborate::Placing;
@@ -241,12 +241,13 @@ fn generators_placed_at_import_lower_as_placed_after_elaboration() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let locate = |span: &SourceSpan| compiled.source_point(span);
         let lowered = |place: Option<&Placing<'_>>| {
-            let mut ctx = Context::new();
-            mojito::dialect::register(&mut ctx).expect("the dialects register");
-            let module = compiled
-                .elaborate_generators_placed(&mut ctx, place)
-                .unwrap_or_else(|error| panic!("{path} elaborates: {error}"))
-                .module;
+            let elaborated = place.map_or_else(
+                || compiled.elaborate_generators(),
+                |place| compiled.elaborate_generators_placed(place),
+            );
+            let (mut ctx, elaborated) =
+                elaborated.unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+            let module = elaborated.module;
             place_for_lowering(&mut ctx, module, &locate, &locate)
                 .unwrap_or_else(|error| panic!("{path} places: {}", error.disp(&ctx)));
             module.get_operation().disp(&ctx).to_string()

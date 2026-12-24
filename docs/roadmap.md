@@ -1334,32 +1334,11 @@ Track: `waist-w4c`.
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
 the `waist-w4b` tracks. Since R3286 (2026-12-23) the emitter
 (`crates/mojito-emit`) builds every body `run` and the package hold, and the
-the MIR lowering is deleted. MIR is left as a form the emitted ops are exported
-to and imported from between stages, and as what the MIR verifier reads.
+MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
+in the module the emitter built until they run. MIR is left as the form a
+package body and an artifact cross in, and as what the MIR verifier reads.
 These entries take it out of the pipeline, and the `waist-w4c-retire` track
 deletes it. The `waist` track's intro holds the stage's rules.
-
-- [ ] **R3499 The emitted module is exported to MIR and imported again for
-  each stage before the elaborator, where upstream runs every pass on one
-  module**
-
-  Slice W4.11a of `docs/pliron-backend-pivot-plan.md`. The emitter
-  (`src/emission.rs`) builds the program's `kgen.generator` ops, and
-  `CompiledProgram::mir` keeps their export.
-  - The check of lifetimes runs on the emitted module
-    (`check_lifetimes::check_emitted`), and drop elaboration
-    (`pre_elaboration::lower_lit_pipeline`) on an import of its export.
-    Upstream's `CheckLifetimes` checks and then inserts destructors in one
-    pass over one module.
-  - Sites that import or export the program: `emit_and_check` in
-    `src/compiler.rs`, `CompiledProgram::{lit_lowered_module,
-    elaborated_mir}`, and `pre_elaborate_generators` in
-    `crates/mojito-dialect/src/transforms/pre_elaboration.rs`.
-  - Hold the context and its module in `CompiledProgram`, and hand the
-    module to the elaborator as `GeneratorModule` does.
-  - Done when `run` neither exports nor imports the program's own bodies.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3500 A package body is held and finished as MIR, where upstream's
   package holds ops**
@@ -1412,6 +1391,9 @@ deletes it. The `waist` track's intro holds the stage's rules.
     (`verifier_requires_a_reference_at_a_requirement_operand`).
   - A rule only malformed MIR could break, and no op can spell, is dropped
     with its test.
+  - Until then a debug build exports the program's module twice for the MIR
+    verifier (`debug_verified`, `src/compiler.rs`). Delete the function and
+    its calls once the ops hold the rules.
   - Done when every rule on the list names its op verifier, and the tests
     of each run on dialect text.
   - Depends on nothing.
@@ -1483,7 +1465,6 @@ lowering goes. The `waist` track's intro holds the stage's rules.
   - `mojito_ir::call_defaults` reads `declare::replace_abstract_self`, and
     `mojito-dialect`'s `attr_type_replacer.rs` reads `StorageBinders`.
     What a lower crate reads stays below.
-  - `CompiledProgram::declarations` then holds the declared value itself.
   - Done when `mojito-ir` declares nothing.
   - Depends on R3499.
   - Model: Opus, Not Planned.

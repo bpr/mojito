@@ -35,17 +35,15 @@ pub const fn host_target() -> NativeTarget {
 ///
 /// # Panics
 ///
-/// When the dialects do not register, or the program fails before it
-/// elaborates (its own bodies failed verification).
+/// When the program fails before it elaborates (a pass refused its own
+/// bodies).
 pub fn compile_program(
     compiled: &CompiledProgram,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
-    let mut context = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut context).expect("the dialects register");
     let lines = native::SourceLines::new(&options.sources);
-    let elaborated = compiled
-        .elaborate_generators_placed(&mut context, Some(&|span| lines.point(span)))
+    let (context, elaborated) = compiled
+        .elaborate_generators_placed(&|span| lines.point(span))
         .map_err(|error| match error {
             CompilerError::Elaborate(error) => PlironError::from(error),
             error => panic!("the program elaborates: {error}"),

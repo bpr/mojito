@@ -1,6 +1,6 @@
 //! Phase 4 — ASAP destruction (`__deinit__`) tests.
 //!
-//! The compiler elaborates drops (`check_lifetimes::elaborate_drops`, on the
+//! The compiler elaborates drops (`check_lifetimes::check_and_elaborate`, on the
 //! dialects) before executing, placing a death at each variable's last use. A struct's `__deinit__` runs
 //! there — *at last use*, not at scope end — and a value's struct fields are
 //! destroyed in reverse declaration order. The private heterogeneous pack

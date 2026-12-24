@@ -1,13 +1,15 @@
 //! `CheckLifetimes` over a module keeping its bodies' slots.
 //!
 //! It is upstream's `LowerLIT/CheckLifetimes.cpp`, its
-//! `UninitializedValueScan` over `hlcf` and `lit` ([`check_module`]) and
-//! its `DestructorInsertion` ([`elaborate_drops`]), the only ownership
-//! check and drop elaboration the compiler runs.
+//! `UninitializedValueScan` over `hlcf` and `lit` and its
+//! `DestructorInsertion`, the only ownership check and drop elaboration the
+//! compiler runs. A program's module gets both in one pass, a function at a
+//! time ([`check_and_elaborate`]), as upstream's `processFunction` runs
+//! them. [`check_module`] and [`elaborate_drops`] are the halves alone.
 //!
 //! The check reads the `kgen.generator` module the emitter built, and drop
-//! elaboration rewrites a module before `lower-lit`.
-//! It walks each body forward through its regions ([`region_walk`]),
+//! elaboration rewrites it before `lower-lit`.
+//! The check walks each body forward through its regions ([`region_walk`]),
 //! carrying each slot's move/init place tree
 //! ([`mojito_ir::move_lattice`]) and the interior-origin generations
 //! its references carry ([`mojito_ir::interior_lattice`]) in one
@@ -64,8 +66,7 @@ pub mod values;
 pub const PASS_NAME: &str = "check-lifetimes";
 
 /// Upstream's `CheckLifetimes` as a pass over a `builtin.module`:
-/// [`check_module`], then [`elaborate_drops`], over the declarations the
-/// module holds.
+/// [`check_and_elaborate`] over the declarations the module holds.
 ///
 /// A package the module links is one its context has loaded.
 pub struct CheckLifetimesPass;
@@ -88,10 +89,9 @@ impl Pass for CheckLifetimesPass {
             );
         };
         let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
-        if let Err(violation) = check_module(ctx, module, &declarations)? {
+        if let Err(violation) = check_and_elaborate(ctx, module, &declarations)? {
             return input_err!(op.deref(ctx).loc(), "{violation}");
         }
-        elaborate_drops(ctx, module, &declarations)?;
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::Changed;
         Ok(result)
@@ -443,11 +443,75 @@ impl LifetimeCheck {
         let facts = loans::LoanFacts::of(ctx, function, &reader, callees)?;
         Ok(loans::check_loans(ctx, &facts))
     }
+
+    /// The whole check of the generator `function`:
+    /// [`Self::check_function`], then [`Self::check_loans`].
+    fn check(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<std::result::Result<(), OwnershipError>> {
+        match self.check_function(ctx, function)? {
+            Ok(()) => self.check_loans(ctx, function, callees),
+            violation => Ok(violation),
+        }
+    }
+
+    /// The whole drop elaboration of the generator `function`, checked:
+    /// its deaths ([`Self::insert_destructors`]), its dying copies elided
+    /// ([`Self::optimize_copy_destroys`]), its destructors called
+    /// ([`Self::emit_destructor_calls`]), and its copies and moves lowered
+    /// to their constructors' calls ([`Self::lower_copies_and_moves`]). A
+    /// value those steps make is named past every register the body named
+    /// before copy elision.
+    fn elaborate(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<()> {
+        self.insert_destructors(ctx, function, callees)?;
+        let mut next = crate::rewriter::named_register_bound(ctx, function);
+        self.optimize_copy_destroys(ctx, function, callees)?;
+        self.emit_destructor_calls(ctx, function, &mut next)?;
+        self.lower_copies_and_moves(ctx, function, &mut next)
+    }
+}
+
+/// Upstream's `CheckLifetimes` over the generators of `module`, declared
+/// by `declarations`.
+///
+/// Each, in the module's order, is checked ([`check_module`]'s check) and
+/// then gets its destructors ([`elaborate_drops`]'s), as upstream's
+/// `processFunction` runs `UninitializedValueScan` and then
+/// `DestructorInsertion` on a function. The first violation ends the pass
+/// and is the inner error.
+///
+/// # Errors
+///
+/// A shape the check does not read, or a step's refusal.
+pub fn check_and_elaborate(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &Declarations,
+) -> Result<std::result::Result<(), OwnershipError>> {
+    let check = LifetimeCheck::new(declarations);
+    let generators = generators(ctx, module)?;
+    let masks = reference_masks(&generators, declarations);
+    let callees = CalleeRefParams::of(declarations, &masks);
+    for (_, function) in generators {
+        if let Err(violation) = check.check(ctx, function, &callees)? {
+            return Ok(Err(violation));
+        }
+        check.elaborate(ctx, function, &callees)?;
+    }
+    Ok(Ok(()))
 }
 
 /// Check the ownership of the program the emitter built as `module`,
-/// declared by `declarations`: upstream's `CheckLifetimes` check
-/// ([`check_module`]).
+/// declared by `declarations`, and rewrite nothing: [`check_module`] for a
+/// caller that wants the verdict alone.
 ///
 /// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) first
 /// copies each `finally`, as upstream's `buildCheckLITPipeline` runs
@@ -492,26 +556,23 @@ pub fn check_module(
     let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
-        if let Err(error) = check.check_function(ctx, function)? {
-            return Ok(Err(error));
-        }
-        if let Err(error) = check.check_loans(ctx, function, &callees)? {
-            return Ok(Err(error));
+        if let Err(violation) = check.check(ctx, function, &callees)? {
+            return Ok(Err(violation));
         }
     }
     Ok(Ok(()))
 }
 
-/// Drop elaboration over every generator of `module`, declared by
-/// `declarations`, which [`check_module`] has checked: upstream's
-/// `DestructorInsertion`, the half of `CheckLifetimes` after its check.
+/// Drop elaboration alone over every generator of `module`, declared by
+/// `declarations` and checked before.
 ///
-/// Each body gets its deaths ([`LifetimeCheck::insert_destructors`]), its
+/// It is upstream's `DestructorInsertion`, the half of `CheckLifetimes`
+/// after its check. A package body gets it when it is finished, since the
+/// library's build checked it. Each body gets its deaths ([`LifetimeCheck::insert_destructors`]), its
 /// dying copies elided ([`LifetimeCheck::optimize_copy_destroys`]), its
 /// destructors called ([`LifetimeCheck::emit_destructor_calls`]), and its
 /// copies and moves lowered to their constructors' calls
-/// ([`LifetimeCheck::lower_copies_and_moves`]). A value those steps make
-/// is named past every register the body named before copy elision.
+/// ([`LifetimeCheck::lower_copies_and_moves`]).
 ///
 /// # Errors
 ///
@@ -526,11 +587,7 @@ pub fn elaborate_drops(
     let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
-        check.insert_destructors(ctx, function, &callees)?;
-        let mut next = crate::rewriter::named_register_bound(ctx, function);
-        check.optimize_copy_destroys(ctx, function, &callees)?;
-        check.emit_destructor_calls(ctx, function, &mut next)?;
-        check.lower_copies_and_moves(ctx, function, &mut next)?;
+        check.elaborate(ctx, function, &callees)?;
     }
     Ok(())
 }

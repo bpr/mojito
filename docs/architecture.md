@@ -71,8 +71,8 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 (`Replacement`: a call's binding, or the move of a closure storage's
 binders), and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. The dialects take from `mojito-mir` only what
-the program seams import and export (`pre_elaboration`,
-`print`, `measure`, `inventory`), which R3499 to R3510 delete. The root,
+its seams import and export (a package body's in `pre_elaboration`,
+`print`, `measure`, `inventory`), which R3500 to R3510 delete. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -157,9 +157,10 @@ binding of a parameter expression has no slot and no op: each read is the
 expression, as upstream's alias is its value attribute, and a display is
 built where it crosses to run time. It refuses
 every other construct by a stable label, which fails the compile. It is the
-production lowering: `src/emission.rs` emits the program's module, runs
-`check_lifetimes::check_emitted` over it, and exports it as the MIR the
-later seams import, until each reads the module itself.
+production lowering: `src/emission.rs` emits the program's module, and every
+pass from `lower-semantic-cf` to the elaborator runs on that module in place,
+as upstream's pass manager runs over one module (`CompiledProgram` holds it
+with its context, R3499).
 In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
 it shares: signatures, types, thunks, globals, and the atomic and foreign
@@ -217,12 +218,10 @@ Vec<Stmt>
   -> check
   -> declarations, every one (mojito_ir::declare::declare_program)
   -> HIR region tree
-  -> MIR
-  -> lower-semantic-cf (on the imported generators: each `finally` copied)
-  -> ownership / borrow / liveness analysis
-  -> drop elaboration
-  -> lower-memory
-  -> kgen.generator ops
+  -> kgen.generator ops (mojito-emit), one module to the end
+  -> lower-semantic-cf (each `finally` copied)
+  -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
+  -> lower-lit
   -> pre-elaboration pipeline (on the generators)
   -> elaboration to kgen.func ops (native::elaborate)
   -> placement for the VM
@@ -243,14 +242,20 @@ let execution = compiler.execute(&program)?;
 the `Warning` list `CheckedProgram` gathers from its facts per statement in
 source order, each statement's in emission order;
 the CLI prints them after a successful compile) and privately retains the
-`CheckedProgram` and its MIR phases,
+`CheckedProgram`, its declarations, and its one module, as `check-lifetimes`
+left it (`compiler::ProgramModule`, with the `Context` that holds its ops,
+behind a `Mutex`, since a `Context` is `Send` and not `Sync`). The first
+consumer that runs passes on takes the module (`CompiledProgram::checked_module`),
+so `run` and a native compile neither export nor import the program's own
+bodies; a later one emits and checks the program again, which gives the same
+module. The MIR phases below are exports for a consumer that inspects them,
 each named by its accessor and each computed once:
 
 | Phase | Accessor | What it is | Who consumes it |
 |---|---|---|---|
-| Parametric MIR | `mir()` | The ownership-verified, pre-drop `MirProgram` the driver lowered; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | Ownership analysis |
-| Lit-lowered MIR | `lit_lowered_mir()` | Parametric MIR with drops inserted, imported keeping its slots (`import_parametric_program`), and the dialects' `lower-lit` run on every program body (`dialect::transforms::pre_elaboration::lower_lit_pipeline`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | The elaborator with the pipeline off; examples and the heavy round trip. With the pipeline on, the pipeline runs on the module `lower-lit` left, never crossing back to MIR |
-| Drop-elaborated MIR | `elaborated_mir()` | The program's generators after the dialects' `lower-lit` and pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, whose generator module imports it again, beside an imported package's bodies |
+| Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, `import-mojo`, tests |
+| Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
+| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect`, tests, and the two rows below; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`FinishedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (`artifact_mir()`, tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
@@ -285,11 +290,10 @@ import (every compilation that links the bundled library):
     -> the program's own declarations, declared before any body, with
        the package's declaration records attached (each decoded on first
        lookup)
-    -> MIR of the program's own bodies, lowered against them
-    -> verify + ownership (own functions)
-    -> drop elaboration (own functions)
-    -> kgen.generator ops keeping their slots + the dialects' lower-lit
-       and pre-elaboration pipeline (own functions), exported
+    -> kgen.generator ops of the program's own bodies, emitted against
+       them into one module, which each step below runs on in place
+    -> lower-semantic-cf + check-lifetimes (own functions)
+    -> lower-lit + the pre-elaboration pipeline (own functions)
     -> the elaborator (native::elaborate), which, when it first reaches a
        package body, lowers the body's unit (checked arena -> HIR region
        tree -> MIR), inserts its drops, runs lower-lit, and runs the
@@ -681,14 +685,14 @@ edges alone, and
 with `pop.load`. The concrete pipelines run these passes, and so
 does the elaborator's input: `lower-lit` lowers memory, as upstream's
 `LowerLIT` does, at both seams, on the dialects
-(`dialect::transforms::pre_elaboration::lower_lit_pipeline`, upstream's
-`buildLowerLITPipeline`). Each seam imports the emitter's bodies
-keeping their slots (`import_parametric_program`), elaborates their drops
-(`check_lifetimes::elaborate_drops`), and lowers them on the module the
-pre-elaboration pipeline then runs on: the program seam in
-`CompiledProgram::pre_elaborate_generators`, the package seam at the start
-of each body's finish (`finish_package_body`, or `lower_package_body` with
-the pipeline off). `lower_artifact_module` lowers a module artifact in place, whose bodies come
+(upstream's `buildLowerLITPipeline`). At the program seam it runs on the
+emitter's own module, whose drops `check-lifetimes` elaborated as the program
+compiled (`pre_elaboration::lower_lit_module`, in
+`CompiledProgram::lit_lowered_module`), and the pre-elaboration pipeline then
+runs on the same module. The package seam, at the start of each body's finish
+(`finish_package_body`, or `lower_package_body` with the pipeline off),
+imports the emitter's body keeping its slots (`import_parametric_program`),
+elaborates its drops, and lowers it (`pre_elaboration::lower_lit_pipeline`). `lower_artifact_module` lowers a module artifact in place, whose bodies come
 with their drops elaborated. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
@@ -764,11 +768,10 @@ elaborator (native::elaborate): kgen.func ops  <---- concrete handoff
 register VM / native backend
 ```
 
-The MIR is the pre-elaboration waist. Earlier phases preserve source
+The emitted `kgen.generator` ops are the pre-elaboration waist. Earlier phases preserve source
 structure, perform declaration-time rewrites, and protect later phases from
-unsupported syntax. Later phases consume verified MIR, imported as
-`kgen.generator` ops, rather than rediscover language semantics from the
-AST; the elaborator's verified `kgen.func` ops are what the VM and the
+unsupported syntax. Later phases consume the verified ops rather than
+rediscover language semantics from the AST; the elaborator's verified `kgen.func` ops are what the VM and the
 native lowering run.
 
 ## Design Goals
@@ -955,8 +958,8 @@ schema as a second operation set, except as a migration bridge. The
 `hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
 bridge: the emitter builds its bodies in them as
 `kgen.generator` ops keeping their slots, which `check-lifetimes`,
-`lower-lit`, and the pre-elaboration pipeline run on, the elaborator imports the pipeline's exported output
-(`elaborated_mir`) again until it reads the module itself, and its `kgen.func` ops are the concrete
+`lower-lit`, the pre-elaboration pipeline, and the elaborator run on in one
+module, and the elaborator's `kgen.func` ops are the concrete
 program the VM runs and the native lowering lowers; the shadow of
 `lit_lowered_mir` is imported, verified, and exported back to byte-equal
 MIR text ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
@@ -6076,12 +6079,11 @@ raises write it and break the wrapper loop with the flag, whose results
 carry it, a raise naming a `try` of the callee staying.
 
 the emitter emits a `try` with its `finally` region, as upstream's
-`IREmitter` builds `lit.try` (`Emitter::try_region`), and the import carries
-it into `lit.try`'s `finally` region. The dialects' `lower-semantic-cf`
+`IREmitter` builds `lit.try` (`Emitter::try_region`). The dialects' `lower-semantic-cf`
 (`transforms/lower_semantic_cf.rs`), upstream's `lowerTryFinally`, then
 copies it, at the head of upstream's `buildCheckLITPipeline`: ahead of the
 check and of drop elaboration
-(`check_lifetimes::check_emitted`, `pre_elaboration::lower_lit_pipeline`,
+(`pre_elaboration::{check_lit_pipeline, lower_lit_pipeline}`,
 `lower_artifact_module`), or where `mojito opt --pass lower-semantic-cf`
 asks. It lowers each
 `lit.try` after those it holds, so an inner `finally` stands first, and
@@ -6385,7 +6387,7 @@ argument conventions/place requirements, result ABI, effects, generic
 arguments, and any result adapter) and verified as the abstract declaration of
 record. Concrete targets are additionally checked against `MirDeclarations`. The
 pipeline composes it with
-`dialect::transforms::check_lifetimes::check_emitted`, upstream's
+`dialect::transforms::check_lifetimes::check_and_elaborate`, upstream's
 `CheckLifetimes` over the `kgen.generator` ops the emitter built, which owns the ownership dataflow:
 per function, the move and initialization scan, carrying interior origins
 as upstream's `TrackedAndInteriorLiveness`, walks the structured body as
@@ -7385,18 +7387,19 @@ crates/mojito-dialect/src/transforms/check_lifetimes.rs
 Production entry points:
 
 ```rust
-check_emitted(ctx: &mut Context, module: ModuleOp, declarations: &Declarations) -> Result<(), OwnershipError>
-elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &MirDeclarations) -> Result<()>
+check_and_elaborate(ctx: &mut Context, module: ModuleOp, declarations: &Declarations) -> Result<Result<(), OwnershipError>>
 ```
 
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
-rechecks and emits. Production compilation emits the existing
+rechecks, emits, and only checks (`check_emitted`). Production compilation emits the existing
 `CheckedProgram` as `kgen.generator` ops keeping their slots
-(`mojito_emit::program::emit_program`), and runs move/init and
-persistent-loan analysis on each function (`check_emitted`, in
-`Compiler::compile_importing`). Drop elaboration runs on an import of what
-those ops export to, before `lower-lit`, at both seams
-(`pre_elaboration::lower_lit_pipeline`, R3499). No ownership analysis or
+(`mojito_emit::program::emit_program`), and on each function in turn runs the
+move/init and persistent-loan analysis and then drop elaboration
+(`pre_elaboration::check_lit_pipeline`, upstream's `buildCheckLITPipeline`,
+in `Compiler::compile_importing`), so a program that compiles, and one `own`
+accepts, has its destructors inserted. A package body, checked when the
+library was built, gets drop elaboration alone (`elaborate_drops`) when it is
+finished. No ownership analysis or
 drop elaboration runs on MIR.
 
 The core state is:
@@ -7526,7 +7529,7 @@ loans of places, and drop elaboration run on the dialects,
   initializer gets its store drops alone. A temporary oracle matched MIR's
   deleted copy byte for byte over std and the ownership corpus with every
   10th `assets/ok` fixture and every fixture holding a store or receiver
-  drop (W3.11). `elaborate_drops` runs it in production, with copy
+  drop (W3.11). `check_and_elaborate` runs it in production, with copy
   elision, the destructor calls, and the copies and moves after it; the
   `check-lifetimes` goldens run the same pass after the check
   (`tests/dialect_passes/README.md`).
@@ -7608,15 +7611,14 @@ move lattice
 `interior_origin_display`, `first_use_per_reference`) is
 `mojito_ir::interior_lattice`.
 
-`check_emitted` runs `check_module` over the emitted module, per function in
-order: the lifetime scan, then the check of
-loans, which reads the callee table the module's generators build
-(`CalleeRefParams::of`). `elaborate_drops` runs, per function, the
-destructor insertion, copy elision, the destructor calls, and the
-lowering of copies and moves. Drop elaboration
-runs on an import of the checked module's export, where upstream's
-`CheckLifetimes` checks and then inserts destructors in one pass over one
-module (R3499).
+`check_and_elaborate` runs over the emitted module, per function in order: the
+lifetime scan, then the check of loans, which reads the callee table the
+module's generators build (`CalleeRefParams::of`), then the destructor
+insertion, copy elision, the destructor calls, and the lowering of copies and
+moves, as upstream's `CheckLifetimes::processFunction` runs
+`UninitializedValueScan` and then `DestructorInsertion` on one function
+(R3499). The first violation ends the pass. `check_module` and
+`elaborate_drops` run each half alone.
 
 ### Persistent local loans
 
@@ -8219,11 +8221,13 @@ crates/mojito-dialect/src/transforms/check_lifetimes.rs
 Entry point:
 
 ```rust
-elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &MirDeclarations) -> Result<()>
+check_and_elaborate(ctx: &mut Context, module: ModuleOp, declarations: &Declarations) -> Result<Result<(), OwnershipError>>
+elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &Declarations) -> Result<()>
 ```
 
-ASAP destruction is a rewrite of the imported `kgen.generator` ops, the
-first step of `pre_elaboration::lower_lit_pipeline` at both seams. Its
+ASAP destruction is a rewrite of the emitted `kgen.generator` ops, the second
+half of `check-lifetimes` over a program's module, and `elaborate_drops` alone
+over a package body as its finish begins. Its
 rules were first written as a MIR rewrite, deleted with
 `crates/mojito-analysis` (R3275), and this section names its sites by the
 MIR forms the dialects' ops stand for and the export prints: a `DropVar`
@@ -9386,10 +9390,9 @@ ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 `interiors.invalidate` (state upstream keeps inside `CheckLifetimes`, with
 no op) goes, with its marker register's type and span. Mojito's lifetime
 check is the ownership analysis plus drop elaboration, which both read the
-markers, so they end right after drop elaboration
-(`check_lifetimes::elaborate_drops`): the dialects' `lower-lit` runs over
-every program body, `__toplevel__` included, and over each package body
-as its finish begins (`lower_lit_pipeline`). Below it concrete verification and both backends refuse any
+markers, so they end right after drop elaboration: the dialects' `lower-lit`
+runs over every program body, `__toplevel__` included (`lower_lit_module`),
+and over each package body as its finish begins (`lower_lit_pipeline`). Below it concrete verification and both backends refuse any
 of the three. It erases `consume.var` too: the exit `mark_destroyed` of a
 `deinit` parameter or pack whose parts drop elaboration destroyed, which
 told the slot-end verifier and the passes before it where the slot ended,
@@ -10579,16 +10582,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   type by the static `call` of that type's member the program names, as
   upstream's lifecycle calls are static; a value carries no instance name
   of its own.
-- **Two seams, once per body.** `CompiledProgram::elaborated_mir` imports
-  the program's own bodies, as the emitter left them, as
-  `kgen.generator` ops keeping their slots (`import_parametric_program`),
-  elaborates their drops and lowers them with the dialects' `lower-lit`
-  (`lower_lit_pipeline`, the `drops.elaborate` and `lower-lit` spans), and
-  runs the dialects' copy of the pipeline over the
+- **Two seams, once per body.** `CompiledProgram::elaborable_module` takes
+  the program's module as `check-lifetimes` left it, lowers it with the
+  dialects' `lower-lit` (`lower_lit_module`), and runs the pipeline over the
   same module
   (`dialect::transforms::pre_elaboration::run_pipeline`, the
-  `pre_elaboration` `--timings` span, with `pre_elaboration.import` and
-  `pre_elaboration.export`), as upstream runs it right after `LowerLIT`;
+  `pre_elaboration` `--timings` span), as upstream runs it right after
+  `LowerLIT`, then hands it to the elaborator (`elaborate_module`), nothing
+  exported or imported between;
   each pass reads the linked package's struct declarations through the
   context that loaded it (`dialect::kgen::module::load_package`).
   An imported package's bodies finish through the same list: the root's
@@ -10646,8 +10647,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `PIPELINE` call-graph pass follows in each body after its drop
   elaboration and `lower-lit`: a cycle mixing two passes' edges
   would otherwise re-enter a body still being finished.
-- **Where it does not run.** A package build serializes pre-drop MIR, so it
-  never reaches the program seam; its bodies get the body and call-graph
+- **Where it does not run.** A package build serializes the checked program
+  and reads its MIR before drops, so it never reaches the program seam; its bodies get the body and call-graph
   passes at import.
   The package seam runs no program pass: a package body is finished only when
   the elaborator first reaches it, so no finished body is dead. A
@@ -10659,8 +10660,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   pass, into `invariant_errors` or the package body's verdict
   (`PackageBodies::findings`), which the elaborator refuses when it
   materializes the body; a refusal of a package body's import, pass, or
-  export is a finding too, and leaves the body as it came. The post-drop verify
-  after the seam runs in every build.
+  export is a finding too, and leaves the body as it came. A program seam's
+  finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
+  rules no op's verifier does yet (R3502), reads an export of the program's
+  module in debug builds alone, after emission and after the pipeline
+  (`compiler::debug_verified`), and `elaborated_mir()` verifies in every
+  build.
 - **Pass tests.** `mojito_dialect::transforms::pass_named` looks a pass up
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
   analog, runs the named passes over a module in dialect text
@@ -10674,8 +10679,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   under `tests/dialect_passes/<pass>/`, a module in dialect text, by the
   whole module the pass leaves. The passes of upstream's
   `buildLowerLITPipeline` are registered with the others:
-  `lower-semantic-cf`, `check-lifetimes` (`check_module`, then
-  `elaborate_drops`), and `lower-lit`, the last two over the declarations
+  `lower-semantic-cf`, `check-lifetimes` (`check_and_elaborate`), and
+  `lower-lit`, the last two over the declarations
   the module holds (`export::export_declarations`), where the production
   seams call the same functions with the declarations they hold. The module
   they begin from is what `mojito import-mojo` prints
