@@ -5,7 +5,7 @@
 # its member. The error cases of `mojito.value_copy`,
 # `mojito.value_move`, `mojito.drop_reg`, `mojito.destroy`,
 # `mojito.pointer_destroy`, and `mojito.pointer_take` are this module with
-# one type or member edited.
+# one type, member, or operand edited.
 
 
 struct Reg(ImplicitlyCopyable, RegisterPassable):

@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <331, 346, Absent>>["call_deinit_receiver.mojo": line: 19, column: 18], fused<mojito.span <331, 346, Absent>>["call_deinit_receiver.mojo": line: 19, column: 18]]] Compilation error: verification failed.
+`kgen.call` ends its receiver in its storage, but is passed a Mem by value

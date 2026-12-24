@@ -32,6 +32,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_common::error::OwnershipError;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_contract::{ArgumentBinding, Callee, ParameterContract};
 use mojito_ir::loan_lattice::LoanGenerationState;
@@ -867,7 +868,7 @@ impl ForwardObserver<DropFactsState<Value>> for DropFactsObserver<'_> {
         &mut self,
         state: &DropFactsState<Value>,
         op: Ptr<Operation>,
-    ) -> std::result::Result<(), mojito_common::error::OwnershipError> {
+    ) -> std::result::Result<(), OwnershipError> {
         let Some(step) = self.scan.steps.get(&op) else {
             return Ok(());
         };
@@ -892,7 +893,11 @@ impl ForwardObserver<DropFactsState<Value>> for DropFactsObserver<'_> {
         Ok(())
     }
 
-    fn region_op(&mut self, state: &DropFactsState<Value>, op: Ptr<Operation>) {
+    fn region_op(
+        &mut self,
+        state: &DropFactsState<Value>,
+        op: Ptr<Operation>,
+    ) -> std::result::Result<(), OwnershipError> {
         let ctx = self.ctx;
         let index = self.facts.intern(&state.generations);
         self.facts.before.insert(op, index);
@@ -908,6 +913,7 @@ impl ForwardObserver<DropFactsState<Value>> for DropFactsObserver<'_> {
         if !defined.is_empty() || !ended.is_empty() {
             self.facts.ops.insert(op, OpRegisters { defined, ended });
         }
+        Ok(())
     }
 
     fn block(

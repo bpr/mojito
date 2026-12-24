@@ -77,8 +77,8 @@ from.
 `read_artifact` parses the text as a module into a fresh context
 (`print::parse_module`), checks its version, verifies it as above and by
 `verify-parameters`, and exports it to the program it stands for
-(`export_program`, no package), which is verified as MIR, whose verifier holds
-rules no op's verifier does yet (R3525). Text that begins with `mojito-mir ` is format 1 and is refused
+(`export_program`, no package), which is verified as MIR until the reader exports
+nothing (R3504). Text that begins with `mojito-mir ` is format 1 and is refused
 by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,

@@ -23,7 +23,7 @@ use crate::checked_package::{
     LibraryRoot, PackageBytes, PackageDeclarations, PackageHeader, PackagedModule, read_package,
     write_package,
 };
-use crate::compiler::{Compiler, CompilerError, debug_verified};
+use crate::compiler::{Compiler, CompilerError, debug_verified_parameters};
 use crate::dialect::header::body_size;
 use crate::dialect::kgen::call::verify_symbol_uses;
 use crate::dialect::kgen::ops::{GeneratorOp, Signature};
@@ -462,8 +462,8 @@ fn packaged_units(
 /// The library `compiled`, emitted into `ctx`: the generator of each function
 /// its package holds, by name.
 ///
-/// The dialects' verifier reads the emitted module, and in debug builds MIR's
-/// does too.
+/// The dialects' verifier reads the emitted module, and in debug builds
+/// `verify-parameters` does too.
 ///
 /// # Errors
 ///
@@ -484,10 +484,7 @@ fn library_bodies(
     verify_operation(module.get_operation(), ctx)
         .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
         .map_err(|error| vec![error.disp(ctx).to_string()])?;
-    let findings = debug_verified(ctx, module);
-    if !findings.is_empty() {
-        return Err(findings);
-    }
+    debug_verified_parameters(ctx, module).map_err(|finding| vec![finding])?;
     let mut bodies = BTreeMap::new();
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `check-lifetimes` refuses an owned register or a slot that ends twice on
+  some path, and a read of one after its end, as upstream's `CheckLifetimes`
+  scan does, an op's operands read and taken in their order. The dialects'
+  verifiers refuse a destroy of a memory-only register and a `deinit`
+  receiver passed by value. Only the MIR verifier held these, so a debug
+  build no longer exports a program and its package bodies to MIR to check
+  them (R3525, `tests/dialect_passes/check-lifetimes/`).
+
 - `verify-parameters`, upstream's pass, checks that each parameter a body, a
   struct, or a trait names is declared around it at the type it is used with,
   and that a struct type holds its arguments in place. It runs in debug builds

@@ -146,10 +146,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 4. `CheckedProgram` is the semantic handoff. Later phases consume checked facts;
    they do not silently re-check or recover unchecked execution.
 5. The emitted `kgen.generator` ops are the *pre-elaboration* waist. The
-   elaborator consumes them, their ownership checked by `check-lifetimes`
-   and, in debug builds, their export by `mir::verify` until the ops'
-   verifiers hold its rules, with checked declaration metadata, rather than rediscovering language
-   rules from AST syntax. The VM and the native backend both run the
+   elaborator consumes them, their types and symbols checked by the ops' own
+   verifiers and their ownership by `check-lifetimes`, with checked
+   declaration metadata, rather than rediscovering language rules from AST
+   syntax. The VM and the native backend both run the
    elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
    no concrete MIR program is built. Moving the waist further
    is a staged decision recorded in `docs/pliron-future.md` and
@@ -352,8 +352,9 @@ dialects, dialect text in and the printed module out, run by
 holds the cases of the dialects' verifiers, a clean module and the refused
 ones edited from it, run by the same binary
 (`tests/dialect_verifier/README.md`): a new rule of an op's verifier or a
-symbol use adds its cases there. A rule only MIR's verifier holds is tested
-in `tests/verify_test.rs`.
+symbol use adds its cases there. A rule of a value's end is a case of
+`tests/dialect_passes/check-lifetimes/`. `tests/verify_test.rs` holds what only
+MIR's verifier checks of the concrete program.
 
 `tests/emission/<directory>/` holds the tests of what the emitter builds, in
 the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with

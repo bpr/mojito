@@ -318,10 +318,6 @@ impl CompiledProgram {
         let ProgramModule { mut ctx, module } = self
             .elaborable_module()
             .map_err(ElaborationFailure::Verify)?;
-        let findings = debug_verified(&ctx, module);
-        if !findings.is_empty() {
-            return Err(ElaborationFailure::Verify(findings));
-        }
         let declarations = crate::dialect::export::export_declarations(
             &ctx,
             &crate::dialect::types::ExportContext::default(),
@@ -1451,22 +1447,22 @@ fn emit_and_check(
         })
         .map_err(CompilerError::Verify)?;
     let module = emitted.module;
-    let mut findings = debug_verified(&ctx, module);
-    if findings.is_empty() {
-        let _ownership = timing::span("ownership");
-        findings = crate::dialect::transforms::pre_elaboration::check_lit_pipeline(
-            &mut ctx,
-            module,
-            declarations,
-        )
-        .map_err(|error| {
-            CompilerError::Verify(vec![format!(
-                "the check of lifetimes refused: {}",
-                error.disp(&ctx)
-            )])
-        })?
-        .map_err(CompilerError::Ownership)?;
-    }
+    debug_verified_parameters(&ctx, module)
+        .map_err(|finding| CompilerError::Verify(vec![finding]))?;
+    let ownership = timing::span("ownership");
+    let findings = crate::dialect::transforms::pre_elaboration::check_lit_pipeline(
+        &mut ctx,
+        module,
+        declarations,
+    )
+    .map_err(|error| {
+        CompilerError::Verify(vec![format!(
+            "the check of lifetimes refused: {}",
+            error.disp(&ctx)
+        )])
+    })?
+    .map_err(CompilerError::Ownership)?;
+    drop(ownership);
     if findings.is_empty() {
         Ok((ProgramModule { ctx, module }, emitted))
     } else {
@@ -1474,27 +1470,18 @@ fn emit_and_check(
     }
 }
 
-/// The finding of `verify-parameters` over `module`, in debug builds, else
-/// those of MIR's verifier over its export; none in release builds.
+/// Run `verify-parameters` over the emitted `module`, in debug builds, as
+/// upstream's `kgen-translate` runs it on the module it parsed.
 ///
-/// Upstream's `kgen-translate` runs the first on the module it parsed. MIR's
-/// verifier holds a rule no op's verifier does yet: that an owned register
-/// ends once (R3525).
-pub(crate) fn debug_verified(ctx: &Context, module: ModuleOp) -> Vec<String> {
+/// # Errors
+///
+/// The pass's finding.
+pub(crate) fn debug_verified_parameters(ctx: &Context, module: ModuleOp) -> Result<(), String> {
     if !cfg!(debug_assertions) {
-        return Vec::new();
+        return Ok(());
     }
-    {
-        let _verify = timing::span(verify_parameters::PASS_NAME);
-        if let Err(error) = verify_parameters::verify_parameters(ctx, module) {
-            return vec![error.disp(ctx).to_string()];
-        }
-    }
-    let _verify = timing::span("mir.verify");
-    export_module(ctx, module).map_or_else(
-        |findings| findings,
-        |program| crate::mir::verify::verify(&program),
-    )
+    let _verify = timing::span(verify_parameters::PASS_NAME);
+    verify_parameters::verify_parameters(ctx, module).map_err(|error| error.disp(ctx).to_string())
 }
 
 /// The program `module` holds, exported to MIR, or the export's refusal.

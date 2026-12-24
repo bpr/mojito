@@ -334,9 +334,9 @@ fn a_module_scope_store_refilling_a_maybe_moved_field_is_rejected() {
     let branch = if_else(yields(vec![define(Y, 1)]), yields(Vec::new()));
     let store = MirInstr::Store {
         place: field_of_y(),
-        src: Reg(1),
+        src: Reg(2),
     };
-    let mut program = function(vec![take(X, 1), branch, store], returns(), None);
+    let mut program = function(vec![read(X, 2), take(X, 1), branch, store], returns(), None);
     program.functions[0].0 = super::MODULE_INITIALIZER.to_string();
     program.declarations.functions[0].lowered_name = super::MODULE_INITIALIZER.to_string();
     assert_eq!(maybe_moved(verdict(&program)), "y.a");
@@ -932,7 +932,7 @@ mod interior {
             instrs.extend([invalidate(11), read(FIRST, 12)]);
             function(instrs, &[])
         };
-        assert_eq!(verdict(&program(Some(dropped))), Ok(()));
+        assert_eq!(moved(verdict(&program(Some(dropped)))), "first");
         stale(verdict(&program(None)));
         // A consumed reference ends its value too; its redefinition by a
         // plain store installs no generation.

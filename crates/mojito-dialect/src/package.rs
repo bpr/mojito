@@ -724,7 +724,7 @@ impl<'a> HeldBodies<'a> {
             Some((op, recorded)) => (Some(op), Some(recorded)),
             None => (self.emit_again(ctx, row, name), None),
         };
-        self.verdict(ctx, (name, generator, recorded), &view, (reached, findings))
+        self.verdict(ctx, (generator, recorded), &view, (reached, findings))
     }
 
     /// Finish the clone `name`, made by the pipeline pass at `stage` as
@@ -756,7 +756,7 @@ impl<'a> HeldBodies<'a> {
         };
         self.verdict(
             ctx,
-            (name, Some(generator), recorded),
+            (Some(generator), recorded),
             &view,
             (Vec::new(), findings),
         )
@@ -791,31 +791,17 @@ impl<'a> HeldBodies<'a> {
         taken
     }
 
-    /// The body `name`, left as `generator` with what its finish `recorded`
+    /// A body, left as `generator` with what its finish `recorded`
     /// (`None` when it refused the body), and its verdict: the records it
     /// reached that do not decode, `reached` and those `view` notes, then
-    /// `findings` and, in debug builds, those of MIR's verifier, which holds
-    /// rules no op's verifier does yet (R3525).
+    /// `findings`.
     fn verdict(
         self,
         ctx: &Context,
-        (name, generator, recorded): (&str, Option<Ptr<Operation>>, Option<FinishedPipeline>),
+        (generator, recorded): (Option<Ptr<Operation>>, Option<FinishedPipeline>),
         view: &PackageView,
         (mut reached, mut findings): (Vec<String>, Vec<String>),
     ) -> FinishedBody {
-        if cfg!(debug_assertions)
-            && let Some(op) = generator
-        {
-            let _verify = timing::span("package.body.verify");
-            match export(ctx, name, op) {
-                Ok(function) => findings.extend(mojito_mir::mir::verify::verify_function_in(
-                    name,
-                    &function,
-                    &view.declarations,
-                )),
-                Err(error) => findings.push(error),
-            }
-        }
         // The elaborator reads the generator by its header first.
         if let Some(op) = generator
             && let Err(error) = GeneratorHeader::of(ctx, &ExportContext::default(), op)

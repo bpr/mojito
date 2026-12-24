@@ -62,6 +62,13 @@ pub trait ForwardScan {
     /// Apply the effects of the region op `op` to the state its regions'
     /// normal flow leaves it with.
     fn leave_op(&self, _state: &mut Self::State, _op: Ptr<Operation>) {}
+    /// Apply what the region op `op` does to its own operands, before its
+    /// regions are entered.
+    fn enter_op(&self, _state: &mut Self::State, _op: Ptr<Operation>) {}
+    /// Define the arguments of `block`, as each entry of it does.
+    fn enter_block(&self, _state: &mut Self::State, _block: Ptr<BasicBlock>) {}
+    /// Apply what the terminator `op` does to its operands.
+    fn terminate(&self, _state: &mut Self::State, _op: Ptr<Operation>) {}
 }
 
 /// A region's states per exit channel: the normal fall-off, every raise
@@ -103,7 +110,13 @@ pub trait ForwardObserver<T> {
     /// An op the walk transfers, with the state reaching it.
     fn op(&mut self, state: &T, op: Ptr<Operation>) -> Result<(), OwnershipError>;
     /// A region op the walk enters, with the state reaching it.
-    fn region_op(&mut self, _state: &T, _op: Ptr<Operation>) {}
+    fn region_op(&mut self, _state: &T, _op: Ptr<Operation>) -> Result<(), OwnershipError> {
+        Ok(())
+    }
+    /// A block's terminator, with the state reaching it.
+    fn terminator(&mut self, _state: &T, _op: Ptr<Operation>) -> Result<(), OwnershipError> {
+        Ok(())
+    }
     /// A block the walk reaches, with its entry state and the state at
     /// its terminator (`None` when that is unreachable).
     fn block(&mut self, _entry: &T, _end: Option<&T>, _block: Ptr<BasicBlock>) {}
@@ -287,9 +300,10 @@ impl<S: ForwardScan> Walk<'_, S> {
         block: Ptr<BasicBlock>,
         mut observer: Option<&mut O>,
     ) -> Result<Flow<S::State>, OwnershipError> {
-        let Some(entry) = entry else {
+        let Some(mut entry) = entry else {
             return Ok(Flow::unreachable());
         };
+        self.scan.enter_block(&mut entry, block);
         let ctx = self.ctx;
         let mut flow = Flow::unreachable();
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
@@ -300,11 +314,15 @@ impl<S: ForwardScan> Walk<'_, S> {
         let end = self.block(entry, body, &mut flow, observer.as_deref_mut())?;
         if let (Some(observer), Some(entry)) = (observer, &observed_entry) {
             observer.block(entry, end.as_ref(), block);
+            if let Some(end) = &end {
+                observer.terminator(end, terminator)?;
+            }
         }
-        let Some(state) = end else {
+        let Some(mut state) = end else {
             return Ok(flow);
         };
         let scan = self.scan;
+        scan.terminate(&mut state, terminator);
         if normal_terminator(ctx, terminator) {
             add_state(scan, &mut flow.normal, Some(&state));
         } else if Operation::is_op::<ReturnOp>(terminator, ctx) {
@@ -344,8 +362,9 @@ impl<S: ForwardScan> Walk<'_, S> {
             };
             if region_op(self.ctx, op) {
                 if let Some(observer) = observer.as_deref_mut() {
-                    observer.region_op(&state, op);
+                    observer.region_op(&state, op)?;
                 }
+                self.scan.enter_op(&mut state, op);
                 let nested = self.region_op(state, op, observer.as_deref_mut())?;
                 flow.absorb_abnormal(self.scan, &nested);
                 current = nested.normal.map(|mut state| {

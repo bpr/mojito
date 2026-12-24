@@ -30,6 +30,7 @@ use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;
 use super::region_walk::{known_terminator, region_op};
+use super::register_ends::RegisterEnds;
 use crate::export::{mir_ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
@@ -142,6 +143,91 @@ pub(super) struct MoveFacts {
     /// The body's interior origins, when it installs an interior
     /// generation and is not read for its module-scope refills.
     pub(super) interior: Option<InteriorFacts>,
+    /// The body's owned values, when it is read for the check.
+    pub(super) registers: RegisterFacts,
+}
+
+/// The owned values a body's ops read, take, and define, upstream's
+/// one-bit entries of `ValueSet`.
+#[derive(Default)]
+pub(super) struct RegisterFacts {
+    pub(super) ops: HashMap<Ptr<Operation>, RegisterOps>,
+    /// The owned arguments of each block that has one.
+    pub(super) arguments: HashMap<Ptr<BasicBlock>, Vec<Value>>,
+}
+
+impl RegisterFacts {
+    fn of(
+        ctx: &Context,
+        function: Ptr<Operation>,
+        ordered: &[Ptr<Operation>],
+        body: &Body<'_>,
+    ) -> Result<Self> {
+        let ends = RegisterEnds::of(ctx, function, body)?;
+        let mut facts = Self::default();
+        if ends.is_empty() {
+            return Ok(facts);
+        }
+        let owned = |values: Vec<Value>| -> Vec<Value> {
+            values
+                .into_iter()
+                .filter(|value| ends.owned(*value))
+                .collect()
+        };
+        for &op in ordered {
+            let taken = ends.positions(op);
+            let operands: Vec<_> = operands(ctx, op)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, value)| ends.owned(*value))
+                .map(|(at, value)| RegisterOperand {
+                    value,
+                    taken: taken.contains(&at),
+                })
+                .collect();
+            let defines = owned(op.deref(ctx).results().collect());
+            if !(operands.is_empty() && defines.is_empty()) {
+                let result = op.deref(ctx).results().last();
+                let span = result
+                    .or_else(|| operands.first().map(|operand| operand.value))
+                    .map_or_else(
+                        || Ok(SourceSpan::new(None, (0, 0))),
+                        |value| value_span(ctx, value),
+                    )?;
+                facts.ops.insert(
+                    op,
+                    RegisterOps {
+                        operands,
+                        defines,
+                        span,
+                    },
+                );
+            }
+            for block in region_blocks(ctx, op) {
+                let arguments = owned(block.deref(ctx).arguments().collect());
+                if !arguments.is_empty() {
+                    facts.arguments.insert(block, arguments);
+                }
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// What one op does to owned values.
+pub(super) struct RegisterOps {
+    /// Its owned operands, in order.
+    pub(super) operands: Vec<RegisterOperand>,
+    pub(super) defines: Vec<Value>,
+    /// The span of the value it yields last, else of its first operand.
+    pub(super) span: SourceSpan,
+}
+
+/// An owned operand: upstream's `regConsume` when the op takes ownership of
+/// it, else its `regUse`.
+pub(super) struct RegisterOperand {
+    pub(super) value: Value,
+    pub(super) taken: bool,
 }
 
 impl MoveFacts {
@@ -177,9 +263,11 @@ impl MoveFacts {
             caller_aliases: HashSet::new(),
             entry: slots.entry,
             interior: None,
+            registers: RegisterFacts::default(),
         };
         let ordered = mir_ordered_ops(ctx, function);
-        let body = Body::new(ctx, &slots, reader);
+        let mut body = Body::new(ctx, &slots, reader);
+        body.checks = reading == Reading::Check;
         let context = body.context(&ordered, signature, &mut facts)?;
         body.terminators(slots.entry)?;
         for &op in &ordered {
@@ -201,6 +289,7 @@ impl MoveFacts {
         }
         if reading == Reading::Check {
             facts.interior = InteriorFacts::of(ctx, &ordered, &body)?;
+            facts.registers = RegisterFacts::of(ctx, function, &ordered, &body)?;
         }
         Ok(facts)
     }
@@ -276,6 +365,10 @@ pub(super) struct Body<'a> {
     ctx: &'a Context,
     pub(super) slots: &'a Slots,
     pub(super) reader: &'a Reader<'a>,
+    /// Whether it is read for the check, which holds a slot's destruction to
+    /// the slot's state. Drop elaboration's replays read the destructions it
+    /// inserted itself.
+    checks: bool,
 }
 
 /// The handles and operands of a body the scan reads per op, collected
@@ -306,7 +399,12 @@ struct Facts {
 impl<'a> Body<'a> {
     /// The reader of the body whose slots are `slots`.
     pub(super) const fn new(ctx: &'a Context, slots: &'a Slots, reader: &'a Reader<'a>) -> Self {
-        Self { ctx, slots, reader }
+        Self {
+            ctx,
+            slots,
+            reader,
+            checks: false,
+        }
     }
 
     /// The slot `reference` is.
@@ -771,7 +869,7 @@ impl<'a> Body<'a> {
                 facts.effect = Some(Effect::Move(self.slot(reference)?, Vec::new()));
             }
         } else if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
-            if destroy.place(ctx).is_some() {
+            if destroy.place(ctx).is_some() || self.checks {
                 self.destroyed(destroy.get_operand(ctx), &mut facts)?;
             }
         } else if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations())

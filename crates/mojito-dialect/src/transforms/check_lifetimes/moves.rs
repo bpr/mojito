@@ -1,8 +1,8 @@
 //! The lifetime scan: upstream's `UninitializedValueScan` carrying
 //! `TrackedAndInteriorLiveness`, each slot's move/init place tree
 //! ([`Node`]) and the interior-origin generations its references carry
-//! ([`InteriorState`]), checked together in walk order, as MIR's
-//! `analyze_lifetimes` checks them.
+//! ([`InteriorState`]), and the owned SSA values a path has ended, checked
+//! together in walk order.
 //!
 //! Moves are field-sensitive: a value transferred with `^`, whole (`x^`)
 //! or a field (`p.a^`), may not be read again on that path, but a
@@ -15,13 +15,22 @@
 //! through a reference whose interior origin a container mutation, or a
 //! move of its root, staled on any path to it is rejected.
 //!
+//! An owned SSA value is one bit: an op that takes ownership of it ends it,
+//! and a later read or a second end is a use of an uninitialized value. A
+//! destruction ends a slot the same way, each part of it live.
+//!
 //! Forms the import never makes before the check are not read: MIR's
 //! `ref.store` (no lowering builds it), a closure's captures (the import
 //! refuses them), and the subscript forms the emitter rewrites into
 //! their accessors' calls before it verifies.
 
+use std::collections::HashSet;
+
+use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
+use pliron::op::op_cast;
 use pliron::operation::Operation;
+use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
@@ -30,7 +39,9 @@ use mojito_ir::interior_lattice::InteriorState;
 use mojito_ir::move_lattice::{Key, Node, Own, join_states, place_display};
 
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
-use super::region_walk::{ForwardScan, walk_forward};
+use super::region_walk::{ForwardObserver, ForwardScan, walk_forward};
+use crate::hlcf::ops::{ComptimeIfOp, IfOp};
+use crate::kgen::call::CallOpInterface;
 
 /// Check the lifetimes of the body `facts` reads: every use against the
 /// state reaching it, its moves first, then its interior origins; every
@@ -44,23 +55,9 @@ pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), Ow
     let entry = LifetimeState {
         moves: vec![Node::owned(); facts.names.len()],
         interior: InteriorState::default(),
+        ended: HashSet::new(),
     };
-    let mut check = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
-        if let Some(op_facts) = facts.ops.get(&op) {
-            check_uses(&state.moves, op_facts, facts)?;
-            if let Some(var) = op_facts.defines {
-                check_whole_destruction(&state.moves[var as usize], var, facts)?;
-            }
-        }
-        if let Some(interior) = &facts.interior {
-            state
-                .interior
-                .check_uses(interior.uses(op), SourceSpan::clone, |var| {
-                    facts.names[var as usize].clone()
-                })?;
-        }
-        Ok(())
-    };
+    let mut check = LifetimeObserver { ctx, facts };
     let flow = walk_forward(ctx, &scan, entry, facts.entry, &mut check)?;
     // A reference parameter is the caller's storage, so it holds a whole
     // value again on each channel that leaves the function.
@@ -133,6 +130,7 @@ pub(super) fn observe_move_states(
     let entry = LifetimeState {
         moves: entry,
         interior: InteriorState::default(),
+        ended: HashSet::new(),
     };
     let mut observe = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
         observer(&state.moves, op);
@@ -148,6 +146,74 @@ struct LifetimeState {
     moves: Vec<Node>,
     /// The interior-origin generations each reference may carry.
     interior: InteriorState,
+    /// The owned values some path here has ended since it last defined
+    /// them.
+    ended: HashSet<Value>,
+}
+
+/// The check of each op against the state reaching it.
+struct LifetimeObserver<'a> {
+    ctx: &'a Context,
+    facts: &'a MoveFacts,
+}
+
+impl LifetimeObserver<'_> {
+    /// Reject a use of an owned value some path here has ended, operand by
+    /// operand, as `scanBlock` calls `checkUse` for a read one and
+    /// `checkConsume` for a taken one.
+    fn registers(&self, state: &LifetimeState, op: Ptr<Operation>) -> Result<(), OwnershipError> {
+        let Some(op) = self.facts.registers.ops.get(&op) else {
+            return Ok(());
+        };
+        let taken_before = |at: usize| {
+            let (earlier, value) = (&op.operands[..at], op.operands[at].value);
+            earlier.iter().any(|o| o.taken && o.value == value)
+        };
+        (0..op.operands.len())
+            .find(|at| state.ended.contains(&op.operands[*at].value) || taken_before(*at))
+            .map_or(Ok(()), |at| {
+                Err(OwnershipError::UseAfterMove {
+                    var: value_name(self.ctx, op.operands[at].value).to_string(),
+                    span: op.span.clone(),
+                })
+            })
+    }
+}
+
+impl ForwardObserver<LifetimeState> for LifetimeObserver<'_> {
+    fn op(&mut self, state: &LifetimeState, op: Ptr<Operation>) -> Result<(), OwnershipError> {
+        let facts = self.facts;
+        if let Some(op_facts) = facts.ops.get(&op) {
+            check_uses(&state.moves, op_facts, facts)?;
+            if let Some(var) = op_facts.defines {
+                check_whole_destruction(&state.moves[var as usize], var, facts)?;
+            }
+        }
+        if let Some(interior) = &facts.interior {
+            state
+                .interior
+                .check_uses(interior.uses(op), SourceSpan::clone, |var| {
+                    facts.names[var as usize].clone()
+                })?;
+        }
+        self.registers(state, op)
+    }
+
+    fn region_op(
+        &mut self,
+        state: &LifetimeState,
+        op: Ptr<Operation>,
+    ) -> Result<(), OwnershipError> {
+        self.registers(state, op)
+    }
+
+    fn terminator(
+        &mut self,
+        state: &LifetimeState,
+        op: Ptr<Operation>,
+    ) -> Result<(), OwnershipError> {
+        self.registers(state, op)
+    }
 }
 
 /// The lifetime scan of one body: each slot's place tree, moved and
@@ -164,6 +230,7 @@ impl ForwardScan for LifetimeScan<'_> {
         LifetimeState {
             moves: join_states(&state.moves, &other.moves),
             interior: state.interior.clone().join(&other.interior),
+            ended: state.ended.union(&other.ended).copied().collect(),
         }
     }
 
@@ -176,6 +243,72 @@ impl ForwardScan for LifetimeScan<'_> {
         if let Some(interior) = &self.facts.interior {
             interior.transfer(&mut state.interior, op);
         }
+        self.end(state, op);
+        self.define(state, op);
+    }
+
+    fn enter_op(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
+        self.end(state, op);
+    }
+
+    fn leave_op(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
+        self.define(state, op);
+    }
+
+    fn terminate(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
+        self.end(state, op);
+    }
+
+    fn enter_block(&self, state: &mut LifetimeState, block: Ptr<BasicBlock>) {
+        for value in self
+            .facts
+            .registers
+            .arguments
+            .get(&block)
+            .into_iter()
+            .flatten()
+        {
+            state.ended.remove(value);
+        }
+    }
+}
+
+impl LifetimeScan<'_> {
+    /// End the owned values `op` takes.
+    fn end(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
+        if let Some(op) = self.facts.registers.ops.get(&op) {
+            let taken = op.operands.iter().filter(|operand| operand.taken);
+            state.ended.extend(taken.map(|operand| operand.value));
+        }
+    }
+
+    /// Give each owned value `op` yields its value.
+    fn define(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
+        for value in self
+            .facts
+            .registers
+            .ops
+            .get(&op)
+            .into_iter()
+            .flat_map(|op| &op.defines)
+        {
+            state.ended.remove(value);
+        }
+    }
+}
+
+/// The name upstream's `OriginTrackable` gives an owned value.
+fn value_name(ctx: &Context, value: Value) -> &'static str {
+    let Some(op) = value.defining_op() else {
+        return "(anonymous value)";
+    };
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    if op_cast::<dyn CallOpInterface>(dynamic.as_ref()).is_some() {
+        "(call result)"
+    } else if Operation::is_op::<IfOp>(op, ctx) || Operation::is_op::<ComptimeIfOp>(op, ctx) {
+        "(if result)"
+    } else {
+        "(anonymous value)"
     }
 }
 

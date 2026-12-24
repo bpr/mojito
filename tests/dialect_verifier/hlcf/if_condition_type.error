@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <258, 259, Absent>>["if.mojo": line: 16, column: 8]]] Compilation error: verification failed.
+`hlcf.if` condition has type lit.struct <"Reg" []>, not `!kgen.scalar<bool>`

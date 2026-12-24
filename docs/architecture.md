@@ -6397,12 +6397,16 @@ reads, the captures a `mojito.closure_make` binds of its callee, and the
 prototype a `pop.external_call` names. Which copy, move, or destructor a site
 runs is its type's declaration's, so the walk over symbol uses compares the
 member it names with the one recorded (`mojito/lifecycle/verify.rs`).
-`check-lifetimes` holds what a value's end decides. In debug builds both
+A member that ends its receiver takes it in its storage, and a
+`mojito.drop_reg` destroys no memory-only value. `check-lifetimes` holds what
+a value's end decides: a slot or an owned value ends once, and nothing reads
+it after. In debug builds both
 verifiers run after every pass. A value-returning body whose end is never
 reached ends in `hlcf.unreachable`, and a `return` that names no value returns
 the function's named result, inside a `try` as elsewhere. Types compare by
 `mojito_ir::type_facts::types_compatible`, where upstream's are equal (R3085).
-The rules MIR's verifier still holds alone are R3525's.
+MIR's verifier reads an artifact as it is read and what the elaborator
+builds (R3503, R3504), not what the emitter or a pass before it does.
 
 `verify-parameters` (`transforms/verify_parameters.rs`) is upstream's
 `VerifyParameters`: it checks that each parameter a body, a struct, or a trait
@@ -6416,8 +6420,8 @@ an artifact it reads. Upstream's `simplifyParameters` is not ported (R3530),
 and it does not look at an origin's binder (R3068) or at an inflated
 function's declaration (R3531).
 
-`mir::verify` is the semantic verifier over MIR, of a parametric body's export
-in debug builds and of the concrete program. From MIR plus
+`mir::verify` is the semantic verifier over MIR, of an artifact's export and
+of the concrete program. From MIR plus
 `MirDeclarations` alone it checks place completeness and projection
 consistency, register bounds and register-type completeness, store/binding/
 return/call-argument type consistency (through the checker's coercion
@@ -9334,10 +9338,10 @@ ordinary terminator preceded by real instructions:
 The handler's unread error binding dies at the handler's entry, where the
 caught error arrives. A `try` is no death point in its block: its parts end
 what it uses. Per-instruction drops own every death, a return's and a
-raise's too. The verifier rejects a `drop.var` or `var.consume` of a slot
+raise's too. `check-lifetimes`'s scan rejects a `mojito.destroy` of a slot
 some path reaching it does not hold, ended there or never initialized
-(`mir::verify`'s slot-end rule, upstream's `UninitializedValueScan` applied
-to destroys), so no pass may emit either, and every slot's state at its end
+(`check_lifetimes/moves.rs`, upstream's `UninitializedValueScan`, which
+`mir::verify`'s slot-end rule repeats over an artifact), so no pass may emit one, and every slot's state at its end
 is static: a backend destroys it with no drop flag. The rule is field
 sensitive, as upstream's `ValueSet`: a `place.move`, `drop.place`,
 `deinit` receiver call, or `move` capture of a field or tuple element ends
@@ -9346,8 +9350,8 @@ receiver call that would destroy an ended part is rejected. A `var.consume`
 destroys nothing, so it ends a slot whatever parts are ended — the end of a
 `deinit` body whose fields died singly. The same walk keeps the owned
 registers some path has ended, as upstream's `ValueSet` holds an owned SSA
-value beside memory values. `mir::RegisterEnds`, built once per function,
-answers which registers are owned and which operands end them. An owned
+value beside memory values. `check_lifetimes::register_ends::RegisterEnds`
+(`mir::RegisterEnds` over MIR), built once per function, answers which registers are owned and which operands end them. An owned
 register is a fresh owned result (`mir::owned_result_regs`) or a region
 argument, of a type whose drop runs code, that is not a borrowed pack: a
 `tuple.make`, `array.create`, or `struct.create` with an element read
@@ -9370,9 +9374,11 @@ binds its arguments through the one `mojito_ir::call_contract::Callee` resolver 
 register-loan analysis reads too: a direct call's declaration (a struct
 name's `__init__`), a method, operator, or subscript call's declaration
 or, through a bound, the requirement it selects, and a call through a
-value's function type or its resolved `__call__`. The verifier rejects a
+value's function type or its resolved `__call__`. The scan rejects a
 second end on some path, and a read of an owned register some path has
-ended, as `CheckLifetimes` rejects a use after consumption: a temporary
+ended, as `CheckLifetimes` rejects a use after consumption. It takes an op's
+operands in their order (`RegisterEnds::positions`), so a call may read a
+value and then take it, but not take it and then read it. A temporary
 lowering stores in a hidden slot (a destructured tuple's `$mat_r`, an
 immediately invoked closure's `$sc`, a call result's `$call_result_tmp_r`) is read
 back from the slot (`place.load`), never from the register the store
@@ -10723,12 +10729,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`PackageBodies::findings`), which the elaborator refuses when it
   materializes the body; a refusal of a package body's lowering or pass is
   a finding too, and leaves the body unfinished. A program seam's
-  finding or refusal is `CompilerError::Verify`. MIR's verifier, which holds
-  rules no op's verifier does yet (R3525), reads an export of the
-  program's module in debug builds alone, after emission and after the pipeline
-  (`compiler::debug_verified`), and one of each finished package body in debug
-  builds, and `elaborated_mir()` verifies in every
-  build.
+  finding or refusal is `CompilerError::Verify`. The emitted module is held to
+  `verify-parameters` in debug builds before it is checked
+  (`compiler::debug_verified_parameters`). MIR's verifier reads neither it nor
+  a package body; `elaborated_mir()` verifies in every build.
 - **Pass tests.** `mojito_dialect::transforms::pass_named` looks a pass up
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
   analog, runs the named passes over a module in dialect text

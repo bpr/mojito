@@ -19,7 +19,7 @@ use mojito_checked::declarations::Declarations;
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::type_facts::{reference_record, types_compatible};
 use mojito_types::origin::Mutability;
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, TyKind};
 
 use super::{DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::hlcf::interfaces::op_name;
@@ -31,16 +31,19 @@ use crate::kgen::variant::VariantCreateOp;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
+use crate::transforms::callees::deinit_receiver;
 use crate::types::{ExportContext, export_type, read};
 
 /// The lifecycle op `op` names the member the declaration of its value's
-/// type records, and none where it records none.
+/// type records, and none where it records none, and one ending a value of a
+/// memory-only type ends it in its storage.
 pub fn verify_member_use(
     ctx: &Context,
     params: &ExportContext,
     declarations: &Declarations,
     op: Ptr<Operation>,
 ) -> Result<()> {
+    verify_deinit_receiver(ctx, params, declarations, op)?;
     let Some(MemberUse { ty, member, named }) = MemberUse::of(ctx, op) else {
         return Ok(());
     };
@@ -48,6 +51,13 @@ pub fn verify_member_use(
         return Ok(());
     };
     let ty = export_type(ctx, params, ty)?;
+    if Operation::is_op::<DropRegOp>(op, ctx) && !declarations.register_passable(&ty) {
+        return verify_err!(
+            op.deref(ctx).loc(),
+            "`{}` destroys a value of memory-only type {ty}, which dies in its storage",
+            op_name(ctx, op)
+        );
+    }
     let spelled =
         |name: Option<&str>| name.map_or_else(|| "none".to_string(), |name| format!("`{name}`"));
     let found = spelled(named.as_deref());
@@ -115,6 +125,30 @@ pub(super) fn verify_consumed(
     } else {
         refuse(format!("yields a {result}, not a {yielded}"))
     }
+}
+
+/// A `deinit` receiver `op` passes by value is register-passable: a
+/// memory-only one is upstream's `DeinitMem`, which takes its address.
+fn verify_deinit_receiver(
+    ctx: &Context,
+    params: &ExportContext,
+    declarations: &Declarations,
+    op: Ptr<Operation>,
+) -> Result<()> {
+    let Some(receiver) = deinit_receiver(ctx, op, declarations) else {
+        return Ok(());
+    };
+    let ty = export_type(ctx, params, receiver.get_type(ctx))?;
+    let addressed = matches!(ty.kind(), TyKind::Ref(_) | TyKind::KgenPointer { .. })
+        || reference_record(&ty).is_some();
+    if addressed || declarations.register_passable(&ty) {
+        return Ok(());
+    }
+    verify_err!(
+        op.deref(ctx).loc(),
+        "`{}` ends its receiver in its storage, but is passed a {ty} by value",
+        op_name(ctx, op)
+    )
 }
 
 /// What an op says of the lifecycle member it runs.

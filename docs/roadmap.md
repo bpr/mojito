@@ -1358,22 +1358,6 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3525 A debug build exports the module to MIR only to verify it**
-
-  Slice W4.11d4 of `docs/pliron-backend-pivot-plan.md`. What is left to MIR's
-  verifier is that an owned register ends once, which upstream's `CheckLifetimes` scan holds (`checkConsume`, `checkUse`).
-  - Probe: `check-lifetimes` accepts a doubled `mojito.drop_reg`. Track
-    owned registers in `check_lifetimes/moves.rs`, by `RegisterEnds`.
-  - Probe: a read of an owned register after its end.
-  - Probe: a destroy of a register whose type is not register-passable
-    (`verify_register_destroys`).
-  - A slot destroyed twice is refused by the scan already. Add its case.
-  - Then delete `debug_verified` (`src/compiler.rs`) and its calls, the
-    package's included, and what is left of `tests/verify_test.rs` but for
-    the rules R3503 needs.
-  - Depends on R3524.
-  - Model: Opus, Planned.
-
 - [ ] **R3503 The elaborator exports each instance and the finished program
   to MIR only for the MIR verifier to read**
 
@@ -1384,7 +1368,7 @@ deletes it. The `waist` track's intro holds the stage's rules.
     verifiers, and move what is left first.
   - `mir/lower_memory.rs` checks the lowered form and goes with them.
   - Done when no `kgen.func` is exported for a check.
-  - Depends on R3525.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3504 The artifact's writer and reader go through MIR**
@@ -1398,6 +1382,10 @@ deletes it. The `waist` track's intro holds the stage's rules.
   - `CompiledProgram::artifact_mir` joins the declarations the artifact
     needs to a `MirProgram`. Gather them on the module.
   - Read the declarations and the entry names from the module's own ops.
+  - Probe: `opt` accepts a generator whose `functionType`, slots, and entry
+    block agree with each other but not with its `funcTypeGenerator` (an
+    argument more, or one of another type). Only the MIR verifier compares
+    them, as an artifact is read. Hold the rule in `GeneratorOp`'s verifier.
   - `import-mojo` prints an export of a compiled program, so it refuses one
     that fails its ownership check. Upstream's prints what the parser built.
     Print the module `Compiler::import_source` returns.
@@ -1444,8 +1432,9 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - Those that read only declarations (lines 346, 582, and 1438 to 1639)
     assert on `CompiledProgram::declarations()` in `tests/emit_test.rs`.
   - Line 1642 is a checker error and goes to `tests/checker_test.rs`.
-  - Lines 628 and 718 also edit MIR for its verifier. That half goes to
-    `tests/verify_test.rs`.
+  - Lines 628 and 718 also edit MIR for its verifier. That half is a case of
+    `tests/dialect_verifier/`, or of `tests/dialect_passes/check-lifetimes/`
+    where the lifetime scan holds the rule.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -1456,7 +1445,8 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   `tests/mir_test.rs` from line 3034 to its end, ported as R3511's are.
   - Lines 5415 to 5501 read function names alone.
   - Line 5504 is a checker error.
-  - Lines 5118, 5184, and 5526 each have a half for `tests/verify_test.rs`.
+  - Lines 5118, 5184, and 5526 each have a half that edits MIR for its
+    verifier, ported as R3511's are.
   - Done when `tests/mir_test.rs` is deleted.
   - Depends on R3511, which empties the first half of the file and its
     helpers.
@@ -1478,7 +1468,7 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - `tests/lowered_memory/`, which one test of `tests/artifact_exec_test.rs`
     uses, builds MIR. Write its module in dialect text.
   - Done when none of these names `mojito::mir`.
-  - Depends on R3525, since `checked_body` verifies through MIR until then.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3514 The native backend's integration tests compile from MIR**
@@ -14308,8 +14298,7 @@ follow-ups the landed producer stages filed come last.
     from `verify_function`.
   - Sites-first: the census reports none since R3101, so the sites are
     the hand-built MIR the corpus cannot reach, which `scripts/smoke
-    --suites` lists (`tests/verify_test.rs`, `tests/mir_test.rs`,
-    `mono/tests.rs`).
+    --suites` lists (`tests/mir_test.rs`, `mono/tests.rs`).
   - The import refusal then names the rule, not this entry.
   - Add a negative test in `tests/verify_test.rs`: a read of a register
     nothing defines, and one before its instruction.

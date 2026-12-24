@@ -70,6 +70,7 @@ pub struct RegisterEnds {
     ordered: Vec<Value>,
     borrowed_packs: HashSet<Value>,
     consumed: HashMap<Ptr<Operation>, Vec<Value>>,
+    positions: HashMap<Ptr<Operation>, Vec<usize>>,
     forwarded: HashMap<Ptr<Operation>, Vec<Value>>,
     ended: HashMap<Ptr<Operation>, Vec<Value>>,
 }
@@ -118,6 +119,12 @@ impl RegisterEnds {
     /// is only read.
     pub fn consumed_by(&self, op: Ptr<Operation>) -> &[Value] {
         self.ended.get(&op).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where among its operands `op`, a terminator or not, holds those it
+    /// takes ownership of ([`Self::consumed`], [`Self::consumed_by`]).
+    pub fn positions(&self, op: Ptr<Operation>) -> &[usize] {
+        self.positions.get(&op).map_or(&[], Vec::as_slice)
     }
 
     /// Classify the values of the generator `function`, every region's
@@ -169,25 +176,28 @@ impl RegisterEnds {
         let mut consumed = HashMap::new();
         let mut forwarded = HashMap::new();
         let mut ended = HashMap::new();
+        let mut positions = HashMap::new();
         for &op in &ordered_ops {
+            let all = operands(ctx, op);
+            let values = |at: &[usize]| at.iter().map(|at| all[*at]).collect::<Vec<_>>();
             if terminator(ctx, op) {
-                let mut values = operands(ctx, op);
-                if Operation::is_op::<IfElifCondYieldOp>(op, ctx) && !values.is_empty() {
-                    values.remove(0);
-                }
-                if !values.is_empty() {
-                    ended.insert(op, values);
+                let read = usize::from(Operation::is_op::<IfElifCondYieldOp>(op, ctx));
+                let taken: Vec<usize> = (read..all.len()).collect();
+                if !taken.is_empty() {
+                    ended.insert(op, values(&taken));
+                    positions.insert(op, taken);
                 }
                 continue;
             }
             let taken = ends.consumed(op, &borrowed_packs)?;
             if !taken.is_empty() {
-                consumed.insert(op, taken);
+                consumed.insert(op, values(&taken));
+                positions.insert(op, taken);
             }
             let mut handed = Vec::new();
             ends.taken(op, false, &mut handed)?;
             if !handed.is_empty() {
-                forwarded.insert(op, handed);
+                forwarded.insert(op, values(&handed));
             }
         }
         Ok(Self {
@@ -195,6 +205,7 @@ impl RegisterEnds {
             ordered: ordered.into_iter().map(|(_, value)| value).collect(),
             borrowed_packs,
             consumed,
+            positions,
             forwarded,
             ended,
         })
@@ -355,11 +366,11 @@ impl Ends<'_> {
         })
     }
 
-    /// The operands `op` takes ownership of ([`RegisterEnds::consumed`]).
-    fn consumed(&self, op: Ptr<Operation>, borrowed_packs: &HashSet<Value>) -> Result<Vec<Value>> {
+    /// The positions of the operands `op` takes ownership of
+    /// ([`RegisterEnds::consumed`]).
+    fn consumed(&self, op: Ptr<Operation>, borrowed_packs: &HashSet<Value>) -> Result<Vec<usize>> {
         let ctx = self.ctx;
-        let all = operands(ctx, op);
-        let first = || all.first().copied().into_iter().collect::<Vec<_>>();
+        let all = || (0..op.deref(ctx).get_num_operands()).collect::<Vec<_>>();
         if Operation::is_op::<RefStoreOp>(op, ctx)
             || Operation::is_op::<StoreToMemOp>(op, ctx)
             || Operation::is_op::<RebindOp>(op, ctx)
@@ -368,23 +379,23 @@ impl Ends<'_> {
             || Operation::is_op::<VariantCreateOp>(op, ctx)
             || Operation::is_op::<DropRegOp>(op, ctx)
         {
-            return Ok(first());
+            return Ok(vec![0]);
         }
         if pack(ctx, op) && !borrowed_packs.contains(&op.deref(ctx).get_result(0)) {
-            return Ok(all);
+            return Ok(all());
         }
         if Operation::is_op::<LoopOp>(op, ctx) || Operation::is_op::<ComptimeForOp>(op, ctx) {
-            return Ok(all);
+            return Ok(all());
         }
         let mut out = Vec::new();
         self.taken(op, true, &mut out)?;
         Ok(out)
     }
 
-    /// Push the operands a call or a resolved operator `op` takes
-    /// ownership of, with the arguments an owning collector binds when
-    /// `collectors` holds.
-    fn taken(&self, op: Ptr<Operation>, collectors: bool, out: &mut Vec<Value>) -> Result<()> {
+    /// Push the positions of the operands a call or a resolved operator
+    /// `op` takes ownership of, with the arguments an owning collector
+    /// binds when `collectors` holds.
+    fn taken(&self, op: Ptr<Operation>, collectors: bool, out: &mut Vec<usize>) -> Result<()> {
         let ctx = self.ctx;
         let declarations = self.reader.types.declarations();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
@@ -396,15 +407,15 @@ impl Ends<'_> {
             let Some(declaration) = declarations.function(&callee.symbol) else {
                 return Ok(());
             };
-            let mut arguments = split.arguments.as_slice();
+            let mut arguments = (0, split.arguments.as_slice());
             let mut spread = spread_position(&gap.spread);
             if passes_receiver(declaration)
-                && let Some((receiver, rest)) = arguments.split_first()
+                && let Some((receiver, rest)) = arguments.1.split_first()
             {
                 if !self.placed(*receiver)? && owned_convention(declaration.receiver_convention) {
-                    out.push(*receiver);
+                    out.push(0);
                 }
-                arguments = rest;
+                arguments = (1, rest);
                 spread = spread.and_then(|position| position.checked_sub(1));
             }
             return self.arguments(arguments, spread, &declaration.into(), collectors, out);
@@ -429,7 +440,8 @@ impl Ends<'_> {
                 .or(Some(&callee_ty))
                 .and_then(callable_contract)
             {
-                return self.arguments(&split.arguments, spread, &function.into(), collectors, out);
+                let arguments = (1, split.arguments.as_slice());
+                return self.arguments(arguments, spread, &function.into(), collectors, out);
             }
             if let Some(name) = name_of(&gap.resolved)
                 && let Some(target) = Callee::resolve(
@@ -440,10 +452,10 @@ impl Ends<'_> {
                 )
             {
                 if owned_convention(target.receiver_convention()) {
-                    out.push(callee);
+                    out.push(0);
                 }
                 return self.arguments(
-                    &split.arguments,
+                    (1, &split.arguments),
                     spread,
                     &target.contract(),
                     collectors,
@@ -460,7 +472,7 @@ impl Ends<'_> {
                 return Ok(());
             };
             if !self.placed(receiver)? && owned_convention(gap.receiver_convention.export()?) {
-                out.push(receiver);
+                out.push(0);
             }
             let receiver_ty = self.ty(receiver)?;
             let bound = gap.refined_bound.export();
@@ -474,7 +486,7 @@ impl Ends<'_> {
             {
                 let spread = spread_position(&gap.spread);
                 return self.arguments(
-                    &split.arguments,
+                    (1, &split.arguments),
                     spread,
                     &callee.contract(),
                     collectors,
@@ -493,13 +505,13 @@ impl Ends<'_> {
                 && !self.placed(receiver)?
                 && owned_convention(gap.receiver_convention.export()?)
             {
-                out.push(receiver);
+                out.push(0);
             }
             let witness = witness.export(ctx, self.reader.types.params())?;
             if let Some(callee) = Callee::witness(declarations, &witness) {
                 let spread = spread_position(&gap.spread);
                 return self.arguments(
-                    &split.arguments,
+                    (usize::from(split.leading.is_some()), &split.arguments),
                     spread,
                     &callee.contract(),
                     collectors,
@@ -512,7 +524,7 @@ impl Ends<'_> {
             let Some(gap) = call.gap(ctx) else {
                 return Ok(());
             };
-            let [a, b] = operands(ctx, op)[..] else {
+            let [a, _] = operands(ctx, op)[..] else {
                 return Ok(());
             };
             let receiver_ty = self.ty(a)?;
@@ -524,30 +536,31 @@ impl Ends<'_> {
                 bound.as_deref().map(|bound| bound.traits.as_slice()),
             ) {
                 if owned_convention(callee.receiver_convention()) {
-                    out.push(a);
+                    out.push(0);
                 }
                 if callee.contract().consumes(0) {
-                    out.push(b);
+                    out.push(1);
                 }
             }
         }
         Ok(())
     }
 
-    /// Push the `arguments` of a call spreading the one at `spread` that
-    /// `contract` takes ownership of ([`ParameterContract::takes`]).
+    /// Push the positions of those of a call's `arguments`, its operands
+    /// from the one at `first` on, that `contract` takes ownership of
+    /// ([`ParameterContract::takes`]). The one at `spread` is spread.
     fn arguments(
         &self,
-        arguments: &[Value],
+        (first, arguments): (usize, &[Value]),
         spread: Option<usize>,
         contract: &ParameterContract<'_>,
         collectors: bool,
-        out: &mut Vec<Value>,
+        out: &mut Vec<usize>,
     ) -> Result<()> {
         let bindings: Vec<ArgumentBinding> = contract.bind_arguments(arguments.len(), spread);
-        for (argument, binding) in arguments.iter().zip(bindings) {
+        for ((at, argument), binding) in (first..).zip(arguments).zip(bindings) {
             if contract.takes(binding, self.placed(*argument)?, collectors) {
-                out.push(*argument);
+                out.push(at);
             }
         }
         Ok(())
