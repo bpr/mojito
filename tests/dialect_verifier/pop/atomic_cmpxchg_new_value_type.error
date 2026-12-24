@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_cmpxchg`'s new value is a kgen.simd <Known(1), Known(int32)>, not the element type kgen.simd <Known(1), Known(int)>

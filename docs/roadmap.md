@@ -1363,13 +1363,6 @@ tests are (`kgen-ops.mlir`, `kgen-errors.mlir`), in the form R3517
 - `tests/dialect_verifier/README.md` ("A rule of one op") says how to write a
   case.
 
-- [ ] **R3518 The tests of the `pop` ops build them from MIR**
-
-  Slice W4.11i9 of `docs/pliron-backend-pivot-plan.md`. 162 tests, in
-  `pop/{array,atomic,call,memory,scalar,simd,variant}/tests.rs`.
-  - Depends on R3517, for the helpers.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3519 The tests of the `lit` and `mojito` ops build them from MIR**
 
   Slice W4.11i10 of `docs/pliron-backend-pivot-plan.md`. 63 tests, in

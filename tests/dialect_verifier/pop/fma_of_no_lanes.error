@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.fma` computes `!kgen.simd` lanes, not lit.struct <"Bool" []>

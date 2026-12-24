@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.select`'s condition is a `!kgen.scalar<bool>`, not kgen.simd <Known(1), Known(float64)>

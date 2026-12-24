@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_gep` expects a pointer to a struct or parametric type, got mojito.index 

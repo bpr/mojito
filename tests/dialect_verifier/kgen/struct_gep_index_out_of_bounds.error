@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`kgen.struct_gep`'s struct field index 2 is out of bounds for struct with 2 elements

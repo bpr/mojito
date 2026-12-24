@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`index.cmp` yields an `i1`, not mojito.index 

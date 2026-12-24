@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'pop.load' op cannot specify syncscope without an atomic load

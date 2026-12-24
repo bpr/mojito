@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_splat`'s scalar type kgen.simd <Known(1), Known(float32)> is not a `!kgen.scalar` of the vector's dtype

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.offset` yields its pointer's type kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>, not kgen.pointer <kgen.simd <Known(1), Known(float64)>, Known(0)>

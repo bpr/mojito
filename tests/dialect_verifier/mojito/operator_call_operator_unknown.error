@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.operator_call` names a binary operator and its resolved method, not `??` and `__lt__`

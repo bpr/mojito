@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.array_repeat` requires at least one operand to create an array whose size is non-zero

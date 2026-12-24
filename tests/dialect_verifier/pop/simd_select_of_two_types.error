@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_select` chooses between values of its result type kgen.simd <Known(4), Known(float32)>

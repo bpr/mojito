@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_shuffle` yields 8 lanes from a mask of 4

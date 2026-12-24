@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_select`'s condition is kgen.simd <Known(4), Known(bool)>, not kgen.simd <Known(8), Known(bool)>

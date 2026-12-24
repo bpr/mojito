@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_extractelement`'s result type kgen.simd <Known(1), Known(float64)> is not a `!kgen.scalar` of the vector's dtype

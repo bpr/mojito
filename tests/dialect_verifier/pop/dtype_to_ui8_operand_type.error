@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.dtype_to_ui8` reads a `!kgen.dtype`, not builtin.integer ui8

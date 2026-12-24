@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'pop.store' op cannot specify syncscope without an atomic store

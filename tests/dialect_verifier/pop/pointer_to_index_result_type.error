@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.pointer_to_index` yields a `!kgen.scalar<index>`, not mojito.index 

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_cmpxchg` carries its `success_ordering` and `failure_ordering`

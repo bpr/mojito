@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.abs` computes `!kgen.simd` lanes, not lit.struct <"Bool" []>

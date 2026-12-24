@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`mojito.not` negates a condition, not kgen.simd <Known(1), Known(float64)>

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_rmw` addresses a `!kgen.pointer`, a `!lit.ref`, or a `Pointer`, not kgen.simd <Known(1), Known(int)>

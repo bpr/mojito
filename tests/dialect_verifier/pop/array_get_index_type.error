@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.array_get`'s `index` is an `index`, not kgen.simd <Known(1), Known(bool)>

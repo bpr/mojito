@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_cmpxchg`'s compared value is a kgen.simd <Known(1), Known(int)>, not the element type kgen.simd <Known(1), Known(int32)>

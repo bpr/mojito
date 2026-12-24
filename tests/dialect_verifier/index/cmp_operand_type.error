@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`index.cmp` compares `index` operands, not kgen.simd <Known(1), Known(int)>

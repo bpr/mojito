@@ -27,8 +27,9 @@ clean case back, and reports a refused one's `.error` after
 
 A unit test of an op's Rust interface, such as its effects or how a call splits
 its operands, reads a clean case with `print::tests::verifier_case`
-(`crates/mojito-dialect/src/print.rs`). `inventory::DIALECT_OPS` names the
-refused cases of each op.
+(`crates/mojito-dialect/src/print.rs`). `effects::tests::case_declares` checks
+the effects of every op of one. `inventory::DIALECT_OPS` names the refused
+cases of each op.
 
 ## Adding a case
 

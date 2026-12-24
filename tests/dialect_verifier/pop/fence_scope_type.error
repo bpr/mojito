@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.fence`'s `syncscope` is a `!kgen.string`, not lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>

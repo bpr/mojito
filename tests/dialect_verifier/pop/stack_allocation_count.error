@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.stack_allocation` allocates one value, not 2

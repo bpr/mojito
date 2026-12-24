@@ -4,7 +4,7 @@
 //!
 //! [`first`] and [`invalid`] read a module, as
 //! [`verifier_case`](crate::print::tests::verifier_case) gives one. The other
-//! helpers build a program as MIR, for the tests R3518 to R3520 name.
+//! helpers build a program as MIR, for the tests R3519 and R3520 name.
 
 use std::collections::HashMap;
 

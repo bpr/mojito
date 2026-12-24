@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'pop.load' op invalid atomic ordering 'release' for load operation. Valid orderings are: unordered, monotonic, acquire, seq_cst

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.cast` converts bool, index, integral, or float lanes, not kgen.simd <Known(4), Address>

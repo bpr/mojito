@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.variant_discr_gep` yields a `!kgen.pointer` to an unsigned integer scalar, not kgen.pointer <kgen.simd <Known(2), Known(uint32)>, Known(0)>

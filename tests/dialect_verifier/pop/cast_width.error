@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.cast`'s input type kgen.simd <Known(4), Known(float32)> and result type kgen.simd <Known(8), Known(int32)> are cast incompatible

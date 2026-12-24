@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.global_constant` requires a `kgen.param_expr` or `interp.uninitmem` value

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_rmw` yields its value's type kgen.simd <Known(1), Known(int)>, not kgen.simd <Known(1), Known(int64)>

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.atomic_cmpxchg` yields a `!kgen.struct` of its element and a `!kgen.scalar<bool>`, not kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>

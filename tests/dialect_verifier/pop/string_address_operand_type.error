@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.string_address` reads a `!kgen.string`, not kgen.simd <Known(1), Known(int)>

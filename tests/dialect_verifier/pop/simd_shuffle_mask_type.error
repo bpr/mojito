@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_shuffle`'s `mask` is a `!pop.array`, not mojito.index 

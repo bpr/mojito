@@ -2659,7 +2659,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   cases in dialect text under `tests/dialect_passes`
   (`tests/dialect_pass_test.rs`), which `print::{parse_module,
   named_text}` read and print, as a unit test reads a clean case of
-  `tests/dialect_verifier` (`print::tests::verifier_case`),
+  `tests/dialect_verifier` (`print::tests::verifier_case`, and
+  `effects::tests::case_declares` for its ops' effects),
   `transforms::on_each_function` nests one on each `kgen.generator` and
   `kgen.func`, `cse::CsePass` is MLIR's `CSE` on one of them,
   `trivial_types::TrivialTypes` is the analysis of which types' values it

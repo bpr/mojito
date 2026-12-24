@@ -138,3 +138,33 @@ fn fixed_effects(mnemonic: &str) -> Option<Effects> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use pliron::op::Op;
+
+    use mojito_ir::effects::Effects;
+
+    use super::{op_effects, would_be_trivially_dead};
+    use crate::hlcf::interfaces::op_name;
+    use crate::print::tests::verifier_case;
+    use crate::rewriter::nested_ops;
+
+    /// Check each op of the clean case `case` ([`verifier_case`]) against
+    /// `expected` of its name: what it may do besides computing its results,
+    /// and whether it is dead when nothing reads them.
+    pub(crate) fn case_declares(case: &str, expected: impl Fn(&str) -> (Effects, bool)) {
+        let (ctx, module) = verifier_case(case);
+        for op in nested_ops(&ctx, module.get_operation()) {
+            let name = op_name(&ctx, op);
+            if ["kgen.generator", "hlcf.return"].contains(&name.as_str()) {
+                continue;
+            }
+            assert_eq!(
+                (op_effects(&ctx, op), would_be_trivially_dead(&ctx, op)),
+                expected(&name),
+                "`{name}`"
+            );
+        }
+    }
+}

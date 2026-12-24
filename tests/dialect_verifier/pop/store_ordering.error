@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+'pop.store' op invalid atomic ordering 'acquire' for store operation. Valid orderings are: unordered, monotonic, release, seq_cst

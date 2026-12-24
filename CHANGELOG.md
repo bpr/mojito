@@ -11,7 +11,8 @@ to evolve under the `0.x` compatibility rules.
 - A call whose error slot holds another type than its callee raises is refused
   by the op's verifier, as upstream's `verifyCallOp` compares the `__error__`
   input. Only the MIR import checked it for a declared callee. The tests of
-  the `kgen` ops are dialect text under `tests/dialect_verifier/` (R3517).
+  the `kgen` ops are dialect text under `tests/dialect_verifier/` (R3517), and
+  so are those of the `pop` and `index` ops (R3518).
 
 - `mojito::mir::verify::llvm_translation_findings` is gone:
   `check-llvm-translation` holds the rule over ops. The LLVM lowering's unit

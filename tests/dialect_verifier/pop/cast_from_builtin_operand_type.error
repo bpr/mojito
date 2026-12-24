@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.cast_from_builtin` pairs a `!kgen.scalar` with the builtin type it is, not kgen.simd <Known(1), Known(int)> with builtin.integer i1

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`lit.ref_to_pointer` of lit.ref <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)> yields its `!kgen.pointer`, not kgen.pointer <lit.struct <"Bool" []>, Known(0)>

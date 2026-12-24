@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_extractelement`'s position is a `!kgen.scalar<index>`, not kgen.simd <Known(1), Known(float32)>

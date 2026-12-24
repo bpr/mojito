@@ -1753,8 +1753,8 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 Each op verifies upstream's rule where upstream has one, and MIR's
 (`verify/instr.rs`: `verify_lowered_memory`, `verify_array_gep`,
 `verify_pointer_bitcast`, `verify_pointer_convert`) otherwise. Each rule
-has a malformed-op test in `pop/memory/tests.rs`, or for the variant ops
-in `pop/variant/tests.rs`:
+has a refused case of `tests/dialect_verifier/`, named after its op in its
+dialect's directory:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1999,13 +1999,10 @@ are identifiers.
   `mojito.scalar_truth` declares no effects, as MIR's `scalar.cast` has no
   core row, and is dead when nothing reads it, as MIR's
   `would_be_trivially_dead` says.
-- **Refused on import.** A raising operator (the corpus spells none),
-  `pop div` (lowering spells division as `binary /`), `unary ~` and `+`,
-  `unary -` over `index`, fast-math flags on an op that takes none, and a
-  `scalar.cast` to any type but `Bool`, which MIR lowering never emits.
 
-Each op verifies upstream's rule. Each rule has a malformed-op test in
-`pop/scalar/tests.rs`:
+Each op verifies upstream's rule. Each rule has a refused case of
+`tests/dialect_verifier/{pop,index,mojito}/`, named after its op, N2 and IX1
+one for each op:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -2199,9 +2196,8 @@ upstream op of its name, so the family has no gap op.
 | `pop.array_replace` | `POP_ArrayReplaceOp` | `array.replace` | `index`, as `pop.array_get`'s; `mojito_index_form` |
 
 - **Operands.** A replace's are upstream's order, the value then the
-  array. Upstream's repeat takes any number of values and cycles them;
-  MIR's `array.repeat` repeats one, so export refuses a
-  `pop.array_repeat` of any other count.
+  array. A repeat takes any number of values and cycles them, as upstream's
+  does. The emitter builds one of a single value.
 - **Index.** A read's or a replace's index is checked as a
   `kgen.struct_extract`'s (`kgen::aggregate::index_value`), and carries
   its MIR constant form in the same `mojito_index_form` gap (R3093).
@@ -2213,8 +2209,8 @@ upstream op of its name, so the family has no gap op.
 Each op verifies upstream's rule, an element's type read as MIR's
 verifier reads one (`accessible_as`, R3094). A size or an index a
 template's parameter leaves open is judged by the instance that closes
-it, as MIR's `verify_array_op` judges one. Each rule has a malformed-op
-test in `pop/array/tests.rs`:
+it, as MIR's `verify_array_op` judges one. Each rule has a refused case,
+`tests/dialect_verifier/pop/array_{create,repeat,get,replace}_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -2350,10 +2346,6 @@ the family has no gap op.
   `index` lanes, and a template's its own expression, which the
   elaborator closes per instance. A template's mask that is itself a
   constant is refused, as export would read it back as a known one.
-- **Refused on import.** A `simd.make` of one element per lane and a
-  one-operand `simd.shuffle`. MIR's text and its verifier admit both, but
-  no lowering spells either: `pop.simd.splat` splats one element, and
-  `pop.simd.shuffle` always takes two operands.
 - **Effects.** Upstream declares every op `Pure`. Each op declares its
   MIR core row's effects: `MAY_TRAP` for a lane read, a lane write, and a
   shuffle, whose rows keep a lane bound check, and none for the rest. None
@@ -2361,8 +2353,8 @@ the family has no gap op.
 
 Each op verifies upstream's rule. A width or dtype a template's parameter
 leaves open is judged by the instance that closes it, except where
-upstream compares the two slots as spelled. Each rule has a malformed-op
-test in `pop/simd/tests.rs`:
+upstream compares the two slots as spelled. Each rule has a refused case,
+`tests/dialect_verifier/pop/{simd,cast,bitcast}_*`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -2463,9 +2455,6 @@ the registry refuses only the forms it never holds.
   `!kgen.pointer` to the `Scalar`, which upstream's `LowerLIT` flattens to
   that storage; MIR keeps the nominal struct (R3096). A plain `pop.store`
   or `pop.load` compares its element as `accessible_as` does.
-- **Refused on import.** A cmpxchg without a failure ordering and a
-  failure ordering on any other atomic: MIR's text admits both, but the
-  checker always records a cmpxchg's and never another's.
 - **Effects.** Each atomic declares MIR's `atomic` row's effects (reads
   and writes), which an atomic `pop.load` or `pop.store` answers in its
   dead-code test; an external call declares `external_call`'s (any), and
@@ -2476,8 +2465,8 @@ Each op verifies upstream's rule; an ordering, a dtype, or a width a
 template's parameter leaves open is judged by the instance that closes
 it. Upstream's atomic rmw and cmpxchg rules on orderings are LLVM's,
 which the pin reaches only in translation, so the ops leave them to
-`check-llvm-translation`. Each rule has a malformed-op test in
-`pop/atomic/tests.rs` or `pop/call/tests.rs`:
+`check-llvm-translation`. Each rule has a refused case,
+`tests/dialect_verifier/pop/{load,store,atomic,fence,external_call,call_llvm_intrinsic}_*`:
 
 | Rule | Op | Check |
 |---|---|---|

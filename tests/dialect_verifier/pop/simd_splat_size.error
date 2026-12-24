@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.simd_splat` requires a non-negative size

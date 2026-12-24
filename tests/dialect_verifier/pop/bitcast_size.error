@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.bitcast`'s input type kgen.simd <Known(4), Known(float32)> and result type kgen.simd <Known(4), Known(float64)> are cast incompatible

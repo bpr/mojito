@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`pop.string_address` yields the address of a byte, not kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>
