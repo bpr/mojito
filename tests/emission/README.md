@@ -20,11 +20,11 @@ same lines and prints a longer report.
 
 | Directory | What its cases hold |
 | --- | --- |
-| `decls` | slots, parameters, and the collectors a call builds |
-| `exprs` | operands, receivers, subscripts, and members |
+| `decls` | signatures, slots, parameters, and the collectors a call builds |
+| `exprs` | literals, operands, receivers, subscripts, and members |
 | `statements` | control flow and iteration |
 | `params` | compile-time values, branches, and arguments |
-| `lifetimes` | temporaries, and where each value dies |
+| `lifetimes` | loans, temporaries, and where each value dies |
 | `lowering` | what is lowered before the elaborator, and after it |
 
 ## The `# RUN:` lines
@@ -56,10 +56,20 @@ cost seconds in a debug build, and the first two almost nothing.
   positive check matches, in this case, another, or a golden of
   `tests/dialect_passes`. Before keeping any check, change what it reads and
   see it fail.
+- A `CHECK-NOT` guards only the gap between the checks around it. Repeat it in
+  each gap it must hold across.
+- A name is not read in the check that defines it. To state that two parts of
+  a line are equal, capture the first and read it in a `CHECK-SAME`.
+- `{{.*}}` takes the longest match, so one followed by text that the line
+  repeats, as an op's type repeats its operands', skips to the last of them.
+  Spell what stands between, or use `{{[^,]*}}`.
 - An op's callee is named again in its attributes. To count calls, match
   `kgen.func_symbol <"name"`.
 - The program is valid Mojo: the pin compiles it, with a `main` appended when
-  it has none. `union` stands for the pin's `__union`.
+  it has none. `union` stands for the pin's `__union`. A program that
+  `check-lifetimes` refuses, here and in the pin, still emits ops to match. It
+  has a file of its own, whose header says so
+  (`lifetimes/stale_reference.mojo`).
 
 A `CHECK` directive that is misspelled, a name no check defined, and a name
 defined under a `-NOT` are errors.

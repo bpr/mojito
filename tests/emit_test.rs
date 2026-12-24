@@ -72,7 +72,9 @@ use mojito::dialect::types::ExportContext;
 use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit};
 use mojito::mir::text::disassemble_functions;
 use mojito::mir::{MirFunction, MirProgram};
+use mojito::origin::OriginParamId;
 use mojito::token::SourceSpan;
+use mojito::types::ParamDecl;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -1948,6 +1950,141 @@ fn a_dead_nested_def_is_not_declared() {
         "    if c:\n        return 1\n{nested}"
     ))));
     assert!(declares(&program(&format!("    if c:\n{nested}"))));
+}
+
+/// What a body nests is declared before any body is lowered, as upstream
+/// declares a closure's storage before it emits its body: each nested
+/// `def` and lambda, a capturing one's storage with its members and
+/// `__call__`, over the storage's own parameters, and the functions its
+/// defaults and compile-time expressions lift, with the lambdas in them.
+#[test]
+fn a_program_declares_what_its_bodies_nest_before_lowering_any() {
+    let compiled = compile(
+        r"
+def twice(x: Int) -> Int:
+    return x * 2
+
+def outer[n: Int](k: Int) -> Int:
+    comptime c = (lambda (x: Int) -> Int: x + n)(4)
+
+    def plain(x: Int = twice(n)) -> Int:
+        return x + n
+
+    def cap(x: Int = twice(n)) {var k} -> Int:
+        def inner(y: Int) -> Int:
+            return y + n
+
+        return inner(x) + k
+
+    return plain() + cap() + c
+
+def main():
+    print(outer[4](5))
+",
+    );
+    let declared = mojito::emit::declare_program(compiled.checked(), None);
+    assert_eq!(declared.invariant_errors, Vec::<String>::new());
+    let declarations = declared.declarations;
+    for name in emitted_names(&compiled) {
+        assert!(
+            name == "__toplevel__" || declarations.function(&name).is_some(),
+            "`{name}` is emitted undeclared"
+        );
+    }
+    let storage = declarations
+        .structure("outer$cap$__storage")
+        .expect("the closure's storage is declared");
+    let members: Vec<&str> = storage
+        .members
+        .iter()
+        .map(|entry| entry.member.as_str())
+        .collect();
+    assert_eq!(members, ["__call__"]);
+    // Everything lifted under the storage names the storage's parameter, and
+    // everything else the enclosing declaration's.
+    let binder = |name: &str| {
+        let declaration = declarations.function(name).expect("the function declares");
+        declaration.param_decls[0].id().clone()
+    };
+    let own = storage.param_decls[0].id();
+    assert_ne!(*own, binder("outer"));
+    assert_eq!(binder("$default$outer$cap$__storage.cap$x"), *own);
+    assert_eq!(binder("$default$outer$plain$x"), binder("outer"));
+}
+
+/// A struct's row, its initializer's struct prefix, and a function's list hold
+/// every parameter the check declares: an origin binder in place after the
+/// implicit `_mlir_origin` binder its type leaves unbound. A call's solved
+/// arguments bind the argument view, without them.
+#[test]
+fn declares_origin_binders_in_place() {
+    let compiled = compile(
+        r"
+struct View[mut: Bool, //, o: Origin[mut=mut]]:
+    var p: Pointer[Int, Self.o]
+
+    def __init__(out self, p: Pointer[Int, Self.o]):
+        self.p = p
+
+def read[o: ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int:
+    return p[] + n
+
+def main():
+    var x = 3
+    var v = View(Pointer(to=x))
+    print(v.p[], read[n=1](Pointer(to=x)))
+",
+    );
+    let declarations = compiled.declarations();
+    let names = |parameters: &[ParamDecl]| {
+        parameters
+            .iter()
+            .map(|parameter| parameter.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    let view = declarations.structure("View").expect("`View` is declared");
+    assert_eq!(names(&view.param_decls), ["mut", "$_mlir_origin_o", "o"]);
+    assert!(view.argument_binders().next().is_none());
+    let function = |name: &str| declarations.function(name).expect("the function declares");
+    assert_eq!(
+        names(&function("View.__init__").param_decls),
+        ["mut", "$_mlir_origin_o", "o"]
+    );
+    let read = function("read");
+    assert_eq!(names(&read.param_decls), ["$_mlir_origin_o", "o", "n"]);
+    assert_eq!(names(&read.argument_view()), ["n"]);
+}
+
+/// An origin binder whose type names a raw sibling as its `_mlir_origin`, the
+/// implicit one of an alias-typed `[o: O]` or a spelled
+/// `o: Origin[mut=m, _mlir_origin=r]`, records the link.
+#[test]
+fn an_origin_binder_records_its_raw_sibling() {
+    let compiled = compile(include_str!(
+        "../assets/ok/origin_alias_binder_mutability.mojo"
+    ));
+    for callee in ["by_ref", "by_pointer", "spelled"] {
+        let parameters = &compiled
+            .declarations()
+            .function(callee)
+            .expect("the function declares")
+            .param_decls;
+        assert!(
+            matches!(
+                parameters.as_slice(),
+                [
+                    ParamDecl::Value { .. },
+                    ParamDecl::Origin { lit: true, .. },
+                    ParamDecl::Origin {
+                        lit: false,
+                        mlir_origin: Some(OriginParamId(1)),
+                        ..
+                    },
+                ]
+            ),
+            "{callee} declares {parameters:?}"
+        );
+    }
 }
 
 #[test]

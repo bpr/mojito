@@ -115,7 +115,7 @@ to evolve under the `0.x` compatibility rules.
   source, and `CompiledProgram::module_at` a compiled program's module at a
   later `ModuleStage`. The tests of what is emitted are now Mojo programs with
   `# CHECK` lines under `tests/emission/`, as upstream's `mojo-parser` tests
-  are, in place of the first 63 tests that matched MIR (R3507).
+  are, in place of the first 117 tests that matched MIR (R3507, R3511).
 
 - A program's declarations are now built by the emitter's own crate, as in
   Mojo: `declare_program` and `Declared` moved from `mojito::mir` to

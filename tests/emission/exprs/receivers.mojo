@@ -75,3 +75,23 @@ def copied_receiver():
     var counter = CopiedCounter(40)
     print(counter.take_param[2]())
     print(counter.value)
+
+
+# A call of a requirement through a bound raises the error the requirement
+# declares: its flag comes before its result, and its error goes to a slot it
+# takes last.
+trait Fallible:
+    def run(self) raises -> Int:
+        ...
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "invoke"
+# CHECK: ^{{.*}}([[VALUE:[a-z0-9_]+]]: lit.ref <
+# CHECK: [[ERROR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error",{{.*}}lit.ref <lit.struct <"Error" []>
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[VALUE]])
+# CHECK-NEXT: [[RAISED:[a-z0-9_]+]], [[RESULT:[a-z0-9_]+]] = kgen.call_param ([[RECEIVER]], [[ERROR]]) [] [callee: kgen.get_witness <{{.*}}, "Fallible", "__trait_dispatch.run$ov$"{{.*}}-> (lit.struct <"Bool" []>, lit.struct <"SIMD"
+# CHECK-NEXT: hlcf.if ([[RAISED]])
+# CHECK: lit.error_return
+# CHECK: hlcf.return [[RESULT]]
+def invoke[T: Fallible](value: T) raises -> Int:
+    return value.run()

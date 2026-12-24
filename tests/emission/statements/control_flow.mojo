@@ -197,3 +197,21 @@ def loops():
         elif i == 1:
             pass
         print(i)
+
+
+# A `break` out of a `try` stays a `break` of the loop's label, in the `try`'s
+# body. (The outer `try` is the loop's own, around `__next__`.)
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "break_crossing_try"
+# CHECK: hlcf.loop () [] [label: builtin.string [[LOOP:"loop<[0-9]+>"]]]
+# CHECK: lit.try () [] [label: builtin.string "try<0>"
+# CHECK: lit.try () [] [label: builtin.string "try<1>"
+# CHECK-NEXT: {
+# CHECK-NEXT: ^
+# CHECK-NEXT: hlcf.break () [] [label: builtin.string [[LOOP]]]
+# CHECK-NEXT: }
+def break_crossing_try():
+    for i in range(3):
+        try:
+            break
+        finally:
+            print(i)

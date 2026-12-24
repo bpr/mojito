@@ -2039,3 +2039,66 @@ fn module_scope_desugars_run_their_spliced_statements() {
     .expect("the module runs");
     assert_eq!(out, "2 1\nenter\n3\nexit\n");
 }
+
+/// The programs whose calls bind origin, value, and callable parameters
+/// (`tests/emission/params/arguments.mojo` holds what each call applies) run
+/// at the arguments their calls solve.
+#[test]
+fn calls_run_at_the_arguments_they_solve() {
+    for (source, output) in [
+        (
+            "struct View[mut: Bool, //, o: Origin[mut=mut]]:\n    var p: Pointer[Int, Self.o]\n    def __init__(out self, p: Pointer[Int, Self.o]):\n        self.p = p\n\ndef read[o: ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + n\n\ndef main():\n    var x = 3\n    var v = View(Pointer(to=x))\n    print(v.p[], read[n=1](Pointer(to=x)))\n",
+            "3 4\n",
+        ),
+        (
+            "struct Holder:\n    var x: Int\n    def __init__(out self, x: Int):\n        self.x = x\n    def read[o: ImmOrigin, n: Int](self, p: Pointer[Int, o]) -> Int:\n        return p[] + n + self.x\n\ndef free[o: ImmOrigin, k: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + k\n\ndef main():\n    var v = 5\n    var h = Holder(2)\n    var p = Pointer(to=v)\n    var a = h.read[n=3](p)\n    var b = free[origin_of(v), 4](p)\n    print(a, b)\n",
+            "10 9\n",
+        ),
+        (
+            "struct Holder:\n    var x: Int\n    def __init__(out self, x: Int):\n        self.x = x\n    def read[o: ImmOrigin, n: Int](self, p: Pointer[Int, o]) -> Int:\n        return p[] + n + self.x\n\ndef flag[mut: Bool, //, o: Origin[mut=mut], k: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + k\n\ndef main():\n    var v = 5\n    var h = Holder(2)\n    var p = Pointer(to=v)\n    print(h.read[n=3](p), flag[k=4](p))\n",
+            "10 9\n",
+        ),
+        (
+            "struct Holder[o: ImmOrigin]:\n    var r: Pointer[Int, Self.o]._mlir_lit_ref\n\n    def __init__(out self, p: Pointer[Int, Self.o]):\n        self.r = __get_mvalue_as_litref(p[])\n\n\ndef main():\n    var x = 7\n    var h = Holder(Pointer(to=x))\n    var p = Pointer(_mlir_value=h.r)\n    print(p[])\n",
+            "7\n",
+        ),
+        (
+            "def take(s: StringSpan) -> Int:\n    return s.byte_length()\n\n\ndef join(a: Int, sep: StringSpan = \" \") -> Int:\n    return a + sep.byte_length()\n\n\ndef main():\n    var s = String(\"abc\")\n    print(take(s), take(\"xy\"), join(1))\n",
+            "3 2 2\n",
+        ),
+        (
+            "struct View[view_mut: Bool, //, view_origin: Origin[mut=view_mut]]:\n    var src: Pointer[List[Int], Self.view_origin]\n\n    def __init__(out self, ref[Self.view_origin] xs: List[Int]):\n        self.src = Pointer(to=xs)\n\n    def first(self) -> Int:\n        return self.src[][0]\n\n\nstruct Box:\n    var items: List[Int]\n\n    def __init__(out self):\n        self.items = [7, 8]\n\n    def view(ref self) -> View[origin_of(self.items)]:\n        return View(self.items)\n\n    def view_mut(mut self) -> View[origin_of(self.items)]:\n        return View(self.items)\n\n    def view_read(self) -> View[origin_of(self.items)]:\n        return View(self.items)\n\n\ndef main():\n    var b = Box()\n    print(b.view().first(), b.view_mut().first(), b.view_read().first())\n",
+            "7 7 7\n",
+        ),
+        (
+            "def increment(value: Int) -> Int:\n    return value + 1\n\ndef decrement(value: Int) -> Int:\n    return value - 1\n\ndef twice[n: Int]() -> Int:\n    return n * 2\n\ndef run_earlier[k: Int, f: def() thin -> Int = twice[k]]() -> Int:\n    return f()\n\ndef conditional[enabled: Bool = False, callback: def(Int) thin -> Int = increment if enabled else decrement](value: Int) -> Int:\n    return callback(value)\n\ndef mid[j: Int]() -> Int:\n    return run_earlier[j + 1]()\n\ndef open_choice[e: Bool]() -> Int:\n    return conditional[e](10)\n\ndef main():\n    print(run_earlier[5]())\n    print(mid[3]())\n    print(conditional(10))\n    print(conditional[True](10))\n    print(open_choice[True]() + open_choice[False]())\n",
+            "10\n8\n9\n11\n20\n",
+        ),
+        (
+            "def twice[n: Int]() -> Int:\n    return n * 2\n\ndef pick[k: Int, e: Bool, f: def() thin -> Int = twice[k] if e else twice[0]]() -> Int:\n    return f()\n\ndef outer[j: Int, b: Bool]() -> Int:\n    return pick[j, b]()\n\ndef main():\n    print(outer[3, True]() + outer[3, False]())\n",
+            "6\n",
+        ),
+        (
+            "def first[o: ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + n\n\ncomptime plus_six = first[_, 6]\ncomptime again = plus_six\n\ndef main():\n    var y = 2\n    print(again(Pointer(to=y)))\n",
+            "8\n",
+        ),
+        (
+            "def first[o: ImmOrigin, n: Int](ref[o] x: Int) -> Int:\n    return x + n\n\ncomptime plus_six = first[_, 6]\n\ndef main():\n    var y = 2\n    print(plus_six(y))\n",
+            "8\n",
+        ),
+        (
+            include_str!("../assets/ok/ref_receiver_own_origin_temporary.mojo"),
+            "2 1 3\n4 5\n6 6\n",
+        ),
+        (
+            include_str!("../assets/ok/function_bracket_unbound_origin_marker.mojo"),
+            "8\n23\n",
+        ),
+        (
+            include_str!("../assets/ok/origin_alias_binder_mutability.mojo"),
+            "True\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\n",
+        ),
+    ] {
+        assert_eq!(vm(source), output, "{source}");
+    }
+}

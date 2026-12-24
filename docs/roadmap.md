@@ -1338,9 +1338,9 @@ assert on MIR assert on ops, so that nothing holds `mojito-mir` in place but
 its own tests. A test of what the emitter builds is a case of
 `tests/emission/`, in the shape of upstream's `Mojo/test/mojo-parser`: a Mojo
 program with the ops it expects written beside it
-(`tests/emission/README.md`). The first 63 tests of `tests/mir_test.rs` were
-ported on 2026-12-24 (R3507). The dialect crate's own tests are the
-`waist-w4c-op-tests` track.
+(`tests/emission/README.md`). The first 117 tests of `tests/mir_test.rs`
+were ported on 2026-12-24 (R3507, R3511), and 76 are left. The dialect
+crate's own tests are the `waist-w4c-op-tests` track.
 
 - [ ] **R3535 A test expects a refusal its fixture no longer makes**
 
@@ -1355,36 +1355,27 @@ ported on 2026-12-24 (R3507). The dialect crate's own tests are the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3511 The tests of declarations, calls, and loans assert on MIR
-  instructions**
-
-  Slice W4.11i2 of `docs/pliron-backend-pivot-plan.md`. The 54 tests of
-  `tests/mir_test.rs` from line 264 to line 3031 match `MirInstr` in the
-  export of what the emitter built.
-  - Port each to a case under `tests/emission/`, at the earliest stage that
-    shows its claim, and see each check fail on a changed input before the
-    original goes.
-  - Those that read only declarations (lines 346, 582, and 1438 to 1639)
-    assert on `CompiledProgram::declarations()` in `tests/emit_test.rs`.
-  - Line 1642 is a checker error and goes to `tests/checker_test.rs`.
-  - Lines 628 and 718 also edit MIR for its verifier. That half is a case of
-    `tests/dialect_verifier/`, or of `tests/dialect_passes/check-lifetimes/`
-    where the lifetime scan holds the rule.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3512 The tests of iteration, operands, closures, and callables
   assert on MIR instructions**
 
-  Slice W4.11i3 of `docs/pliron-backend-pivot-plan.md`. The 76 tests of
-  `tests/mir_test.rs` from line 3034 to its end, ported as R3511's are.
-  - Lines 5415 to 5501 read function names alone.
-  - Line 5504 is a checker error.
-  - Lines 5118, 5184, and 5526 each have a half that edits MIR for its
-    verifier, ported as R3511's are.
+  Slice W4.11i3 of `docs/pliron-backend-pivot-plan.md`. The 76 tests left in
+  `tests/mir_test.rs` match `MirInstr` in the export of what the emitter
+  built.
+  - Port each to a case under `tests/emission/`, at the earliest stage that
+    shows its claim, and see each check fail on a changed program before the
+    original goes. An output comparison goes to `tests/vm_test.rs`.
+  - Five read function names alone, from
+    `inferred_bound_generic_call_is_served_by_its_template` to
+    `conflict_retained_template_keeps_dispatch_and_adapter_under_the_compiler`.
+  - `generic_function_value_does_not_convert_to_a_concrete_callable` is a
+    checker error.
+  - Three have a half that edits MIR for its verifier, a case of
+    `tests/dialect_verifier/`:
+    `callable_type_bound_is_retained_and_verifies_its_requirement_calls`,
+    `nominal_indirect_call_mir_retains_and_verifies_the_selected_overload`,
+    and `subtree_loan_shapes_verify_terminal_only`.
   - Done when `tests/mir_test.rs` is deleted.
-  - Depends on R3511, which empties the first half of the file and its
-    helpers.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3513 The other front-end tests read a program through MIR**

@@ -3,6 +3,18 @@
 # What a declaration's slot holds: its type, and when it is defined.
 
 
+# An argument's slot has the parameter's type, and an annotated variable's has
+# the annotation's: the literal is stored as a `Float64`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "widen"
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(uint)
+# CHECK: [[Y:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"y", {{.*}}lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(float64)
+# CHECK: [[THREE:[a-z0-9_]+]] = kgen.struct_create ({{.*}}) {{.*}}-> (lit.struct <"SIMD" [{{.*}}Dtype(float64)
+# CHECK-NEXT: lit.ref_store ([[THREE]], [[Y]])
+def widen(x: UInt):
+    var y: Float64 = 3
+    print(x, y)
+
+
 def choose(ref left: Int, ref right: Int, first: Bool) -> ref[left, right] Int:
     if first:
         return left

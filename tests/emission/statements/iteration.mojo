@@ -24,6 +24,29 @@ def comprehension_iterator(l: List[Int]):
     print(c[1])
 
 
+# Each clause of a comprehension binds its target in a scope of its own, so
+# each has a slot apart from the outer `x` and from the other's.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comprehension_targets"
+# CHECK: [[X:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"x"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"x$shadow
+# CHECK: [[SECOND:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"x$shadow
+# CHECK-NOT: mojito.var <"x$shadow
+# CHECK: lit.ref_store ({{.*}}, [[X]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[X]])
+# CHECK: lit.ref_store ({{.*}}, [[FIRST]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[X]])
+# CHECK: lit.ref_load ([[FIRST]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[X]])
+# CHECK: lit.ref_store ({{.*}}, [[SECOND]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[X]])
+# CHECK: lit.ref_load ([[SECOND]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[X]])
+def comprehension_targets():
+    var x = 100
+    var result = [x for x in range(2) for x in range(x + 1)]
+    print(x, result)
+
+
 # `for x in l^` holds the source in a slot of its own, and `__iter__` moves it
 # into its owned receiver.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "owned_iteration"

@@ -642,6 +642,8 @@ fn rejects_cross_type_equality() {
 fn rejects_undefined_variable() {
     let e = err("var x: Int = y\n");
     assert_eq!(e, TypeError::UndefinedVariable("y".into()));
+    let e = err("def bad() -> Int:\n    return missing\n");
+    assert_eq!(e, TypeError::UndefinedVariable("missing".into()));
 }
 
 #[test]

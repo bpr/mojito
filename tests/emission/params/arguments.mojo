@@ -1,0 +1,335 @@
+# RUN: mojito import-mojo %s | FileCheck %s
+
+# What a call applies to its callee: a value for every parameter the callee
+# declares, in order, an origin binder's implicit `_mlir_origin` and `mut=`
+# binders among them. Upstream's `lit.call` names its callee the same way.
+
+from std.origin import _LitOriginTypeOfMut
+
+
+struct Holder:
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def read[o: ImmOrigin, n: Int](self, p: Pointer[Int, o]) -> Int:
+        return p[] + n + self.x
+
+
+def free[o: ImmOrigin, k: Int](p: Pointer[Int, o]) -> Int:
+    return p[] + k
+
+
+def flag[
+    mut: Bool, //, o: Origin[mut=mut], k: Int
+](p: Pointer[Int, o]) -> Int:
+    return p[] + k
+
+
+# Each call applies its callee's whole list: `h.read[n=3](p)` infers `o` and
+# the implicit binder ahead of it from `p`, and `flag[k=4](p)` its `mut=` too.
+# `free[origin_of(v), 4](p)` spells its origin, which is recorded by its
+# binder's name and has no run-time value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "whole_lists"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Holder.read", [Origin<[[V:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[V]], Origin>, Val(<{{.*}} | Constant(Int(3))>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("n"), false, Absent>]>]: <
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"free", [Origin<MutCast<[[V]] : lit.origin <Known(false)>>, Origin>, Origin<MutCast<[[V]] : lit.origin <Known(false)>>, Origin>, Val(<{{.*}} | Constant(Int(4))>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("o"), false, Absent>, <Some("k"), false, Absent>]>]: <
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"flag", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[V]], Origin>, Origin<[[V]], Origin>, Val(<{{.*}} | Constant(Int(4))>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("k"), false, Absent>]>]: <
+def whole_lists():
+    var v = 5
+    var h = Holder(2)
+    var p = Pointer(to=v)
+    print(h.read[n=3](p))
+    print(free[origin_of(v), 4](p))
+    print(flag[k=4](p))
+
+
+struct Viewer[o: ImmOrigin]:
+    var r: Pointer[Int, Self.o]._mlir_lit_ref
+
+    def __init__(out self, p: Pointer[Int, Self.o]):
+        self.r = __get_mvalue_as_litref(p[])
+
+
+# A construction applies the instance it builds as its struct prefix.
+# `Pointer(to=x)` builds a mutable pointer. `Pointer(_mlir_value=h.r)`, over
+# the reference an `ImmOrigin` holder keeps, builds an immutable one, though
+# the origin's owner is a `var`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "constructions"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__init__$ov${{.*}}$kw$to", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Ty({{.*}}), Origin<[[X:Local\([0-9]+\)]], Origin>
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__init__$ov${{.*}}$kw$_mlir_value", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Ty({{.*}}), Origin<[[X]], Origin>
+def constructions():
+    var x = 7
+    var h = Viewer(Pointer(to=x))
+    var p = Pointer(_mlir_value=h.r)
+    print(p[])
+
+
+def take(s: StringSpan) -> Int:
+    return s.byte_length()
+
+
+def join(a: Int, sep: StringSpan = "--") -> Int:
+    return a + sep.byte_length()
+
+
+# So does a conversion. A `String` builds a view of its place, a literal a
+# `StaticString`, and the default `sep: StringSpan = "--"` applies its checked
+# conversion, never the parameter type's unbound `StringSpan[?, _]`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "conversions"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[S]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S]], Origin>, Origin<[[S]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>, Val(<kgen.string {{ *}}| Constant(KgenString("xy"))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>, Val(<kgen.string {{ *}}| Constant(KgenString("--"))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"join", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>] : kgen.generator
+def conversions():
+    var s = String("abc")
+    print(take(s))
+    print(take("xy"))
+    print(join(1))
+
+
+struct View[view_mut: Bool, //, view_origin: Origin[mut=view_mut]]:
+    var src: Pointer[List[Int], Self.view_origin]
+
+    def __init__(out self, ref[Self.view_origin] xs: List[Int]):
+        self.src = Pointer(to=xs)
+
+
+# Over its receiver's own origin, a `ref self` method's construction reads the
+# method's implicit `self_is_mut`. A `mut self` or a read `self` closes the
+# slot.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(<lit.struct <"Bool" []> | StructValue<["_mlir_value": <{{[^|]*}}| DeclRef(<"Box.view", 0, "$self_is_mut">)>], <lit.struct <"Bool" []> | Apply<"$scalar_from_storage" [<{{[^|]*}}| DeclRef(<"Box.view", 0, "$self_is_mut">)>]>>>>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
+# CHECK-SAME: , Origin<Field<[[SELF]], "items">, Origin>] : kgen.generator
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view_mut"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
+# CHECK-SAME: , Origin<Field<[[SELF]], "items">, Origin>] : kgen.generator
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view_read"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
+# CHECK-SAME: , Origin<Field<[[SELF]], "items">, Origin>] : kgen.generator
+struct Box:
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = [7, 8]
+
+    def view(ref self) -> View[origin_of(self.items)]:
+        return View(self.items)
+
+    def view_mut(mut self) -> View[origin_of(self.items)]:
+        return View(self.items)
+
+    def view_read(self) -> View[origin_of(self.items)]:
+        return View(self.items)
+
+
+struct S:
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+    def peek[o: Origin](ref[o] self) -> Int:
+        return self.x
+
+    def first[o: Origin](ref[o] self) -> ref[o] Self:
+        return self
+
+
+def by[o: Origin](ref[o] s: S) -> ref[o] S:
+    return s
+
+
+# An origin binder only the `ref[o] self` clause names binds from the
+# receiver, the call's first argument, whether that is a temporary, a pointer's
+# pointee, or the explicit argument of `S.peek(x)`. A free `ref[o]` parameter
+# binds from its argument the same way. A temporary's origin is immutable.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "receiver_origins"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__init__$ov${{.*}}$kw$to", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Ty(lit.struct <"S" []>), Origin<[[S:Local\([0-9]+\)]], Origin>
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S]], Origin>, Origin<[[S]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.first", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S]], Origin>, Origin<[[S]], Origin>] : kgen.generator
+def receiver_origins():
+    var s = S(1)
+    var p = Pointer(to=s)
+    print(S(2).peek())
+    print(p[].peek())
+    print(S.peek(S(3)))
+    print(S(4).first().x)
+    print(by(S(5)).x)
+    print(by(s).x)
+
+
+def increment(value: Int) -> Int:
+    return value + 1
+
+
+def decrement(value: Int) -> Int:
+    return value - 1
+
+
+def twice[n: Int]() -> Int:
+    return n * 2
+
+
+def run_earlier[k: Int, f: def() thin -> Int = twice[k]]() -> Int:
+    return f()
+
+
+def conditional[
+    enabled: Bool = False,
+    callback: def(Int) thin -> Int = increment if enabled else decrement,
+](value: Int) -> Int:
+    return callback(value)
+
+
+# An omitted callable default that reads earlier parameters holds its value at
+# the call's binding of them: `twice[k]` at `k = 5` is `twice[5]`, and a
+# conditional the call decides is its arm.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "decided_defaults"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(<{{.*}} | Constant(Int(5))>), Val(<{{[^|]*}} | Constant(FuncSymbol<"twice" [Val(<{{.*}} | Constant(Int(5))>)]>)>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(<{{[^|]*}} | Constant(Bool(false))>), Val(<{{[^|]*}} | Constant(FuncSymbol<"decrement" []>)>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(<{{[^|]*}} | Constant(Bool(true))>), Val(<{{[^|]*}} | Constant(FuncSymbol<"increment" []>)>)] : kgen.generator
+def decided_defaults():
+    print(run_earlier[5]())
+    print(conditional(10))
+    print(conditional[True](10))
+
+
+# Over the caller's open `j`, `twice[k]` at `k = j + 1` is `twice[j + 1]`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "default_over_an_open_binder"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(<[[SUM:.* \| Op<add \[.*DeclRef\(<"default_over_an_open_binder", 0, "j">\)>, .*Constant\(Int\(1\)\)>\]>]]>), Val(<{{[^|]*}} |
+# CHECK-SAME: Constant(FuncSymbol<"twice" [Val(<[[SUM]]>)]>)>)] : kgen.generator
+def default_over_an_open_binder[j: Int]() -> Int:
+    return run_earlier[j + 1]()
+
+
+# A conditional the call leaves open is a `cond` over the caller's parameter.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "open_condition"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(<{{.*}} | DeclRef(<"open_condition", 0, "e">)>), Val(<{{.*}} | Op<cond [<{{.*}} | DeclRef(<"open_condition", 0, "e">)>, <{{.*}} | Constant(FuncSymbol<"increment" []>)>, <{{.*}} | Constant(FuncSymbol<"decrement" []>)>]>>)] : kgen.generator
+def open_condition[e: Bool]() -> Int:
+    return conditional[e](10)
+
+
+def pick[
+    k: Int, e: Bool, f: def() thin -> Int = twice[k] if e else twice[0]
+]() -> Int:
+    return f()
+
+
+# An arm of it that specializes over the caller's parameter (`twice[k]` at
+# `k = j`) is a `BindParams` over `twice`'s symbol, upstream's
+# `#kgen.bind_params`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "open_condition_over_binders"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pick", [{{.*}} | Op<cond [<{{.*}} | DeclRef(<"open_condition_over_binders", 1, "b">)>, <{{.*}} | BindParams<{{.*}}"twice"{{.*}}DeclRef(<"open_condition_over_binders", 0, "j">){{.*}}, <{{.*}} | Constant(FuncSymbol<"twice" [Val(<{{.*}} | Constant(Int(0))>)]>)>]>>)] : kgen.generator
+def open_condition_over_binders[j: Int, b: Bool]() -> Int:
+    return pick[j, b]()
+
+
+def plus[o: ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int:
+    return p[] + n
+
+
+def pair[o: ImmOrigin, n: Int, m: Int](p: Pointer[Int, o]) -> Int:
+    return p[] * n + m
+
+
+def by_place[o: ImmOrigin, n: Int](ref[o] x: Int) -> Int:
+    return x + n
+
+
+comptime plus_six = plus[_, 6]
+comptime again = plus_six
+comptime scaled = pair[_, 10, 3]
+comptime place_plus_six = by_place[_, 6]
+
+
+# A call through an alias that leaves an origin binder open (`plus[_, 6]`), or
+# through an alias of that alias, is the call of the aliased function at its
+# whole list: the open slot and the implicit binder ahead of it hold the
+# origin the argument has, and the others the bracket's values.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "alias_holes"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"plus", [Origin<[[Y:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[Y]], Origin>, Val(<{{.*}} | Constant(Int(6))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"pair", [Origin<[[Y]], Origin>, Origin<[[Y]], Origin>, Val(<{{.*}} | Constant(Int(10))>), Val(<{{.*}} | Constant(Int(3))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"plus", [Origin<[[Y]], Origin>, Origin<[[Y]], Origin>, Val(<{{.*}} | Constant(Int(6))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_place", [Origin<[[Y]], Origin>, Origin<[[Y]], Origin>, Val(<{{.*}} | Constant(Int(6))>)] : kgen.generator
+def alias_holes():
+    var y = 2
+    print(plus_six(Pointer(to=y)))
+    print(scaled(Pointer(to=y)))
+    print(again(Pointer(to=y)))
+    print(place_plus_six(y))
+
+
+comptime O = Origin
+
+
+def by_ref[o: O](ref[o] x: Int) -> Bool:
+    return o.mut
+
+
+def by_pointer[o: O](p: Pointer[Int, o]) -> Bool:
+    return o.mut
+
+
+def spelled[
+    m: Bool, r: _LitOriginTypeOfMut[m], //, o: Origin[mut=m, _mlir_origin=r]
+](ref[o] x: Int) -> Bool:
+    return m
+
+
+# An origin binder whose type names a raw sibling as its `_mlir_origin`, the
+# implicit one of `[o: O]` or a spelled one, binds that sibling and its `mut=`
+# binder from the origin it takes itself. Each callee is called mutably, then
+# immutably, `by_ref` twice.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "raw_origins"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[N:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[N]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[N]], Origin>, Origin<[[N]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<MutCast<[[N]] : lit.origin <Known(false)>>, Origin>, Origin<MutCast<[[N]] : lit.origin <Known(false)>>, Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[N]], Origin>, Origin<[[N]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[N]], Origin>, Origin<[[N]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"spelled", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[N]], Origin>, Origin<[[N]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"spelled", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<[[TMP:Local\([0-9]+\)]], Origin>
+# CHECK-SAME: , Origin<[[TMP]], Origin>] : kgen.generator
+def raw_origins():
+    var n = 4
+    print(by_ref(n))
+    print(by_ref(4))
+    print(by_ref[origin_of(n)](n))
+    print(by_ref[ImmOrigin(origin_of(n))](n))
+    print(by_pointer(Pointer(to=n)))
+    var q: Pointer[Int, ImmOrigin(origin_of(n))] = Pointer(to=n)
+    print(by_pointer(q))
+    print(spelled(n))
+    print(spelled(4))
+
+
+@fieldwise_init
+struct Counter:
+    var bias: Int
+
+    def size[T: Copyable & Movable & Deinitable](self, var **options: T) -> Int:
+        return self.bias + len(options)
+
+
+# A generic method's inferred parameter is applied too.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "method_parameters"
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Counter.size", [Ty(lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>)] : kgen.generator
+def method_parameters():
+    var counter = Counter(10)
+    print(counter.size(left=1, right=2))

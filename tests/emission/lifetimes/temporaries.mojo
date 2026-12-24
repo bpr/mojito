@@ -315,3 +315,23 @@ def copied_receiver():
 def slice_result():
     var xs: List[Int] = [0, 1, 2, 3]
     print(xs[::2])
+
+
+# In `s = String(StringSpan(s))` the view borrows what the store replaces. It
+# dies after the call and before the store into `s`, because upstream destroys
+# the temporary at the call.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "assigned_over_its_source"
+# CHECK: [[S:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"s"
+# CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"StringSpan"
+# CHECK: [[VIEW:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String"
+# CHECK-NEXT: lit.ref_store ([[VIEW]], [[TMP]])
+# CHECK-NOT: mojito.destroy ([[TMP]])
+# CHECK-NOT: lit.ref_store ({{.*}}, [[S]])
+# CHECK: [[NEW:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__$ov$$u2A$Ts
+# CHECK-NOT: lit.ref_store ({{.*}}, [[S]])
+# CHECK: mojito.destroy ([[TMP]])
+# CHECK: lit.ref_store ([[NEW]], [[S]])
+def assigned_over_its_source():
+    var s = String("abc")
+    s = String(StringSpan(s))
+    print(s)
