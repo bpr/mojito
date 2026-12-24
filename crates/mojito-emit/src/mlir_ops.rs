@@ -147,9 +147,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// Build the operands of `expression`, an inline op nothing reads, when
-    /// it is a `pop.array` value op, as upstream erases an unused op before
-    /// its result is destroyed. Whether it is one.
+    /// Build the operands of `expression`, an inline op nothing reads, when it
+    /// is a `pop.array` value op, as upstream erases an unused op before its
+    /// result is destroyed: each but a place, which nothing then reads
+    /// ([`Self::unread_place`]), a temporary owning storage held in a hidden
+    /// slot that destroys it. Whether it is one.
     pub fn discard_array_op(
         &mut self,
         ctx: &mut Context,
@@ -171,7 +173,13 @@ impl Emitter<'_> {
             });
         if unused {
             for operand in &self.handled(expression).children {
-                self.array_operand(ctx, operand)?;
+                if self.unread_place(operand) {
+                    continue;
+                }
+                let value = self.value(ctx, operand)?;
+                if self.owned_operand_ty(operand).is_some() {
+                    self.temporary_operand_slot(ctx, operand, value, ARRAY_SLOT)?;
+                }
             }
         }
         Ok(unused)
@@ -532,10 +540,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let Some(ty) = node.ty.clone().filter(|ty| {
-            owns_droppable_storage(ty)
-                && !matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. })
-        }) else {
+        let Some(ty) = self.owned_operand_ty(operand) else {
             return self.value(ctx, operand);
         };
         if self.names_place(operand) && self.field_chain(operand) {
@@ -547,6 +552,18 @@ impl Emitter<'_> {
         let value = self.value(ctx, operand)?;
         let slot = self.temporary_operand_slot(ctx, operand, value, ARRAY_SLOT)?;
         self.slot_bits(ctx, slot, (&location, &ty))
+    }
+
+    /// The type of `operand` when it is concrete and owns droppable storage.
+    fn owned_operand_ty(&self, operand: &HirExpr) -> Option<Ty> {
+        self.tables
+            .expression(self.handled(operand).node)?
+            .ty
+            .clone()
+            .filter(|ty| {
+                owns_droppable_storage(ty)
+                    && !matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. })
+            })
     }
 
     /// The hidden slot, named `prefix` and its register, that `value`, the

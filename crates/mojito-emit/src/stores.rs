@@ -31,9 +31,8 @@ use crate::walruses::Stored;
 
 /// The store plan of subscript `node` when it designates an element by a
 /// compile-time index (`t[0]` of a `Tuple`) through its getter's
-/// reference, a place a store writes and an in-place dunder updates where
-/// it lies, as the lowering's `place` and `lower_augmented_subscript`
-/// take it.
+/// reference, a place a store writes and an in-place dunder updates where it
+/// lies.
 pub fn element_store(node: &CheckedExpr) -> Option<&CheckedSubscriptStore> {
     let CheckedOp::Index {
         index: CheckedParamArg::Attribute { .. },
@@ -119,9 +118,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The store of `value` into subscript `target`, whose core is
-    /// `node`, as the lowering's `lower_subscript_reference_set` and
-    /// `lower_subscript_set` store it.
+    /// The store of `value` into subscript `target`, whose core is `node`.
     pub fn subscript_store(
         &mut self,
         ctx: &mut Context,
@@ -144,10 +141,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Open the setter subscript `target`, whose core is `node`, stores
-    /// through, as the lowering's `lower_subscript_setter` does: the
-    /// receiver and the indexes at the setter's setup, then what `between`
-    /// evaluates over the setter's contract and the source its value is
-    /// passed as (a plain store's value; nothing for a destructured leaf,
+    /// through: the receiver and the indexes at the setter's setup, then what
+    /// `between` evaluates over the setter's contract and the source its value
+    /// is passed as (a plain store's value; nothing for a destructured leaf,
     /// whose value comes after every destination), then the setter's raise
     /// flag.
     pub fn open_setter<'e, 'n, R>(
@@ -377,11 +373,10 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Destroy the `element` the reference `handle` addresses before a
-    /// store at `location` writes through it, as the lowering's
-    /// `destroy_pointee` does: nothing for a trivially register-passable
-    /// element, else the `mojito.pointer_destroy` at index 0, naming the
-    /// element's destructor as `name_teardown_destructors` names it.
+    /// Destroy the `element` the reference `handle` addresses before a store
+    /// at `location` writes through it: nothing for a trivially
+    /// register-passable element, else the `mojito.pointer_destroy` at index
+    /// 0, naming the element's destructor.
     pub fn destroy_pointee(
         &mut self,
         ctx: &mut Context,
@@ -407,12 +402,10 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The place of the element compile-time-indexed subscript `target`,
-    /// whose core is `node`, designates, as the lowering's
-    /// `materialize_reference_result_place` builds it: the handle its
-    /// getter in `plan` returns, held in its hidden `$call_ref_r<N>` slot
-    /// with the loans of a place `written` through when the store writes
-    /// it.
+    /// The place of the element compile-time-indexed subscript `target`, whose
+    /// core is `node`, designates: the handle its getter in `plan` returns,
+    /// held in its hidden `$call_ref_r<N>` slot with the loans of a place
+    /// `written` through when the store writes it.
     pub fn element_place(
         &mut self,
         ctx: &mut Context,
@@ -441,8 +434,7 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    /// The receiver `receiver` the in-place dunder `contract` updates,
-    /// as the lowering's `lower_call_receiver` builds it.
+    /// The receiver `receiver` the in-place dunder `contract` updates.
     fn in_place_receiver(
         &mut self,
         ctx: &mut Context,
@@ -454,9 +446,8 @@ impl<'a> Emitter<'a> {
         self.receiver(ctx, contract, receiver, lends)
     }
 
-    /// The right-hand side `value` of an augmented assignment as the
-    /// argument of its in-place dunder `contract`, as the lowering's
-    /// `lower_in_place_operand` lowers it: a view temporary anchors its
+    /// The right-hand side `value` of an augmented assignment as the argument
+    /// of its in-place dunder `contract`: a view temporary anchors its
     /// borrowed source through the call.
     fn in_place_operand(
         &mut self,
@@ -476,9 +467,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call of in-place dunder `contract` at `site` on `receiver` with
-    /// `operand`, its right-hand side `value` built, as the lowering's
-    /// `emit_in_place_dunder` builds it: its boundary invalidations, then
-    /// the call, its error converted as the site's.
+    /// `operand`, its right-hand side `value` built: its boundary
+    /// invalidations, then the call, its error converted as the site's.
     fn in_place_dunder(
         &mut self,
         ctx: &mut Context,
@@ -522,11 +512,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// The augmented store into subscript `target`, whose core is `node`,
-    /// through its getter's mutable reference, as the lowering's
-    /// `finish_reference_augmented_store` builds it: the getter's handle,
-    /// read down to the element's reference and held in its hidden
-    /// `$call_ref_r<N>` slot, then the dunder `inplace` on the referent
-    /// through that slot, its right-hand side built after the lvalue.
+    /// through its getter's mutable reference: the getter's handle, read down
+    /// to the element's reference and held in its hidden `$call_ref_r<N>`
+    /// slot, then the dunder `inplace` on the referent through that slot, its
+    /// right-hand side built after the lvalue.
     fn augmented_reference(
         &mut self,
         ctx: &mut Context,
@@ -561,15 +550,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// The augmented store into subscript `target`, whose core is `node`,
-    /// through its value getter and `setter`, as the lowering's
-    /// `lower_augmented_index` and `lower_augmented_multi_index` order it:
-    /// the receiver and each raw index, evaluated once; the right-hand
-    /// side; the getter's adaptations of the indexes and its call; its
-    /// result held in its `$call_result_tmp_r<N>` slot, which the dunder
-    /// `inplace` updates; then the setter's receiver, its adaptations of
-    /// the indexes, the slot's value as the setter takes it
-    /// ([`Self::augmented_setter_value`]), and the setter's call, its
-    /// result numbered after the body's values.
+    /// through its value getter and `setter`: the receiver and each raw index,
+    /// evaluated once; the right-hand side; the getter's adaptations of the
+    /// indexes and its call; its result held in its `$call_result_tmp_r<N>`
+    /// slot, which the dunder `inplace` updates; then the setter's receiver,
+    /// its adaptations of the indexes, the slot's value as the setter takes it
+    /// ([`Self::augmented_setter_value`]), and the setter's call, its result
+    /// numbered after the body's values.
     fn augmented_setter(
         &mut self,
         ctx: &mut Context,
@@ -604,15 +591,14 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    /// The stored `element` as `setter` takes it as its argument `source`,
-    /// as the lowering's `augmented_setter_value` passes it: one the setter
-    /// neither owns nor adapts read, by its slot's immutable reference where
-    /// the setter reads it by address, a destructured value first held in a
-    /// `$mat_r<N>` slot; else the value taken, or its slot's reference
-    /// where the conversion reads its source by address, through the
-    /// setter's adjustments, the result held in a call-result slot of its
-    /// own and passed as that slot's reference where a `read` setter reads
-    /// it by address.
+    /// The stored `element` as `setter` takes it as its argument `source`: one
+    /// the setter neither owns nor adapts read, by its slot's immutable
+    /// reference where the setter reads it by address, a destructured value
+    /// first held in a `$mat_r<N>` slot; else the value taken, or its slot's
+    /// reference where the conversion reads its source by address, through the
+    /// setter's adjustments, the result held in a call-result slot of its own
+    /// and passed as that slot's reference where a `read` setter reads it by
+    /// address.
     fn augmented_setter_value(
         &mut self,
         ctx: &mut Context,
@@ -693,8 +679,7 @@ impl<'a> Emitter<'a> {
         self.receiver_of_place(ctx, &place, (&location, node), Some(Mutability::Immutable))
     }
 
-    /// `expression` under the borrows over it, as the lowering's node
-    /// handle looks through them.
+    /// `expression` under the borrows over it.
     fn unborrowed<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
         let mut expression = expression;
         while let Some(operand) = expression.children.first().filter(|_| {
@@ -714,8 +699,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Store `value` through `handle`, the reference subscript `target`'s
-    /// getter returned, as the lowering's `write_subscript_reference`
-    /// stores it: the value after the getter, the target's interior
+    /// getter returned: the value after the getter, the target's interior
     /// invalidations, the old `element` destroyed, then the write.
     fn write_through(
         &mut self,
@@ -732,9 +716,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// `handle` read through each reference it holds until it is a
-    /// reference to `target`, as the lowering's `peel_reference_handle_to`
-    /// peels it at `location`.
+    /// `handle` read through each reference it holds until it is a reference
+    /// to `target`, each read at `location`.
     fn peel_handle(
         &mut self,
         ctx: &mut Context,
@@ -760,9 +743,8 @@ impl<'a> Emitter<'a> {
         Ok(handle)
     }
 
-    /// The store of `value` into subscript `target`, whose core is
-    /// `node`, through the `__setitem__` the check selected, as the
-    /// lowering's `lower_subscript_set` builds it: the setter opened with
+    /// The store of `value` into subscript `target`, whose core is `node`,
+    /// through the `__setitem__` the check selected: the setter opened with
     /// the value ([`Self::setter_value`]) evaluated after its indexes, then
     /// called ([`Self::close_setter`]).
     fn setter_store(
@@ -779,11 +761,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Call the open `setter` over `stored`, the last keyword argument it
-    /// takes, as the lowering's `emit_subscript_set` builds the store and
-    /// `call_subscript_accessors` makes it a call: the indexes', the
-    /// `value`'s when the store evaluated one, and the target's interior
-    /// invalidations; then the call, its result numbered after the body's
-    /// values.
+    /// takes: the indexes', the `value`'s when the store evaluated one, and
+    /// the target's interior invalidations; then the call, its result numbered
+    /// after the body's values.
     fn close_setter(
         &mut self,
         ctx: &mut Context,
@@ -818,15 +798,13 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The value `value` a store through setter `contract` of subscript
-    /// `node` passes as the argument `source`, as the lowering's
-    /// `lower_subscript_set` lowers it outside the setter's setup: the
+    /// The value `value` a store through setter `contract` of subscript `node`
+    /// passes as the argument `source`, built outside the setter's setup: the
     /// call operand its binding takes, an `@implicit` conversion's result
-    /// passed by address where the setter reads it so, else the
-    /// conversion's result as an argument no binding reads, materialized
-    /// at the element's type. A converted value the setter adapts further,
-    /// or one no implicit construction converts, is refused
-    /// (`store.converted_value`).
+    /// passed by address where the setter reads it so, else the conversion's
+    /// result as an argument no binding reads, materialized at the element's
+    /// type. A converted value the setter adapts further, or one no implicit
+    /// construction converts, is refused (`store.converted_value`).
     fn setter_value(
         &mut self,
         ctx: &mut Context,
@@ -877,12 +855,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call of `getter`, the accessor a store into subscript `target`,
-    /// whose core is `node`, reads its place through, as the lowering's
-    /// `lower_subscript_reference_set` and `multi_index_reference_handle`
-    /// build it: the receiver where written, addressed as the getter takes
-    /// it; each index's raw value, then each adapted for the getter
-    /// ([`Self::adapted_index`]); the getter's boundary invalidations; then
-    /// its call, its result typed as the getter returns it.
+    /// whose core is `node`, reads its place through: the receiver where
+    /// written, addressed as the getter takes it; each index's raw value, then
+    /// each adapted for the getter ([`Self::adapted_index`]); the getter's
+    /// boundary invalidations; then its call, its result typed as the getter
+    /// returns it.
     fn store_getter(
         &mut self,
         ctx: &mut Context,
@@ -932,15 +909,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// The raw values of subscript `target`'s index nodes `indexes`, each
-    /// serving its source among `sources`, as the lowering's
-    /// `lower_augmented_argument_source` evaluates each once for the
-    /// accessors `accessors` with none of either's adjustments: a call's
-    /// reference result read through its handle and copied, any other the
-    /// value of its core. When `held`, by the shape of the getter's call, a
-    /// temporary either accessor reads by address is held in a hidden
-    /// `$mat_r<N>` slot of its own ([`Self::hold_index`]), and an index the
-    /// getter collects is held by its place, a temporary's being such a
-    /// slot. An index either accessor takes as a place is held by its place
+    /// serving its source among `sources`, evaluated once for the accessors
+    /// `accessors` with none of either's adjustments: a call's reference
+    /// result read through its handle and copied, any other the value of its
+    /// core. When `held`, by the shape of the getter's call, a temporary
+    /// either accessor reads by address is held in a hidden `$mat_r<N>` slot
+    /// of its own ([`Self::hold_index`]), and an index the getter collects is
+    /// held by its place, a temporary's being such a slot. An index either
+    /// accessor takes as a place is held by its place
     /// ([`Self::retained_index`]).
     fn raw_indexes<'e>(
         &mut self,
@@ -1025,12 +1001,10 @@ impl<'a> Emitter<'a> {
         Ok(raw)
     }
 
-    /// The raw index `operand`, serving `source`, which an accessor takes as
-    /// a place, and that place, as the lowering's
-    /// `lower_augmented_argument_source` retains it: the place's reference
-    /// where its read would lie when the `first` accessor takes one, since
-    /// `address_definition` turns the read into it; else its read. The next
-    /// accessor reads the place again ([`Self::adapted_index`]).
+    /// The raw index `operand`, serving `source`, which an accessor takes as a
+    /// place, and that place: the place's reference when the `first` accessor
+    /// takes one, else its read. The next accessor reads the place again
+    /// ([`Self::adapted_index`]).
     fn retained_index(
         &mut self,
         ctx: &mut Context,
@@ -1055,19 +1029,18 @@ impl<'a> Emitter<'a> {
             Some(wanted) if holds => {
                 self.stored_handle_operand(ctx, (&place, wanted), &location)?
             }
-            Some(wanted) if !self.whole_reference_parameter(&place) => {
+            Some(wanted) => {
                 let handle_ty = self.place_handle_ty(&place, wanted)?;
                 self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)))?
             }
-            _ => self.value(ctx, self.core(operand))?,
+            None => self.value(ctx, self.core(operand))?,
         };
         Ok((value, place))
     }
 
     /// The operand at `place` read again at `location` once an accessor may
-    /// have written it, as the lowering's `reload_augmented_source` reads
-    /// it: a `ref` binding's referent through the reference its slot holds
-    /// ([`Self::referent`]), any other place's load.
+    /// have written it: a `ref` binding's referent through the reference its
+    /// slot holds ([`Self::referent`]), any other place's load.
     pub fn reload(
         &mut self,
         ctx: &mut Context,
@@ -1117,20 +1090,17 @@ impl<'a> Emitter<'a> {
     }
 
     /// The raw index `value` of `operand`, serving `source`, as accessor
-    /// `contract` takes it, as the lowering's
-    /// `apply_checked_call_value_adjustments` and `address_index_operand`
-    /// adapt it: through the adjustments the check froze for it, or
+    /// `contract` takes it: through the adjustments the check froze for it, or
     /// materialized at its parameter's type when there are none; then, when
-    /// the accessor reads it by address, held in a hidden `$mat_r<N>` slot
-    /// and passed as that slot's reference. A raw index `held` for both
-    /// accessors ([`Self::hold_index`]) is passed as the slot's reference
-    /// when it is one, else adapted from the slot's load; an accessor that
-    /// would adapt the reference, or take the load's own reference, is
-    /// refused (`aug.held_index`). An index held by its place
+    /// the accessor reads it by address, held in a hidden `$mat_r<N>` slot and
+    /// passed as that slot's reference. A raw index `held` for both accessors
+    /// ([`Self::hold_index`]) is passed as the slot's reference when it is
+    /// one, else adapted from the slot's load; an accessor that would adapt
+    /// the reference, or take the load's own reference, is refused
+    /// (`aug.held_index`). An index held by its place
     /// ([`Self::retained_index`]) is addressed or read there afresh by an
-    /// accessor that takes the place, or once `earlier`, the accessor
-    /// called before this one, may have written it, as the lowering's
-    /// `setter_rereads_index` decides; else an accessor takes what the
+    /// accessor that takes the place, or once `earlier`, the accessor called
+    /// before this one, may have written it; else an accessor takes what the
     /// index was read as. One `earlier` collected is read again, since the
     /// collector took over the value it read.
     fn adapted_index(
@@ -1219,11 +1189,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The raw index `value`, typed `ty`, of `operand` held in a hidden
-    /// `$mat_r<N>` slot of its own for both accessors, as the lowering's
-    /// `hold_shared_temporary` holds it: the slot's reference when the
-    /// first accessor, `first`, passes the slot as it is at `source`, as
-    /// the lowering's `address_definition` makes the slot's load one; else
-    /// the slot's load, which each accessor adapts.
+    /// `$mat_r<N>` slot of its own for both accessors: the slot's reference
+    /// when the first accessor, `first`, passes the slot as it is at `source`;
+    /// else the slot's load, which each accessor adapts.
     fn hold_index(
         &mut self,
         ctx: &mut Context,
@@ -1251,8 +1219,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// Whether either of `accessors` reads the raw index `value`, serving
-    /// `source`, by the address of a temporary, as the lowering's
-    /// `hold_shared_temporary` holds one for both in a slot of its own.
+    /// `source`, by the address of a temporary, which a slot of its own then
+    /// holds for both.
     fn held_by_address(
         &self,
         value: Value,
@@ -1318,8 +1286,7 @@ fn requires_place(contract: &CheckedCallContract, source: CheckedCallArgumentSou
         .any(|argument| argument.source == source && argument.requires_place)
 }
 
-/// Whether `contract` may write the index at `source`, as the lowering's
-/// `checked_call_source_mutates` decides.
+/// Whether `contract` may write the index at `source`.
 fn writes_index(contract: &CheckedCallContract, source: CheckedCallArgumentSource) -> bool {
     contract.arguments.iter().any(|argument| {
         argument.source == source

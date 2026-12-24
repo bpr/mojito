@@ -8,8 +8,8 @@
 //! body that keeps its slots. A body with no slot binds nothing. A slot the
 //! walk adds (a `try`'s error slot, a `comptime` binding's) is declared
 //! after the others when the walk first names it, and every declared slot
-//! takes the type the walk gave it once the body is built, as the MIR
-//! lowering types a slot where a binding stores into it.
+//! takes the type the walk gave it once the body is built, that of the binding
+//! stored into it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -136,8 +136,8 @@ pub fn refused(body: &str, construct: &str) -> EmitError {
     }
 }
 
-/// Every function lowering unit `unit` lowers to, in the order the lowering
-/// builds them.
+/// Every function lowering unit `unit` lowers to: its lifted functions beside
+/// its own.
 ///
 /// A body's come after those its compile-time expressions lift: each
 /// evaluated default of its parameters, then each of its own
@@ -147,9 +147,8 @@ pub fn refused(body: &str, construct: &str) -> EmitError {
 /// member the compiler synthesizes is a body of its own
 /// ([`crate::synthesized`]).
 ///
-/// Each is built as the import makes it of the MIR lowering's, or says why
-/// it was not: a construct the emitter does not build
-/// ([`EmitError::Refused`]), or a builder's failure. One's refusal never
+/// Each is built, or says why it was not: a construct the emitter does not
+/// build ([`EmitError::Refused`]), or a builder's failure. One's refusal never
 /// refuses another. A name the unit lifts twice is its first owner's.
 pub fn emit_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_>) -> Vec<Emitted> {
     let mut names = HashSet::new();
@@ -190,8 +189,8 @@ pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<
 /// The generator of the closure `def`, whose lifted body is `symbol`,
 /// framed in `scope`, and those of the closures it declares
 /// ([`crate::closures`]): the storage it is a method of (`storage`), then
-/// the caller's parameters, its named result, and a slot for each capture
-/// the storage holds, as `lower_nested_node` frames it.
+/// the caller's parameters, its named result, and a slot for each capture the
+/// storage holds.
 pub fn emit_closure_body(
     ctx: &mut Context,
     input: &EmitInput<'_>,
@@ -284,9 +283,8 @@ pub struct Emitter<'a> {
     pub returns_reference: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
-    /// The type of each value the lowering types as it builds it, a
-    /// literal's, a copy's, or a reference's; any other value is typed
-    /// only once its body is built.
+    /// The type of each value typed as it is built, a literal's, a copy's, or
+    /// a reference's; any other value is typed only once its body is built.
     pub value_tys: HashMap<Value, Ty>,
     /// The place each read of a place loaded or each reference to one
     /// addresses, as the read or the reference was built: where a chained
@@ -330,20 +328,17 @@ pub struct Emitter<'a> {
     /// order the walk reaches them, which are numbered after the body's.
     pub pending_exits: Vec<Value>,
     /// The values a copy construction reads its source through, in the
-    /// order the walk reaches them, numbered after the exits' and the
-    /// argument fill's, as `name_constructors` numbers them after the
-    /// lowering.
+    /// order the walk reaches them, numbered after the exits' and the argument
+    /// fill's.
     pub pending_reads: Vec<Value>,
-    /// The results of the setter calls subscript stores make, in the
-    /// order the walk reaches them, numbered after every other value, as
-    /// `call_subscript_accessors` numbers each store's call once the fill
-    /// and `name_constructors` have run ([`Self::define_late`]).
+    /// The results of the setter calls subscript stores make, in the order the
+    /// walk reaches them, numbered after every other value
+    /// ([`Self::define_late`]).
     pending_stores: Vec<Value>,
     /// The values the argument fill defines, by reservation
     /// ([`Self::reserve_filled`]), numbered after the exits' and before the
-    /// copy reads', as the lowering's fill numbers them once the body is
-    /// lowered: call by call in the order of the body's ops, and one call's
-    /// in the order they are reserved ([`Self::begin_fill`]).
+    /// copy reads': call by call in the order of the body's ops, and one
+    /// call's in the order they are reserved ([`Self::begin_fill`]).
     pending_fill: Vec<FilledValue>,
     /// The part of the fill being built, one call's defaults, collector,
     /// or postlude ([`Self::begin_fill`]).
@@ -352,14 +347,12 @@ pub struct Emitter<'a> {
     /// values to, declared after every other slot in the order of the fill's
     /// values ([`Self::filled_slot`]).
     pending_slots: Vec<PendingSlot>,
-    /// Whether the call whose operands are being built anchors a
-    /// loan-carrying temporary argument, as the lowering's
-    /// `allow_argument_anchors` decides: not a construction of its own
-    /// type's, nor a call whose recorded `ref` arguments carry the loans.
+    /// Whether the call whose operands are being built anchors a loan-carrying
+    /// temporary argument: not a construction of its own type's, nor a call
+    /// whose recorded `ref` arguments carry the loans.
     pub anchors_allowed: bool,
     /// The `$arg_loan_r<N>` slots anchored since the last flush, each kept
-    /// alive when the construct consuming it ends, as the lowering's
-    /// `pending_argument_anchors`.
+    /// alive when the construct consuming it ends.
     pub pending_anchors: Vec<VarId>,
     /// The reference result the operand or receiver being built is read
     /// as, at its consumer's setup: a direct call's from its call's setup
@@ -375,21 +368,19 @@ pub struct Emitter<'a> {
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
     pub call_sites: HashSet<SourceSpan>,
-    /// The accessor calls subscripts made, whose results the lowering,
-    /// building them as `index.get` until after its `produced_in_place`,
-    /// never produces in place, where a method call's are (a divergence
-    /// on `docs/roadmap.md`'s `mojo-shape` track).
+    /// The accessor calls subscripts made, whose results are never produced in
+    /// place, where a method call's are (a divergence on `docs/roadmap.md`'s
+    /// `mojo-shape` track).
     pub subscript_calls: HashSet<Ptr<Operation>>,
     /// The last op of the postlude following each call passing a
     /// collector ([`crate::collectors`]), past which the call still
     /// produces its result in place.
     pub postludes: HashMap<Ptr<Operation>, Ptr<Operation>>,
-    /// The values `copy=` constructions copy, which the lowering builds as
-    /// calls until after its argument fill, as `name_constructors` makes
-    /// them copies once it has run.
+    /// The values `copy=` constructions copy, which a collector takes as a
+    /// call's result and never addresses at the place they copy.
     pub constructed_copies: HashSet<Value>,
     /// The place each borrowed iteration source's slot borrows, which its
-    /// `__iter__` call is made on, as the lowering's `iteration_sources`.
+    /// `__iter__` call is made on.
     pub iteration_sources: HashMap<VarId, mojito_ir::MirPlace>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
@@ -445,9 +436,8 @@ impl Emitter<'_> {
     }
 
     /// A slot the argument fill binds a default or a collected value to,
-    /// typed `ty`, named once the body is numbered ([`SlotName`]):
-    /// declared after every other slot, as the lowering's fill adds it once
-    /// the body is lowered.
+    /// typed `ty`, named once the body is numbered ([`SlotName`]): declared
+    /// after every other slot, once the body is built.
     pub fn filled_slot(
         &mut self,
         ctx: &mut Context,
@@ -498,10 +488,9 @@ impl Emitter<'_> {
         )
     }
 
-    /// Number `value`, an op's result built already, with the argument
-    /// fill's values, here in their order ([`Self::pending_fill`]), as the
-    /// lowering's fill numbers a collector's element address it makes of a
-    /// read the body built.
+    /// Number `value`, an op's result built already, with the argument fill's
+    /// values, here in their order ([`Self::pending_fill`]): a collector's
+    /// element address, made of a read the body built.
     pub fn number_late(&mut self, value: Value) {
         self.pending_fill.push(FilledValue {
             value: Some(value),
@@ -543,10 +532,9 @@ impl Emitter<'_> {
         }
     }
 
-    /// The slot named `name`, declared after the body's other slots when
-    /// the walk first names it, as the lowering interns a slot it adds
-    /// (`$try_error<N>`, a `comptime` binding's): typed once its body is
-    /// built.
+    /// The slot named `name`, declared after the body's other slots when the
+    /// walk first names it (`$try_error<N>`, a `comptime` binding's): typed
+    /// once its body is built.
     pub fn intern_slot(&mut self, ctx: &mut Context, name: &str) -> Result<VarId, EmitError> {
         if let Some(index) = self.vars.iter().position(|var| var == name) {
             return Ok(index as VarId);
@@ -574,9 +562,8 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
-    /// A fresh synthetic slot, `$sc<N>` after the body's slot count, as
-    /// the lowering's `fresh_var` names one holding a temporary or a
-    /// conditional expression's result: declared typed `ty`, as
+    /// A fresh synthetic slot, `$sc<N>` after the body's slot count, holding a
+    /// temporary or a conditional expression's result: declared typed `ty`, as
     /// upstream's `lit.var.decl` is.
     pub fn synthetic_slot(&mut self, ctx: &mut Context, ty: &Ty) -> Result<VarId, EmitError> {
         let name = format!("$sc{}", self.vars.len());
@@ -598,20 +585,18 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
-    /// Record slot `var` as a `ref` binding holding a run-time handle, as
-    /// the lowering's `bind_reference` records it: marked as one
-    /// ([`Self::mark_ref_binding`]), and every read or write of it going
-    /// through the handle.
+    /// Record slot `var` as a `ref` binding holding a run-time handle: marked
+    /// as one ([`Self::mark_ref_binding`]), and every read or write of it
+    /// going through the handle.
     pub fn bind_reference(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
         self.mark_ref_binding(ctx, var)?;
         self.runtime_aliases.insert(var);
         Ok(())
     }
 
-    /// Mark slot `var` a `ref` binding, its declaration marked as one, as
-    /// the lowering's `ref_bindings` records a slot whose handle no read
-    /// goes through: a borrowed iteration source, or a `__next__` result
-    /// slot holding a reference.
+    /// Mark slot `var` a `ref` binding, its declaration marked as one, whose
+    /// handle no read goes through: a borrowed iteration source, or a
+    /// `__next__` result slot holding a reference.
     pub fn mark_ref_binding(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
         if let DefiningEntity::Op(decl) = self.slot(var)?.defining_entity()
             && let Some(name) = self.vars.get(var as usize)
@@ -639,10 +624,9 @@ impl Emitter<'_> {
         self.block
     }
 
-    /// The slot of checked binding `binding`, spelled `name`, declared by
-    /// the statement binding it, as the lowering's `declare_binding_var`
-    /// interns it: its own spelling, else one tagged with the binding
-    /// when another slot takes the spelling.
+    /// The slot of checked binding `binding`, spelled `name`, declared by the
+    /// statement binding it: its own spelling, else one tagged with the
+    /// binding when another slot takes the spelling.
     pub fn declare_binding_slot(
         &mut self,
         ctx: &mut Context,
@@ -799,8 +783,8 @@ impl Emitter<'_> {
     }
 
     /// Emit `emit` into a new block at the end of region `index` of `op`,
-    /// a block with no arguments. The argument anchors pending outside it
-    /// stay pending past it, as the lowering's `region` keeps them.
+    /// a block with no arguments. The argument anchors pending outside it stay
+    /// pending past it.
     pub fn in_region<T>(
         &mut self,
         ctx: &mut Context,
@@ -857,9 +841,8 @@ impl Emitter<'_> {
 
     /// Number the values the walk left pending once the body is built,
     /// after the body's: the exits', the argument fill's, then the copy
-    /// reads', as the lowering numbers them after its body; then declare
-    /// the fill's slots after every other, each named after its value's
-    /// register.
+    /// reads'; then declare the fill's slots after every other, each named
+    /// after its value's register.
     fn number_pending(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<(), EmitError> {
         for value in std::mem::take(&mut self.pending_exits) {
             self.number(ctx, value);
@@ -919,10 +902,10 @@ impl Emitter<'_> {
     }
 
     /// Where each part of the argument fill lies in the body built as `op`,
-    /// the position of its last op, in the order the lowering's fill visits
-    /// the body's calls: a display built at its consumer's setup lies after
-    /// the operands built past it, and a `try`'s re-raising handler ahead of
-    /// its `else` and `finally`.
+    /// the position of its last op, in the order of the finished body's calls:
+    /// a display built at its consumer's setup lies after the operands built
+    /// past it, and a `try`'s re-raising handler ahead of its `else` and
+    /// `finally`.
     fn fill_places(&self, ctx: &Context, op: Ptr<Operation>) -> HashMap<usize, usize> {
         let parts: HashMap<Ptr<Operation>, usize> = self
             .pending_fill
@@ -1014,8 +997,7 @@ pub struct Frame {
 
 impl Frame {
     /// The functions the body's compile-time expressions lift, its own
-    /// generator, as `lower_cfg_nested` frames it and the import builds it,
-    /// then those of the closures it declares.
+    /// generator, then those of the closures it declares.
     pub fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let name = self.name.clone();
         let thunks = match &self.source {
@@ -1335,16 +1317,15 @@ struct Callable<'a, P> {
 }
 
 impl<P: DeclaredParam> Callable<'_, P> {
-    /// The body's generator, framed as `lower_struct_member` and
-    /// `lower_function` frame it: the receiver `self` first, unless it is
-    /// an initializer's `out self`, then the caller's parameters, a
-    /// collector's slot typed as its body binds it (`body_parameter_ty`),
-    /// then the named result; the owner's binders before the callable's.
-    /// A handle binder is a regular parameter's, counted over regular
-    /// parameters only. A closure's storage is its leading `read`
-    /// parameter, and its captures follow the named result. A closure's
-    /// binders and closures are its declaration's scope's; any other body's
-    /// are its owner's, then its own, and those of the closures it declares.
+    /// The body's generator: the receiver `self` first, unless it is an
+    /// initializer's `out self`, then the caller's parameters, a collector's
+    /// slot typed as its body binds it (`body_parameter_ty`), then the named
+    /// result; the owner's binders before the callable's. A handle binder is a
+    /// regular parameter's, counted over regular parameters only. A closure's
+    /// storage is its leading `read` parameter, and its captures follow the
+    /// named result. A closure's binders and closures are its declaration's
+    /// scope's; any other body's are its owner's, then its own, and those of
+    /// the closures it declares.
     fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let symbol = self.symbol.to_string();
         match self.frame(input) {
@@ -1645,8 +1626,8 @@ fn member_functions<P: DeclaredParam>(
     functions
 }
 
-/// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever
-/// the walk reaches it, as the lowering records each one's.
+/// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever the
+/// walk reaches it.
 fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
     cfg.g
         .node_weights()
@@ -1665,8 +1646,8 @@ fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
         .collect()
 }
 
-/// Type each slot a declaration without a value declares, as the MIR
-/// lowering types it when it reaches the declaration.
+/// Type each slot a declaration without a value declares, before the walk
+/// reaches the declaration.
 fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, Ty>) {
     for block in cfg.g.node_weights() {
         for instruction in &block.instrs {

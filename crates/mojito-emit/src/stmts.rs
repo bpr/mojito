@@ -8,20 +8,17 @@
 //! ([`crate::iteration`]).
 //!
 //! An instruction's ops take the location of the expression it tests or
-//! evaluates, else its statement's, as the MIR lowering locates them, and
-//! a raise's store the location of the construct it leaves. A region op's
-//! regions are built in the lowering's order (an `if`'s arm, each `elif`'s
-//! test and arm, then its `else`; a `try`'s body, handlers, `else`, and
-//! `finally`), which numbers their values, and placed by the op's region
-//! order; what the argument fill makes in them is numbered in the
-//! finished body's order instead, so a `try`'s re-raising handler, built
-//! after its `finally` as the lowering builds it, comes ahead of the `else`
-//! and the `finally` ([`Emitter::begin_fill`]). A frame's exits inside a
-//! `try` part stay as they are, as the lowering rewrites no exit inside a
-//! `Try` region. The argument anchors
-//! an instruction's calls make are kept alive at its end, before its
-//! store, after its condition, and after a terminator's operand, as the
-//! lowering's `flush_argument_anchors` keeps them.
+//! evaluates, else its statement's, and a raise's store the location of the
+//! construct it leaves. A region op's regions are built in source order (an
+//! `if`'s arm, each `elif`'s test and arm, then its `else`; a `try`'s body,
+//! handlers, `else`, and `finally`), which numbers their values, and placed by
+//! the op's region order; what the argument fill makes in them is numbered in
+//! the finished body's order instead, so a `try`'s re-raising handler, built
+//! after its `finally`, comes ahead of the `else` and the `finally`
+//! ([`Emitter::begin_fill`]). A frame's exits inside a `try` part stay as they
+//! are. The argument anchors an instruction's calls make are kept alive at its
+//! end, before its store, after its condition, and after a terminator's
+//! operand.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -75,7 +72,7 @@ use crate::walruses::Stored;
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
     /// instruction, then its terminator, a region without one ending in
-    /// `lit.try.yield`, as the lowering ends it.
+    /// `lit.try.yield`.
     pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
         let block = &self.cfg.g[region.block];
         for (instruction, statement) in block.instrs.iter().zip(&block.statements) {
@@ -89,10 +86,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The `lit.ownership.use` of each argument anchor pending, in the
-    /// order they were made, ending their temporaries' lifetime here, as
-    /// the lowering's `flush_argument_anchors` does once the consuming
-    /// call has returned.
+    /// The `lit.ownership.use` of each argument anchor pending, in the order
+    /// they were made, ending their temporaries' lifetime here, once the
+    /// consuming call has returned.
     pub fn flush_anchors(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
         for var in std::mem::take(&mut self.pending_anchors) {
             self.keep_alive(ctx, var)?;
@@ -109,10 +105,9 @@ impl Emitter<'_> {
     }
 
     /// The `mojito.interiors_invalidate` of each of `invalidations`, at
-    /// `site`, as the lowering's `emit_interior_invalidation_facts` makes
-    /// them: each base's owner mapped to its slot, else to `fallback`,
-    /// which the owner then names; a base no slot holds has no live
-    /// generation here, and is skipped.
+    /// `site`: each base's owner mapped to its slot, else to `fallback`, which
+    /// the owner then names; a base no slot holds has no live generation here,
+    /// and is skipped.
     pub fn invalidate(
         &mut self,
         ctx: &mut Context,
@@ -150,10 +145,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The value of type `ty` moved out of `slot`, a `var.use` move naming
-    /// the type's `__moveinit__`, as the lowering's `UseVar` move of a slot
-    /// imports: defined at `located`'s span with its origin, else
-    /// unspanned.
+    /// The value of type `ty` moved out of `slot`, a `var.use` move naming the
+    /// type's `__moveinit__`: defined at `located`'s span with its origin,
+    /// else unspanned.
     pub fn move_out_of(
         &mut self,
         ctx: &mut Context,
@@ -180,11 +174,10 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// The exit raising `value` from where the walk stands, as the
-    /// lowering's `raise_exit` builds it: `value` stored into the error
-    /// slot of the handler `raised`, its type before conversion, routes it
-    /// to, or else the frame's, typing an untyped slot; then
-    /// `lit.try.raise` to that handler, or else `lit.error_return`.
+    /// The exit raising `value` from where the walk stands: `value` stored
+    /// into the error slot of the handler `raised`, its type before
+    /// conversion, routes it to, or else the frame's, typing an untyped slot;
+    /// then `lit.try.raise` to that handler, or else `lit.error_return`.
     pub fn raise_exit(
         &mut self,
         ctx: &mut Context,
@@ -228,21 +221,18 @@ impl Emitter<'_> {
         Ok(exit)
     }
 
-    /// The store of `value` into the place `target` designates, as the
-    /// lowering's `lower_set_place` stores into a place that is no
+    /// The store of `value` into the place `target` designates, one that is no
     /// subscript: the value's ops, taken as a call operand
-    /// ([`Emitter::call_result_operand`]) and a literal materialized at
-    /// the place's type; the interior invalidations of the target's
-    /// evaluation; then a `lit.ref.store` into the place after its steps.
-    /// A subscript stores through its accessor
-    /// ([`Self::subscript_store`]), an uninitialized address through its
-    /// pointer ([`Self::store_uninitialized`]), and a reflected
-    /// `field_ref` into the field it names ([`Self::reflected_place`]). A
-    /// store into a pointer's `_mlir_value` stores the whole pointer, the
-    /// value converted to its type, as the lowering's
-    /// `lower_pointer_field_store` does. A store into a pointer's pointee
-    /// is refused. The answer
-    /// is what the store wrote through, which a walrus yields.
+    /// ([`Emitter::call_result_operand`]) and a literal materialized at the
+    /// place's type; the interior invalidations of the target's evaluation;
+    /// then a `lit.ref.store` into the place after its steps. A subscript
+    /// stores through its accessor ([`Self::subscript_store`]), an
+    /// uninitialized address through its pointer
+    /// ([`Self::store_uninitialized`]), and a reflected `field_ref` into the
+    /// field it names ([`Self::reflected_place`]). A store into a pointer's
+    /// `_mlir_value` stores the whole pointer, the value converted to its
+    /// type. A store into a pointer's pointee is refused. The answer is what
+    /// the store wrote through, which a walrus yields.
     pub fn store_place(
         &mut self,
         ctx: &mut Context,
@@ -357,13 +347,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The exit returning `value`, as the lowering's
-    /// `initialize_receiver_returns` and `materialize_named_result_return`
-    /// rewrite a frame's exits: an initializer's `return value` stores
-    /// the value into its `out self` and returns nothing else, and an exit
-    /// returning nothing else returns the named result's value, forwarded
-    /// out of its slot. Neither op has a location. An exit inside a `try`
-    /// part is not rewritten.
+    /// The exit returning `value`: an initializer's `return value` stores the
+    /// value into its `out self` and returns nothing else, and an exit
+    /// returning nothing else returns the named result's value, forwarded out
+    /// of its slot. Neither op has a location. An exit inside a `try` part is
+    /// not rewritten.
     fn exit(
         &mut self,
         ctx: &mut Context,
@@ -391,9 +379,8 @@ impl Emitter<'_> {
         Ok(ReturnOp::new(ctx, value).get_operation())
     }
 
-    /// A block's `lit.try.yield`, or, in a frame returning its named
-    /// result, an exit, as the lowering's
-    /// `materialize_named_result_return` makes one of it.
+    /// A block's `lit.try.yield`, or, in a frame returning its named result,
+    /// an exit.
     fn try_yield(&mut self, ctx: &mut Context) -> Result<Ptr<Operation>, EmitError> {
         if self.returned_result.is_some() && self.try_depth == 0 {
             return self.exit(ctx, None);
@@ -417,8 +404,7 @@ impl Emitter<'_> {
     }
 
     /// The error slot of handler `index` of `try` `label`, declared here:
-    /// `binding`, the `except`'s own, else a fresh `$try_error<N>`, as the
-    /// lowering's `try_error_slot` finds it.
+    /// `binding`, the `except`'s own, else a fresh `$try_error<N>`.
     pub fn try_error_slot(
         &mut self,
         ctx: &mut Context,
@@ -825,14 +811,12 @@ impl Emitter<'_> {
     }
 
     /// The `comptime` binding of `name`, checked binding `binding`, to
-    /// `value`, as the lowering's `lower_comptime_binding` lowers it: one
-    /// the check bound to an application, and one of a compile-time-only
-    /// value with no binding, have no run-time form, nor has a display,
-    /// whose value is kept for the crossings that build it
-    /// ([`Self::crossing_operand`]), or another name of one. A value
-    /// binding stores its value into the slot the statement declares, as an
-    /// ordinary binding at run time. A lifted function binds each as a
-    /// value.
+    /// `value`: one the check bound to an application, and one of a
+    /// compile-time-only value with no binding, have no run-time form, nor has
+    /// a display, whose value is kept for the crossings that build it
+    /// ([`Self::crossing_operand`]), or another name of one. A value binding
+    /// stores its value into the slot the statement declares, as an ordinary
+    /// binding at run time. A lifted function binds each as a value.
     fn comptime_binding(
         &mut self,
         ctx: &mut Context,
@@ -958,9 +942,9 @@ impl Emitter<'_> {
         Some((argument.binding, local.clone()))
     }
 
-    /// The slot a keep-alive of `(binding, name)` keeps live, as the
-    /// lowering's `binding_var` finds it: its binding's slot, else the
-    /// slot of its spelling no other binding holds, which it binds.
+    /// The slot a keep-alive of `(binding, name)` keeps live: its binding's
+    /// slot, else the slot of its spelling no other binding holds, which it
+    /// binds.
     fn kept_alive_slot(
         &mut self,
         (binding, name): (Option<OwnerId>, String),
@@ -986,22 +970,20 @@ impl Emitter<'_> {
     }
 
     /// The `ref` declaration of checked statement `node`, binding slot
-    /// `reference` to the place `value` designates, as the lowering's
-    /// place branch binds it: the interior invalidations of the value's
-    /// evaluation, or the ops reaching a place below a call's reference
-    /// result ([`Emitter::lvalue`]); the `mojito.ref_make` of the place,
-    /// typed as the declaration's reference, else as a reference to the
-    /// place lending the capability the value is borrowed with; its store
-    /// into the slot; and the setup loan on the whole place the binding
-    /// holds, which a copy of it carries. A bare reference result binds
-    /// the call's handle itself ([`Emitter::reference_binding`]), and a
-    /// temporary the check materialized binds its owner's slot
-    /// ([`Self::materialized_binding`]). A name that is itself a `ref`
-    /// binding holding a run-time handle (a `for ref` target) forwards
-    /// that handle: its slot's reference, through itself, stored in the
-    /// slot, which takes the name's loans as a reference binding's, as
-    /// the lowering tests it before the name's interior loans. A `rebind`
-    /// is refused.
+    /// `reference` to the place `value` designates: the interior invalidations
+    /// of the value's evaluation, or the ops reaching a place below a call's
+    /// reference result ([`Emitter::lvalue`]); the `mojito.ref_make` of the
+    /// place, typed as the declaration's reference, else as a reference to the
+    /// place lending the capability the value is borrowed with; its store into
+    /// the slot; and the setup loan on the whole place the binding holds,
+    /// which a copy of it carries. A bare reference result binds the call's
+    /// handle itself ([`Emitter::reference_binding`]), and a temporary the
+    /// check materialized binds its owner's slot
+    /// ([`Self::materialized_binding`]). A name that is itself a `ref` binding
+    /// holding a run-time handle (a `for ref` target) forwards that handle:
+    /// its slot's reference, through itself, stored in the slot, which takes
+    /// the name's loans as a reference binding's, tested before the name's
+    /// interior loans. A `rebind` is refused.
     fn ref_declaration(
         &mut self,
         ctx: &mut Context,
@@ -1087,13 +1069,9 @@ impl Emitter<'_> {
 
     /// The `ref` declaration of checked statement `node`, binding slot
     /// `reference` to `value`, a temporary the check materialized as
-    /// `temporary`, as the lowering's materialized branch binds it: the
-    /// temporary stored once in its owner's slot and the dead
-    /// `mojito.ref_make` of that slot, mutable whatever the binding's
-    /// capability, which `reference_handle`'s materialized-owner arm
-    /// builds where the lowering evaluates the value
-    /// ([`Emitter::materialized_operand`]), as upstream borrows an
-    /// anonymous `lit.var.decl`; the interior invalidations of the
+    /// `temporary`: the temporary stored once in its owner's slot
+    /// ([`Emitter::stored_temporary`]), upstream's anonymous
+    /// `lit.var.decl`; the interior invalidations of the
     /// value's evaluation; then the slot's whole place bound as
     /// [`Self::bind_place`] binds it, lending the capability the value is
     /// borrowed with.
@@ -1107,7 +1085,7 @@ impl Emitter<'_> {
         let Some(core) = self.tables.expression(self.core(value).node) else {
             return self.refuse("expr.unchecked");
         };
-        self.materialized_operand(ctx, value, temporary, Some(Mutability::Mutable))?;
+        self.stored_temporary(ctx, value, temporary)?;
         let (_, borrow) = self.used(value, "ref")?;
         let place = self.place(value)?;
         let invalidations = core.effects.invalidations.clone();
@@ -1121,14 +1099,13 @@ impl Emitter<'_> {
     }
 
     /// Bind slot `reference`, `ref` declaration `node`'s, to `place`, which
-    /// its `value` designates, as the lowering's place branch binds it: the
-    /// `mojito.ref_make` of the place, typed as the declaration's
-    /// reference, else as a reference to the place lending `mutable`'s
-    /// capability; its store into the slot; and the setup loans the binding
-    /// holds, which a copy of it carries: one on each interior origin the
-    /// check recorded the value reaching (a field of a `ref` binding of
-    /// `xs[0]`), read through the reference at the place's root when
-    /// another slot owns the interior, else one on the whole place.
+    /// its `value` designates: the `mojito.ref_make` of the place, typed as
+    /// the declaration's reference, else as a reference to the place lending
+    /// `mutable`'s capability; its store into the slot; and the setup loans
+    /// the binding holds, which a copy of it carries: one on each interior
+    /// origin the check recorded the value reaching (a field of a `ref`
+    /// binding of `xs[0]`), read through the reference at the place's root
+    /// when another slot owns the interior, else one on the whole place.
     fn bind_place(
         &mut self,
         ctx: &mut Context,
@@ -1212,25 +1189,24 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Evaluate `expression` for its effects, its value held in
-    /// its call-result slot when its call returns it through memory
+    /// Evaluate `expression` for its effects, its value held in its
+    /// call-result slot when its call returns it through memory
     /// ([`Self::result_storage`]), or in a conditional's own result slot
-    /// ([`Self::own_result_slot`]); a
-    /// call's reference result is the reference alone, its referent
-    /// neither read nor copied, and a name or a field of one is a place
-    /// nothing reads. A subscript through a value getter is that
-    /// accessor's call, and a `pop.array` value op is its operands alone
+    /// ([`Self::own_result_slot`]); a call's reference result is the reference
+    /// alone, its referent neither read nor copied, and a name or a field of
+    /// one is a place nothing reads ([`Self::unread_place`]). A field of a
+    /// temporary, a reference result, or a walrus is the place alone, built
+    /// and not loaded. A subscript through a value getter is that accessor's
+    /// call, and a `pop.array` value op is its operands alone
     /// ([`Self::discard_array_op`]). A transfer is owned, and dropped in a
-    /// hidden slot of its own when its type owns storage. Any other
-    /// expression is read and its value dropped.
+    /// hidden slot of its own when its type owns storage. Any other expression
+    /// is evaluated and its value dropped.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
             return Ok(());
         }
-        if self.discard_array_op(ctx, expression)?
-            || (self.names_place(expression) && self.field_chain(expression))
-        {
+        if self.discard_array_op(ctx, expression)? || self.unread_place(expression) {
             return Ok(());
         }
         let (_, evaluated) = self.assertions(expression);
@@ -1275,21 +1251,28 @@ impl Emitter<'_> {
             }
             return Ok(());
         }
+        if self.names_place(expression)
+            && (self.rooted_at_temporary(expression)
+                || self.reaches_reference_result(expression)
+                || self.takes_ops(expression))
+        {
+            return self
+                .at(Some(node.location()), |this| this.lvalue(ctx, expression))
+                .map(drop);
+        }
         let value = self.value(ctx, expression)?;
         self.result_storage(ctx, expression, value)?;
         Ok(())
     }
 
-    /// Bind the value of `expression` to slot `dest`, as the lowering's
-    /// `lower_bind` binds it: a declaration of checked binding `binding`
-    /// at `binding_ty`, a literal materialized there, or a write to the
-    /// slot's binding, whose store
-    /// makes `invalidations` stale. A slot no declaration typed yet takes
-    /// the value's type, or a function value's annotation, whose names and
-    /// defaults its calls read, unless it is written through a reference;
-    /// the invalidations of the value's evaluation and the statement's
-    /// come before the store, which goes through the reference a
-    /// reference parameter holds.
+    /// Bind the value of `expression` to slot `dest`: a declaration of checked
+    /// binding `binding` at `binding_ty`, a literal materialized there, or a
+    /// write to the slot's binding, whose store makes `invalidations` stale. A
+    /// slot no declaration typed yet takes the value's type, or a function
+    /// value's annotation, whose names and defaults its calls read, unless it
+    /// is written through a reference; the invalidations of the value's
+    /// evaluation and the statement's come before the store, which goes
+    /// through the reference a reference parameter holds.
     fn bind(
         &mut self,
         ctx: &mut Context,
@@ -1366,11 +1349,10 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Write `value` at `location` through slot `dest` when it is a binding
-    /// of another place, as the lowering's `write_through_binding` does,
-    /// and whether it is one: a `ref` binding's store goes to the place it
-    /// aliases, and one through a reference the slot holds destroys the old
-    /// referent first.
+    /// Write `value` at `location` through slot `dest` when it is a binding of
+    /// another place, and whether it is one: a `ref` binding's store goes to
+    /// the place it aliases, and one through a reference the slot holds
+    /// destroys the old referent first.
     pub fn write_through_binding(
         &mut self,
         ctx: &mut Context,
@@ -1413,15 +1395,14 @@ impl Emitter<'_> {
         Ok(false)
     }
 
-    /// A `try`, as the lowering's `emit_try` builds it: each handler's
-    /// error slot, the `except`'s or a fresh `$try_error<N>`, declared
-    /// before it and typed as the check typed the clause; its body, which
-    /// a raise enters by the handler its type routes to; then each
-    /// handler, its `else` or a block passing on, and its `finally` or an
-    /// `unreachable` block, as `lit.try` keeps it; and, for a `try`
-    /// without an `except`, the handler re-raising its body's error when
-    /// it has a `finally` its body raises past, else an `unreachable`
-    /// one. A frame's exits inside any of its parts stay as they are.
+    /// A `try`: each handler's error slot, the `except`'s or a fresh
+    /// `$try_error<N>`, declared before it and typed as the check typed the
+    /// clause; its body, which a raise enters by the handler its type routes
+    /// to; then each handler, its `else` or a block passing on, and its
+    /// `finally` or an `unreachable` block, as `lit.try` keeps it; and, for a
+    /// `try` without an `except`, the handler re-raising its body's error when
+    /// it has a `finally` its body raises past, else an `unreachable` one. A
+    /// frame's exits inside any of its parts stay as they are.
     fn try_region(
         &mut self,
         ctx: &mut Context,
@@ -1522,13 +1503,12 @@ impl Emitter<'_> {
         built
     }
 
-    /// The handler a raising `try`/`finally` without an `except` gets, as
-    /// the lowering's `reraising_handler` builds it: the caught error
-    /// moved out of the `try`'s slot `error`, or converted by the check's
-    /// `conversion` of it to the error type the context propagates
+    /// The handler a raising `try`/`finally` without an `except` gets: the
+    /// caught error moved out of the `try`'s slot `error`, or converted by the
+    /// check's `conversion` of it to the error type the context propagates
     /// ([`Emitter::converted_error`]), numbered after the rest of the `try`
-    /// and located at the value first stored into the slot, then raised to
-    /// the nearest error slot outside the `try`.
+    /// and located at the value first stored into the slot, then raised to the
+    /// nearest error slot outside the `try`.
     fn reraising_handler(
         &mut self,
         ctx: &mut Context,

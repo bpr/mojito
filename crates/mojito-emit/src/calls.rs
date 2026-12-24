@@ -48,22 +48,20 @@
 //! A call's written arguments are evaluated in source order, a keyword
 //! one after the positional ones, and passed one per declared parameter
 //! in parameter order, each keyword operand at the parameter it names, as
-//! upstream's call emission passes them and the lowering's argument fill
-//! places them ([`mojito_ir::call_shape`]); the setup ranks its reads and
-//! forwards by parameter ([`CallSetup::rank`]). Each default a call leaves
-//! out is built right before its call op and passed at its parameter
-//! ([`crate::defaults`]), and the collector of a call's `*args` right
-//! after them ([`crate::collectors`]). A call whose error the check
-//! converts to its context's error type raises through a slot of its own,
-//! and its error region converts the error into the nearest error slot
-//! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a
-//! raised value to its error slot's type. A pack a call unpacks among its
-//! arguments (`show(0, *args)`) is read where it is written
-//! ([`Emitter::unpacked_operand`]) and becomes its callee's collector, or
-//! a segment of it ([`crate::collectors`]). A `**kwargs` callee is refused
-//! by label. A call records the accesses it makes to
-//! the owners the closures it reaches capture
-//! ([`crate::closure_storage`]).
+//! upstream's call emission passes them ([`mojito_ir::call_shape`]); the setup
+//! ranks its reads and forwards by parameter ([`CallSetup::rank`]). Each
+//! default a call leaves out is built right before its call op and passed at
+//! its parameter ([`crate::defaults`]), and the collector of a call's `*args`
+//! right after them ([`crate::collectors`]). A call whose error the check
+//! converts to its context's error type raises through a slot of its own, and
+//! its error region converts the error into the nearest error slot
+//! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a raised
+//! value to its error slot's type. A pack a call unpacks among its arguments
+//! (`show(0, *args)`) is read where it is written
+//! ([`Emitter::unpacked_operand`]) and becomes its callee's collector, or a
+//! segment of it ([`crate::collectors`]). A `**kwargs` callee is refused by
+//! label. A call records the accesses it makes to the owners the closures it
+//! reaches capture ([`crate::closure_storage`]).
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
@@ -170,11 +168,10 @@ impl CallSetup {
     }
 
     /// Move the ops `emitter` appended to its block after `after` (from the
-    /// block's head when `None`) to the setup ahead of every other, as the
-    /// lowering's `close_call_setup` ranks a call's receiver first: every
-    /// one of them but a slot's declaration when the receiver is read at
-    /// the setup (`read`), else its last when it forwards a slot's value
-    /// out of it.
+    /// block's head when `None`) to the setup ahead of every other, since a
+    /// call's receiver ranks first: every one of them but a slot's declaration
+    /// when the receiver is read at the setup (`read`), else its last when it
+    /// forwards a slot's value out of it.
     pub fn defer_first(
         &mut self,
         emitter: &Emitter<'_>,
@@ -290,8 +287,8 @@ pub struct RaiseEdge {
 /// arguments, its parameter arguments, the instance a static call's
 /// spelled type names, the type its result is read as when not the
 /// node's, whether its positional arguments may anchor the temporaries
-/// borrowing caller storage, and whether it installs the loan transfers
-/// its check recorded, which a static method call's lowering does not.
+/// borrowing caller storage, and whether it installs the loan transfers its
+/// check recorded, which a static method call does not.
 pub struct FunctionCall {
     pub closure: Option<NestedInfo>,
     pub keywords: Vec<CheckedKwArg>,
@@ -394,15 +391,13 @@ pub struct CollectorOperand {
 }
 
 impl Emitter<'_> {
-    /// The direct call `node`, which `expression` evaluates, of `name`, as
-    /// the lowering's `call_expr` and `direct_call` build it: a scalar's
-    /// nullary construction is its zero, a `copy=` construction the
-    /// struct's copy ([`Self::copy_construction`]), and a construction
-    /// through an initializer's witness that witness's call
-    /// ([`Self::initializer_witness_call`]); any other
-    /// call is its operands, the interior invalidations the call makes,
-    /// its `kgen.call` of the function the check selected, and, when it
-    /// raises, its error region.
+    /// The direct call `node`, which `expression` evaluates, of `name`: a
+    /// scalar's nullary construction is its zero, a `copy=` construction the
+    /// struct's copy ([`Self::copy_construction`]), and a construction through
+    /// an initializer's witness that witness's call
+    /// ([`Self::initializer_witness_call`]); any other call is its operands,
+    /// the interior invalidations the call makes, its `kgen.call` of the
+    /// function the check selected, and, when it raises, its error region.
     pub fn call(
         &mut self,
         ctx: &mut Context,
@@ -508,18 +503,17 @@ impl Emitter<'_> {
     }
 
     /// The call `node`, which `expression` evaluates, of declared function
-    /// `target` over the positional `args` and `call`'s keyword arguments,
-    /// as the lowering's `direct_call` and `static_method_call` build it
-    /// and its argument fill places it: its operands in source order, the
-    /// positional ones' arguments anchored when `call` allows it, read at
-    /// a setup ranked by parameter, then passed in parameter order, each
-    /// keyword operand at the parameter it names, each default it leaves
-    /// out built right before its call op ([`Emitter::place_filled`],
-    /// [`Emitter::filled_defaults`]); the interior invalidations the call
-    /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
-    /// arguments, and static receiver, and, when it raises, its error
-    /// region. Its `*args` and `**kwargs` are each gathered into a
-    /// collector passed at their parameter ([`Self::written_collectors`]).
+    /// `target` over the positional `args` and `call`'s keyword arguments: its
+    /// operands in source order, the positional ones' arguments anchored when
+    /// `call` allows it, read at a setup ranked by parameter, then passed in
+    /// parameter order, each keyword operand at the parameter it names, each
+    /// default it leaves out built right before its call op
+    /// ([`Emitter::place_filled`], [`Emitter::filled_defaults`]); the interior
+    /// invalidations the call makes, its `kgen.call` at `call`'s compile-time
+    /// arguments, parameter arguments, and static receiver, and, when it
+    /// raises, its error region. Its `*args` and `**kwargs` are each gathered
+    /// into a collector passed at their parameter
+    /// ([`Self::written_collectors`]).
     pub fn function_call(
         &mut self,
         ctx: &mut Context,
@@ -700,12 +694,11 @@ impl Emitter<'_> {
     }
 
     /// The operands of call `node`'s keyword arguments `keywords`, which
-    /// `expression` evaluates, built in source order into `setup` after
-    /// its positional ones, each as the parameter it binds takes it, as the
-    /// lowering's `lower_call_keywords` builds them; when `copies`, a lone
-    /// `copy=` keyword over a simple place the check does not convert is
-    /// read as the source of a copy construction, outside the setup, as
-    /// `copy_construction_keywords` reads it ([`Self::copy_source`]).
+    /// `expression` evaluates, built in source order into `setup` after its
+    /// positional ones, each as the parameter it binds takes it; when
+    /// `copies`, a lone `copy=` keyword over a simple place the check does not
+    /// convert is read as the source of a copy construction, outside the setup
+    /// ([`Self::copy_source`]).
     pub fn keyword_operands(
         &mut self,
         ctx: &mut Context,
@@ -737,14 +730,12 @@ impl Emitter<'_> {
     }
 
     /// The construction `node`, which `expression` evaluates, through the
-    /// initializer witness the check recorded (`T()`, `T(copy=x)`), as
-    /// the lowering's `initializer_witness_call` builds it: the
-    /// `kgen.call_param` of that witness, which takes no receiver, its
-    /// `out self` the result, over a `copy=` source's read
-    /// ([`Self::copy_source`]), or its value when no simple place holds it
-    /// ([`Self::unplaced_copy_source`]). It makes no invalidations and
-    /// raises nothing. Any other keyword, which the lowering's
-    /// `lower_call_keywords` builds, is refused.
+    /// initializer witness the check recorded (`T()`, `T(copy=x)`): the
+    /// `kgen.call_param` of that witness, which takes no receiver, its `out
+    /// self` the result, over a `copy=` source's read ([`Self::copy_source`]),
+    /// or its value when no simple place holds it
+    /// ([`Self::unplaced_copy_source`]). It makes no invalidations and raises
+    /// nothing. Any other keyword is refused.
     pub fn initializer_witness_call(
         &mut self,
         ctx: &mut Context,
@@ -853,9 +844,8 @@ impl Emitter<'_> {
     /// operands; then what keeps the owners its closure arguments capture
     /// alive; given `tail`'s transfers, the loans its call node transfers
     /// into the destinations at its roots
-    /// ([`Emitter::install_call_transfers`]); what keeps the called
-    /// closure's owners alive; then its error region, as the lowering orders
-    /// them.
+    /// ([`Emitter::install_call_transfers`]); what keeps the called closure's
+    /// owners alive; then its error region.
     pub fn call_op<'t>(
         &mut self,
         ctx: &mut Context,
@@ -869,9 +859,8 @@ impl Emitter<'_> {
 
     /// [`Self::call_op`] of a call passing a collector of its callee's
     /// `*args` at operand `spread`, given, the postlude keeping its
-    /// referents live built at the call's location right after the call
-    /// op, ahead of its transfers and its error region, as the lowering's
-    /// fill follows the call with it ([`crate::collectors`]).
+    /// referents live built at the call's location right after the call op,
+    /// ahead of its transfers and its error region ([`crate::collectors`]).
     pub fn collecting_call_op<'t>(
         &mut self,
         ctx: &mut Context,
@@ -993,12 +982,11 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(registers.len() - 1))
     }
 
-    /// The `external_call` `node`, of `symbol`, which `expression`
-    /// evaluates, as the lowering's `lower_external_call` builds it: its
-    /// operands bound as a call's, the interior invalidations the call
-    /// makes, and the `pop.external_call`, its result typed as the node,
-    /// then the loans the call transfers into its arguments, and a `None`
-    /// constant when the node is `None`.
+    /// The `external_call` `node`, of `symbol`, which `expression` evaluates:
+    /// its operands bound as a call's, the interior invalidations the call
+    /// makes, and the `pop.external_call`, its result typed as the node, then
+    /// the loans the call transfers into its arguments, and a `None` constant
+    /// when the node is `None`.
     pub fn external_call(
         &mut self,
         ctx: &mut Context,
@@ -1036,12 +1024,11 @@ impl Emitter<'_> {
     }
 
     /// The storage of `value`, the value of `expression` a consumer that
-    /// brings no destination of its own takes, as the lowering's
-    /// `result_storage` holds it: a result its call returns through
-    /// memory, or a constant owning droppable storage, is bound to a
-    /// call-result slot of its own, in place when a non-raising call has
-    /// just produced it; any other value, and a slot's forward, stays in
-    /// its register. A loan-carrying result is refused.
+    /// brings no destination of its own takes: a result its call returns
+    /// through memory, or a constant owning droppable storage, is bound to a
+    /// call-result slot of its own, in place when a non-raising call has just
+    /// produced it; any other value, and a slot's forward, stays in its
+    /// register. A loan-carrying result is refused.
     pub fn result_storage(
         &mut self,
         ctx: &mut Context,
@@ -1077,8 +1064,8 @@ impl Emitter<'_> {
 
     /// Bind `value`, register `reg` typed `ty`, which its producer returns
     /// through memory, to a call-result slot of its own
-    /// (`$call_result_tmp_r<N>`), as the lowering's `call_result_slot`
-    /// binds it: in place when a non-raising call has just produced it.
+    /// (`$call_result_tmp_r<N>`): in place when a non-raising call has just
+    /// produced it.
     pub fn call_result_slot(
         &mut self,
         ctx: &mut Context,
@@ -1102,10 +1089,8 @@ impl Emitter<'_> {
 
     /// Whether `value` is the result of a non-raising call that is the
     /// last op of the block, so a binding stored next is the call's result
-    /// storage, as the lowering's `produced_in_place` decides: a
-    /// `kgen.call`, a call of a function value, or a `kgen.call_param`
-    /// through a trait bound, which
-    /// the lowering decides on while it is still a method call; neither an
+    /// storage: a `kgen.call`, a call of a function value, or a
+    /// `kgen.call_param` of a method through a trait bound; neither an
     /// initializer's witness call nor a subscript's accessor call
     /// ([`Emitter::subscript_calls`]) is one.
     pub fn produced_in_place(&self, ctx: &Context, value: Value) -> bool {
@@ -1125,7 +1110,7 @@ impl Emitter<'_> {
 
     /// Move `store`, the in-place binding of `value`'s producer's result
     /// just appended, right after its producer when a postlude follows the
-    /// producer, as the lowering's fill keeps the binding first.
+    /// producer, so that the binding stays first.
     pub fn bind_ahead_of_postlude(&self, ctx: &Context, value: Value, store: Ptr<Operation>) {
         if let DefiningEntity::Op(producer) = value.defining_entity()
             && self.postludes.contains_key(&producer)
@@ -1140,10 +1125,9 @@ impl Emitter<'_> {
     /// invalidations, or before a subscript's result, and the
     /// error slot it writes, the handler's its `try` routes it to, else
     /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
-    /// error where untyped, as the lowering's `raises` finds it. An error
-    /// the check converts by `conversion` is written to a fresh
-    /// `$edge_error<N>` instead, which the error region converts from, as
-    /// the lowering's `convert_raised` has it.
+    /// error where untyped. An error the check converts by `conversion` is
+    /// written to a fresh `$edge_error<N>` instead, which the error region
+    /// converts from.
     pub fn raise_edge(
         &mut self,
         ctx: &mut Context,
@@ -1184,11 +1168,10 @@ impl Emitter<'_> {
         }))
     }
 
-    /// The type of a reference to `place` as mutable as `wanted` and the
-    /// place allow, as the lowering's `place_handle_ty` types it: a `read`
-    /// parameter's storage, or a place reached through an immutable `ref`
-    /// binding, lends an immutable one, and a place rooted at the frame's
-    /// own `ref` parameter lends its origin binder's mutability.
+    /// The type of a reference to `place` as mutable as `wanted` and the place
+    /// allow: a `read` parameter's storage, or a place reached through an
+    /// immutable `ref` binding, lends an immutable one, and a place rooted at
+    /// the frame's own `ref` parameter lends its origin binder's mutability.
     pub fn place_handle_ty(&self, place: &MirPlace, wanted: Mutability) -> Result<Ty, EmitError> {
         let binds_root = self.ref_bindings.contains(&place.root);
         let immutable_root = binds_root
@@ -1240,11 +1223,10 @@ impl Emitter<'_> {
         }
     }
 
-    /// Whether the value of `expression` returns through memory, as the
-    /// lowering's `indirect_result` decides: an `@implicit` conversion's
-    /// when its constructor's does; a call's, a conditional expression's,
-    /// an operator's, or a subscript's through its accessor whose op
-    /// returns it through a slot.
+    /// Whether the value of `expression` returns through memory: an
+    /// `@implicit` conversion's when its constructor's does; a call's, a
+    /// conditional expression's, an operator's, or a subscript's through its
+    /// accessor whose op returns it through a slot.
     pub fn indirect_result(&self, expression: &HirExpr) -> bool {
         if let Some((conversion, _)) = self.converted(expression) {
             return conversion.indirect_result;
@@ -1289,33 +1271,28 @@ impl Emitter<'_> {
     }
 
     /// The reference `ref` binding `place`'s slot holds, passed at
-    /// `location` to a parameter that wants it as mutable as `wanted`, as
-    /// the lowering's
-    /// `forward_stored_handle` forwards the binding's read: the read
-    /// numbered and the handle it would go through built, left unread
-    /// ([`Emitter::slot_handle`]), then the stored handle's
-    /// `ref.make` ([`mojito_ir::stored_handle`]) in the read's stead.
+    /// `location` to a parameter that wants it as mutable as `wanted`: the
+    /// stored handle's `ref.make` ([`mojito_ir::stored_handle`]). It has no
+    /// recorded place, since it is the slot's value rather than an address
+    /// of the slot.
     pub fn stored_handle_operand(
         &mut self,
         ctx: &mut Context,
         (place, wanted): (&MirPlace, Mutability),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let (
-            Some(slot_ty),
-            Some(StoredHandle {
-                place: handle_place,
-                handle,
-            }),
-        ) = (place.ty.clone(), stored_handle(place, true, wanted))
+        let Some(StoredHandle {
+            place: handle_place,
+            handle,
+        }) = stored_handle(place, true, wanted)
         else {
             return self.refuse("arg.untyped_place");
         };
-        let (read, _) = self.slot_handle(ctx, place.root, &slot_ty, location)?;
+        let made = self.fresh(location, Some(place.root));
         let (root, attr, steps) = self.place_operand(ctx, &handle_place)?;
         let ty = import_type(ctx, &handle).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, ty).get_operation();
-        self.define_after_steps(ctx, steps, op, &[read]);
+        self.define_after_steps(ctx, steps, op, &[made]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, handle);
         Ok(value)
@@ -1330,13 +1307,12 @@ impl Emitter<'_> {
             && self.runtime_aliases.contains(&place.root)
     }
 
-    /// The call-result slot of `value`, call operand `expression`, when
-    /// its producer returns it through memory and it carries loans, as the
-    /// lowering's `loaned_call_result` binds it: the slot holds those
-    /// loans, as upstream's `__call_result_tmp__` is the storage every
-    /// borrower of the result sits on, so the consuming call uses the
-    /// result where it was written. A materialized temporary, and a slot's
-    /// forward, have none.
+    /// The call-result slot of `value`, call operand `expression`, when its
+    /// producer returns it through memory and it carries loans: the slot holds
+    /// those loans, as upstream's `__call_result_tmp__` is the storage every
+    /// borrower of the result sits on, so the consuming call uses the result
+    /// where it was written. A materialized temporary, and a slot's forward,
+    /// have none.
     pub fn loaned_call_result(
         &mut self,
         ctx: &mut Context,
@@ -1378,8 +1354,7 @@ impl Emitter<'_> {
     }
 
     /// The scalar zero a nullary construction of a built-in scalar `name`,
-    /// node `node`, is, as the lowering's `default_scalar_construction`
-    /// builds it: `UInt`'s the literal `0` materialized: `None` for any
+    /// node `node`, is: `UInt`'s the literal `0` materialized: `None` for any
     /// other call.
     fn scalar_zero(
         &mut self,
@@ -1409,19 +1384,17 @@ impl Emitter<'_> {
         self.constant(ctx, node, &zero).map(Some)
     }
 
-    /// The `copy=` construction `node` of struct `name` over `source`, as
-    /// `name_constructors` makes it of the lowered call: the source's
-    /// place read, or its immutable reference when the check binds it by
-    /// address, then the struct's copy, a `mojito.value_copy` naming its
+    /// The `copy=` construction `node` of struct `name` over `source`: the
+    /// source's place read, or its immutable reference when the check binds it
+    /// by address, then the struct's copy, a `mojito.value_copy` naming its
     /// `__copyinit__` of the value read through the reference, which is
     /// numbered after the body, or, when the struct declares a copy
     /// initializer of its own, the `kgen.call` of it over the source; a
-    /// `Pointer`'s copy is its source retyped. A place a reference reaches
-    /// is read or addressed fresh, as `copy_construction_keywords` builds
-    /// it, originating in the place's root, and a `ref` binding's slot
-    /// passes the reference it holds ([`mojito_ir::stored_handle`]). A
-    /// source no simple place holds is the call's keyword operand
-    /// ([`Self::unplaced_copy_source`]).
+    /// `Pointer`'s copy is its source retyped. A place a reference reaches is
+    /// read or addressed fresh, originating in the place's root, and a `ref`
+    /// binding's slot passes the reference it holds
+    /// ([`mojito_ir::stored_handle`]). A source no simple place holds is the
+    /// call's keyword operand ([`Self::unplaced_copy_source`]).
     fn copy_construction(
         &mut self,
         ctx: &mut Context,
@@ -1507,12 +1480,11 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// The read of `copy=` construction `node`'s source `source`, a
-    /// simple place, as the lowering's `copy_construction_keywords` builds
-    /// it: the place's `lit.ref.load`, or, when the check binds the source
-    /// by address, its immutable reference, a `ref` binding's slot passing
-    /// the reference it holds ([`mojito_ir::stored_handle`]); with the
-    /// place's value type, and whether it is read by address.
+    /// The read of `copy=` construction `node`'s source `source`, a simple
+    /// place: the place's `lit.ref.load`, or, when the check binds the source
+    /// by address, its immutable reference, a `ref` binding's slot passing the
+    /// reference it holds ([`mojito_ir::stored_handle`]); with the place's
+    /// value type, and whether it is read by address.
     fn copy_source(
         &mut self,
         ctx: &mut Context,
@@ -1565,8 +1537,8 @@ impl Emitter<'_> {
         self.place_reference(ctx, place, &handle_ty, origin)
     }
 
-    /// Whether `source` is a simple place, a name or a field, as the
-    /// lowering's `copy_construction_keywords` reads a `copy=` source.
+    /// Whether `source` is a simple place, a name or a field, whose place a
+    /// `copy=` construction reads.
     fn simple_place(&self, source: &HirExpr) -> bool {
         self.tables.expression(source.node).is_some_and(|node| {
             matches!(
@@ -1595,9 +1567,8 @@ impl Emitter<'_> {
     }
 
     /// The operands of call `node`, which `expression` evaluates, its
-    /// arguments `args`, as the lowering's `lower_call_arguments` builds
-    /// them in source order, each as the parameter it binds takes it, then
-    /// its setup's reads and forwards.
+    /// arguments `args`, built in source order, each as the parameter it binds
+    /// takes it, then its setup's reads and forwards.
     fn call_operands(
         &mut self,
         ctx: &mut Context,
@@ -1659,12 +1630,10 @@ impl Emitter<'_> {
     }
 
     /// Close call `node`'s setup `setup`, its reads, then its forwards,
-    /// after its last operand, each ranked by the parameter order its
-    /// checked contract binds the arguments in ([`CallSetup::rank`]), as
-    /// the lowering's `close_call_setup` ranks them; a subscript's keeps
-    /// source order, as the lowering closes it. A direct call's reference
-    /// result its consumer's setup awaits begins its read before them, as
-    /// the lowering's `direct_call` begins it. Any other call's begins after
+    /// after its last operand, each ranked by the parameter order its checked
+    /// contract binds the arguments in ([`CallSetup::rank`]); a subscript's
+    /// keeps source order. A direct call's reference result its consumer's
+    /// setup awaits begins its read before them. Any other call's begins after
     /// its slot's loans ([`Self::reference_result_place`]).
     pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, mut setup: CallSetup) {
         if self.calls_function(node) {
@@ -1687,12 +1656,11 @@ impl Emitter<'_> {
             .is_some_and(|argument| matches!(argument.op, CheckedOp::Spread(_)))
     }
 
-    /// The pack the argument `spread` unpacks, as the lowering's
-    /// `lower_pack_spread_argument` reads it: an owned one moved out of its
-    /// binding (`*args^`), any other loaded, through the reference a
-    /// capture holds it by. A concatenation at mutability `segment` takes
-    /// the pack's `_value`, its `!lit.ref.pack`, in the pack's stead, as
-    /// upstream's `emitUnpackedPackSegment` reads it.
+    /// The pack the argument `spread` unpacks: an owned one moved out of its
+    /// binding (`*args^`), any other loaded, through the reference a capture
+    /// holds it by. A concatenation at mutability `segment` takes the pack's
+    /// `_value`, its `!lit.ref.pack`, in the pack's stead, as upstream's
+    /// `emitUnpackedPackSegment` reads it.
     fn unpacked_operand(
         &mut self,
         ctx: &mut Context,
@@ -1732,17 +1700,15 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Whether `node` is a direct call of a declared function by name, as
-    /// the lowering's `direct_call` builds one, rather than of a function
-    /// value or a nested `def`.
+    /// Whether `node` is a direct call of a declared function by name, rather
+    /// than of a function value or a nested `def`.
     pub fn calls_function(&self, node: &CheckedExpr) -> bool {
         matches!(&node.op, CheckedOp::Call { name, .. } if !self.names_value(node, name))
             && self.closure(node.binding).is_none()
     }
 
-    /// Whether the reference result `call` returns is the one its
-    /// consumer's setup awaits, its read not yet begun, as the lowering's
-    /// `awaits_setup_read` judges it.
+    /// Whether the reference result `call` returns is the one its consumer's
+    /// setup awaits, its read not yet begun.
     pub fn awaits_setup_read(&self, call: CheckedNodeId) -> bool {
         self.awaited_setup.as_ref().is_some_and(|awaited| {
             awaited.call == call && matches!(awaited.start, AwaitedStart::Unbuilt)
@@ -1751,8 +1717,8 @@ impl Emitter<'_> {
 
     /// Begin the read of the reference result `call` returns after the
     /// block's last op when its consumer's setup awaits it
-    /// ([`Self::awaits_setup_read`]): what is built from now on moves to
-    /// that setup, as the lowering's `begin_awaited_setup_read` begins it.
+    /// ([`Self::awaits_setup_read`]): what is built from now on moves to that
+    /// setup.
     pub fn begin_awaited_setup_read(&mut self, ctx: &Context, call: CheckedNodeId) {
         let tail = self.block().deref(ctx).get_tail();
         if let Some(awaited) = self.awaited_setup.as_mut()
@@ -1794,11 +1760,10 @@ impl Emitter<'_> {
         Ok((built?, start))
     }
 
-    /// The operand `operand` binding `binding`, as the lowering's
-    /// `lower_call_operand` builds it ([`Self::call_operand_at`]); a call's
-    /// reference result read as a value is read at the call's setup, from
-    /// its own call's setup on, after the reads of the operands before it,
-    /// as the lowering's `defer_to_setup` reads a setup reference.
+    /// The operand `operand` binding `binding` ([`Self::call_operand_at`]); a
+    /// call's reference result read as a value is read at the call's setup,
+    /// from its own call's setup on, after the reads of the operands before
+    /// it.
     pub fn call_operand(
         &mut self,
         ctx: &mut Context,
@@ -1831,9 +1796,8 @@ impl Emitter<'_> {
 
     /// The construction the check spelled a display or an initializer list
     /// as, when `operand` is one its consumer's parameter types, which the
-    /// consumer's setup builds, as the lowering's `setup_display` decides:
-    /// under an `@implicit` conversion its source's, and none the check
-    /// materialized or retains.
+    /// consumer's setup builds: under an `@implicit` conversion its source's,
+    /// and none the check materialized or retains.
     fn setup_display(&self, operand: &HirExpr) -> Option<CheckedNodeId> {
         let source = match self.converted(operand) {
             Some((_, source)) => source,
@@ -1885,10 +1849,9 @@ impl Emitter<'_> {
     }
 
     /// The call, accessor, or method call whose reference result `operand`
-    /// reads as a value when its call's setup reads it, as the lowering's
-    /// `setup_reference` decides: not borrowed, not a temporary the check
-    /// materialized, and not an origin-bearing pointer; an `@implicit`
-    /// conversion's or a `rebind`'s, its source's; a direct call's
+    /// reads as a value when its call's setup reads it: not borrowed, not a
+    /// temporary the check materialized, and not an origin-bearing pointer; an
+    /// `@implicit` conversion's or a `rebind`'s, its source's; a direct call's
     /// not by address or retained, an accessor chain's rooted at a place
     /// ([`Self::chain_root_reads_place`]), an invoked value's always.
     pub fn setup_reference(
@@ -1928,17 +1891,15 @@ impl Emitter<'_> {
         reads.then_some(node.id)
     }
 
-    /// The operand `operand` binding `binding`, as the lowering's
-    /// `lower_call_operand` builds it: a retained place's mutable
-    /// reference, a `mut` parameter's after its referent's read; a `read`
-    /// of a place read where it lies, at the setup when
-    /// no reference reaches it, or its immutable reference when the check
-    /// judged it by address; any other value its temporary, held in its
-    /// call-result slot when it needs storage, and passed by address when
-    /// the parameter's binding takes it so, as `temporary_operand` reads
-    /// the binding before the temporary's own read. A call's reference
-    /// result is read where its call returns it, as an operand no call's
-    /// setup awaits.
+    /// The operand `operand` binding `binding`: a retained place's mutable
+    /// reference, a `mut` parameter's after its referent's read; a `read` of a
+    /// place read where it lies, at the setup when no reference reaches it, or
+    /// its immutable reference when the check judged it by address; any other
+    /// value its temporary, held in its call-result slot when it needs
+    /// storage, and passed by address when the parameter's binding takes it
+    /// so, as `temporary_operand` reads the binding before the temporary's own
+    /// read. A call's reference result is read where its call returns it, as
+    /// an operand no call's setup awaits.
     pub fn call_operand_at(
         &mut self,
         ctx: &mut Context,
@@ -2059,10 +2020,8 @@ impl Emitter<'_> {
     }
 
     /// The operand a `mut` or `ref` argument `operand`, the caller place
-    /// the check retains, passes, as the lowering's `address_operand`
-    /// passes a retained place: the reference a `ref` binding's slot holds
-    /// ([`mojito_ir::stored_handle`]); a whole reference parameter's
-    /// mutable reference after its referent's read; one below a call's
+    /// the check retains, passes: the reference a `ref` binding's slot holds
+    /// ([`mojito_ir::stored_handle`]); one below a call's
     /// reference result reached through the result's hidden slot
     /// ([`Emitter::lvalue`]); else the place's mutable reference, where
     /// its read would lie ([`read_origin`]).
@@ -2086,28 +2045,16 @@ impl Emitter<'_> {
         {
             return self.place_reference(ctx, &handle_place, &handle, (location, place.root));
         }
-        if self.whole_reference_parameter(&place)
-            && let Some(name) = operand.children.first()
-        {
-            self.value(ctx, name)?;
-        }
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
         self.place_reference(ctx, &place, &handle_ty, (location, read_origin(&place)))
     }
 
-    /// The immutable reference a `read` parameter takes of `place`, which
-    /// operand `read` designates at `location`, as the lowering's
-    /// `address_operand` passes the place's read as its address: the
-    /// reference a `ref` binding's slot holds
-    /// ([`Self::stored_handle_operand`]); a whole reference parameter's
-    /// fresh reference after its referent's read, as `place_address`
-    /// follows a read that is not the place's own load; else the place's
-    /// reference where its read lies, which `address_definition` makes of
-    /// the read ([`read_origin`]).
-    fn addressed_read(
+    /// The immutable reference a `read` parameter takes of `place` at
+    /// `location`: the reference a `ref` binding's slot holds
+    /// ([`Self::stored_handle_operand`]), else the place's own.
+    pub fn addressed_read(
         &mut self,
         ctx: &mut Context,
-        read: &HirExpr,
         place: &MirPlace,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
@@ -2115,10 +2062,6 @@ impl Emitter<'_> {
             return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
         }
         let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
-        if self.whole_reference_parameter(place) {
-            self.value(ctx, read)?;
-            return self.place_reference(ctx, place, &handle_ty, (location, place.root));
-        }
         self.place_reference(ctx, place, &handle_ty, (location, read_origin(place)))
     }
 
@@ -2136,8 +2079,7 @@ impl Emitter<'_> {
     }
 
     /// The name `operand` reads under the uses over it, when a by-value
-    /// read of it is the name's ordinary value rather than its place's
-    /// load, as the lowering's `lower_borrowed_name_read` leaves it: a
+    /// read of it is the name's ordinary value rather than its place's load: a
     /// slot's name [`Self::aggregate_name`] does not hold of.
     pub fn value_name<'e>(&mut self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
         let read = self.handled(operand);
@@ -2157,19 +2099,16 @@ impl Emitter<'_> {
             || self.runtime_aliases.contains(&place.root)
     }
 
-    /// The `read` of the place `read` designates, operand `operand` read
-    /// in place, as the lowering's `lower_borrowed_read_operand` and
-    /// `setup_read` read it: its immutable reference when it is passed
-    /// `by_address`; else a whole aggregate local's `lit.ref.load`, any
-    /// other place's read; each at the setup when no reference reaches the
-    /// place and the check retains none, else where it lies
-    /// ([`Self::addressed_read`]). A place the check retains passes its
-    /// mutable reference ([`Self::retained_operand`]), as the lowering's
-    /// `retains_place` takes precedence over the `read`. A `^` transfer
-    /// the check bound to the `read` lends its operand's place, as a plain
-    /// read does. A copy read by address is refused. `bound` is the
-    /// callee's binding of the operand, by address or not, when it binds
-    /// it as a read.
+    /// The `read` of the place `read` designates, operand `operand` read in
+    /// place: its immutable reference when it is passed `by_address`; else a
+    /// whole aggregate local's `lit.ref.load`, any other place's read; each at
+    /// the setup when no reference reaches the place and the check retains
+    /// none, else where it lies ([`Self::addressed_read`]). A place the check
+    /// retains passes its mutable reference ([`Self::retained_operand`]),
+    /// which takes precedence over the `read`. A `^` transfer the check bound
+    /// to the `read` lends its operand's place, as a plain read does. A copy
+    /// read by address is refused. `bound` is the callee's binding of the
+    /// operand, by address or not, when it binds it as a read.
     pub fn place_read(
         &mut self,
         ctx: &mut Context,
@@ -2228,7 +2167,7 @@ impl Emitter<'_> {
                 return self.refuse("arg.read_copy");
             }
             let place = self.place(read)?;
-            self.addressed_read(ctx, read, &place, &node.location())?
+            self.addressed_read(ctx, &place, &node.location())?
         } else if !copies && self.borrows_reference_result(read) {
             self.uncopied_reference_value(ctx, read)?
         } else if !copies && self.aggregate_name(read) {
@@ -2246,9 +2185,8 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Whether `expression` is a parameter constant with no slot of its
-    /// own, a value an in-place read cannot read where it lies, as the
-    /// lowering's `lower_borrowed_name_read` declines it.
+    /// Whether `expression` is a parameter constant with no slot of its own, a
+    /// value an in-place read cannot read where it lies.
     fn unplaced_constant(&self, expression: &HirExpr) -> bool {
         self.tables
             .materialized_temporary(expression.node)
@@ -2292,17 +2230,13 @@ impl Emitter<'_> {
             })
     }
 
-    /// The temporary operand `operand`, whose value `value` evaluates, as
-    /// the lowering's `temporary_operand` builds it, read whole at the
-    /// setup when it converts a place the setup reads, as the lowering's
-    /// `defer_to_setup` reads an operand by its unconverted source: its
-    /// value, held in a
-    /// call-result slot when it needs storage
+    /// The temporary operand `operand`, whose value `value` evaluates, read
+    /// whole at the setup when it converts a place the setup reads: its value,
+    /// held in a call-result slot when it needs storage
     /// ([`Self::result_storage`]), else anchored with the loans it carries
-    /// ([`Self::anchor`]), which a `read` parameter reads, by its
-    /// reference when it binds `by_address`, and an owning one takes, at
-    /// the setup after every read; a transfer forwarded to an owning
-    /// parameter, at the setup.
+    /// ([`Self::anchor`]), which a `read` parameter reads, by its reference
+    /// when it binds `by_address`, and an owning one takes, at the setup after
+    /// every read; a transfer forwarded to an owning parameter, at the setup.
     pub fn temporary_operand(
         &mut self,
         ctx: &mut Context,
@@ -2411,12 +2345,10 @@ impl Emitter<'_> {
         Ok(taken)
     }
 
-    /// The slot `expression` builds its own result in, which is its
-    /// storage and which a `read` reads in place, as the lowering's
-    /// `operand_expr_c` finds it: a conditional expression's or an
-    /// `and`/`or`'s whose result is not register-passable and that no
-    /// borrow is over, its arms moving their values into it, or a capturing
-    /// lambda's
+    /// The slot `expression` builds its own result in, which is its storage
+    /// and which a `read` reads in place: a conditional expression's or an
+    /// `and`/`or`'s whose result is not register-passable and that no borrow
+    /// is over, its arms moving their values into it, or a capturing lambda's
     /// ([`Self::lambda_slot`]). `None` for any other expression.
     pub fn own_result_slot(
         &mut self,
@@ -2449,16 +2381,14 @@ impl Emitter<'_> {
     }
 
     /// The anchor of `value`, the temporary call operand `expression`
-    /// evaluated, when it borrows caller storage, as the lowering's
-    /// `anchor_temporary_argument` and `anchor_borrowing_argument` hold
-    /// it: a call's, an operator's calling its dunder, an address
-    /// builtin's, or a variant storage op's struct result (when the call
-    /// being built anchors its arguments), or a subscript's view, carrying
-    /// loans no conversion's slot holds. One
-    /// returned through memory is bound to its call-result slot, which
-    /// holds the loans; any other is stored in a hidden `$arg_loan_r<N>`
-    /// slot holding them, read back as the operand, or passed as the
-    /// slot's immutable reference when its parameter reads it by address
+    /// evaluated, when it borrows caller storage: a call's, an operator's
+    /// calling its dunder, an address builtin's, or a variant storage op's
+    /// struct result (when the call being built anchors its arguments), or a
+    /// subscript's view, carrying loans no conversion's slot holds. One
+    /// returned through memory is bound to its call-result slot, which holds
+    /// the loans; any other is stored in a hidden `$arg_loan_r<N>` slot
+    /// holding them, read back as the operand, or passed as the slot's
+    /// immutable reference when its parameter reads it by address
     /// (`addressed`), and kept alive until the construct consuming it ends
     /// ([`Self::flush_anchors`]).
     fn anchor(
@@ -2554,14 +2484,13 @@ impl Emitter<'_> {
         Ok(Some(Anchor::Read(read)))
     }
 
-    /// The storage of `value`, by-address `read` operand `expression` that
-    /// no storage holds, as the lowering's `materialize_operand` gives it:
-    /// for a temporary the operand owns, a hidden slot it is materialized
-    /// in, holding the operand's loans, passed as its reference
-    /// ([`Self::materialize_in_slot`]), as upstream passes the `!lit.ref`
-    /// of an anonymous temporary; a reference, a function's overload set,
-    /// and a value read out of storage it does not own stay values. A read
-    /// that lends its place has built that place's reference already
+    /// The storage of `value`, by-address `read` operand `expression` that no
+    /// storage holds: for a temporary the operand owns, a hidden slot it is
+    /// materialized in, holding the operand's loans, passed as its reference
+    /// ([`Self::materialize_in_slot`]), as upstream passes the `!lit.ref` of
+    /// an anonymous temporary; a reference, a function's overload set, and a
+    /// value read out of storage it does not own stay values. A read that
+    /// lends its place has built that place's reference already
     /// ([`Self::place_use`]); one that loaded it is refused
     /// (`arg.materialized_load`).
     fn materialize_operand(
@@ -2594,12 +2523,11 @@ impl Emitter<'_> {
     }
 
     /// The error region of a call raising an error of type `ty` into slot
-    /// `slot`, its flag `flag`, as the lowering's `error_region` builds it: an `hlcf.if` on
-    /// the flag whose `then` marks the error slot initialized and raises
-    /// to the `try` the call is in, or out of the function, through that
-    /// slot, or, given the error's `conversion`, through the nearest
-    /// error slot, which it stores the converted error into; and whose
-    /// `else` yields.
+    /// `slot`, its flag `flag`: an `hlcf.if` on the flag whose `then` marks
+    /// the error slot initialized and raises to the `try` the call is in, or
+    /// out of the function, through that slot, or, given the error's
+    /// `conversion`, through the nearest error slot, which it stores the
+    /// converted error into; and whose `else` yields.
     fn error_region(
         &mut self,
         ctx: &mut Context,
@@ -2639,10 +2567,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The interior invalidations call `node`, which `expression`
-    /// evaluates, makes, as the lowering's `emit_call_invalidations`
-    /// emits them: each argument's, unless its core is a call that has
-    /// made its own, then the call's.
+    /// The interior invalidations call `node`, which `expression` evaluates,
+    /// makes: each argument's, unless its core is a call that has made its
+    /// own, then the call's.
     pub fn call_invalidations(
         &mut self,
         ctx: &mut Context,
@@ -2659,10 +2586,9 @@ impl Emitter<'_> {
         self.invalidate(ctx, &own, &node.location(), None)
     }
 
-    /// The interior invalidations the boundary of a call bound by
-    /// `contract` at `site` makes, as the lowering's
-    /// `emit_checked_call_boundary` emits them: each argument's at its
-    /// value, then the call's own at `site`.
+    /// The interior invalidations the boundary of a call bound by `contract`
+    /// at `site` makes: each argument's at its value, then the call's own at
+    /// `site`.
     pub fn call_boundary(
         &mut self,
         ctx: &mut Context,
@@ -2693,8 +2619,7 @@ impl Emitter<'_> {
         self.interior_invalidations(ctx, operand)
     }
 
-    /// The interior invalidations of `operand`'s core, at `operand`, as
-    /// the lowering's `emit_interior_invalidations` emits them.
+    /// The interior invalidations of `operand`'s core, at `operand`.
     pub fn interior_invalidations(
         &mut self,
         ctx: &mut Context,
@@ -2714,10 +2639,9 @@ impl Emitter<'_> {
         self.invalidate(ctx, &invalidations, &location, None)
     }
 
-    /// Whether `operand`, under the uses over it, is a place the call reads
-    /// at its setup, as the lowering's `setup_read` decides: a name of a
-    /// local or a field chain over one, read as a value, which no
-    /// reference reaches.
+    /// Whether `operand`, under the uses over it, is a place the call reads at
+    /// its setup: a name of a local or a field chain over one, read as a
+    /// value, which no reference reaches.
     pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
         let operand = self.materialized_literal(operand).unwrap_or(operand);
         let denoted = self
@@ -2729,8 +2653,7 @@ impl Emitter<'_> {
     }
 
     /// The literal `operand` materializes at its parameter's type, which the
-    /// call's setup reads where it lies, as the lowering's `setup_read`
-    /// looks through a literal's materialization.
+    /// call's setup reads where it lies.
     fn materialized_literal<'e>(&self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
         let handled = self.handled(operand);
         match self.tables.expression(handled.node)?.op {
@@ -2799,9 +2722,8 @@ impl Emitter<'_> {
     }
 
     /// Whether `expression` is the name of a local no reference reaches,
-    /// whose type is an aggregate, a struct but a `SIMD`, a tuple, a pack,
-    /// or a parameter, which the lowering's `lower_borrowed_name_read`
-    /// reads where it lies.
+    /// whose type is an aggregate, a struct but a `SIMD`, a tuple, a pack, or
+    /// a parameter, which an in-place read loads where it lies.
     fn aggregate_name(&mut self, expression: &HirExpr) -> bool {
         let Some(node) = self.tables.expression(expression.node) else {
             return false;
@@ -2849,8 +2771,7 @@ impl Emitter<'_> {
     }
 
     /// The operand of copy construction `node`'s `copy=` argument `keyword`
-    /// over a source no simple place holds, built in a setup of its own, as
-    /// the lowering's `lower_call_keywords` builds it.
+    /// over a source no simple place holds, built in a setup of its own.
     fn unplaced_copy_source(
         &mut self,
         ctx: &mut Context,
@@ -2880,7 +2801,7 @@ impl Emitter<'_> {
     }
 
     /// Whether `expression` is a temporary its consumer binds rather than a
-    /// place it names, as the lowering's `binds_temporary` decides.
+    /// place it names.
     fn binds_temporary(&self, expression: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(expression, "arg") else {
             return true;
@@ -2928,7 +2849,7 @@ pub fn written(args: &[CheckedNodeId], keywords: &[CheckedKwArg]) -> Vec<Checked
 
 /// The `kgen.call` parameter arguments of a call's compile-time
 /// arguments `param_args`: each argument a parameter declaration binds,
-/// unvalued, as the lowering's `param_arg_regs` records them.
+/// unvalued.
 pub fn unnamed_param_args(param_args: &[CheckedParameter]) -> Vec<PayloadParamArg> {
     param_args
         .iter()
@@ -2969,8 +2890,7 @@ pub fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<
 impl Emitter<'_> {
     /// Whether `read` reads the reference an accessor or a call returns
     /// whose referent may own droppable storage or depends on a parameter,
-    /// which the lowering's `lower_borrowed_reference_result` reads where it
-    /// lies, uncopied.
+    /// which is read where it lies, uncopied.
     fn borrows_reference_result(&self, read: &HirExpr) -> bool {
         self.used(read, "arg").is_ok_and(|(used, _)| {
             self.read_reference(used).is_some_and(|(reference, _)| {
@@ -2981,10 +2901,9 @@ impl Emitter<'_> {
     }
 
     /// Whether `read` projects a field out of a call's reference result
-    /// whose receiver chain reads a temporary the check materialized, or
-    /// out of `any_root`'s, a read the lowering lowers as the
-    /// projection's own expression, at its location: an operand its
-    /// callee does not bind by address, as a collector's element.
+    /// whose receiver chain reads a temporary the check materialized, or out
+    /// of `any_root`'s, a read built at the projection's own location: an
+    /// operand its callee does not bind by address, as a collector's element.
     fn projects_reference(&mut self, read: &HirExpr, any_root: bool) -> bool {
         let mut expression = read;
         let mut projected = false;
@@ -3010,8 +2929,8 @@ impl Emitter<'_> {
     }
 }
 
-/// `operand` under the `rebind`s over it and the uses between them, as
-/// the lowering's `setup_read` reads a rebound place where it lies.
+/// `operand` under the `rebind`s over it and the uses between them, since a
+/// rebound place is read where it lies.
 fn unrebound<'e>(tables: &CheckedTables, operand: &'e HirExpr) -> &'e HirExpr {
     let mut expression = operand;
     let mut inner = operand;

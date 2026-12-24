@@ -5,10 +5,9 @@
 //! ([`Emitter::emit_closure`]), a capturing one's storage built in the slot
 //! its declaration makes ([`crate::closure_storage`]), and a closure called
 //! by name ([`Emitter::nested_call`]) or read as a value
-//! ([`Emitter::closure_value`]), as the MIR lowering's
-//! `lower_direct_nested_call` and `load_nested_closure` build them. A
-//! closure the walk never evaluates, a lambda in a compile-time argument,
-//! is emitted once the walk ends ([`Emitter::emit_unreached_closures`]).
+//! ([`Emitter::closure_value`]). A closure the walk never evaluates, a lambda
+//! in a compile-time argument, is emitted once the walk ends
+//! ([`Emitter::emit_unreached_closures`]).
 //!
 //! The body of a capturing closure is its storage's method
 //! ([`crate::closure_storage::StorageReceiver`]). Where that storage
@@ -169,11 +168,10 @@ impl Emitter<'_> {
     }
 
     /// The declaration statement `declaration` of the closure `binding`
-    /// declares, where the walk reaches it, as the lowering's `Def` arm
-    /// builds it: its body emitted beside the enclosing one
-    /// ([`Self::emit_closure`]), then its closure value stored in the
-    /// declaration's slot: its storage ([`Emitter::closure_storage`]), or,
-    /// for one without storage a sibling captures, its
+    /// declares, where the walk reaches it: its body emitted beside the
+    /// enclosing one ([`Self::emit_closure`]), then its closure value stored
+    /// in the declaration's slot: its storage ([`Emitter::closure_storage`]),
+    /// or, for one without storage a sibling captures, its
     /// `mojito.closure_make`. Any other closure without storage makes its
     /// value at each use, so its declaration builds nothing. One no scope
     /// declares here is refused as `closure.unregistered`.
@@ -218,9 +216,8 @@ impl Emitter<'_> {
         self.store_binding(ctx, slot, value, &ty)
     }
 
-    /// The closure a bracket `node` over the name `object` reads as a
-    /// value (`inner[4]`), as the lowering's `access_family` tests the
-    /// nested registry before reading a function constant.
+    /// The closure a bracket `node` over the name `object` reads as a value
+    /// (`inner[4]`), which is tested before a function constant is read.
     pub fn nested_bracket(&self, node: &CheckedExpr, object: CheckedNodeId) -> Option<NestedInfo> {
         let info = self.closure(node.binding)?;
         matches!(
@@ -230,14 +227,12 @@ impl Emitter<'_> {
         .then(|| info.clone())
     }
 
-    /// The call `node`, which `expression` evaluates, of the closure
-    /// `info` by name, as the lowering's `lower_direct_nested_call` builds
-    /// it: a direct call of its lifted body, on the storage this frame holds
+    /// The call `node`, which `expression` evaluates, of the closure `info` by
+    /// name: a direct call of its lifted body, on the storage this frame holds
     /// when the closure has one ([`Emitter::closure_receiver`]), binding its
     /// own parameters from the call's solved arguments, its `kgen.call`'s
-    /// result typed `result` when given, else as the node. A closure
-    /// capturing without storage is refused as
-    /// `closure.captures_without_storage`.
+    /// result typed `result` when given, else as the node. A closure capturing
+    /// without storage is refused as `closure.captures_without_storage`.
     pub fn nested_call(
         &mut self,
         ctx: &mut Context,
@@ -287,15 +282,14 @@ impl Emitter<'_> {
     }
 
     /// The value of the closure `info` read by node `node`, typed `ty`, else
-    /// as the closure's function type, else as the node, as the lowering's
-    /// `load_nested_closure` reads it: the slot holding it, read by a shared
-    /// borrow when its declaration made one, and through the reference a
-    /// capture's slot holds, unless the compile-time
-    /// `arguments` a bracket bound select an instance of its own; else a
+    /// as the closure's function type, else as the node: the slot holding it,
+    /// read by a shared borrow when its declaration made one, and through the
+    /// reference a capture's slot holds, unless the compile-time `arguments` a
+    /// bracket bound select an instance of its own; else a
     /// `mojito.closure_make` of its lifted body at them
     /// ([`Self::made_closure`]). A closure whose storage no frame holds is
-    /// refused as `closure.storage_unheld`, and one capturing without
-    /// storage as `closure.captures_without_storage`.
+    /// refused as `closure.storage_unheld`, and one capturing without storage
+    /// as `closure.captures_without_storage`.
     pub fn closure_value(
         &mut self,
         ctx: &mut Context,
@@ -335,10 +329,9 @@ impl Emitter<'_> {
     }
 
     /// The value of lambda `node`, whose hidden `def` is statement `def`,
-    /// where it stands: a capturing one's storage, built in a slot of its
-    /// own ([`Emitter::lambda_slot`]) and taken out of it, as the
-    /// lowering's `lambda_storage_value` takes it; else its closure emitted
-    /// there ([`Self::emit_closure`]), then its closure value
+    /// where it stands: a capturing one's storage, built in a slot of its own
+    /// ([`Emitter::lambda_slot`]) and taken out of it; else its closure
+    /// emitted there ([`Self::emit_closure`]), then its closure value
     /// ([`Self::closure_value`]). A lambda no scope registers is refused as
     /// `closure.unregistered`.
     pub fn lambda_value(
@@ -359,8 +352,7 @@ impl Emitter<'_> {
 
     /// The `mojito.closure_make` of the lifted body of the closure `info`,
     /// which captures nothing, at compile-time `arguments`, typed `ty`, at
-    /// `location`, as the lowering's `emit_nested_instance_closure` makes
-    /// it.
+    /// `location`.
     fn made_closure(
         &mut self,
         ctx: &mut Context,

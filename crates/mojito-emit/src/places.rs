@@ -1,8 +1,8 @@
 //! Places, the counterpart of upstream's `LValue`s: the storage a name or
 //! a field chain over one designates, through the `ref` binding a name
-//! aliases, as the MIR lowering's `place` builds it; the reference a place
-//! is reached through, its steps built before the op using it; and the
-//! loans a `ref` binding or a copy establishes on places.
+//! aliases; the reference a place is reached through, its steps built before
+//! the op using it; and the loans a `ref` binding or a copy establishes on
+//! places.
 //!
 //! A place's root is a slot, a field step each `mojito.ref_struct_ger`
 //! below it. A place below a call's reference result is rooted at the
@@ -46,31 +46,27 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::{Uses, op_label};
 use crate::write_backs::write_back;
 
-/// The slot a reference to `place` that stands where the place's read
-/// stood originates in, as the lowering's `address_definition` keeps the
-/// read's register: the `ref` binding the place is reached through, else
-/// its root. A fresh reference, which follows a read or stands for none,
-/// originates in the root.
+/// The slot a reference to operand `place`, built where the operand lies,
+/// originates in: the `ref` binding the place is reached through, else its
+/// root.
 pub fn read_origin(place: &MirPlace) -> VarId {
     place.through.unwrap_or(place.root)
 }
 
 impl Emitter<'_> {
-    /// The place `expression` designates, as the lowering's `place`
-    /// builds it under the uses over it: a name's slot, or the place a
-    /// `ref` binding of it aliases, reached through the binding; then a
-    /// field step per member, typed as HIR's place types it, else as the
-    /// check does.
+    /// The place `expression` designates under the uses over it: a name's
+    /// slot, or the place a `ref` binding of it aliases, reached through the
+    /// binding; then a field step per member, typed as HIR's place types it,
+    /// else as the check does.
     pub fn place(&mut self, expression: &HirExpr) -> Result<MirPlace, EmitError> {
         self.place_in(None, expression)
     }
 
     /// The place `expression` designates, as [`Self::place`] finds it,
     /// building the ops that reach it: a call's reference result, held in
-    /// its hidden slot ([`Self::reference_result_place`]), is the base of
-    /// the field steps below it, as the lowering's
-    /// `lower_projected_reference_place` builds it, and so is the element a
-    /// written-back subscript loads ([`Self::write_back_place`]).
+    /// its hidden slot ([`Self::reference_result_place`]), is the base of the
+    /// field steps below it, and so is the element a written-back subscript
+    /// loads ([`Self::write_back_place`]).
     pub fn lvalue(
         &mut self,
         ctx: &mut Context,
@@ -203,9 +199,8 @@ impl Emitter<'_> {
     }
 
     /// Whether the place `expression` designates is a field chain over a
-    /// temporary the check materialized, whether its slot holds it yet or
-    /// not: a place no name reaches, as the lowering's `simple_place`
-    /// judges it.
+    /// temporary the check materialized, whether its slot holds it yet or not:
+    /// a place no name reaches.
     pub fn rooted_at_held(&self, expression: &HirExpr) -> bool {
         let object = self.handled(expression);
         matches!(
@@ -224,15 +219,13 @@ impl Emitter<'_> {
         })
     }
 
-    /// The node `expression` computes under the uses over it, the
-    /// lowering's node handle for it, and the capability the outermost
-    /// borrow over it lends it with, if one does: a call's reference
-    /// result is its read ([`ImplicitOp::ReadReference`]), a `rebind` is
-    /// itself ([`ImplicitOp::Rebind`]), and a temporary the check
+    /// The node `expression` computes under the uses over it, and the
+    /// capability the outermost borrow over it lends it with, if one does: a
+    /// call's reference result is its read ([`ImplicitOp::ReadReference`]), a
+    /// `rebind` is itself ([`ImplicitOp::Rebind`]), and a temporary the check
     /// materialized whose owner's slot holds it is its
-    /// [`ImplicitOp::MaterializeTemporary`]. Any other materialized
-    /// temporary and any other implicit operation are refused, each under
-    /// `prefix`.
+    /// [`ImplicitOp::MaterializeTemporary`]. Any other materialized temporary
+    /// and any other implicit operation are refused, each under `prefix`.
     pub fn used<'e>(
         &self,
         expression: &'e HirExpr,
@@ -362,8 +355,8 @@ impl Emitter<'_> {
 
     /// The `mojito.loans_establish` of `loans`, copied from another slot's,
     /// on slot `reference`, recorded as `reference`'s own, its marker
-    /// unspanned and originating in the first loan's root, as the
-    /// lowering's `establish_copied_loans`. Nothing when `loans` is empty.
+    /// unspanned and originating in the first loan's root. Nothing when
+    /// `loans` is empty.
     pub fn establish_copied_loans(
         &mut self,
         ctx: &mut Context,
@@ -393,10 +386,8 @@ impl Emitter<'_> {
     }
 
     /// The element that storage subscript `node`, which `expression`
-    /// evaluates, reads, as the lowering's `storage_element_read` and
-    /// intrinsic `Index` read it: a pack's element is loaded from its
-    /// place, and any other storage's is a `mojito.storage_get` of the
-    /// storage's value.
+    /// evaluates, reads: a pack's element is loaded from its place, and any
+    /// other storage's is a `mojito.storage_get` of the storage's value.
     pub fn storage_read(
         &mut self,
         ctx: &mut Context,
@@ -617,12 +608,10 @@ impl Emitter<'_> {
         self.materialize_at(ctx, value, &Ty::int(), &at)
     }
 
-    /// Whether `object`, a member's object, is an owned expression
-    /// temporary whose storage the member projects, as the lowering's
-    /// `temporary_root_place` decides: a fresh temporary
-    /// ([`fresh_temporary`]) or a parameter constant, under the uses over
-    /// it, that is no reference result and no temporary the check
-    /// materialized.
+    /// Whether `object`, a member's object, is an owned expression temporary
+    /// whose storage the member projects: a fresh temporary
+    /// ([`fresh_temporary`]) or a parameter constant, under the uses over it,
+    /// that is no reference result and no temporary the check materialized.
     pub fn temporary_root(&self, object: &HirExpr) -> bool {
         if self.tables.materialized_temporary(object.node).is_some() {
             return false;
@@ -641,15 +630,14 @@ impl Emitter<'_> {
     }
 
     /// The root place of `object`, an owned expression temporary
-    /// ([`Self::temporary_root`]), its value built into the storage
-    /// holding it, as the lowering's `temporary_root_place` and `expr_c`
-    /// hold it: a conditional expression whose result is not
-    /// register-passable, and that no borrow is over, in its own result
-    /// slot ([`Self::conditional_into_slot`]); a result its call returns
-    /// through memory in its call-result slot ([`Self::result_storage`],
-    /// [`Self::loaned_call_result`]); any other value in a hidden
-    /// `$mat_r<N>` slot of its own, as upstream holds an expression
-    /// temporary in an anonymous `lit.var.decl`.
+    /// ([`Self::temporary_root`]), its value built into the storage holding
+    /// it: a conditional expression whose result is not register-passable, and
+    /// that no borrow is over, in its own result slot
+    /// ([`Self::conditional_into_slot`]); a result its call returns through
+    /// memory in its call-result slot ([`Self::result_storage`],
+    /// [`Self::loaned_call_result`]); any other value in a hidden `$mat_r<N>`
+    /// slot of its own, as upstream holds an expression temporary in an
+    /// anonymous `lit.var.decl`.
     fn temporary_root_place(
         &mut self,
         ctx: &mut Context,
@@ -672,9 +660,8 @@ impl Emitter<'_> {
     }
 
     /// The place of `object`, a member's object the check materialized as
-    /// `temporary`, stored in its owner's slot and read whole there, as the
-    /// lowering's `materialized_temporary_base_place` builds it: the view a
-    /// call returns whose pointer field a chain dereferences
+    /// `temporary`, stored in its owner's slot and read whole there: the view
+    /// a call returns whose pointer field a chain dereferences
     /// (`make(xs).src[]`), or a temporary whose field a borrow outlives its
     /// expression with, held in upstream's anonymous `lit.var.decl`.
     pub fn unstored_place(
@@ -683,17 +670,12 @@ impl Emitter<'_> {
         object: &HirExpr,
         temporary: MaterializedTemporary,
     ) -> Result<MirPlace, EmitError> {
-        self.materialized_operand(ctx, object, temporary, None)?;
-        match self.owner_slots.get(&temporary.owner).copied() {
-            Some(slot) => self.hidden_place(slot),
-            None => self.refuse("place.materialized"),
-        }
+        let (slot, _) = self.stored_temporary(ctx, object, temporary)?;
+        self.hidden_place(slot)
     }
 
-    /// The hidden `$mat_r<N>` slot `value`, temporary `expression`'s
-    /// value, is bound to, not in place, as the lowering's
-    /// `temporary_storage` binds a register value, typed as the value,
-    /// else as the node.
+    /// The hidden `$mat_r<N>` slot `value`, temporary `expression`'s value, is
+    /// bound to, not in place, typed as the value, else as the node.
     fn temporary_slot(
         &mut self,
         ctx: &mut Context,
@@ -711,11 +693,10 @@ impl Emitter<'_> {
         self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))
     }
 
-    /// The place name node `node` roots, as the lowering's
-    /// `name_place_root` finds it: the place the `ref` binding it names
-    /// aliases, reached through the binding, else its slot, typed as the
-    /// walk typed it, else as HIR's place for the name, which the check
-    /// gives a name it bound, else as the name reads.
+    /// The place name node `node` roots: the place the `ref` binding it names
+    /// aliases, reached through the binding, else its slot, typed as the walk
+    /// typed it, else as HIR's place for the name, which the check gives a
+    /// name it bound, else as the name reads.
     fn name_place(&mut self, node: &CheckedExpr) -> Result<MirPlace, EmitError> {
         let slot = self.local_slot(node)?;
         Ok(self.slot_place(slot, node))

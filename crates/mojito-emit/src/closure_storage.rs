@@ -79,12 +79,10 @@ pub struct CallCaptures {
 }
 
 impl Emitter<'_> {
-    /// Bind each capture slot of a body taking its closure's `storage`, at
-    /// the body's head, to a reference to the field keeping it, as the
-    /// lowering's `capture_storage_prologue` binds it: the handle a
+    /// Bind each capture slot of a body taking its closure's `storage`, at the
+    /// body's head, to a reference to the field keeping it: the handle a
     /// reference field stores, loaded out of a borrow of the field, else a
-    /// reference to the owned field. Every use of the capture goes through
-    /// it.
+    /// reference to the owned field. Every use of the capture goes through it.
     pub fn capture_storage_prologue(
         &mut self,
         ctx: &mut Context,
@@ -122,12 +120,12 @@ impl Emitter<'_> {
         }
     }
 
-    /// The closure value of `info`, whose storage is `storage`, at `at`, as
-    /// the lowering's `build_closure_storage` builds it: a call of the
-    /// storage's `__init__` with one argument per capture, in capture order:
-    /// a reference capture's place lent, as mutable as its field; a moved
-    /// one's storage forwarded, or read when a reference reaches it; and a `var` capture's place read, or lent
-    /// where the parameter copying it takes it by address.
+    /// The closure value of `info`, whose storage is `storage`, at `at`: a
+    /// call of the storage's `__init__` with one argument per capture, in
+    /// capture order: a reference capture's place lent, as mutable as its
+    /// field; a moved one's storage forwarded, or read when a reference
+    /// reaches it; and a `var` capture's place read, or lent where the
+    /// parameter copying it takes it by address.
     pub fn closure_storage(
         &mut self,
         ctx: &mut Context,
@@ -175,9 +173,8 @@ impl Emitter<'_> {
     }
 
     /// The slot holding the storage of lambda `node`, whose hidden `def` is
-    /// statement `def`, built where it stands, as the lowering's
-    /// `lambda_storage_slot` builds it: its body emitted there, then its
-    /// closure value stored in a slot of its own, which a reading consumer
+    /// statement `def`, built where it stands: its body emitted there, then
+    /// its closure value stored in a slot of its own, which a reading consumer
     /// lends and an owning one takes. `None` for a lambda without storage.
     pub fn lambda_slot(
         &mut self,
@@ -196,9 +193,8 @@ impl Emitter<'_> {
         self.hold(ctx, value, &storage.instance_ty).map(Some)
     }
 
-    /// The receiver a call at `location` of the closure `info` by name
-    /// passes its lifted body, as the lowering's `lower_direct_nested_call`
-    /// reads it: the storage this frame holds, by value when it is
+    /// The receiver a call at `location` of the closure `info` by name passes
+    /// its lifted body: the storage this frame holds, by value when it is
     /// register-passable, else its immutable reference. `None` for a closure
     /// without storage; one no frame holds is refused as
     /// `closure.storage_unheld`.
@@ -254,8 +250,8 @@ impl Emitter<'_> {
         })
     }
 
-    /// The accesses `captures` records of the owners this frame holds, as
-    /// the lowering's `call_capture_accesses` maps them to their slots.
+    /// The accesses `captures` records of the owners this frame holds, each on
+    /// its owner's slot.
     pub fn captured_accesses(
         &self,
         ctx: &Context,
@@ -282,11 +278,10 @@ impl Emitter<'_> {
             .collect()
     }
 
-    /// The slots a call keeps alive for its closure arguments among `args`,
-    /// a name or a lambda, as the lowering's
-    /// `emit_nested_closure_argument_keepalives` finds them: a closure's own
-    /// slot, but one holding its storage, which the argument copies or
-    /// takes, and the owners its reference captures reach.
+    /// The slots a call keeps alive for its closure arguments among `args`, a
+    /// name or a lambda: a closure's own slot, but one holding its storage,
+    /// which the argument copies or takes, and the owners its reference
+    /// captures reach.
     pub fn argument_keepalives<'e>(&self, args: impl Iterator<Item = &'e HirExpr>) -> Vec<VarId> {
         let mut owners = Vec::new();
         for argument in args {
@@ -318,8 +313,7 @@ impl Emitter<'_> {
         owners
     }
 
-    /// The slots a call of the closure `info` keeps alive, as the
-    /// lowering's `emit_capture_keepalives` finds them: the one holding its
+    /// The slots a call of the closure `info` keeps alive: the one holding its
     /// storage, then the owners its reference captures reach.
     pub fn callee_keepalives(&self, info: &NestedInfo) -> Vec<VarId> {
         let mut owners: Vec<VarId> = info
@@ -335,9 +329,8 @@ impl Emitter<'_> {
         owners
     }
 
-    /// The loans the value of the closure `info` carries into its storage,
-    /// as the lowering's `collect_capture_loans` makes them: one of each
-    /// owner its reference captures reach, mutable as the capture is.
+    /// The loans the value of the closure `info` carries into its storage: one
+    /// of each owner its reference captures reach, mutable as the capture is.
     pub fn capture_loans(&self, info: &NestedInfo) -> Vec<MirLoan> {
         let mut loans: Vec<MirLoan> = Vec::new();
         let mut seen = HashSet::new();
@@ -382,11 +375,10 @@ impl Emitter<'_> {
         }
     }
 
-    /// The place `capture` captures, as the lowering's `capture_place`
-    /// finds it: the place the `ref` binding it names aliases, reached
-    /// through the binding, else its slot's, typed as the capture where
-    /// nothing in the body typed it; and one holding a run-time reference
-    /// is its referent, reached through it.
+    /// The place `capture` captures: the place the `ref` binding it names
+    /// aliases, reached through the binding, else its slot's, typed as the
+    /// capture where nothing in the body typed it; and one holding a run-time
+    /// reference is its referent, reached through it.
     fn capture_place(
         &mut self,
         ctx: &mut Context,
@@ -413,10 +405,9 @@ impl Emitter<'_> {
         Ok(place)
     }
 
-    /// The slot of the binding `capture` captures, as the lowering's
-    /// `binding_var` interns it: the one the body bound it to, else the one
-    /// of its spelling no other binding claims, a parameter nothing read
-    /// yet, else one tagged with the binding.
+    /// The slot of the binding `capture` captures: the one the body bound it
+    /// to, else the one of its spelling no other binding claims, a parameter
+    /// nothing read yet, else one tagged with the binding.
     fn captured_slot(
         &mut self,
         ctx: &mut Context,

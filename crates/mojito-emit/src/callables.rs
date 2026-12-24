@@ -2,9 +2,7 @@
 //! over a callee that is an expression rather than a declared function: a
 //! callable local, parameter, or compile-time binder called by name
 //! ([`Emitter::named_value_call`]), and an invoked expression
-//! ([`Emitter::invocation`]), a callable field or any other value, as the
-//! MIR lowering's `call_through_value`, `field_invocation`, and
-//! `invoke_expr` build them.
+//! ([`Emitter::invocation`]), a callable field or any other value.
 //!
 //! The callee is evaluated first, then the operands and the call's setup,
 //! as a direct call's are ([`crate::calls`]). The call is a
@@ -50,8 +48,7 @@ use mojito_ir::callable_contract::call_instantiation;
 use mojito_ir::closures::generic_callable_param_decls;
 use mojito_ir::instantiation::peel_refs;
 use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::{Const, MirPlace, Proj, UseMode, place_holds_reference};
-use mojito_types::origin::Mutability;
+use mojito_ir::{Const, MirPlace, Proj, UseMode};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
 use crate::calls::{
@@ -96,12 +93,10 @@ impl Emitter<'_> {
     }
 
     /// The call `node`, which `expression` evaluates, of the value `name`
-    /// names ([`Self::names_value`]), as the lowering's
-    /// `call_through_value` builds it, typed `result` when given, else as
-    /// the node: a slot's value borrowed where it lies, as upstream passes
-    /// a callee by reference, or a callable binder's parameter constant,
-    /// which has no place. A `ref` binding the check gave an alias is
-    /// refused.
+    /// names ([`Self::names_value`]), typed `result` when given, else as the
+    /// node: a slot's value borrowed where it lies, as upstream passes a
+    /// callee by reference, or a callable binder's parameter constant, which
+    /// has no place. A `ref` binding the check gave an alias is refused.
     pub fn named_value_call(
         &mut self,
         ctx: &mut Context,
@@ -154,14 +149,13 @@ impl Emitter<'_> {
     }
 
     /// The invocation `node`, which `expression` evaluates, of its callee
-    /// expression, as the lowering's `invoke_expr` builds it, typed
-    /// `result` when given, else as the node: a construction through an
-    /// initializer's witness (`T()`) is that witness's call
-    /// ([`Self::initializer_witness_call`]); a field of a value is called
-    /// from its own place; a capturing lambda, its storage built where it
-    /// stands, is called as a declared closure is ([`Self::nested_call`]);
-    /// and any other callee is its value, another lambda's held in a slot,
-    /// from which it is called.
+    /// expression, typed `result` when given, else as the node: a construction
+    /// through an initializer's witness (`T()`) is that witness's call
+    /// ([`Self::initializer_witness_call`]); a field of a value is called from
+    /// its own place; a capturing lambda, its storage built where it stands,
+    /// is called as a declared closure is ([`Self::nested_call`]); and any
+    /// other callee is its value, another lambda's held in a slot, from which
+    /// it is called.
     pub fn invocation(
         &mut self,
         ctx: &mut Context,
@@ -237,10 +231,9 @@ impl Emitter<'_> {
     }
 
     /// The payload, a `payload`, that variant construction `node` builds by
-    /// calling `factory`, its `init_with=` argument, as the lowering's
-    /// `variant_init_with` calls it: a factory through a `def(...)` bound
-    /// where it lies, a local's value by a shared borrow of its slot, and
-    /// any other expression's value.
+    /// calling `factory`, its `init_with=` argument: a factory through a
+    /// `def(...)` bound where it lies, a local's value by a shared borrow of
+    /// its slot, and any other expression's value.
     pub fn placed_payload(
         &mut self,
         ctx: &mut Context,
@@ -307,23 +300,15 @@ impl Emitter<'_> {
     }
 
     /// The receiver a `def(...)` bound's `__call__` takes of the callee at
-    /// `place`, call `node`'s at `location`, as the lowering's
-    /// `address_bound_callee` makes it of the callee's read: the place's
-    /// immutable reference, or the one a reference parameter, a `ref`
-    /// binding, or a capture's slot holds.
+    /// `place`, call `node`'s at `location`: the place's immutable
+    /// reference, or the one a reference parameter, a `ref` binding, or a
+    /// capture's slot holds.
     fn bound_callee(
         &mut self,
         ctx: &mut Context,
         place: &MirPlace,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<Value, EmitError> {
-        if place.is_whole_root()
-            && place.through.is_none()
-            && self.runtime_aliases.contains(&place.root)
-            && place_holds_reference(place, self.ref_bindings.contains(&place.root))
-        {
-            return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
-        }
         self.place_receiver(ctx, place, (location, node), Some(Address::IMMUTABLE))
     }
 
@@ -350,8 +335,7 @@ impl Emitter<'_> {
     }
 
     /// The call `node`, which `expression` evaluates, of `callee`, already
-    /// built, as the lowering's `emit_indirect_invocation` builds it: its
-    /// operands, the interior invalidations it makes, its call op
+    /// built: its operands, the interior invalidations it makes, its call op
     /// ([`Self::value_target`]), the loans it transfers, the callee's place
     /// its receiver's, and, when it raises, its error region.
     fn value_call(
@@ -449,11 +433,10 @@ impl Emitter<'_> {
 
     /// The order a call through a value of `shape`, its function type's when
     /// it is one, passes its `positional` operands and its `keywords`' in,
-    /// with the collectors of its `*args` and `**kwargs`, as the lowering's
-    /// fill places them: against `declared`, the function whose defaults the type
-    /// holds, each argument the call leaves out filled under `bindings`,
-    /// an instance method's receiver passed first; else against the type
-    /// itself, which leaves none out.
+    /// with the collectors of its `*args` and `**kwargs`: against `declared`,
+    /// the function whose defaults the type holds, each argument the call
+    /// leaves out filled under `bindings`, an instance method's receiver
+    /// passed first; else against the type itself, which leaves none out.
     fn place_value_operands(
         &self,
         (shape, declared): (Option<&CallShape<'_>>, Option<&FunctionDeclaration>),
@@ -502,8 +485,7 @@ impl Emitter<'_> {
         self.place_collectors(shape, (as_written, named), positional + keywords.len())
     }
 
-    /// What call `node` of a value of type `callee_ty` calls, as the
-    /// lowering's `bound_call_from_indirect` decides it: the `__call__`
+    /// What call `node` of a value of type `callee_ty` calls: the `__call__`
     /// requirement of a `def(...)` bound the check resolved to it, else the
     /// function value itself, its `*args` collector passed as operand
     /// `spread`.

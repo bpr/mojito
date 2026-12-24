@@ -3216,8 +3216,8 @@ other temporary (`Emitter::materialize_operand`), as upstream passes the
 reference, a `ref` binding's slot, passes the reference it holds, as
 upstream passes the `!lit.ref` the binding is
 (`Emitter::stored_handle_operand`, `mir::call_addresses::stored_handle`,
-`StoredHandle`): the read through it becomes a `ref.make` of its slot
-through itself, and a subscript store's setter takes the same reference
+`StoredHandle`): a `ref.make` of its slot through itself, with no read of
+the referent, and a subscript store's setter takes the same reference
 of its base. No field holds a reference by declaration, as upstream has
 no `ref` field: a field typed `!lit.ref` holds a reference value, which a
 `place.load` of the field yields and a `place.store` stores, as upstream's
@@ -6455,7 +6455,7 @@ reference-pointer boundary: a `MakeRef` of a slot holding a pointer is a handle
 to that slot, and a `ReadRef`/`WriteRef` through it reads or writes the pointer
 itself, as `Pointer(to=result[i]).unsafe_write(p)` stores `p` into the element.
 A `ref` binding whose referent is a pointer is read through the binding
-(`Emitter::slot_handle`), as any referent is, so its subscript dereferences the
+(`Emitter::referent`), as any referent is, so its subscript dereferences the
 pointer it designates.
 
 ### Important MIR Instructions

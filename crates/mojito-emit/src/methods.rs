@@ -1,10 +1,9 @@
 //! Method calls, the counterpart of upstream's call emission of a member
-//! (`emitCall` over a method's `kgen.call`, `IREmitter.cpp`): a call of
-//! the method the check resolved, its receiver operand 0, as the MIR
-//! lowering's `call.method` is once `call_resolved_methods` has named it;
-//! and an operator a struct's dunder answers, the call of that dunder on
-//! its left operand, or on its right one for a reflected dunder, as
-//! upstream's `emitBinOpCall` makes `a + b` the call `a.__add__(b)`.
+//! (`emitCall` over a method's `kgen.call`, `IREmitter.cpp`): a call of the
+//! method the check resolved, its receiver operand 0; and an operator a
+//! struct's dunder answers, the call of that dunder on its left operand, or on
+//! its right one for a reflected dunder, as upstream's `emitBinOpCall` makes
+//! `a + b` the call `a.__add__(b)`.
 //!
 //! A receiver is built as upstream's call emission builds operand 0
 //! (`receiver`): a receiver the method reads or owns by value
@@ -28,18 +27,17 @@
 //! type names carried beside.
 //!
 //! A call through a trait bound is the `kgen.call_param` of the
-//! requirement's `#kgen.get_witness`, as upstream's `emitCall` emits it at
-//! the call site, its witness found by the rule the lowering's
-//! `call_witnesses` shares ([`mojito_ir::call_contract::method_witness`]);
-//! an initializer witness's construction (`T()`, `T(copy=x)`) is one with
-//! no receiver ([`Emitter::initializer_witness_call`]). A membership test
-//! over a nominal container is the call of its `__contains__`, negated for
-//! `not in`; an integer literal's `__mlir_index__` is its `Int`'s storage
-//! cast to `index`. A truthiness test's `x.__bool__()` is the call of the
-//! `__bool__` the check recorded, its receiver built as any method's
-//! ([`Emitter::bool_call`]). A `def(...)` bound's `__call__`, an
-//! unresolved call, and a receiver no slice builds yet are refused by
-//! label.
+//! requirement's `#kgen.get_witness`, as upstream's `emitCall` emits it at the
+//! call site, its witness found by
+//! [`mojito_ir::call_contract::method_witness`]; an initializer witness's
+//! construction (`T()`, `T(copy=x)`) is one with no receiver
+//! ([`Emitter::initializer_witness_call`]). A membership test over a nominal
+//! container is the call of its `__contains__`, negated for `not in`; an
+//! integer literal's `__mlir_index__` is its `Int`'s storage cast to `index`.
+//! A truthiness test's `x.__bool__()` is the call of the `__bool__` the check
+//! recorded, its receiver built as any method's ([`Emitter::bool_call`]). A
+//! `def(...)` bound's `__call__`, an unresolved call, and a receiver no slice
+//! builds yet are refused by label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -95,16 +93,14 @@ use crate::loans::CalledOn;
 use crate::write_backs::write_back;
 
 impl<'a> Emitter<'a> {
-    /// Method call `node`, which `expression` evaluates, as the lowering's
-    /// `method_call_expr`, or, of a method called at explicit compile-time
-    /// parameters (`recv.m[P](args)`), its `parameterized_method_call`,
-    /// builds it: a built-in copyable value's `copy()`
-    /// is its receiver's value; any other is the call of the method the
-    /// check resolved on its receiver ([`Self::member_call`]), a static
-    /// method's on a type ([`Self::static_method_call`]) or through a
-    /// value whose receiver the check elided
-    /// ([`Self::elided_receiver_call`]); an initializer witness's
-    /// construction is its witness's call
+    /// Method call `node`, which `expression` evaluates, or, of a method
+    /// called at explicit compile-time parameters (`recv.m[P](args)`), its
+    /// `parameterized_method_call`, builds it: a built-in copyable value's
+    /// `copy()` is its receiver's value; any other is the call of the method
+    /// the check resolved on its receiver ([`Self::member_call`]), a static
+    /// method's on a type ([`Self::static_method_call`]) or through a value
+    /// whose receiver the check elided ([`Self::elided_receiver_call`]); an
+    /// initializer witness's construction is its witness's call
     /// ([`Self::initializer_witness_call`]), and an integer literal's
     /// `__mlir_index__` its `Int`'s storage cast to `index`
     /// ([`Self::literal_index`]). Keyword arguments are passed at the
@@ -231,9 +227,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Operator `node`, which `expression` evaluates, a call of the dunder
-    /// the check resolved, as the lowering's `infix_op` and `prefix_op`
-    /// build it ([`Self::member_call`]): a prefix operator's on its
+    /// Operator `node`, which `expression` evaluates, a call of the dunder the
+    /// check resolved ([`Self::member_call`]): a prefix operator's on its
     /// operand; an infix one's on its left operand, its right one the
     /// argument; a reflected one's on its right operand, its left one the
     /// argument, which is evaluated first.
@@ -262,24 +257,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The call `node`, which `expression` evaluates, of the method the
-    /// check resolved on `receiver` over `args` and its keyword arguments,
-    /// as the lowering's `ordinary_method_call`, `reflected_operator_call`,
-    /// and `emit_method_call` build it, `call_resolved_methods` names it,
-    /// and its argument fill places it: the receiver, read at the call's
-    /// setup when the method reads it by value, the arguments in source
-    /// order, a reflected operator's before its receiver, each keyword
-    /// operand passed at the parameter it names, and each default the call
-    /// leaves out built right before the call op, the collectors of a
-    /// variadic callee's `**kwargs` and `*args` after them
+    /// The call `node`, which `expression` evaluates, of the method the check
+    /// resolved on `receiver` over `args` and its keyword arguments: the
+    /// receiver, read at the call's setup when the method reads it by value,
+    /// the arguments in source order, a reflected operator's before its
+    /// receiver, each keyword operand passed at the parameter it names, and
+    /// each default the call leaves out built right before the call op, the
+    /// collectors of a variadic callee's `**kwargs` and `*args` after them
     /// ([`Self::place_method_operands`], [`Emitter::filled_defaults`],
-    /// [`Emitter::written_collectors`]), after the interior invalidations
-    /// the receiver's evaluation and the call make; and the call over the
-    /// receiver and the arguments, its error region after it when it
-    /// raises: the `kgen.call` of a declared method, or, through a trait
-    /// bound, the `kgen.call_param` of its witness
-    /// ([`Self::witness_target`]), as upstream's `emitCall` picks the op at
-    /// the call site; its result typed `result` when given.
+    /// [`Emitter::written_collectors`]), after the interior invalidations the
+    /// receiver's evaluation and the call make; and the call over the receiver
+    /// and the arguments, its error region after it when it raises: the
+    /// `kgen.call` of a declared method, or, through a trait bound, the
+    /// `kgen.call_param` of its witness ([`Self::witness_target`]), as
+    /// upstream's `emitCall` picks the op at the call site; its result typed
+    /// `result` when given.
     fn member_call(
         &mut self,
         ctx: &mut Context,
@@ -411,13 +403,13 @@ impl<'a> Emitter<'a> {
     /// written operands in, its positional `args` then its `keywords`, by
     /// their indexes among them, and the defaults it fills
     /// ([`Emitter::place_filled`]): against the declared method, the trait
-    /// member a requirement with a body dispatches to, or the requirement
-    /// the bound declares ([`mojito_ir::call_shape::resolve_callee`]), as
-    /// the lowering's fill places it; with, for a call building a collector of its
-    /// callee's `*args` or `**kwargs`, that callee and the bindings the
-    /// collector closes over ([`Emitter::written_collectors`]). A call
-    /// without keywords of a callee that does not resolve passes them as
-    /// written; one with keywords is refused (`call.keywords`).
+    /// member a requirement with a body dispatches to, or the requirement the
+    /// bound declares ([`mojito_ir::call_shape::resolve_callee`]); with, for a
+    /// call building a collector of its callee's `*args` or `**kwargs`, that
+    /// callee and the bindings the collector closes over
+    /// ([`Emitter::written_collectors`]). A call without keywords of a callee
+    /// that does not resolve passes them as written; one with keywords is
+    /// refused (`call.keywords`).
     fn place_method_operands(
         &self,
         target: &MethodCallee,
@@ -450,10 +442,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Membership test `node`, `value in container` or, when `negated`,
-    /// `value not in container`, over a nominal container, which
-    /// `expression` evaluates, as the lowering's `contains_call` builds
-    /// it: the argument, its setup closed at once, then the receiver, the
-    /// interior invalidations the receiver's evaluation and the call make,
+    /// `value not in container`, over a nominal container, which `expression`
+    /// evaluates: the argument, its setup closed at once, then the receiver,
+    /// the interior invalidations the receiver's evaluation and the call make,
     /// and the call of the container's `__contains__` the check resolved
     /// ([`Self::method_call_target`]), with no transfers, its error region
     /// after it when it raises, then, for `not in`, its negation.
@@ -515,11 +506,10 @@ impl<'a> Emitter<'a> {
         Ok(contains)
     }
 
-    /// The method `node` calls on its receiver, as `call_resolved_methods`
-    /// and `call_witnesses` name it: its resolved symbol, a declared
-    /// method that takes its receiver, or a requirement's dispatch symbol,
-    /// called through a bound. An unresolved call, a receiverless method,
-    /// and an undeclared one are refused.
+    /// The method `node` calls on its receiver: its resolved symbol, a
+    /// declared method that takes its receiver, or a requirement's dispatch
+    /// symbol, called through a bound. An unresolved call, a receiverless
+    /// method, and an undeclared one are refused.
     pub fn method_target(&self, node: &CheckedExpr) -> Result<MethodCallee, EmitError> {
         let Some(target) = node.op.callable_target() else {
             return self.refuse("method.unresolved");
@@ -544,17 +534,14 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The receiver `receiver` of call `node`, bound by `contract`, as the
-    /// lowering's `lower_setup_receiver` and `lower_open_setup_receiver`
-    /// lower it ([`Self::receiver`]): an owned `var` one as the owned call
-    /// operand an owned argument is, as `lower_method_receiver` takes it,
-    /// and a field the check copies for it as `copy_consuming_receiver`
-    /// copies it ([`Self::field_copy`]);
-    /// read at `setup`, before the arguments' reads, when the method reads
-    /// it `by_value` and it is a place no reference reaches, or, from
-    /// after its slot's loans, a reference result the setup reads
-    /// ([`Self::setup_reference`]); its forward out of a call-result slot
-    /// when it ends in one; any other where written.
+    /// The receiver `receiver` of call `node`, bound by `contract`
+    /// ([`Self::receiver`]): an owned `var` one as the owned call operand an
+    /// owned argument is, and a field the check copies for it copied from its
+    /// place ([`Self::field_copy`]); read at `setup`, before the arguments'
+    /// reads, when the method reads it `by_value` and it is a place no
+    /// reference reaches, or, from after its slot's loans, a reference result
+    /// the setup reads ([`Self::setup_reference`]); its forward out of a
+    /// call-result slot when it ends in one; any other where written.
     pub fn setup_receiver(
         &mut self,
         ctx: &mut Context,
@@ -625,23 +612,19 @@ impl<'a> Emitter<'a> {
     }
 
     /// The value receiver `receiver` of call `node`, bound by `contract`,
-    /// passes, as the lowering's `lower_receiver_value`,
-    /// `lower_method_receiver`, and `lower_call_receiver` build it: a
-    /// place's `lit.ref.load`, or its reference when the method takes it
-    /// by address ([`Self::place_receiver`]); a parameter constant's, a
-    /// literal's materialization's, or a compile-time binding's value; a
+    /// passes: a place's `lit.ref.load`, or its reference when the method
+    /// takes it by address ([`Self::place_receiver`]); a parameter constant's,
+    /// a literal's materialization's, or a compile-time binding's value; a
     /// call's result, anchored with the loans it carries in a hidden
     /// `$view_recv_r<N>` slot, else held in its call-result slot when it
-    /// returns through memory, then read there, or passed by its
-    /// reference; a register temporary taken by address materialized in a
-    /// hidden `$mat_r<N>` slot; a temporary the check materialized, its
-    /// owner's slot; a field of an expression temporary or of a value
-    /// walrus, its value; a
+    /// returns through memory, then read there, or passed by its reference; a
+    /// register temporary taken by address materialized in a hidden
+    /// `$mat_r<N>` slot; a temporary the check materialized, its owner's slot;
+    /// a field of an expression temporary or of a value walrus, its value; a
     /// `rebind`'s receiver ([`Self::rebound_receiver`]); a `^` lending its
-    /// place to a reading method, its operand's; a `deinit` receiver,
-    /// what the call consumes ([`Self::consuming_receiver`]). A copy under
-    /// a convention that does not consume, and a receiver no slice builds
-    /// yet, are refused.
+    /// place to a reading method, its operand's; a `deinit` receiver, what the
+    /// call consumes ([`Self::consuming_receiver`]). A copy under a convention
+    /// that does not consume, and a receiver no slice builds yet, are refused.
     pub fn receiver(
         &mut self,
         ctx: &mut Context,
@@ -724,15 +707,9 @@ impl<'a> Emitter<'a> {
                 op: ImplicitOp::MaterializeTemporary(temporary),
                 ..
             } => {
-                let inner = self.handled(core);
-                let value = self.value(ctx, inner)?;
-                let slot = self.materialized_slot(ctx, (inner, value), *temporary, &location)?;
-                if self
-                    .value_tys
-                    .get(&value)
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-                {
-                    return Ok(value);
+                let (slot, reference) = self.stored_temporary(ctx, core, *temporary)?;
+                if let Some(reference) = reference {
+                    return Ok(reference);
                 }
                 let place = self.hidden_place(slot)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
@@ -779,11 +756,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The receiver `receiver` the setter `setter` of an augmented
-    /// subscript store takes, its getter having taken it as `raw`, read
-    /// from `place`, as the lowering's `setter_receiver` builds it: the
-    /// place's reference afresh when the setter takes it by address, else
-    /// `raw` read again from its place when the getter may have rebound it
-    /// (`getter_mutates`) or `raw` is a reference, else `raw` itself.
+    /// subscript store takes, its getter having taken it as `raw`, read from
+    /// `place`: the place's reference afresh when the setter takes it by
+    /// address, else `raw` read again from its place when the getter may have
+    /// rebound it (`getter_mutates`) or `raw` is a reference, else `raw`
+    /// itself.
     pub fn setter_receiver(
         &mut self,
         ctx: &mut Context,
@@ -818,14 +795,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// Whether a call of `target`, bound by `contract`, over `count`
-    /// arguments lends its receiver immutably: a declared method's `ref
-    /// self` the call does not write through, as `call_resolved_methods`'
-    /// `lend_immutably` retypes it; never a call through a bound, which
-    /// `call_witnesses` leaves as it is. A declared method that is
-    /// variadic where the call `collects` no `*args`, given fewer
-    /// arguments than its layout holds, which the placement filling every
-    /// default and `**kwargs` rules out, or returning a reference
-    /// its contract adapts is refused.
+    /// arguments lends its receiver immutably: a declared method's `ref self`
+    /// the call does not write through; never a call through a bound, whose
+    /// receiver keeps its mutability. A declared method that is variadic where
+    /// the call `collects` no `*args`, given fewer arguments than its layout
+    /// holds, which the placement filling every default and `**kwargs` rules
+    /// out, or returning a reference its contract adapts is refused.
     pub fn method_lends(
         &self,
         target: &MethodCallee,
@@ -887,10 +862,9 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The truthiness test `truthiness` of `operand`, node `node`, the
-    /// call `operand.__bool__()` the check recorded, as the lowering's
-    /// `truthiness_test` builds it over `truthiness_operand`'s receiver:
-    /// a name a reference reaches, or one read by value whose type is no
+    /// The truthiness test `truthiness` of `operand`, node `node`, the call
+    /// `operand.__bool__()` the check recorded, on the receiver its operand
+    /// is: a name a reference reaches, or one read by value whose type is no
     /// aggregate (`if v:` over a `SIMD`), read as a `read` argument is
     /// ([`Self::place_read`]), any other receiver built as any method's
     /// ([`Self::receiver`]), then the call ([`Self::bool_call_on`]).
@@ -941,10 +915,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call `truthiness` records of `callee`, the tested operand's
-    /// `__bool__`, on `receiver`, already built, as `truthiness_test`
-    /// builds it: its result typed `Bool` and numbered at `location`, then
-    /// its error region when it raises, converting its error as the check
-    /// recorded, with no transfers.
+    /// `__bool__`, on `receiver`, already built: its result typed `Bool` and
+    /// numbered at `location`, then its error region when it raises,
+    /// converting its error as the check recorded, with no transfers.
     pub fn bool_call_on(
         &mut self,
         ctx: &mut Context,
@@ -1000,10 +973,9 @@ impl<'a> Emitter<'a> {
             })
     }
 
-    /// The struct `receiver`, under the uses over it, names when it is a
-    /// type rather than a value, as the lowering's `type_receiver_name`
-    /// names it: a bracket's base type name, `type_of(operand)`'s instance,
-    /// or a name the check bound to nothing that is no binder of the
+    /// The struct `receiver`, under the uses over it, names when it is a type
+    /// rather than a value: a bracket's base type name, `type_of(operand)`'s
+    /// instance, or a name the check bound to nothing that is no binder of the
     /// enclosing declaration.
     pub fn type_receiver(&self, receiver: &HirExpr) -> Option<String> {
         let receiver = self.handled(receiver);
@@ -1024,19 +996,16 @@ impl<'a> Emitter<'a> {
 
     /// The `kgen.call_param` of the witness a call bound by `contract`
     /// calls through a trait bound, resolved to `dispatch`, on `receiver`
-    /// over `count` arguments, at compile-time arguments `arguments`,
-    /// typed `ty`, as `call_witnesses` makes it of the lowering's
-    /// `call.method`: the requirement the bound declares, looked up in
-    /// the receiver type's conformance
-    /// ([`mojito_ir::call_contract::method_witness`]), with the contract's
-    /// result adapter, its copy's constructor named as `name_constructors`
-    /// names it, and the position `spread` of the `*args` collector among
-    /// the arguments, when the call passes one. A `def(...)` bound's
-    /// `__call__` and a dispatch symbol no bound declares
-    /// (`method.dispatch`), a variadic requirement the call passes no
-    /// collector, and fewer arguments than the requirement's layout holds,
-    /// which the placement filling every default and `**kwargs` rules out,
-    /// are refused.
+    /// over `count` arguments, at compile-time arguments `arguments`, typed
+    /// `ty`: the requirement the bound declares, looked up in the receiver
+    /// type's conformance ([`mojito_ir::call_contract::method_witness`]), with
+    /// the contract's result adapter, its copy's constructor named, and the
+    /// position `spread` of the `*args` collector among the arguments, when
+    /// the call passes one. A `def(...)` bound's `__call__` and a dispatch
+    /// symbol no bound declares (`method.dispatch`), a variadic requirement
+    /// the call passes no collector, and fewer arguments than the
+    /// requirement's layout holds, which the placement filling every default
+    /// and `**kwargs` rules out, are refused.
     fn witness_target(
         &self,
         ctx: &Context,
@@ -1094,9 +1063,8 @@ impl<'a> Emitter<'a> {
 
     /// The call `node`, which `expression` evaluates, of a method on
     /// `receiver` at explicit compile-time parameters, over `args` and
-    /// `kwargs`, as the lowering's `parameterized_method_call` builds it: a
-    /// static method's on a type ([`Self::static_method_call`]) or through a
-    /// value whose receiver the check elided
+    /// `kwargs`: a static method's on a type ([`Self::static_method_call`]) or
+    /// through a value whose receiver the check elided
     /// ([`Self::elided_receiver_call`]), any other on its receiver
     /// ([`Self::member_call`]), each naming the parameters it is given
     /// ([`method_param_args`]); its result typed `result` when given.
@@ -1144,10 +1112,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call `node`, which `expression` evaluates, of static method
-    /// `target` on the type `receiver` names, over `args`, as the
-    /// lowering's `static_method_call` builds it: a call of the declared
-    /// function, the instance the spelled type names carried beside, at
-    /// the callee's compile-time `arguments`, none for a per-call clone,
+    /// `target` on the type `receiver` names, over `args`: a call of the
+    /// declared function, the instance the spelled type names carried beside,
+    /// at the callee's compile-time `arguments`, none for a per-call clone,
     /// which has baked them, naming `param_args`, the ones it spells; its
     /// result typed `result` when given, a reference result's handle.
     fn static_method_call(
@@ -1176,12 +1143,11 @@ impl<'a> Emitter<'a> {
 
     /// The call `node`, which `expression` evaluates, of a static method
     /// reached through the value `receiver`, its receiver elided by
-    /// `contract`, over `args`, as the lowering's
-    /// `lower_elided_receiver_call` builds it: the receiver evaluated for
-    /// its effect alone ([`Self::elided_receiver`]), then the call of the
-    /// static method, the instance the receiver's type names carried
-    /// beside, at the callee's compile-time arguments when it declares
-    /// parameters of its own; its result typed `result` when given.
+    /// `contract`, over `args`: the receiver evaluated for its effect alone
+    /// ([`Self::elided_receiver`]), then the call of the static method, the
+    /// instance the receiver's type names carried beside, at the callee's
+    /// compile-time arguments when it declares parameters of its own; its
+    /// result typed `result` when given.
     fn elided_receiver_call(
         &mut self,
         ctx: &mut Context,
@@ -1243,18 +1209,15 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The instance a static call's spelled receiver `receiver` names, as
-    /// the lowering's `static_receiver` reads it.
+    /// The instance a static call's spelled receiver `receiver` names.
     fn static_receiver(&self, receiver: &HirExpr) -> Option<Ty> {
         self.tables
             .expression(self.handled(receiver).node)
             .and_then(CheckedExpr::static_receiver)
     }
 
-    /// The receiver `place` passes, the place of node `node` at
-    /// `location`, as the lowering's `lower_call_receiver` loads it and
-    /// `address_receiver` turns that load into its reference: the
-    /// `lit.ref.load` of the place, typed as the place's value; or, when
+    /// The receiver `place` passes, the place of node `node` at `location`:
+    /// the `lit.ref.load` of the place, typed as the place's value; or, when
     /// the method takes it by address as mutable as `wanted`, the
     /// `mojito.ref_make` of the place in the load's stead, or, for a place
     /// holding a reference, of the place that reference is
@@ -1299,18 +1262,15 @@ impl<'a> Emitter<'a> {
         self.place_reference(ctx, place, &handle_ty, (location, place.root))
     }
 
-    /// The receiver a value `core`, node `core_node`, under the uses over
-    /// it in `receiver`, passes, as the lowering's `lower_call_receiver`
-    /// and `lower_method_receiver` build it: a call's result (`anchored`)
-    /// anchored with the loans it carries in a hidden `$view_recv_r<N>`
-    /// slot; it, or any other value, held in its call-result slot when it
-    /// returns through memory, then that slot read, or its reference when
-    /// the method takes it by address (`wanted`); a register value taken
-    /// by address materialized in a hidden `$mat_r<N>` slot
-    /// ([`Self::addressed_value`]). A value with a result slot
-    /// of its own ([`Self::own_result_slot`]) is received as
-    /// that slot's place, as the lowering's receiver over `operand_expr_c`
-    /// receives it.
+    /// The receiver a value `core`, node `core_node`, under the uses over it
+    /// in `receiver`, passes: a call's result (`anchored`) anchored with the
+    /// loans it carries in a hidden `$view_recv_r<N>` slot; it, or any other
+    /// value, held in its call-result slot when it returns through memory,
+    /// then that slot read, or its reference when the method takes it by
+    /// address (`wanted`); a register value taken by address materialized in a
+    /// hidden `$mat_r<N>` slot ([`Self::addressed_value`]). A value with a
+    /// result slot of its own ([`Self::own_result_slot`]) is received as that
+    /// slot's place.
     fn temporary_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1353,8 +1313,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The slot holding `value`, the value of receiver `core`, node
-    /// `core_node`, with the `loans` it carries, as the lowering's
-    /// `lower_method_receiver` anchors it: its call-result slot when its
+    /// `core_node`, with the `loans` it carries: its call-result slot when its
     /// call returns it through memory, else a hidden `$view_recv_r<N>` one.
     fn anchored_receiver(
         &mut self,
@@ -1385,15 +1344,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// The receiver `core`, node `core_node`, under `rebind[dest]` node
-    /// `rebind`, passes, as the lowering's `lower_call_receiver` builds it
-    /// through `Node::rebound_place` and `rebind_value`: a name's or
-    /// field's place, a call's reference result's, lent as `written`
-    /// says, or a storage subscript's followed by a rebind step to `dest`;
-    /// a call's result,
-    /// typed as the rebind's operand, rebound to `dest`, then held in its
-    /// call-result slot when it returns through memory. The method takes
-    /// either by address when `wanted`. Any other rebound receiver is
-    /// refused.
+    /// `rebind`, passes: a name's or field's place, a call's reference
+    /// result's, lent as `written` says, or a storage subscript's followed by
+    /// a rebind step to `dest`; a call's result, typed as the rebind's
+    /// operand, rebound to `dest`, then held in its call-result slot when it
+    /// returns through memory. The method takes either by address when
+    /// `wanted`. Any other rebound receiver is refused.
     fn rebound_receiver(
         &mut self,
         ctx: &mut Context,
@@ -1451,8 +1407,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// `value`, the value of receiver `expression`, passed by address when
-    /// `wanted`: the lowering's `materialize_operand` of a temporary no
-    /// storage holds, in a hidden `$mat_r<N>` slot passed as its reference.
+    /// `wanted`: a temporary no storage holds, in a hidden `$mat_r<N>` slot
+    /// passed as its reference.
     fn addressed_value(
         &mut self,
         ctx: &mut Context,
@@ -1481,17 +1437,14 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The receiver `receiver` a `deinit` method consumes, as the
-    /// lowering's `lower_receiver_value` passes it under `deinit`
-    /// (`consume_receiver`, `copy_consuming_receiver`, `consumed_copy`),
-    /// as upstream's call takes a `DeinitMem` operand: a copy the check
-    /// made, its value, held in a call-result slot passed as its mutable
-    /// reference when it is a memory-only struct owning droppable storage;
-    /// a name or field, its place's mutable reference when its type is
-    /// memory-only, else its value moved out of that place; a temporary,
-    /// its value, held as a memory-only temporary receiver is, and one
-    /// passed by value moved out of the slot its call returned it through,
-    /// or the one anchoring the loans it carries
+    /// The receiver `receiver` a `deinit` method consumes, as upstream's call
+    /// takes a `DeinitMem` operand: a copy the check made, its value, held in
+    /// a call-result slot passed as its mutable reference when it is a
+    /// memory-only struct owning droppable storage; a name or field, its
+    /// place's mutable reference when its type is memory-only, else its value
+    /// moved out of that place; a temporary, its value, held as a memory-only
+    /// temporary receiver is, and one passed by value moved out of the slot
+    /// its call returned it through, or the one anchoring the loans it carries
     /// ([`Self::anchored_receiver`]).
     fn consuming_receiver(
         &mut self,
@@ -1570,12 +1523,10 @@ impl<'a> Emitter<'a> {
         self.move_place(ctx, &place, core_node)
     }
 
-    /// The copy `copy` the check made of a `deinit` receiver, as the
-    /// lowering's `copy_consuming_receiver` and `consumed_copy` pass it:
-    /// a field's read then copied, any other copy's value; held in a
-    /// call-result slot passed as its mutable reference when it is a
-    /// memory-only (not `by_value`) struct owning droppable storage, else
-    /// passed as the value.
+    /// The copy `copy` the check made of a `deinit` receiver: a field's read
+    /// then copied, any other copy's value; held in a call-result slot passed
+    /// as its mutable reference when it is a memory-only (not `by_value`)
+    /// struct owning droppable storage, else passed as the value.
     fn consumed_copy(
         &mut self,
         ctx: &mut Context,
@@ -1621,10 +1572,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// The copy `copy_node` the check made of field `source`, a consuming
-    /// receiver, as the lowering's `lower_method_receiver` reads it and
-    /// `copy_consuming_receiver` copies it: the field's `lit.ref.load`,
-    /// typed as the place's value, copied when that type is a struct other
-    /// than `SIMD`.
+    /// receiver: the field's `lit.ref.load`, typed as the place's value,
+    /// copied when that type is a struct other than `SIMD`.
     fn field_copy(
         &mut self,
         ctx: &mut Context,
@@ -1648,9 +1597,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// An integer literal `receiver`'s `__mlir_index__()` at `location`,
-    /// as the lowering's `mlir_conversion` builds it, upstream's
-    /// conversion of the literal to the builtin `index`: the literal
-    /// materialized as an `Int`, its storage's `mojito.field_get`, and
+    /// upstream's conversion of the literal to the builtin `index`: the
+    /// literal materialized as an `Int`, its storage's `mojito.field_get`, and
     /// `Int.__mlir_index__`'s `pop.cast_to_builtin` of that storage.
     fn literal_index(
         &mut self,
@@ -1725,9 +1673,8 @@ impl<'a> Emitter<'a> {
         Ok((expression, uses))
     }
 
-    /// The type name node `node` reads, as the lowering's `type_name`
-    /// reads it: a name the check bound to nothing that is no binder of
-    /// the enclosing declaration.
+    /// The type name node `node` reads: a name the check bound to nothing that
+    /// is no binder of the enclosing declaration.
     fn type_name(&self, node: &CheckedExpr) -> Option<String> {
         let CheckedOp::Identifier(name, _) = &node.op else {
             return None;
@@ -1771,9 +1718,9 @@ pub fn lent(handle: Ty, lend_immutably: bool) -> Ty {
     }
 }
 
-/// The compile-time parameters method call `node` is spelled at, as the
-/// lowering's `param_arg_regs` names them: none for a call inferring them
-/// all, or for one of a per-call clone, which declares none.
+/// The compile-time parameters method call `node` is spelled at: none for a
+/// call inferring them all, or for one of a per-call clone, which declares
+/// none.
 fn method_param_args(node: &CheckedExpr) -> Vec<PayloadParamArg> {
     match &node.op {
         CheckedOp::Invoke { param_args, .. } if declares_parameters(node) => {
@@ -1830,9 +1777,8 @@ struct ReceiverUses {
     rebind: Option<CheckedNodeId>,
 }
 
-/// Whether the call bound by `contract` writes through its receiver, as
-/// the lowering's `receiver_writes` decides: a `mut`, `ref`, `var`, or
-/// `deinit` effective receiver convention.
+/// Whether the call bound by `contract` writes through its receiver: a `mut`,
+/// `ref`, `var`, or `deinit` effective receiver convention.
 const fn receiver_writes(contract: &CheckedCallContract) -> bool {
     matches!(
         contract.receiver_convention,

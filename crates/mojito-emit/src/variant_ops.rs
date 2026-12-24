@@ -1,9 +1,8 @@
-//! The variant storage ops ([`mojito_checked::checked::CheckedOp::Variant`]),
-//! the counterpart of the MIR lowering's `variant_expr`: a construction is a
-//! `kgen.variant.create`, after the call of its `init_with=` factory when it
-//! has one, naming the payload's `__moveinit__` where it is built; the tag
-//! read, `isa`, and `unwrap` are each their op over the storage, which
-//! `unwrap` moves out first. A projection is a place
+//! The variant storage ops ([`mojito_checked::checked::CheckedOp::Variant`]):
+//! a construction is a `kgen.variant.create`, after the call of its
+//! `init_with=` factory when it has one, naming the payload's `__moveinit__`
+//! where it is built; the tag read, `isa`, and `unwrap` are each their op over
+//! the storage, which `unwrap` moves out first. A projection is a place
 //! ([`Emitter::lvalue`]'s payload step) its value read loads, and so is
 //! `unsafe_get` of a storage that has a place.
 
@@ -106,8 +105,8 @@ impl Emitter<'_> {
     }
 
     /// The payload of type `ty` that `node`, which `expression` evaluates,
-    /// reads where it lies, as the lowering's `variant_payload_read` loads
-    /// it: a copy keeps the storage alive past its constructor's call.
+    /// reads where it lies: a copy keeps the storage alive past its
+    /// constructor's call.
     fn payload_read(
         &mut self,
         ctx: &mut Context,

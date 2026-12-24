@@ -55,7 +55,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use mojito::Compiler;
 use mojito::compiler::CompiledProgram;
 use mojito::declaration::FunctionDeclaration;
-use mojito::dialect::export::export_body;
+use mojito::dialect::export::{export_body, mir_ordered_ops};
+use mojito::dialect::lit::var::RefLoadOp;
+use mojito::dialect::mojito::memory::PointerConvertOp;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::{Context, Ptr};
@@ -1987,6 +1989,10 @@ fn emits_reference_parameter_reads_and_writes() {
 #[test]
 fn emits_comptime_value_bindings() {
     emits(BINDS, &["comptime_value", "comptime_shadow"]);
+    emits(
+        include_str!("../assets/ok/comptime_display_binding_reads.mojo"),
+        &["values"],
+    );
 }
 
 #[test]
@@ -8983,7 +8989,8 @@ fn emits(source: &str, bodies: &[&str]) {
 /// Export the emitted generator `op`, print it among the declarations
 /// `program` gives it, which verifies it as MIR, and verify it as the one op
 /// of a module, which reads what the text leaves out: the generator's
-/// function type and the type of a `comptime for`'s binder.
+/// function type and the type of a `comptime for`'s binder. The body loads no
+/// value nothing uses ([`reads_for_nothing`]).
 fn checked_body(
     ctx: &mut Context,
     op: Ptr<Operation>,
@@ -8992,8 +8999,29 @@ fn checked_body(
     let (_, function, _) = export_body(ctx, &ExportContext::default(), op)
         .map_err(|error| format!("does not export: {}", error.disp(ctx)))?;
     disassemble_functions(&program(function)).map_err(|error| error.to_string())?;
+    let unused = mir_ordered_ops(ctx, op)
+        .into_iter()
+        .find(|inner| reads_for_nothing(ctx, *inner));
+    if let Some(load) = unused {
+        return Err(format!("loads a value nothing uses: {}", load.disp(ctx)));
+    }
     let module = ModuleOp::new(ctx, "emitted".try_into().expect("an identifier"));
     op.insert_at_back(module.get_body(ctx, 0), ctx);
     verify_operation(module.get_operation(), ctx)
         .map_err(|error| format!("does not verify: {}", error.disp(ctx)))
+}
+
+/// Whether `op` loads a value nothing uses, where upstream's emitter loads an
+/// lvalue only for a consumer of its value. A load through a converted pointer
+/// is a `pop.load` the source spells.
+fn reads_for_nothing(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let spelled = || {
+        op.deref(ctx)
+            .get_operand(0)
+            .defining_op()
+            .is_some_and(|address| Operation::is_op::<PointerConvertOp>(address, ctx))
+    };
+    Operation::is_op::<RefLoadOp>(op, ctx)
+        && !op.deref(ctx).get_result(0).is_used(ctx)
+        && !spelled()
 }

@@ -2,21 +2,18 @@
 //! each argument a call leaves out with the callee's default attribute,
 //! evaluated in the caller while it emits the call.
 //!
-//! A call that leaves a slot to its default places the default's operand
-//! where the slot goes, positionally or by name as the lowering's argument
-//! fill places it ([`Emitter::place_filled`], over
-//! [`mojito_ir::call_defaults`]'s rules). The default's ops are built at
-//! the call, right before its call op ([`Emitter::filled_defaults`]): a
-//! literal's constant, materialized at the parameter type as a written
-//! literal is; a recorded conversion of one, its constructor's call; or
-//! the `kgen.param_constant` of the compile-time application of the lifted
-//! default function. A memory-only default, or one its parameter takes by
-//! address, is bound to a call-result slot of its own, which a borrowed
-//! parameter reads, or lends by address, and an owned one takes. Every
-//! value is numbered after the body's and the exits', and every slot
-//! declared after the others, as the lowering's fill numbers and declares
-//! them once the body is lowered ([`Emitter::reserve_filled`],
-//! [`Emitter::filled_slot`]).
+//! A call that leaves a slot to its default places the default's operand where
+//! the slot goes, positionally or by name ([`Emitter::place_filled`], over
+//! [`mojito_ir::call_defaults`]'s rules). The default's ops are built at the
+//! call, right before its call op ([`Emitter::filled_defaults`]): a literal's
+//! constant, materialized at the parameter type as a written literal is; a
+//! recorded conversion of one, its constructor's call; or the
+//! `kgen.param_constant` of the compile-time application of the lifted default
+//! function. A memory-only default, or one its parameter takes by address, is
+//! bound to a call-result slot of its own, which a borrowed parameter reads,
+//! or lends by address, and an owned one takes. Every value is numbered after
+//! the body's and the exits', and every slot declared after the others, once
+//! the body is built ([`Emitter::reserve_filled`], [`Emitter::filled_slot`]).
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -147,12 +144,12 @@ impl Emitter<'_> {
     /// `positions` and its keyword operands `named` by their indexes among
     /// them, and the defaults it fills for the slots it leaves out, under
     /// the call's `bindings`, as upstream's call passes one per declared
-    /// parameter and the lowering's fill places them: a default goes
-    /// positionally when every earlier slot is filled by position, else by
-    /// name ([`mojito_ir::call_defaults::passes_positionally`]). A call
-    /// without keywords whose operands do not bind passes them as written;
-    /// a call leaving out a slot it cannot fill (`call.omitted`) and
-    /// keyword operands that do not bind (`call.keywords`) are refused.
+    /// parameter: a default goes positionally when every earlier slot is
+    /// filled by position, else by name
+    /// ([`mojito_ir::call_defaults::passes_positionally`]). A call without
+    /// keywords whose operands do not bind passes them as written; a call
+    /// leaving out a slot it cannot fill (`call.omitted`) and keyword operands
+    /// that do not bind (`call.keywords`) are refused.
     pub fn place_filled(
         &self,
         callee: ShapedCallee<'_>,
@@ -265,16 +262,14 @@ impl Emitter<'_> {
     }
 
     /// The order a call of `shape` passes `positions` and its keyword
-    /// operands `named` in, every parameter among them, with the
-    /// collectors it builds, the first passed as index `built`, as the
-    /// lowering's fill places them (`build_keyword_collector`,
-    /// `build_collector`): the keyword operands no parameter takes gathered
-    /// in the one collector of `**kwargs`, the last operand, which a
-    /// forwarded one (`**kwargs^`) is itself; and, for a callee collecting
-    /// `*args`, each regular parameter's operand, a keyword one moved to
-    /// its position, the collector of the rest after them, and the other
-    /// keyword operands left by name. A regular parameter left to its
-    /// default, which the fill passes no collector for, is refused
+    /// operands `named` in, every parameter among them, with the collectors it
+    /// builds, the first passed as index `built`: the keyword operands no
+    /// parameter takes gathered in the one collector of `**kwargs`, the last
+    /// operand, which a forwarded one (`**kwargs^`) is itself; and, for a
+    /// callee collecting `*args`, each regular parameter's operand, a keyword
+    /// one moved to its position, the collector of the rest after them, and
+    /// the other keyword operands left by name. A regular parameter left to
+    /// its default, which the fill passes no collector for, is refused
     /// (`call.variadic.unfilled`).
     pub fn place_collectors(
         &self,
@@ -345,13 +340,12 @@ impl Emitter<'_> {
     }
 
     /// The bindings a call of `callee`, resolved as `name`, at compile-time
-    /// arguments `instantiated`, on a receiver of type `receiver` when it
-    /// has one, closes its defaults over, as the lowering's fill binds them
+    /// arguments `instantiated`, on a receiver of type `receiver` when it has
+    /// one, closes its defaults over
     /// ([`mojito_ir::call_defaults::bindings_of`]): a declared callee's own
-    /// binders and those in scope around it; a requirement's, with its
-    /// trait's `_Self` and its abstract `Self` the receiver's value type. A
-    /// call passes no compile-time argument the instantiated ones do not
-    /// carry.
+    /// binders and those in scope around it; a requirement's, with its trait's
+    /// `_Self` and its abstract `Self` the receiver's value type. A call
+    /// passes no compile-time argument the instantiated ones do not carry.
     pub fn callee_bindings(
         &self,
         (name, callee): (&str, ShapedCallee<'_>),
@@ -390,10 +384,9 @@ impl Emitter<'_> {
     }
 
     /// The operands of `defaults`, built at the call at `location`, right
-    /// before its call op, as the lowering's fill builds each
-    /// (`evaluate_default`, `bind_temporary`): the default's value, passed
-    /// as it is when register-passable and not taken by address, else bound
-    /// to its call-result slot, which the parameter reads, lends, or takes.
+    /// before its call op: the default's value, passed as it is when
+    /// register-passable and not taken by address, else bound to its
+    /// call-result slot, which the parameter reads, lends, or takes.
     pub fn filled_defaults(
         &mut self,
         ctx: &mut Context,
@@ -452,12 +445,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// `default`, a literal or a recorded conversion of one, evaluated at
-    /// the parameter type `ty` at `location`, as the lowering's
-    /// `evaluate_constant` builds it: a conversion's argument, then its
-    /// constructor's `kgen.call` under the call's bindings, or, for a
-    /// default no checked conversion recorded, at the arguments of the type
-    /// it builds; a literal's constant, then its materialization.
+    /// `default`, a literal or a recorded conversion of one, evaluated at the
+    /// parameter type `ty` at `location`: a conversion's argument, then its
+    /// constructor's `kgen.call` under the call's bindings, or, for a default
+    /// no checked conversion recorded, at the arguments of the type it builds;
+    /// a literal's constant, then its materialization.
     fn evaluate_constant(
         &mut self,
         ctx: &mut Context,
@@ -504,11 +496,11 @@ impl Emitter<'_> {
         Ok((value, reservation))
     }
 
-    /// `literal`, of type `found`, materialized at the parameter type
-    /// `target` at `location`, as the lowering's fill materializes it: a
-    /// `SIMD`'s `!kgen.simd` storage's `mojito.literal_materialize` and the
-    /// struct created over it, the struct's value reserved before the
-    /// storage's; any other literal as it is.
+    /// `literal`, of type `found`, materialized at the parameter type `target`
+    /// at `location`: a `SIMD`'s `!kgen.simd` storage's
+    /// `mojito.literal_materialize` and the struct created over it, the
+    /// struct's value reserved before the storage's; any other literal as it
+    /// is.
     fn materialize_filled(
         &mut self,
         ctx: &mut Context,
@@ -537,10 +529,9 @@ impl Emitter<'_> {
         Ok((value, reservation))
     }
 
-    /// Bind `value`, `default`'s value and its reservation, to its
-    /// call-result slot at `location`, as the lowering's `bind_temporary`
-    /// binds it, and return the operand: an owned parameter takes the
-    /// slot's value, one taking its argument by address the slot's
+    /// Bind `value`, `default`'s value and its reservation, to its call-result
+    /// slot at `location`, and return the operand: an owned parameter takes
+    /// the slot's value, one taking its argument by address the slot's
     /// immutable reference, and any other reads it.
     fn bind_default(
         &mut self,

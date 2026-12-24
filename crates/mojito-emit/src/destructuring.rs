@@ -7,9 +7,8 @@
 //! and the temporary is marked destroyed; the elements of a tuple some
 //! place holds are copied, or bound by reference.
 //!
-//! [`Emitter::destructure`] is the counterpart of the MIR lowering's
-//! `lower_destructure`. A target the check desugars (a `Sequence`) and an
-//! element without an accessor are refused by label.
+//! A target the check desugars (a `Sequence`) and an element without an
+//! accessor are refused by label.
 
 use std::collections::VecDeque;
 
@@ -44,10 +43,9 @@ use crate::stores::{OpenSetter, element_store};
 
 impl<'a> Emitter<'a> {
     /// The destructuring of `value` into `target` by the extraction plan
-    /// `plan`, as the lowering's `lower_destructure` orders it: the
-    /// destination of each of `places`, the target's place leaves; the
-    /// tuple; then its elements. `declared` holds the slot of each leaf the
-    /// target declares. A tuple whose elements were taken out of it is
+    /// `plan`: the destination of each of `places`, the target's place leaves;
+    /// the tuple; then its elements. `declared` holds the slot of each leaf
+    /// the target declares. A tuple whose elements were taken out of it is
     /// marked destroyed, so its own destructor does not run.
     pub fn destructure<'e>(
         &mut self,
@@ -153,9 +151,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// Bind each of `items` from its element of the tuple at `source`, by
-    /// `plan`, as the lowering's `lower_destructure_elements` does. `root`
-    /// is the place a reference to an element borrows: the whole
-    /// destructured tuple's, or that of the nested one taken out of it.
+    /// `plan`. `root` is the place a reference to an element borrows: the
+    /// whole destructured tuple's, or that of the nested one taken out of it.
     fn destructure_elements(
         &mut self,
         ctx: &mut Context,

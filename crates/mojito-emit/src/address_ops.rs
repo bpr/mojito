@@ -1,10 +1,9 @@
-//! The address builtins ([`mojito_checked::checked::CheckedOp::Address`]), the counterpart of the
-//! MIR lowering's `address_expr` and `write_uninit_lvalue`:
+//! The address builtins ([`mojito_checked::checked::CheckedOp::Address`]):
 //! `__get_mvalue_as_litref(place)` is a `ref.make` of the place,
-//! `__get_litref_as_mvalue(r)` a `pointer.convert` of `r` to its `ref`
-//! handle, `__get_address_as_owned_value(k)` a `pointer.take` through the
-//! untracked pointer `k` is held as, and its discard a `pointer.destroy`,
-//! naming its element's destructor where it is built. An assignment to
+//! `__get_litref_as_mvalue(r)` a `pointer.convert` of `r` to its `ref` handle,
+//! `__get_address_as_owned_value(k)` a `pointer.take` through the untracked
+//! pointer `k` is held as, and its discard a `pointer.destroy`, naming its
+//! element's destructor where it is built. An assignment to
 //! `__get_address_as_uninit_lvalue(k)` stores through the same untracked
 //! pointer ([`Emitter::store_uninitialized`]).
 

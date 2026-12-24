@@ -15,10 +15,10 @@
 //! returning a reference, take the handle alone. A value read of an
 //! accessor's or a method's reference reads the handle bare unless its
 //! origin borrows an argument or its consumer's setup reads it
-//! ([`Emitter::reference_value`]): which read a reference takes follows
-//! the lowering's choice by producer, a divergence on `docs/roadmap.md`'s
-//! `mojo-shape` track. A reference an address builtin or a `field_ref`
-//! returns, and a `rebind` of one, are refused by label.
+//! ([`Emitter::reference_value`]): which read a reference takes is chosen by
+//! its producer, a divergence on `docs/roadmap.md`'s `mojo-shape` track. A
+//! reference an address builtin or a `field_ref` returns, and a `rebind` of
+//! one, are refused by label.
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -76,15 +76,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// The `!lit.ref` call `call` returns by its `ref` result convention,
-    /// `reference`, as the lowering's `reference_handle` builds it: the
-    /// direct call's `kgen.call`, an accessor's
+    /// `reference`: the direct call's `kgen.call`, an accessor's
     /// ([`Self::subscript_call_returning`]), a method's
     /// ([`Self::method_call_returning`]), or an invoked value's
-    /// ([`Self::invocation`]), its result typed as the reference; an
-    /// address builtin's conversion ([`Self::address_op`]); or the
-    /// reference to the field a reflected `field_ref` names
-    /// ([`Self::reflected_place`]). A `rebind` of one (`reference.rebind`)
-    /// and a reference to a reference are refused.
+    /// ([`Self::invocation`]), its result typed as the reference; an address
+    /// builtin's conversion ([`Self::address_op`]); or the reference to the
+    /// field a reflected `field_ref` names ([`Self::reflected_place`]). A
+    /// `rebind` of one (`reference.rebind`) and a reference to a reference are
+    /// refused.
     pub fn reference_handle(
         &mut self,
         ctx: &mut Context,
@@ -152,10 +151,9 @@ impl<'a> Emitter<'a> {
         Ok(place)
     }
 
-    /// Whether the read of the reference the accessor chain `call` returns
-    /// may be its consumer's setup's, as the lowering's `setup_reference`
-    /// judges the chain: no object it reads through is a temporary the
-    /// check materialized, and its root, when it has one, is a place.
+    /// Whether the read of the reference the accessor chain `call` returns may
+    /// be its consumer's setup's: no object it reads through is a temporary
+    /// the check materialized, and its root, when it has one, is a place.
     pub fn chain_root_reads_place(&mut self, call: &HirExpr) -> bool {
         if self
             .chain_objects(call)
@@ -168,21 +166,18 @@ impl<'a> Emitter<'a> {
     }
 
     /// The place of the referent of the reference `expression` reads
-    /// ([`Self::read_reference`]), as the lowering's
-    /// `materialize_reference_result_place` and
-    /// `materialize_call_reference_place` build it: the call's handle,
-    /// stored in a hidden `$call_ref_r<N>` slot named after its register, a
-    /// `ref` binding typed as the reference; the loans the reference's
-    /// origin and the call's interior references name, each rooted at its
-    /// owner's slot, mutable as the reference is, or, for a parametric
-    /// mutability, as the caller writes through it (`written`), and setup
-    /// loans when the read of it is the call's setup's (`setup`); then the
-    /// slot's root place, typed as the referent and reached through the
-    /// slot. A reference its consumer's setup awaits, unless a direct call
-    /// returns it, lends through setup loans, its read beginning after them;
-    /// a pointer's pointee is a shared alias of the storage; a referent a
-    /// view receiver reaches takes the view's own loans' place, setup; and
-    /// a setup read also lends the chain's root receiver.
+    /// ([`Self::read_reference`]): the call's handle, stored in a hidden
+    /// `$call_ref_r<N>` slot named after its register, a `ref` binding typed
+    /// as the reference; the loans the reference's origin and the call's
+    /// interior references name, each rooted at its owner's slot, mutable as
+    /// the reference is, or, for a parametric mutability, as the caller writes
+    /// through it (`written`), and setup loans when the read of it is the
+    /// call's setup's (`setup`); then the slot's root place, typed as the
+    /// referent and reached through the slot. A reference its consumer's setup
+    /// awaits, unless a direct call returns it, lends through setup loans, its
+    /// read beginning after them; a pointer's pointee is a shared alias of the
+    /// storage; a referent a view receiver reaches takes the view's own loans'
+    /// place, setup; and a setup read also lends the chain's root receiver.
     pub fn reference_result_place(
         &mut self,
         ctx: &mut Context,
@@ -206,13 +201,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The place of the referent the reference `handle`, typed `reference`,
-    /// that `call`, node `node`, returned designates, as the lowering's
-    /// `materialize_call_reference_place` holds it: the handle stored in
-    /// a hidden `$call_ref_r<N>` slot, bound as a reference, with the loans
-    /// [`Self::reference_result_place`] names, setup ones when the read is
-    /// the call's setup's or its consumer's setup `awaited` it, then the
-    /// slot's root place, typed as the referent and reached through the
-    /// slot.
+    /// that `call`, node `node`, returned designates: the handle stored in a
+    /// hidden `$call_ref_r<N>` slot, bound as a reference, with the loans
+    /// [`Self::reference_result_place`] names, setup ones when the read is the
+    /// call's setup's or its consumer's setup `awaited` it, then the slot's
+    /// root place, typed as the referent and reached through the slot.
     pub fn held_reference_place(
         &mut self,
         ctx: &mut Context,
@@ -301,13 +294,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// The value of the referent the reference `expression` reads
-    /// ([`Self::read_reference`]), as the lowering's
-    /// `reference_result_value` reads it: a direct call's, a method's
-    /// whose origin borrows an argument, and one its consumer's setup
-    /// reads, the `lit.ref.load` of its place
-    /// ([`Self::reference_result_place`]); any other, the `lit.ref.load` of
-    /// its bare handle; then its copy, which names its type's
-    /// `__copyinit__`, unless the check loads it with no copy.
+    /// ([`Self::read_reference`]): a direct call's, a method's whose origin
+    /// borrows an argument, and one its consumer's setup reads, the
+    /// `lit.ref.load` of its place ([`Self::reference_result_place`]); any
+    /// other, the `lit.ref.load` of its bare handle; then its copy, which
+    /// names its type's `__copyinit__`, unless the check loads it with no
+    /// copy.
     pub fn reference_value(
         &mut self,
         ctx: &mut Context,
@@ -350,9 +342,8 @@ impl<'a> Emitter<'a> {
         self.copy_read(ctx, read, &ty, (&location, None))
     }
 
-    /// The referent the reference `expression` reads, read where it lies
-    /// with no copy, as the lowering's `lower_borrowed_reference_result`
-    /// reads a borrowed reference result through `lower_call_receiver`.
+    /// The referent the reference `expression` reads, read where it lies with
+    /// no copy.
     pub fn uncopied_reference_value(
         &mut self,
         ctx: &mut Context,
@@ -388,14 +379,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// The `ref` binding of slot `reference` to the bare reference result
-    /// `value` reads, as the lowering's reference-result branch of a `ref`
-    /// declaration binds it: the call's handle itself stored in the slot,
-    /// typed as the reference, which every read and write of the binding
-    /// goes through; then the setup loans the reference's origin and the
-    /// call's interior references name, each on the place of the argument
-    /// rooted at its owner, else on its owner's slot, mutable as the
-    /// binding borrows (`mutable`). An accessor's arguments are no
-    /// candidates: its loans name the owners' slots.
+    /// `value` reads: the call's handle itself stored in the slot, typed as
+    /// the reference, which every read and write of the binding goes through;
+    /// then the setup loans the reference's origin and the call's interior
+    /// references name, each on the place of the argument rooted at its owner,
+    /// else on its owner's slot, mutable as the binding borrows (`mutable`).
+    /// An accessor's arguments are no candidates: its loans name the owners'
+    /// slots.
     pub fn reference_binding(
         &mut self,
         ctx: &mut Context,
@@ -509,7 +499,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The objects the accessor chain `call` reads through, innermost last,
-    /// each under its uses, as the lowering's `place_chain` walks them.
+    /// each under its uses.
     fn place_chain<'e>(&self, call: &'e HirExpr) -> Vec<&'e HirExpr> {
         self.chain_objects(call)
             .map(|object| self.handled(object))
@@ -559,11 +549,10 @@ impl<'a> Emitter<'a> {
         .any(|used| self.tables.materialized_temporary(used.node).is_some())
     }
 
-    /// Whether method call `node`'s reference result has an origin rooted
-    /// at storage other than its receiver's, as the lowering's
-    /// `reference_result_borrows_argument` judges it: an argument's place
-    /// or the slot a temporary argument is held in, or storage an
-    /// argument's type names through a binder the call bound.
+    /// Whether method call `node`'s reference result has an origin rooted at
+    /// storage other than its receiver's: an argument's place or the slot a
+    /// temporary argument is held in, or storage an argument's type names
+    /// through a binder the call bound.
     fn reference_borrows_argument(&self, node: &CheckedExpr) -> bool {
         let (Some(object), Some((args, kwargs))) = (
             self.tables.method_receiver(&node.op),
@@ -594,9 +583,8 @@ impl<'a> Emitter<'a> {
             || roots.iter().any(|root| Some(*root) != receiver)
     }
 
-    /// The binding the place node `place` is rooted at, through every
-    /// field, subscript, and variant projection, as the lowering's
-    /// `place_root_binding` finds it.
+    /// The binding the place node `place` is rooted at, through every field,
+    /// subscript, and variant projection.
     fn place_root_binding(&self, place: CheckedNodeId) -> Option<OwnerId> {
         let node = self.tables.expression(self.tables.held(place))?;
         match &node.op {
@@ -613,9 +601,8 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// The places call `node`'s reference result `reference` may point into,
-/// as the lowering's `reference_places` finds them: the call's interior
-/// references, and the places the reference's origin names.
+/// The places call `node`'s reference result `reference` may point into: the
+/// call's interior references, and the places the reference's origin names.
 fn checked_places(node: &CheckedExpr, reference: &RefTy) -> Vec<OriginPlace> {
     let mut places: Vec<OriginPlace> = node
         .op

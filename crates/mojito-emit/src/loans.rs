@@ -1,17 +1,15 @@
-//! The loans a value carries into the storage it is held in, the
-//! counterpart of the MIR lowering's loan facts (`facts.rs`), as upstream
-//! keeps an origin's memory live while a value whose type names it is: a
-//! slot's read, the loans its value holds; a conversion's, the place it
-//! borrows; a construction's, the storage its result type's origins name;
-//! a view result's, the places its arguments lend it; an origin-bearing
-//! pointer's, the place its origin names; and any other call's, its
-//! arguments'. A borrowed place a subscript or a call's reference reaches
-//! is loaned as the storage its origins name, with no op
-//! ([`Emitter::storage_loans`]). A call's transfers of its arguments' loans into a
-//! destination extend the loans its destination's root holds
-//! ([`Emitter::install_call_transfers`]). The rules that read only the
-//! owner-to-slot and slot-type tables are shared with the lowering
-//! ([`mojito_ir::origin_loans`]).
+//! The loans a value carries into the storage it is held in, as upstream keeps
+//! an origin's memory live while a value whose type names it is: a slot's
+//! read, the loans its value holds; a conversion's, the place it borrows; a
+//! construction's, the storage its result type's origins name; a view
+//! result's, the places its arguments lend it; an origin-bearing pointer's,
+//! the place its origin names; and any other call's, its arguments'. A
+//! borrowed place a subscript or a call's reference reaches is loaned as the
+//! storage its origins name, with no op ([`Emitter::storage_loans`]). A call's
+//! transfers of its arguments' loans into a destination extend the loans its
+//! destination's root holds ([`Emitter::install_call_transfers`]). The rules
+//! that read only the owner-to-slot and slot-type tables are
+//! [`mojito_ir::origin_loans`]'s.
 
 use mojito_ast::ast::InfixOp;
 use pliron::context::Context;
@@ -38,8 +36,8 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 
 /// The roots of a call's transfer destinations: its receiver's, and each
-/// argument's by position, as the places the lowering's operand builders
-/// return root them. A root no transfer reaches stays `None`.
+/// argument's by position, each the root of the place it was built at. A root
+/// no transfer reaches stays `None`.
 #[derive(Default)]
 pub struct TransferRoots {
     receiver: Option<VarId>,
@@ -55,28 +53,25 @@ pub enum CalledOn<'e> {
 }
 
 impl Emitter<'_> {
-    /// The loans the value of `expression` carries into the slot it is
-    /// stored in, as the lowering's `aggregate_borrows` finds them of the
-    /// leaves the emitter builds, under the uses, temporaries, and
-    /// assertions over it: a literal, a parameter constant, a literal's
-    /// materialization, a truthiness test, an operator calling no dunder
-    /// the check selected, a comparison chain, a function
-    /// read as a value, an inline op, an unpacked pack, and any other
+    /// The loans the value of `expression` carries into the slot it is stored
+    /// in, under the uses, temporaries, and assertions over it: a literal, a
+    /// parameter constant, a literal's materialization, a truthiness test, an
+    /// operator calling no dunder the check selected, a comparison chain, a
+    /// function read as a value, an inline op, an unpacked pack, and any other
     /// implicit operation that is not a use carry none, nor does a local
-    /// `comptime` name; a slot's read, the
-    /// loans its value holds, unless it is the referent read through a
-    /// reference of a type holding no reference of its own; a transfer,
-    /// its operand's; a field read, its object's when its type can hold a
-    /// reference; a conditional expression or a value-returning `and`/`or`
-    /// whose type can, both arms'; a call's, its result's
-    /// ([`Self::call_loans`]), an invoked value's those of the pointer its
-    /// contract returns; an operator's, those of the dunder call it is
-    /// ([`Self::method_loans`]); a subscript's, its view's
+    /// `comptime` name; a slot's read, the loans its value holds, unless it is
+    /// the referent read through a reference of a type holding no reference of
+    /// its own; a transfer, its operand's; a field read, its object's when its
+    /// type can hold a reference; a conditional expression or a
+    /// value-returning `and`/`or` whose type can, both arms'; a call's, its
+    /// result's ([`Self::call_loans`]), an invoked value's those of the
+    /// pointer its contract returns; an operator's, those of the dunder call
+    /// it is ([`Self::method_loans`]); a subscript's, its view's
     /// ([`Self::subscript_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
-    /// borrows, else its source's; and a materialized temporary, a loan of
-    /// its owner's slot, else its operand's; and a borrow, those of the place it lends
-    /// ([`Self::borrowed_loans`]).
+    /// borrows, else its source's; and a materialized temporary, a loan of its
+    /// owner's slot, else its operand's; and a borrow, those of the place it
+    /// lends ([`Self::borrowed_loans`]).
     pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
@@ -239,11 +234,10 @@ impl Emitter<'_> {
         }
     }
 
-    /// The loans the result of subscript `node` on `object` carries, as
-    /// the subscript arm of the lowering's `aggregate_borrows` finds them:
-    /// a view's (`l[1:3]`, `s[byte=0:1]`), its receiver's loans, else the
-    /// interior loans its type names below the place the receiver is, else
-    /// a whole loan of that place; any other subscript's, none.
+    /// The loans the result of subscript `node` on `object` carries: a view's
+    /// (`l[1:3]`, `s[byte=0:1]`), its receiver's loans, else the interior
+    /// loans its type names below the place the receiver is, else a whole loan
+    /// of that place; any other subscript's, none.
     pub fn subscript_loans(
         &mut self,
         node: &CheckedExpr,
@@ -277,14 +271,13 @@ impl Emitter<'_> {
     }
 
     /// The loans the result of call `node`, which `expression` evaluates,
-    /// carries, as the call arm of the lowering's `aggregate_borrows`
-    /// finds them: a construction's, those of the storage its result
-    /// type's origins name ([`Self::construction_loans`]); a view's, its
-    /// arguments' loans, else the places its arguments lend it
-    /// ([`Self::view_result_loans`]); an origin-bearing pointer's, the
-    /// places its origin names; and any other call's, none when its type
-    /// carries no reference, else its arguments'. Each arm that finds none
-    /// gives way to the next.
+    /// carries: a construction's, those of the storage its result type's
+    /// origins name ([`Self::construction_loans`]); a view's, its arguments'
+    /// loans, else the places its arguments lend it
+    /// ([`Self::view_result_loans`]); an origin-bearing pointer's, the places
+    /// its origin names; and any other call's, none when its type carries no
+    /// reference, else its arguments'. Each arm that finds none gives way to
+    /// the next.
     pub fn call_loans(
         &mut self,
         expression: &HirExpr,
@@ -374,12 +367,11 @@ impl Emitter<'_> {
     }
 
     /// The loans call `node`'s transfers move into their destinations at
-    /// `roots`, as the lowering's `install_call_transfers` installs them:
-    /// each a `mojito.loans_establish` on the destination's root
-    /// ([`transfer_destination`]) of the loans its domain, the root whole
-    /// or the interior path below it, held with the ones the transfer adds
-    /// ([`transferred_loans`]), its marker at the call and originating in
-    /// that root. A transfer adding no loan installs nothing.
+    /// `roots`: each a `mojito.loans_establish` on the destination's root
+    /// ([`transfer_destination`]) of the loans its domain, the root whole or
+    /// the interior path below it, held with the ones the transfer adds
+    /// ([`transferred_loans`]), its marker at the call and originating in that
+    /// root. A transfer adding no loan installs nothing.
     pub fn install_call_transfers(
         &mut self,
         ctx: &mut Context,
@@ -426,9 +418,8 @@ impl Emitter<'_> {
     }
 
     /// The loans the address of a place, built by
-    /// `__get_mvalue_as_litref(place)`, carries, as the lowering's
-    /// `place_address_loans` finds them: the place's, or the interior its
-    /// reference's origin names, and the owners a union origin adds.
+    /// `__get_mvalue_as_litref(place)`, carries: the place's, or the interior
+    /// its reference's origin names, and the owners a union origin adds.
     fn place_address_loans(
         &mut self,
         expression: &HirExpr,
@@ -487,13 +478,12 @@ impl Emitter<'_> {
     }
 
     /// The loans the result of method call `node`, an operator's call of its
-    /// dunder included, which `expression` evaluates, carries, as the
-    /// method arm of the lowering's `aggregate_borrows` finds them: a value of its receiver's own type,
-    /// the loans its receiver's value holds; an origin-bearing pointer's,
-    /// the places its origin names; a view's, its receiver's and each
-    /// place argument's it lends ([`Self::lent_to_view`]); any other,
-    /// none. A call binding `ref` arguments the check recorded lends what
-    /// its result type's origins name, as a construction does
+    /// dunder included, which `expression` evaluates, carries: a value of its
+    /// receiver's own type, the loans its receiver's value holds; an
+    /// origin-bearing pointer's, the places its origin names; a view's, its
+    /// receiver's and each place argument's it lends ([`Self::lent_to_view`]);
+    /// any other, none. A call binding `ref` arguments the check recorded
+    /// lends what its result type's origins name, as a construction does
     /// ([`Self::construction_loans`]).
     fn method_loans(
         &mut self,
@@ -543,13 +533,12 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// The loans `source`, the receiver of a view result or a place
-    /// argument it lends, gives the view, as the lowering's
-    /// `lent_to_view` finds them: its own loans, then, for an element of a
-    /// container, the interior `named` below it, or its whole subtree when
-    /// the view names the receiver itself; for any other place, a loan of
-    /// the place, unless it is a local `ref` binding's slot or a whole
-    /// loan of it is already among them.
+    /// The loans `source`, the receiver of a view result or a place argument
+    /// it lends, gives the view: its own loans, then, for an element of a
+    /// container, the interior `named` below it, or its whole subtree when the
+    /// view names the receiver itself; for any other place, a loan of the
+    /// place, unless it is a local `ref` binding's slot or a whole loan of it
+    /// is already among them.
     fn lent_to_view(
         &mut self,
         source: &HirExpr,
@@ -609,9 +598,9 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// The places the reference value of `expression` may point into, as
-    /// the lowering's `Node::reference_places` finds them: its interior
-    /// references, and those the origin of the reference it reads names.
+    /// The places the reference value of `expression` may point into: its
+    /// interior references, and those the origin of the reference it reads
+    /// names.
     pub fn reference_places(&self, expression: &HirExpr) -> Vec<OriginPlace> {
         let mut places: Vec<OriginPlace> = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
@@ -632,11 +621,10 @@ impl Emitter<'_> {
         places
     }
 
-    /// The loans a borrow of place `source` takes, `shared` when a
-    /// pointer's, as the lowering's `storage_loans` finds them with no op:
+    /// The loans a borrow of place `source` takes, `shared` when a pointer's:
     /// of its place where it stands, or, of one read out of a container's
-    /// element or a call's reference result, of the storage that element's
-    /// or that reference's checked origins name, reached through
+    /// element or a call's reference result, of the storage that element's or
+    /// that reference's checked origins name, reached through
     /// [`Self::container_place`] when that is where it lies.
     pub fn storage_loans(
         &mut self,
@@ -678,8 +666,7 @@ impl Emitter<'_> {
 
     /// The place borrowed place `source` lies in that no op reaches: its
     /// own where it stands, else that of the outermost container it is read
-    /// out of, as the lowering's `container_place` finds it. `None` when
-    /// that is no place.
+    /// out of. `None` when that is no place.
     fn container_place(&mut self, source: &HirExpr) -> Result<Option<MirPlace>, EmitError> {
         if self.stands_in_place(source) {
             return self.place(source).map(Some);
@@ -699,9 +686,8 @@ impl Emitter<'_> {
     }
 
     /// The interior origins of a view receiver `source` read out of a
-    /// container's element, as the lowering's `Node::element_interiors`
-    /// finds them: those the check recorded for the subscript, below which
-    /// its fields lie; none for a receiver no name's subscript reaches.
+    /// container's element: those the check recorded for the subscript, below
+    /// which its fields lie; none for a receiver no name's subscript reaches.
     fn element_interiors(&self, source: &HirExpr) -> Vec<OriginPlace> {
         if self.subscript_root(source).is_none() {
             return Vec::new();
@@ -794,11 +780,10 @@ impl Emitter<'_> {
         MirPlace::root(root, self.slot_tys.get(&root).cloned())
     }
 
-    /// The node `expression` computes under the uses, temporaries,
-    /// reference reads, and assertions over it, as the lowering's
-    /// `Node::new` handles it, and the capability the outermost borrow
-    /// over it lends it with, if one does: a call's reference result is
-    /// its call, whose loans are any call's.
+    /// The node `expression` computes under the uses, temporaries, reference
+    /// reads, and assertions over it, and the capability the outermost borrow
+    /// over it lends it with, if one does: a call's reference result is its
+    /// call, whose loans are any call's.
     fn lent<'e>(&self, expression: &'e HirExpr) -> Result<(&'e HirExpr, Option<bool>), EmitError> {
         let mut expression = expression;
         let mut borrow = None;
@@ -829,14 +814,13 @@ impl Emitter<'_> {
     }
 
     /// The loans construction `node`, which `expression` evaluates, typed
-    /// `ty`, holds on the storage the origins its type names, as the
-    /// lowering's `construction_origin_loans` finds them: a place an
+    /// `ty`, holds on the storage the origins its type names: a place an
     /// argument lends is loaned shared at that argument's place, reborrowed
-    /// through it for a `_subtree` origin; a place no argument lends takes
-    /// the loans a value moved into the result carries on it, else a
-    /// keep-alive loan granting no access; an origin binder names the
-    /// storage of the `ref` arguments bound to it. `None` when the type
-    /// names no tracked storage.
+    /// through it for a `_subtree` origin; a place no argument lends takes the
+    /// loans a value moved into the result carries on it, else a keep-alive
+    /// loan granting no access; an origin binder names the storage of the
+    /// `ref` arguments bound to it. `None` when the type names no tracked
+    /// storage.
     fn construction_loans(
         &mut self,
         expression: &HirExpr,
@@ -995,11 +979,10 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// The loans view result `node`, which `expression` evaluates, typed
-    /// `ty`, takes, as the lowering's view arm finds them: its arguments'
-    /// loans, else the interior loans its type names below the place an
-    /// argument lends it (rooted at that sole place's slot), and a whole
-    /// loan of each lent place no interior loan covers.
+    /// The loans view result `node`, which `expression` evaluates, typed `ty`,
+    /// takes: its arguments' loans, else the interior loans its type names
+    /// below the place an argument lends it (rooted at that sole place's
+    /// slot), and a whole loan of each lent place no interior loan covers.
     fn view_result_loans(
         &mut self,
         expression: &HirExpr,
@@ -1037,9 +1020,9 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// Whether a view result lends it place argument `expression`, as the
-    /// lowering's `lends_to_view` decides: a place a view can borrow whose
-    /// type is a struct but a `SIMD`, or one its call retains.
+    /// Whether a view result lends it place argument `expression`: a place a
+    /// view can borrow whose type is a struct but a `SIMD`, or one its call
+    /// retains.
     fn lends_to_view(&self, expression: &HirExpr) -> bool {
         self.names_place(expression)
             && (self

@@ -38,8 +38,7 @@ pub struct StorageCall {
 }
 
 impl StorageReceiver<'_> {
-    /// The storage's fieldwise `__init__`, then its lifecycle members, as
-    /// `lower_closure_storage` orders them.
+    /// The storage's fieldwise `__init__`, then its lifecycle members.
     pub fn emit_members(&self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let storage = self.storage;
         let location = self.location.clone().without_syntax();
@@ -57,10 +56,9 @@ impl StorageReceiver<'_> {
         functions
     }
 
-    /// The storage's `__call__`, which forwards the parameters of the
-    /// closure `def` to the storage's method, as
-    /// `lower_storage_call_witness` frames it: the storage, `self`, then
-    /// the caller's parameters, and the error slot the call raises into.
+    /// The storage's `__call__`, which forwards the parameters of the closure
+    /// `def` to the storage's method: the storage, `self`, then the caller's
+    /// parameters, and the error slot the call raises into.
     pub fn emit_call_witness(
         &self,
         ctx: &mut Context,

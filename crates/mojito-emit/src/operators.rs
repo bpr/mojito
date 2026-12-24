@@ -20,9 +20,8 @@
 //! other is moved by each arm into a result slot, then forwarded out of
 //! it. An operator a dunder answers is a method call
 //! ([`crate::methods`]). A chained comparison is its links' method calls,
-//! each after the first in the then arm of an `hlcf.if` on the one before,
-//! its middle operands evaluated once and held for the next link as the
-//! lowering holds them.
+//! each after the first in the then arm of an `hlcf.if` on the one before, its
+//! middle operands evaluated once and held for the next link (`ChainMiddle`).
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -64,11 +63,10 @@ use crate::exprs::Uses;
 use crate::methods::lent;
 
 impl<'a> Emitter<'a> {
-    /// Prefix operator `op`, node `node`, over `operand`, as the
-    /// lowering's `prefix_op` builds it: `not` of a truthiness test, the
-    /// test then `pop.not`; `+` over a literal, the literal; otherwise the
-    /// operand, then the operator's op, typed as the node. A dunder's call
-    /// is a method call ([`Self::operator_call`]).
+    /// Prefix operator `op`, node `node`, over `operand`: `not` of a
+    /// truthiness test, the test then `pop.not`; `+` over a literal, the
+    /// literal; otherwise the operand, then the operator's op, typed as the
+    /// node. A dunder's call is a method call ([`Self::operator_call`]).
     pub fn prefix(
         &mut self,
         ctx: &mut Context,
@@ -93,14 +91,13 @@ impl<'a> Emitter<'a> {
         self.unary(ctx, node, (op, value), &ty)
     }
 
-    /// Infix operator `op`, node `node`, over `(left, right)`, as the
-    /// lowering's `infix_op` and `emit_comparison` build a built-in one:
-    /// both operands, a place operand read at the operator's setup after
-    /// the others; a pointer's offset materialized at `Int`; then the
-    /// operator's op, typed as the node. `and` and `or` short-circuit
+    /// Infix operator `op`, node `node`, over `(left, right)`, a built-in one:
+    /// both operands, a place operand read at the operator's setup after the
+    /// others; a pointer's offset materialized at `Int`; then the operator's
+    /// op, typed as the node. `and` and `or` short-circuit
     /// ([`Self::short_circuit`]). A dunder's call is a method call
-    /// ([`Self::operator_call`]); a membership test and a raising operator
-    /// are refused.
+    /// ([`Self::operator_call`]); a membership test and a raising operator are
+    /// refused.
     pub fn infix(
         &mut self,
         ctx: &mut Context,
@@ -157,11 +154,10 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The truth of `operand`, a scalar's truthiness test, as the
-    /// lowering's `truthiness_test` builds it: the operand read by value,
-    /// then its `mojito.scalar_truth`, typed `Bool` at the operand. A
-    /// non-scalar operand records a `__bool__` call, which
-    /// [`Self::bool_call`] builds; one that records none is refused.
+    /// The truth of `operand`, a scalar's truthiness test: the operand read by
+    /// value, then its `mojito.scalar_truth`, typed `Bool` at the operand. A
+    /// non-scalar operand records a `__bool__` call, which [`Self::bool_call`]
+    /// builds; one that records none is refused.
     pub fn truth(&mut self, ctx: &mut Context, operand: &HirExpr) -> Result<Value, EmitError> {
         let Some(tested) = self.tables.expression(self.tables.held(operand.node)) else {
             return self.refuse("expr.unchecked");
@@ -178,12 +174,12 @@ impl<'a> Emitter<'a> {
         self.scalar_truth(ctx, value, &location)
     }
 
-    /// The conditional expression `then if cond else orelse`, node `node`,
-    /// as the lowering's `ternary` builds it: tested by the run-time
-    /// condition, or by the parameter value `comptime` the check recorded;
-    /// a register-passable result yielded by the arms as the op's value,
-    /// numbered after them; any other moved by each arm into a result
-    /// slot ([`Self::conditional_into_slot`]), then forwarded out of it.
+    /// The conditional expression `then if cond else orelse`, node `node`:
+    /// tested by the run-time condition, or by the parameter value `comptime`
+    /// the check recorded; a register-passable result yielded by the arms as
+    /// the op's value, numbered after them; any other moved by each arm into a
+    /// result slot ([`Self::conditional_into_slot`]), then forwarded out of
+    /// it.
     pub fn conditional(
         &mut self,
         ctx: &mut Context,
@@ -216,12 +212,11 @@ impl<'a> Emitter<'a> {
         self.forward_slot(ctx, slot, ty, (&node.location(), None))
     }
 
-    /// The result slot of conditional expression `then if cond else
-    /// orelse`, node `node`, whose result is not register-passable, as the
-    /// lowering's `conditional_into_slot` builds it and upstream moves an
-    /// arm into its destination buffer: tested as [`Self::conditional`]
-    /// tests it, each arm moving its value into a fresh result slot, which
-    /// a consumer projecting the result reads in place.
+    /// The result slot of conditional expression `then if cond else orelse`,
+    /// node `node`, whose result is not register-passable, as upstream moves
+    /// an arm into its destination buffer: tested as [`Self::conditional`]
+    /// tests it, each arm moving its value into a fresh result slot, which a
+    /// consumer projecting the result reads in place.
     pub fn conditional_into_slot(
         &mut self,
         ctx: &mut Context,
@@ -236,14 +231,12 @@ impl<'a> Emitter<'a> {
         self.slot_arms(ctx, (test, &ty), (then, orelse))
     }
 
-    /// The result slot of `a and b` or `a or b`, node `node`, whose result
-    /// is not register-passable, as the lowering's `short_circuit_into_slot`
-    /// builds it: `a` held in a slot its `__bool__` reads
+    /// The result slot of `a and b` or `a or b`, node `node`, whose result is
+    /// not register-passable: `a` held in a slot its `__bool__` reads
     /// ([`Self::hold_tested_operand`]), then an `hlcf.if` with no results
     /// whose arm evaluating `b` is built first, moving `b` into the result
     /// slot ([`Self::move_into_slot`]), then the arm moving `a` out of its
-    /// hold, converting it, and storing it there with the loans `a`
-    /// carries.
+    /// hold, converting it, and storing it there with the loans `a` carries.
     pub fn short_circuit_into_slot(
         &mut self,
         ctx: &mut Context,
@@ -309,13 +302,12 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// Chained comparison `node`, `a < b < c`, which `expression`
-    /// evaluates, as the lowering's `compare_chain` builds it and
-    /// upstream's parser spells it, `a < b and b < c` with `b` evaluated
-    /// once: each link the call of its dunder ([`Self::chain_link`]), a
-    /// later link in the then arm of an `hlcf.if` on the one before it,
-    /// whose else arm yields that one. A raising chain, a membership link,
-    /// and a link no dunder answers are refused.
+    /// Chained comparison `node`, `a < b < c`, which `expression` evaluates,
+    /// as upstream's parser spells it, `a < b and b < c` with `b` evaluated
+    /// once: each link the call of its dunder ([`Self::chain_link`]), a later
+    /// link in the then arm of an `hlcf.if` on the one before it, whose else
+    /// arm yields that one. A raising chain, a membership link, and a link no
+    /// dunder answers are refused.
     pub fn compare_chain(
         &mut self,
         ctx: &mut Context,
@@ -385,8 +377,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Whether `operand`, under the uses over it, is a named place, `x` or
-    /// a field chain off one (`x.f.g`), which reading again evaluates
-    /// nothing, as the lowering's `is_field_chain` decides.
+    /// a field chain off one (`x.f.g`), which reading again evaluates nothing.
     pub fn field_chain(&self, operand: &HirExpr) -> bool {
         let operand = self.handled(operand);
         match self.tables.expression(operand.node).map(|node| &node.op) {
@@ -399,14 +390,19 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// `a and b` or `a or b`, node `node`, as the lowering's
-    /// `short_circuit` builds it and upstream's `emitAndOr`: an `hlcf.if`
-    /// on `a`'s truth, one arm yielding `a` and the other evaluating and
-    /// yielding `b` (`and` evaluates `b` when `a` holds), its result
-    /// numbered after both. When `a` is a truthiness test or converts to
-    /// the result's type, and the result is not `Bool`, the arm yields
-    /// `a`'s own value ([`Self::value_short_circuit`]); otherwise the test
-    /// is `a`'s value, which its arm yields. A result that is not
+    /// Whether `expression`, whose value nothing takes, is a named place
+    /// ([`Self::field_chain`]), which evaluates to nothing.
+    pub fn unread_place(&self, expression: &HirExpr) -> bool {
+        self.names_place(expression) && self.field_chain(expression)
+    }
+
+    /// `a and b` or `a or b`, node `node`, as upstream's `emitAndOr` builds
+    /// it: an `hlcf.if` on `a`'s truth, one arm yielding `a` and the other
+    /// evaluating and yielding `b` (`and` evaluates `b` when `a` holds), its
+    /// result numbered after both. When `a` is a truthiness test or converts
+    /// to the result's type, and the result is not `Bool`, the arm yields
+    /// `a`'s own value ([`Self::value_short_circuit`]); otherwise the test is
+    /// `a`'s value, which its arm yields. A result that is not
     /// register-passable is moved into a result slot by each arm
     /// ([`Self::short_circuit_into_slot`]), then forwarded out of it.
     fn short_circuit(
@@ -443,13 +439,12 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// `a and b` or `a or b`, node `node` of type `ty`, whose result is
-    /// `a`'s value converted to it, as the lowering's `short_circuit`
-    /// builds it: `a` tested at its own type (`tested_operand`), a
-    /// scalar's by its `mojito.scalar_truth`, any other's held in a slot
-    /// and read there by its `__bool__` ([`Self::hold_tested_operand`]);
-    /// then the arm yielding `a`, moved out of the slot holding it and
-    /// converted ([`Self::convert_tested`]), and the arm evaluating `b`.
+    /// `a and b` or `a or b`, node `node` of type `ty`, whose result is `a`'s
+    /// value converted to it: `a` tested at its own type (`tested_operand`), a
+    /// scalar's by its `mojito.scalar_truth`, any other's held in a slot and
+    /// read there by its `__bool__` ([`Self::hold_tested_operand`]); then the
+    /// arm yielding `a`, moved out of the slot holding it and converted
+    /// ([`Self::convert_tested`]), and the arm evaluating `b`.
     fn value_short_circuit(
         &mut self,
         ctx: &mut Context,
@@ -491,9 +486,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The left operand `left` of `and`/`or` node `node`, evaluated at the
-    /// type `tested` tests it at, as the lowering's `tested_operand`
-    /// evaluates it, a transferred one taken from its slot as an owned
-    /// argument is, with that type and the locations its test is built at.
+    /// type `tested` tests it at, a transferred one taken from its slot as an
+    /// owned argument is, with that type and the locations its test is built
+    /// at.
     fn tested_value(
         &mut self,
         ctx: &mut Context,
@@ -526,14 +521,13 @@ impl<'a> Emitter<'a> {
         Ok((value, ty, locations))
     }
 
-    /// Hold `value`, the owned value of tested operand `tested`, of type
-    /// `ty`, in a slot of its own and read it there for its test, as the
-    /// lowering's `hold_tested_operand` decays a non-trivial left operand
-    /// of `and`/`or` to memory so the test borrows it: by value when the
-    /// operand reads by value, else as the slot's immutable reference;
-    /// then the operand's `__bool__` call on the read
-    /// ([`Self::bool_call_on`]), or a scalar's `mojito.scalar_truth`.
-    /// Returns the slot and the test's `Bool`.
+    /// Hold `value`, the owned value of tested operand `tested`, of type `ty`,
+    /// in a slot of its own and read it there for its test, so that the test
+    /// borrows a non-trivial left operand of `and`/`or` in memory: by value
+    /// when the operand reads by value, else as the slot's immutable
+    /// reference; then the operand's `__bool__` call on the read
+    /// ([`Self::bool_call_on`]), or a scalar's `mojito.scalar_truth`. Returns
+    /// the slot and the test's `Bool`.
     fn hold_tested_operand(
         &mut self,
         ctx: &mut Context,
@@ -563,9 +557,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// `value`, tested operand `tested` at its own type, converted to the
-    /// result's type at `location`, as the lowering's `convert_tested`
-    /// converts it: a literal by its materialization, any other by its
-    /// `@implicit` conversion ([`Self::convert_value`]).
+    /// result's type at `location`: a literal by its materialization, any
+    /// other by its `@implicit` conversion ([`Self::convert_value`]).
     fn convert_tested(
         &mut self,
         ctx: &mut Context,
@@ -644,11 +637,10 @@ impl<'a> Emitter<'a> {
         Ok(slot)
     }
 
-    /// The value of `arm` moved into result slot `slot`, as the
-    /// lowering's `conditional_into_slot` moves it: a transfer as it
-    /// moves, any other value held in a temporary slot of its own and
-    /// moved out of it, running its type's `__moveinit__`; then stored
-    /// into the slot, which takes the loans the value carries.
+    /// The value of `arm` moved into result slot `slot`: a transfer as it
+    /// moves, any other value held in a temporary slot of its own and moved
+    /// out of it, running its type's `__moveinit__`; then stored into the
+    /// slot, which takes the loans the value carries.
     fn move_into_slot(
         &mut self,
         ctx: &mut Context,
@@ -669,9 +661,8 @@ impl<'a> Emitter<'a> {
         self.store_into_slot(ctx, value, slot, (arm, &location))
     }
 
-    /// `value`, an owned temporary of type `ty`, held in a slot of its
-    /// own and moved out of it at `location`, as the lowering's
-    /// `move_out_of_temporary` moves it.
+    /// `value`, an owned temporary of type `ty`, held in a slot of its own and
+    /// moved out of it at `location`.
     fn move_out_of_temporary(
         &mut self,
         ctx: &mut Context,
@@ -696,11 +687,10 @@ impl<'a> Emitter<'a> {
         self.call_result_operand(ctx, operand, value)
     }
 
-    /// The value of operator operand `operand`, as the lowering's
-    /// `defer_to_setup` moves it to the operator's setup: its ops into the
-    /// setup's reads when it is a place the operator reads at its setup, a
-    /// name of a local slot no reference reaches; else its forward out of a
-    /// call-result slot, when it ends in one, into the setup's forwards.
+    /// The value of operator operand `operand`: its ops into the setup's reads
+    /// when it is a place the operator reads at its setup, a name of a local
+    /// slot no reference reaches; else its forward out of a call-result slot,
+    /// when it ends in one, into the setup's forwards.
     fn setup_operand(
         &mut self,
         ctx: &mut Context,
@@ -724,10 +714,9 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// Whether operator operand `operand` is a place read at the
-    /// operator's setup, as the lowering's `setup_read` decides: a
-    /// literal's materialization by its literal, any other by the name
-    /// of a local slot no reference reaches. A name that denotes a
+    /// Whether operator operand `operand` is a place read at the operator's
+    /// setup: a literal's materialization by its literal, any other by the
+    /// name of a local slot no reference reaches. A name that denotes a
     /// parameter expression names no slot.
     fn setup_read(&mut self, operand: &HirExpr) -> bool {
         let mut expression = operand;
@@ -812,9 +801,8 @@ impl<'a> Emitter<'a> {
             .map_or_else(|| node.location(), CheckedExpr::location)
     }
 
-    /// `value`, an owned value of type `ty`, stored into a slot of its
-    /// own, typed at its binding, as the lowering's `DefVar` of a held
-    /// temporary stores it. Returns the slot.
+    /// `value`, an owned value of type `ty`, stored into a slot of its own,
+    /// typed at its binding. Returns the slot.
     pub fn hold(&mut self, ctx: &mut Context, value: Value, ty: &Ty) -> Result<VarId, EmitError> {
         let slot = self.synthetic_slot(ctx, ty)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
@@ -874,8 +862,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The `Bool` of scalar `value` at `location`, its
-    /// `mojito.scalar_truth`, as the lowering's `scalar_truth` builds it.
+    /// The `Bool` of scalar `value` at `location`, its `mojito.scalar_truth`.
     fn scalar_truth(
         &mut self,
         ctx: &mut Context,
@@ -891,11 +878,11 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// Left operand `left` of `a and b` or `a or b` as the lowering's
-    /// `short_circuit` tests it: the truthiness test it is, if any, and
-    /// the tested operand under it, its conversion to the result's type
-    /// (a literal's materialization or an `@implicit` conversion), and
-    /// the value it tests at its own type, the conversion's source.
+    /// Left operand `left` of `a and b` or `a or b`: the truthiness test it
+    /// is, if any, and the tested operand under it, its conversion to the
+    /// result's type (a literal's materialization or an `@implicit`
+    /// conversion), and the value it tests at its own type, the conversion's
+    /// source.
     fn tested_operand<'e>(&self, left: &'e HirExpr) -> TestedOperand<'e>
     where
         'a: 'e,
@@ -933,9 +920,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether `operand` reads by value under the uses over it, as the
-    /// lowering's `Node::reads_by_value` decides: a `read` among them
-    /// passes a register-passable value.
+    /// Whether `operand` reads by value under the uses over it: a `read` among
+    /// them passes a register-passable value.
     fn reads_by_value(&self, operand: &HirExpr) -> bool {
         match self.tables.expression(operand.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit { op, .. }) => {
@@ -969,18 +955,16 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Link `index` of chain `chain` and every link after it, as the
-    /// lowering's `chain_link` builds them, the left operand the previous
-    /// link's middle `prev` (the first operand for the first link): each
-    /// operand built as its dunder binds it, in source order, a place read
-    /// at the link's setup; each adapted as the link's check froze; each
-    /// the dunder takes by address passed as its place's reference, or a
-    /// temporary's in a hidden slot; the link's interior invalidations,
-    /// and a lent argument's; then the call of the dunder, a reflected
-    /// link's on its right operand. A link before the last holds its
-    /// right operand for the next ([`Self::chain_middle`]) and builds the
-    /// `hlcf.if` the rest of the chain runs in, its result numbered after
-    /// both arms.
+    /// Link `index` of chain `chain` and every link after it, the left operand
+    /// the previous link's middle `prev` (the first operand for the first
+    /// link): each operand built as its dunder binds it, in source order, a
+    /// place read at the link's setup; each adapted as the link's check froze;
+    /// each the dunder takes by address passed as its place's reference, or a
+    /// temporary's in a hidden slot; the link's interior invalidations, and a
+    /// lent argument's; then the call of the dunder, a reflected link's on its
+    /// right operand. A link before the last holds its right operand for the
+    /// next ([`Self::chain_middle`]) and builds the `hlcf.if` the rest of the
+    /// chain runs in, its result numbered after both arms.
     fn chain_link(
         &mut self,
         ctx: &mut Context,
@@ -1163,16 +1147,15 @@ impl<'a> Emitter<'a> {
     }
 
     /// Chain operand `operand`, binding `binding`, as link `role` takes it
-    /// into `setup`, as the lowering's `lower_operator_operand` builds it,
-    /// its read at the link's setup, in source order, when it is a place
-    /// read as a value: a receiver taken by address, unless a temporary
-    /// middle, its place's reference or a temporary's, as a method's
-    /// receiver is ([`Self::receiver`]), mutable when lent, after the
-    /// handle of a reference result it reads; a lent argument its place's
-    /// mutable reference where written; a place read in place, wanted by
-    /// `address`, its reference;
-    /// any other a call's operand ([`Self::call_operand`]), a temporary
-    /// taken by address materialized after ([`Self::chain_address`]).
+    /// into `setup`, its read at the link's setup, in source order, when it is
+    /// a place read as a value: a receiver taken by address, unless a
+    /// temporary middle, its place's reference or a temporary's, as a method's
+    /// receiver is ([`Self::receiver`]), mutable when lent, after the handle
+    /// of a reference result it reads; a lent argument its place's mutable
+    /// reference where written; a place read in place, wanted by `address`,
+    /// its reference; any other a call's operand ([`Self::call_operand`]), a
+    /// temporary taken by address materialized after
+    /// ([`Self::chain_address`]).
     fn chain_side(
         &mut self,
         ctx: &mut Context,
@@ -1243,13 +1226,11 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// `value`, chain operand `operand` a link takes by address as
-    /// mutable as `mutability`, as the lowering's `chain_link_address`
-    /// passes it: as it is when it is a reference already; a temporary
-    /// held in a hidden `$mat_r<N>` slot and passed as the slot's
-    /// reference ([`Self::materialize_in_slot`]), returned with the slot
-    /// and its type, which a middle's next link reads; any other as it
-    /// is.
+    /// `value`, chain operand `operand` a link takes by address as mutable as
+    /// `mutability`: as it is when it is a reference already; a temporary held
+    /// in a hidden `$mat_r<N>` slot and passed as the slot's reference
+    /// ([`Self::materialize_in_slot`]), returned with the slot and its type,
+    /// which a middle's next link reads; any other as it is.
     fn chain_address(
         &mut self,
         ctx: &mut Context,
@@ -1257,9 +1238,8 @@ impl<'a> Emitter<'a> {
         value: Value,
         mutability: &Mutability,
     ) -> Result<(Value, Option<(VarId, Ty)>), EmitError> {
-        // A value defined outside the block being built is owned only as
-        // the operand's node is, as the lowering's `owned_temporary` sees
-        // only the region it lowers.
+        // A value defined outside the block being built is owned only as the
+        // operand's node is.
         let local = matches!(
             value.defining_entity(),
             DefiningEntity::Op(op) if op.deref(ctx).get_parent_block() == Some(self.block())
@@ -1294,9 +1274,7 @@ impl<'a> Emitter<'a> {
 
     /// The read of chain middle `place` at the next link's setup, at
     /// `location`, or its reference as mutable as `address` wants when the
-    /// link's dunder, in that role, takes it by address, as the lowering's
-    /// `load_chain_middle` reads it and its `ref.make` takes the read's
-    /// stead.
+    /// link's dunder, in that role, takes it by address.
     fn chain_place(
         &mut self,
         ctx: &mut Context,
@@ -1322,14 +1300,13 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// What the next link reads of middle operand `operand`, which its
-    /// link read as `value`, as the lowering's `chain_middle` holds it:
-    /// the place a link lent or addressed it at (`lent`), read again
-    /// there ([`Self::lent_chain_middle`]); a later middle place where it
-    /// lies, re-evaluated when a field chain; the first middle, when it
-    /// owns droppable storage, an owned temporary in a hidden
-    /// `$chain_middle_r<N>` slot, a place's copy read again from its
-    /// place, or the temporary itself; any other middle its value.
+    /// What the next link reads of middle operand `operand`, which its link
+    /// read as `value`: the place a link lent or addressed it at (`lent`),
+    /// read again there ([`Self::lent_chain_middle`]); a later middle place
+    /// where it lies, re-evaluated when a field chain; the first middle, when
+    /// it owns droppable storage, an owned temporary in a hidden
+    /// `$chain_middle_r<N>` slot, a place's copy read again from its place, or
+    /// the temporary itself; any other middle its value.
     fn chain_middle<'e>(
         &mut self,
         ctx: &mut Context,
@@ -1389,12 +1366,11 @@ impl<'a> Emitter<'a> {
         ))
     }
 
-    /// What the next link reads of middle operand `operand`, which its
-    /// link lent or addressed at `place`, as the lowering's
-    /// `lent_chain_middle` holds it: a later middle stays where it lies,
-    /// re-evaluated when a field chain; the first is read from `place`
-    /// after the link and, when it owns droppable storage, copied into a
-    /// hidden `$chain_middle_r<N>` slot.
+    /// What the next link reads of middle operand `operand`, which its link
+    /// lent or addressed at `place`: a later middle stays where it lies,
+    /// re-evaluated when a field chain; the first is read from `place` after
+    /// the link and, when it owns droppable storage, copied into a hidden
+    /// `$chain_middle_r<N>` slot.
     fn lent_chain_middle<'e>(
         &mut self,
         ctx: &mut Context,
@@ -1546,8 +1522,7 @@ struct Chain<'e> {
     rest: Vec<(InfixOp, &'e HirExpr)>,
 }
 
-/// What a chained comparison's next link reads as its left operand, as
-/// the lowering's `ChainMiddle` holds it.
+/// What a chained comparison's next link reads as its left operand.
 enum ChainMiddle<'e> {
     /// The value the previous link read, with the place it read it from.
     Read(Value, Option<MirPlace>),
@@ -1609,11 +1584,10 @@ pub fn contracted(node: &CheckedExpr) -> bool {
         .is_some_and(|callee| callee.contract.is_some())
 }
 
-/// Whether `node` evaluates to a fresh owned temporary, as the lowering's
-/// `Node::is_fresh_temporary` decides of a chained comparison's operand:
-/// a call's result, an operator's, or a conditional expression's
-/// ([`fresh_temporary`]), a display's, or a subscript's whose getter
-/// returns by value.
+/// Whether `node` evaluates to a fresh owned temporary, as a chained
+/// comparison's operand: a call's result, an operator's, or a conditional
+/// expression's ([`fresh_temporary`]), a display's, or a subscript's whose
+/// getter returns by value.
 fn fresh_operand(node: &CheckedExpr) -> bool {
     fresh_temporary(node)
         || matches!(

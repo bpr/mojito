@@ -14,6 +14,11 @@ struct Noisy(Movable):
         print("del", self.x)
 
 
+@fieldwise_init
+struct Cell(Copyable):
+    var text: String
+
+
 def places(a: Bool, s: String, mut m: Int):
     a
     s
@@ -46,6 +51,10 @@ def values(n: Int):
     print("discarded 2")
     Noisy(3).x
     print("discarded 3", len(items))
+    var cells = [Cell("a"), Cell("b")]
+    cells[n - 6].text
+    Cell("c").text
+    print("discarded 4", len(cells))
 
 
 def main():

@@ -15,10 +15,9 @@
 //! call's (`$pack_element_r<N>`), as upstream materializes an rvalue
 //! argument. The pack over those references follows, then the call; what
 //! the references point into is kept live right after the call op
-//! ([`Postlude`]). The ops are numbered, located, and slotted as the
-//! lowering's argument fill builds them ([`mojito_ir::collectors`]): every
-//! value the collector makes is numbered after the body's, an address's
-//! read leaving its own register unused.
+//! ([`Postlude`]). Each element's shape is [`mojito_ir::collectors`]'s; every
+//! value the collector makes is numbered after the body's, an address's read
+//! leaving its own register unused.
 //!
 //! A `mut` pack holds mutable references, taken as a `read` one's are. An
 //! owned pack (`var *args`), which a tuple display's constructor takes,
@@ -182,8 +181,7 @@ impl Emitter<'_> {
 
     /// The `lit.ownership.use` of each whole root `postlude` keeps and
     /// the `mojito.ref_make` of each part of one, spanned at `span` and
-    /// located at `location`, else at the construct, as the lowering's fill
-    /// follows a call with them.
+    /// located at `location`, else at the construct.
     pub fn postlude(
         &mut self,
         ctx: &mut Context,
@@ -218,15 +216,14 @@ impl Emitter<'_> {
     }
 
     /// The `VariadicList` of `element`s, `owned` for a `var *xs`, over
-    /// `values`, as the lowering's `build_variadic_list` builds it: each
-    /// element's reference, a value bound to a slot of the call's; the
-    /// `pop.array.create` of the references in its `__passed_varargs__`
-    /// slot; the call of the list's `@implicit` constructor on that slot's
-    /// reference; then the slot of each value the call does not own marked
-    /// destroyed; with what keeps the borrowed elements' slots and those of
-    /// the call's own temporaries, last to first, and the array live
-    /// through the call. An owned list addresses no operand where it lies,
-    /// and destroys every element itself.
+    /// `values`: each element's reference, a value bound to a slot of the
+    /// call's; the `pop.array.create` of the references in its
+    /// `__passed_varargs__` slot; the call of the list's `@implicit`
+    /// constructor on that slot's reference; then the slot of each value the
+    /// call does not own marked destroyed; with what keeps the borrowed
+    /// elements' slots and those of the call's own temporaries, last to first,
+    /// and the array live through the call. An owned list addresses no operand
+    /// where it lies, and destroys every element itself.
     fn reference_list(
         &mut self,
         ctx: &mut Context,
@@ -332,12 +329,11 @@ impl Emitter<'_> {
     }
 
     /// The `VariadicPack` of type `pack_ty` over `values`, of types
-    /// `element_types`, as the lowering's `build_variadic_pack` builds it:
-    /// each element's reference, a value bound to a slot of the call's,
-    /// the `!lit.ref.pack` of the references, the pack over it, then the
-    /// slot of each value read out of storage its owner keeps marked
-    /// destroyed; with what keeps the elements' places, the shallow
-    /// values' owners, and the value slots live through the call.
+    /// `element_types`: each element's reference, a value bound to a slot of
+    /// the call's, the `!lit.ref.pack` of the references, the pack over it,
+    /// then the slot of each value read out of storage its owner keeps marked
+    /// destroyed; with what keeps the elements' places, the shallow values'
+    /// owners, and the value slots live through the call.
     ///
     /// An owned pack addresses no operand where it lies: every element is a
     /// value bound to a slot, which the pack owns from then on, so each
@@ -359,12 +355,11 @@ impl Emitter<'_> {
     /// The pack a call concatenates for a callee collecting `element`s,
     /// its references `mutable` for a `mut *args`, from `operands`, plain
     /// values and unpacked packs' `!lit.ref.pack`s, under `bindings`
-    /// ([`Concatenation`]), as the lowering's `build_concatenated_pack`
-    /// builds it: every plain operand addressed, the references of each
-    /// run, the `lit.ref.pack.concat` of the segments, and the pack over
+    /// ([`Concatenation`]): every plain operand addressed, the references of
+    /// each run, the `lit.ref.pack.concat` of the segments, and the pack over
     /// it; with what keeps the plain operands' referents live through the
-    /// call. A call that binds the callee's pack to no such concatenation
-    /// is refused (`collector.concat`).
+    /// call. A call that binds the callee's pack to no such concatenation is
+    /// refused (`collector.concat`).
     fn concatenated_pack(
         &mut self,
         ctx: &mut Context,
@@ -417,8 +412,7 @@ impl Emitter<'_> {
 
     /// The owned pack `moved` a call forwards whole to a callee collecting
     /// `element`s, rebuilt at the callee's trait when it bounds the pack by
-    /// another ([`converted_pack_type`]), as the lowering's
-    /// `convert_forwarded_pack` rebuilds it: `moved` stored in a slot
+    /// another ([`converted_pack_type`]): `moved` stored in a slot
     /// (`$forwarded_pack_r<N>`), its `_value` loaded, the slot marked
     /// destroyed, and the callee's pack made over the loaded references.
     fn converted_pack(
@@ -626,9 +620,8 @@ impl Emitter<'_> {
     }
 
     /// Bind `value`, of type `ty`, to a slot of the call's named `name` at
-    /// `location`, as the lowering's `bind_value` binds it: its
-    /// `lit.var.store`, then the slot's reference, typed `reference_ty` and
-    /// numbered first.
+    /// `location`: its `lit.var.store`, then the slot's reference, typed
+    /// `reference_ty` and numbered first.
     fn bind_value(
         &mut self,
         ctx: &mut Context,
@@ -668,14 +661,13 @@ impl Emitter<'_> {
     }
 
     /// The reference a `read` or `mut` pack holds to its element `value`,
-    /// of type `element`, as upstream's call addresses each argument where
-    /// it lies and the lowering's `pack_reference` finds it: a place's read
-    /// becomes the place's address, a by-address operand's reference is
-    /// retyped, a read through a reference passes that reference, a field
-    /// read out of a loaded value is addressed in its slot, and a copy of a
-    /// slot or of a read value goes for the address of what it copies.
-    /// `None` for a value with no place, which the pack binds to a slot of
-    /// its own. A place's read something else reads too is refused
+    /// of type `element`, as upstream's call addresses each argument where it
+    /// lies: a place's read becomes the place's address, a by-address
+    /// operand's reference is retyped, a read through a reference passes that
+    /// reference, a field read out of a loaded value is addressed in its slot,
+    /// and a copy of a slot or of a read value goes for the address of what it
+    /// copies. `None` for a value with no place, which the pack binds to a
+    /// slot of its own. A place's read something else reads too is refused
     /// (`collector.shared_load`).
     fn pack_reference(
         &mut self,
@@ -727,7 +719,11 @@ impl Emitter<'_> {
         }
         if Operation::is_op::<RefLoadOp>(op, ctx) && Access::carried(ctx, op).is_empty() {
             let reference = op.deref(ctx).get_operand(0);
-            return Some(Address::Reference(reference));
+            return Some(Address::Reference {
+                op,
+                value,
+                reference,
+            });
         }
         if let Some(var) = self.copied_slot(ctx, op)
             && self.slot_tys.get(&var) == Some(element)
@@ -752,11 +748,10 @@ impl Emitter<'_> {
         None
     }
 
-    /// The place field `value`, read out of a value loaded from a whole
-    /// slot, lies in, as the lowering's `borrowed_field` finds it, and the
-    /// reads down to it: each `mojito.field_get`, the element's own first,
-    /// then the slot's load. `None` when something else reads one of them,
-    /// `ignoring`'s use of `value` aside.
+    /// The place field `value`, read out of a value loaded from a whole slot,
+    /// lies in, and the reads down to it: each `mojito.field_get`, the
+    /// element's own first, then the slot's load. `None` when something else
+    /// reads one of them, `ignoring`'s use of `value` aside.
     fn field_address(
         &self,
         ctx: &Context,
@@ -863,7 +858,15 @@ impl Emitter<'_> {
                     late: true,
                 })
             }
-            Address::Reference(reference) => {
+            Address::Reference {
+                op,
+                value,
+                reference,
+            } => {
+                if unused(ctx, value, None) {
+                    self.forget(value);
+                    self.erase_read(ctx, op);
+                }
                 let kept = self
                     .value_places
                     .get(&reference)
@@ -907,7 +910,7 @@ impl Emitter<'_> {
     /// The `mojito.ref_make` of `reference` and `attr` typed as a
     /// reference to `element`, just before `op`, at `op`'s own location,
     /// its result located at `value`'s span, else at `location`, with no
-    /// origin, as the lowering's `element_pointer` locates it.
+    /// origin.
     fn address_at(
         &mut self,
         ctx: &mut Context,
@@ -959,8 +962,7 @@ impl Emitter<'_> {
         self.value_spans.remove(&value);
     }
 
-    /// The slot `op` reads by a copying `lit.var.use`, the lowering's
-    /// `var.use copy`.
+    /// The slot `op` reads by a copying `lit.var.use`.
     fn copied_slot(&self, ctx: &Context, op: Ptr<Operation>) -> Option<VarId> {
         if !Operation::is_op::<RefLoadOp>(op, ctx) {
             return None;
@@ -974,11 +976,10 @@ impl Emitter<'_> {
         self.slot_var(op.deref(ctx).get_operand(0))
     }
 
-    /// Whether `value` is read out of a parameter upstream holds as a
-    /// value rather than in storage, as the lowering's
-    /// `reads_value_parameter` decides: a slot's use, or a whole root's
-    /// read, of a `read` parameter of a register-passable type. A
-    /// collector's element reading one lies in a slot of the call's own.
+    /// Whether `value` is read out of a parameter upstream holds as a value
+    /// rather than in storage: a slot's use, or a whole root's read, of a
+    /// `read` parameter of a register-passable type. A collector's element
+    /// reading one lies in a slot of the call's own.
     fn reads_value_parameter(&self, ctx: &Context, value: Value) -> bool {
         let Some(op) = defining_op(value).filter(|op| Operation::is_op::<RefLoadOp>(*op, ctx))
         else {
@@ -1005,14 +1006,13 @@ impl Emitter<'_> {
 
     /// The slots a value element `value`, read out of storage its owner
     /// keeps, was read out of, which the call keeps live as upstream's
-    /// reference into them does, as the lowering's `element_owners` finds
-    /// them: a loaded or borrowed place's root, or a used slot, seen
-    /// through a copy, a read through a reference, or a field or payload
-    /// read out of a value. A place reached through a `ref` slot names no
-    /// owner, nor does a temporary released before the call, nor any other
+    /// reference into them does: a loaded or borrowed place's root, or a used
+    /// slot, seen through a copy, a read through a reference, or a field or
+    /// payload read out of a value. A place reached through a `ref` slot names
+    /// no owner, nor does a temporary released before the call, nor any other
     /// op, such as an operator, whose result is a value of its own. A read
-    /// through the reference a call returns, whose op does not tell a
-    /// receiver from an argument, is refused (`collector.owner`).
+    /// through the reference a call returns, whose op does not tell a receiver
+    /// from an argument, is refused (`collector.owner`).
     fn element_owners(&self, ctx: &Context, value: Value) -> Result<Vec<MirPlace>, EmitError> {
         let Some(op) = defining_op(value) else {
             return Ok(Vec::new());
@@ -1073,8 +1073,7 @@ impl Emitter<'_> {
 
     /// Whether `value` holds a value of its own: its op gives it as an
     /// owned result ([`owned_results_of`]), a parameter constant naming a
-    /// function but, or no op defines it, as the lowering's `owned_in`
-    /// decides.
+    /// function but, or no op defines it.
     fn owns_value(&self, ctx: &Context, value: Value) -> bool {
         let Some(op) = defining_op(value) else {
             return true;
@@ -1160,8 +1159,12 @@ enum Address {
         value: Value,
         var: VarId,
     },
-    /// A read through a reference passes that reference.
-    Reference(Value),
+    /// A read through a reference, `op`, goes for that reference.
+    Reference {
+        op: Ptr<Operation>,
+        value: Value,
+        reference: Value,
+    },
     /// A copy, `copy`, goes for the address of what it copies.
     Copied {
         copy: Ptr<Operation>,

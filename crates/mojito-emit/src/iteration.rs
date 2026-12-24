@@ -3,14 +3,13 @@
 //! raising `__next__` called each time round inside the loop's `try`, whose
 //! handler leaves the loop, and the loop target bound to each element.
 //!
-//! The four HIR instructions a loop's protocol is spelled as are built as
-//! the MIR lowering's `borrow_iteration_source`, `normalize_iterator` with
-//! `call_iter`, `call_raising_next`, and `bind_iteration_result` build
-//! them. Both calls go through the ordinary method-call target rule
-//! ([`Emitter::method_call_target`]), over the contracts the check records
-//! for them ([`IterationProtocol::prepare_contract`],
-//! [`CheckedIteratorCall::contract`]). Every register but a borrowed
-//! source's handle is unspanned, as the lowering's are.
+//! The protocol is spelled as four HIR instructions: the borrow of the source,
+//! the call of `__iter__`, the call of `__next__`, and the binding of its
+//! result. Both calls go through the ordinary method-call target rule
+//! ([`Emitter::method_call_target`]), over the contracts the check records for
+//! them ([`IterationProtocol::prepare_contract`],
+//! [`CheckedIteratorCall::contract`]). Every register but a borrowed source's
+//! handle is unspanned.
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -41,18 +40,15 @@ use crate::methods::lent;
 use crate::stmts::terminator_op;
 
 impl Emitter<'_> {
-    /// `BorrowIter`: bind the borrowed iteration source `expression` into
-    /// its retained-source slot `dest`, as the lowering's
-    /// `borrow_iteration_source`. The slot holds an immutable reference to
+    /// `BorrowIter`: bind the borrowed iteration source `expression` into its
+    /// retained-source slot `dest`. The slot holds an immutable reference to
     /// the whole source, its origin `origin` up to its first `Interior`
     /// segment, and is a `ref` binding no read goes through; the source is
-    /// never copied. The slot's loan on the source is mutable as `mutable`
-    /// and carries the canonical interior when `origin` names one.
+    /// never copied. The slot's loan on the source is mutable as `mutable` and
+    /// carries the canonical interior when `origin` names one.
     ///
     /// A source the check materialized (a value pack's `for v in values`)
-    /// is first stored in its owner's slot and read once, as the lowering's
-    /// place of a materialized owner leaves a dead read, so the place is
-    /// that slot.
+    /// is first stored in its owner's slot, which is then the place.
     pub fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
@@ -61,7 +57,7 @@ impl Emitter<'_> {
         mutable: bool,
     ) -> Result<(), EmitError> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
-            self.materialized_operand(ctx, expression, temporary, None)?;
+            self.stored_temporary(ctx, expression, temporary)?;
         }
         let place = self.lvalue(ctx, expression)?;
         let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
@@ -116,8 +112,7 @@ impl Emitter<'_> {
     }
 
     /// `GetIter`: call the iterable in slot `source`'s `__iter__` once and
-    /// store the iterator in slot `dest`, as the lowering's
-    /// `normalize_iterator` and `call_iter`.
+    /// store the iterator in slot `dest`.
     ///
     /// A borrowed source is received through its retained-source slot, as
     /// a reference to the place it borrows when `__iter__` takes its
@@ -199,8 +194,7 @@ impl Emitter<'_> {
     /// `CallNext`: call the iterator in slot `iter`'s `__next__`, the
     /// iterator received as a mutable reference, raising `error` to the
     /// enclosing `try` when the iterator is spent, and store its result in
-    /// slot `raw`, typed `raw_ty`, as the lowering's `call_raising_next`. A
-    /// reference result is stored as its handle.
+    /// slot `raw`, typed `raw_ty`. A reference result is stored as its handle.
     pub fn call_next(
         &mut self,
         ctx: &mut Context,
@@ -237,9 +231,8 @@ impl Emitter<'_> {
 
     /// A loop's step over a raising iterator, in the block of loop `label`:
     /// [`Self::call_next`] of `call` on `(iter, raw, raw_ty)` in a `try`
-    /// whose handler, entered when the iterator raises `error`, spent,
-    /// breaks out of the loop, as the lowering's `raising_next_try` builds
-    /// it. HIR spells a `for` statement's as its own `Try`.
+    /// whose handler, entered when the iterator raises `error`, spent, breaks
+    /// out of the loop. HIR spells a `for` statement's as its own `Try`.
     pub fn next_or_break(
         &mut self,
         ctx: &mut Context,
@@ -278,8 +271,7 @@ impl Emitter<'_> {
     }
 
     /// `BindIteration`: bind the loop target `binding`'s slot `dest` to the
-    /// `__next__` result in slot `raw` by `plan`'s action, as the lowering's
-    /// `bind_iteration_result`.
+    /// `__next__` result in slot `raw` by `plan`'s action.
     ///
     /// A value result is moved into `dest`, which takes the interior loans
     /// its type names. A `var` target over a reference result reads through
@@ -343,9 +335,8 @@ impl Emitter<'_> {
         }
     }
 
-    /// The `lit.ref.store` of `value` into slot `dest`, binding it typed
-    /// `ty` and not in place, as the lowering's `DefVar` of a loop's slot
-    /// or a destructured leaf's.
+    /// The `lit.ref.store` of `value` into slot `dest`, binding it typed `ty`
+    /// and not in place: a loop's slot's or a destructured leaf's.
     pub fn store_binding(
         &mut self,
         ctx: &mut Context,

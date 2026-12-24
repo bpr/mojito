@@ -1433,27 +1433,10 @@ deletes it. The `waist` track's intro holds the stage's rules.
 Track: `waist-w4c-retire`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c`: what asserts on MIR is moved, the crate and the
-import and export are deleted, and what the emitter kept to match the MIR
-lowering goes. The `waist` track's intro holds the stage's rules.
-
-- [ ] **R3505 The emitter builds reads nothing uses, to match the text of
-  the deleted MIR lowering**
-
-  Slice W4.11g of `docs/pliron-backend-pivot-plan.md`. Upstream emits none
-  of them.
-  - A whole reference parameter's referent is read before its fresh
-    `ref.make`: `Emitter::addressed_read` (`calls.rs`),
-    `Emitter::{read_source, view_conversion}` (`conversions.rs`), and
-    `Emitter::retained_index` (`stores.rs`).
-  - A stored handle is read, and an unread handle made, before its
-    `ref.make` (`Emitter::stored_handle_operand`, `calls.rs`).
-  - Some 300 comments under `crates/mojito-emit/src` explain a rule as "as
-    the lowering's …", naming functions that are gone. State each rule by
-    itself or by its upstream counterpart.
-  - Done when the reads are gone and no comment there names the lowering.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+after `waist-w4c`: what asserts on MIR is moved, and the crate and the
+import and export are deleted. What the emitter kept to match the MIR
+lowering's text went with R3505 (2026-12-23). The `waist` track's intro
+holds the stage's rules.
 
 - [ ] **R3506 The declaration pass and the closure analysis sit in
   `mojito-ir`, where upstream's emitter declares**

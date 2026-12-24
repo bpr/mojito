@@ -2,30 +2,22 @@
 //! subscript emission: `a[i]` is the `kgen.call` of the `__getitem__` the
 //! check selected, its receiver operand 0, as the method call
 //! `a.__getitem__(i)` is ([`crate::methods`]), and `v[T]` the call of its
-//! `__getitem_param__[T]`. The lowering builds them as `index_expr`,
-//! `multi_index_expr`, and `type_keyed_accessor_read` do, and
-//! `call_subscript_accessors` makes the first two calls once the argument
-//! fill has run; a call through a trait bound is the `kgen.call_param` of
-//! the requirement's witness, as a method call's is.
+//! `__getitem_param__[T]`. A call through a trait bound is the
+//! `kgen.call_param` of the requirement's witness, as a method call's is.
 //!
 //! An accessor taking no run-time index (`__getitem_param__[i: Int]`) is
 //! passed no index operand: its call carries the index as a compile-time
 //! argument, with the expression the index denotes
-//! ([`mojito_ir::call_contract::index_parameter`]), and the index's
-//! definition goes while nothing else reads it and it has no effect, as
-//! `retire_dropped_indexes` removes it.
+//! ([`mojito_ir::call_contract::index_parameter`]), and the index's definition
+//! goes while nothing else reads it and it has no effect.
 //!
-//! Two Mojito-only shapes of the lowering, which builds a subscript as an
-//! `index.get` first, are kept here because the lowering is the oracle:
-//! a subscript's result is never produced in place
-//! ([`Emitter::subscript_calls`]), and a compile-time index whose
-//! evaluation has an effect is still evaluated. Both are divergences on
-//! `docs/roadmap.md`'s `mojo-shape` track. A keyword subscript
-//! (`s[byte=0:1]`) evaluates its arguments in source order and passes
-//! each keyword one at the parameter its contract binds it to, as the
-//! lowering's fill places it. A compile-time index the check recorded no
-//! argument for, which the lowering rebuilds from its binders, is refused
-//! by label.
+//! Two Mojito-only shapes are kept here: a subscript's result is never
+//! produced in place ([`Emitter::subscript_calls`]), and a compile-time index
+//! whose evaluation has an effect is still evaluated. Both are divergences on
+//! `docs/roadmap.md`'s `mojo-shape` track. A keyword subscript (`s[byte=0:1]`)
+//! evaluates its arguments in source order and passes each keyword one at the
+//! parameter its contract binds it to, as a call's are. A compile-time index
+//! the check recorded no argument for is refused by label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -65,8 +57,7 @@ pub enum ResultRegister {
     /// store's getter numbers it.
     Bounded,
     /// Numbered after the body's values at a span of its own
-    /// ([`Emitter::late`]), as `call_subscript_accessors` numbers a
-    /// store's setter call at its receiver's span.
+    /// ([`Emitter::late`]): a store's setter call, at its receiver's span.
     Late(SourceSpan),
 }
 
@@ -113,20 +104,17 @@ pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) ->
 
 impl<'a> Emitter<'a> {
     /// Subscript read `node`, which `expression` evaluates, through the
-    /// accessor the check selected, as the lowering's `index_expr` and
-    /// `multi_index_expr` build it and `call_subscript_accessors` makes it
-    /// a call: the receiver, read at the call's setup when the accessor
-    /// reads it by value; the indexes in source order, each as the
-    /// parameter it binds takes it, a keyword one passed at its parameter
-    /// ([`Self::place_subscript_operands`]), a variadic accessor's
+    /// accessor the check selected: the receiver, read at the call's setup
+    /// when the accessor reads it by value; the indexes in source order, each
+    /// as the parameter it binds takes it, a keyword one passed at its
+    /// parameter ([`Self::place_subscript_operands`]), a variadic accessor's
     /// overflow in a collector ([`crate::collectors`]); the call's raise flag,
     /// numbered before its result; each index's interior invalidations,
-    /// keyword ones included, then the subscript's; and the call
-    /// of the accessor over the receiver and the indexes, with no
-    /// transfers, its error region after it when it raises. An accessor
-    /// taking no run-time index is passed none
-    /// ([`Self::compile_time_index`]). A type-keyed read (`v[T]`, or a
-    /// literal compile-time index the check closed) is
+    /// keyword ones included, then the subscript's; and the call of the
+    /// accessor over the receiver and the indexes, with no transfers, its
+    /// error region after it when it raises. An accessor taking no run-time
+    /// index is passed none ([`Self::compile_time_index`]). A type-keyed read
+    /// (`v[T]`, or a literal compile-time index the check closed) is
     /// [`Self::type_keyed_read`]'s.
     pub fn subscript_call(
         &mut self,
@@ -187,17 +175,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call `call` of an accessor of subscript `node`, typed `ty`, its
-    /// result reserved by `result`, as the lowering's `index_expr`,
-    /// `multi_index_expr`, and subscript stores build it and
-    /// `call_subscript_accessors` makes it a call: the compile-time
-    /// arguments it carries; its raise flag, numbered before its result;
-    /// the invalidations `invalidate` makes; the defaults it fills, then
-    /// the collector of a variadic accessor's indexes, a
-    /// setter's spanned at its value's span and located where its call is,
-    /// as the fill builds a store's; then
-    /// the call over the receiver and the operands, with no transfers,
-    /// its error region after it when it raises. An accessor taking no
-    /// run-time index is passed none ([`Self::compile_time_index`]).
+    /// result reserved by `result`: the compile-time arguments it carries; its
+    /// raise flag, numbered before its result; the invalidations `invalidate`
+    /// makes; the defaults it fills, then the collector of a variadic
+    /// accessor's indexes, a setter's spanned at its value's span and located
+    /// where its call is, as the fill builds a store's; then the call over the
+    /// receiver and the operands, with no transfers, its error region after it
+    /// when it raises. An accessor taking no run-time index is passed none
+    /// ([`Self::compile_time_index`]).
     pub fn accessor(
         &mut self,
         ctx: &mut Context,
@@ -371,12 +356,11 @@ impl<'a> Emitter<'a> {
     /// its argument source among `sources`, and the defaults it fills
     /// ([`Emitter::place_filled`]): each keyword operand at the parameter
     /// its contract binds that keyword to
-    /// ([`mojito_ir::call_shape::subscript_keyword_names`]), as the
-    /// lowering's fill places it; with, for a variadic accessor, that
-    /// callee and the bindings its collector closes over. A subscript
-    /// without keywords of an accessor that does not resolve passes them
-    /// as written; one with keywords is refused (`call.keywords`), as is
-    /// an accessor collecting `**kwargs` (`call.variadic.keywords`).
+    /// ([`mojito_ir::call_shape::subscript_keyword_names`]); with, for a
+    /// variadic accessor, that callee and the bindings its collector closes
+    /// over. A subscript without keywords of an accessor that does not resolve
+    /// passes them as written; one with keywords is refused (`call.keywords`),
+    /// as is an accessor collecting `**kwargs` (`call.variadic.keywords`).
     pub fn place_subscript_operands(
         &self,
         target: &MethodCallee,
@@ -497,14 +481,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`
-    /// evaluates, as the lowering's `type_keyed_accessor_read` builds it:
-    /// the receiver where written, the result, the receiver's interior
-    /// invalidations, the raise flag, then the call of the accessor
+    /// evaluates: the receiver where written, the result, the receiver's
+    /// interior invalidations, the raise flag, then the call of the accessor
     /// `contract` selected at the compile-time arguments the check solved,
     /// with no run-time argument, its result typed `result` when given. A
-    /// literal compile-time index the check closed (`Grid(5)[1]`) is read
-    /// this way too. The lowering builds it as a method call, whose result
-    /// a binding stored next is produced in place.
+    /// literal compile-time index the check closed (`Grid(5)[1]`) is read this
+    /// way too. It is a method call, whose result a binding stored next is
+    /// produced in place.
     fn type_keyed_read(
         &mut self,
         ctx: &mut Context,
@@ -551,10 +534,10 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    /// Whether the accessor `target` a subscript bound by `contract` calls
-    /// on `receiver` takes no run-time index, as `call_subscript_accessors`
-    /// reads its declared operand layout: a declared accessor's, or the
-    /// requirement's a call through a bound selects.
+    /// Whether the accessor `target` a subscript bound by `contract` calls on
+    /// `receiver` takes no run-time index, by its declared operand layout: a
+    /// declared accessor's, or the requirement's a call through a bound
+    /// selects.
     fn takes_no_index(
         &self,
         target: &MethodCallee,
@@ -572,12 +555,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// The compile-time arguments subscript `node`'s call, bound by
-    /// `contract`, carries, as `mir_subscript_call_contract` builds them
-    /// and `call_subscript_accessors` clears them of registers: one per
-    /// argument the contract binds, named by its declaration's keyword. An
-    /// argument a compile-time index passes, whose operand is among
-    /// `indexes`, evaluated to `operands`, carries the expression the
-    /// index denotes ([`Self::compile_time_index`]); one the lowering
+    /// `contract`, carries: one per argument the contract binds, named by its
+    /// declaration's keyword. An argument a compile-time index passes, whose
+    /// operand is among `indexes`, evaluated to `operands`, carries the
+    /// expression the index denotes ([`Self::compile_time_index`]); one that
     /// would convert at its parameter's type is refused
     /// (`access.index_conversion`).
     fn subscript_param_args(
@@ -637,11 +618,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The expression the compile-time index `indexes` of subscript
-    /// `node` denotes, at its parameter's position among the accessor's
-    /// own (`own`), as `record_index_parameter` reads it
-    /// ([`index_parameter`]). One the lowering rebuilds from the index's
-    /// binders, which the check recorded no argument for, is refused
-    /// (`access.index_binder`).
+    /// `node` denotes, at its parameter's position among the accessor's own
+    /// (`own`) ([`index_parameter`]). One the check recorded no argument for
+    /// is refused (`access.index_binder`).
     fn compile_time_index(
         &self,
         node: &CheckedExpr,
@@ -659,9 +638,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// Erase the definition of `value`, a compile-time index its call does
-    /// not pass, while nothing uses it and it has no effect, then, in turn,
-    /// of each register only such a definition read, as
-    /// `retire_dropped_indexes` removes them. The registers stay numbered,
+    /// not pass, while nothing uses it and it has no effect, then, in turn, of
+    /// each register only such a definition read. The registers stay numbered,
     /// their numbers left as gaps.
     fn retire_unpassed(&mut self, ctx: &mut Context, value: Value) {
         let mut pending = vec![value];

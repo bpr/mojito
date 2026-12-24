@@ -51,8 +51,7 @@ pub struct WalrusYield {
 }
 
 impl<'a> Emitter<'a> {
-    /// The value of walrus `node`, which `expression` evaluates, as the
-    /// lowering's `walrus_read` and `lower_walrus_store` read it.
+    /// The value of walrus `node`, which `expression` evaluates.
     pub fn walrus_read(
         &mut self,
         ctx: &mut Context,
@@ -126,7 +125,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The transfer `node` of the walrus `operand`, `(x := v)^`: its
-    /// destination moved out of, as the lowering's `transfer` moves it.
+    /// destination moved out of.
     pub fn walrus_transfer(
         &mut self,
         ctx: &mut Context,
@@ -147,9 +146,8 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The place the walrus stores into, its store built once, at the
-    /// walrus, as the lowering's `walrus_stored_place` lowers it. A walrus
-    /// a setter stores has none.
+    /// The place the walrus stores into, its store built once, at the walrus.
+    /// A walrus a setter stores has none.
     pub fn walrus_place(
         &mut self,
         ctx: &mut Context,
@@ -266,9 +264,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Store `value` into the slot of name `target`, binding the name when
-    /// the walrus declares it, and answer the place it roots, as the
-    /// lowering's `walrus_name_store` stores it.
+    /// Store `value` into the slot of name `target`, binding the name when the
+    /// walrus declares it, and answer the place it roots.
     fn stored_name_place(
         &mut self,
         ctx: &mut Context,
@@ -310,8 +307,7 @@ impl<'a> Emitter<'a> {
 
     /// The place walrus target `target`, node `node`, designates through
     /// `handle`, the getter's reference or the pointer its store wrote
-    /// through, as the lowering's `materialize_stored_reference` holds it:
-    /// a pointer is converted to its own `!lit.ref`, as upstream's
+    /// through: a pointer is converted to its own `!lit.ref`, as upstream's
     /// `lit.ref.from_pointer` makes it.
     fn stored_reference_place(
         &mut self,

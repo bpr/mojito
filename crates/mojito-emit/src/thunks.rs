@@ -38,8 +38,8 @@ use crate::calls::child;
 use crate::closures::ClosureScope;
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
 
-/// The function of each default among `sites` that is not a constant, as
-/// `lower_default` lowers it, over the binders the default reads.
+/// The function of each default among `sites` that is not a constant, over the
+/// binders the default reads.
 pub fn emit_defaults<'s>(
     ctx: &mut Context,
     input: &EmitInput<'_>,
@@ -282,9 +282,8 @@ struct LiftedExpression<'a> {
 }
 
 impl LiftedExpression<'_> {
-    /// The function's generator, as `lower_expression_thunk` frames it, and
-    /// those of the closures the expression declares, calling `callables`
-    /// by name.
+    /// The function's generator and those of the closures the expression
+    /// declares, calling `callables` by name.
     fn emit(
         &self,
         ctx: &mut Context,

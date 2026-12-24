@@ -7,8 +7,6 @@
 //! as upstream's `emitComprehensionsAnd` emits each clause through
 //! `emitForStmt`, so it is built from the loop's own steps
 //! ([`crate::iteration`]); a filter is an `hlcf.if` around them.
-//! [`Emitter::comprehension`] is the counterpart of the MIR lowering's
-//! `comprehension` and `comprehension_clauses`.
 
 use pliron::context::Context;
 use pliron::op::Op;

@@ -104,10 +104,9 @@ pub fn op_label(op: &CheckedOp) -> String {
     }
 }
 
-/// The function a member or a bracket, node `node`, reads as a value, as
-/// the lowering's `access_family` finds it: one typed as a run-time
-/// function, with no call the check selected, naming the callable the
-/// check resolved it to.
+/// The function a member or a bracket, node `node`, reads as a value: one
+/// typed as a run-time function, with no call the check selected, naming the
+/// callable the check resolved it to.
 pub fn callable_value(node: &CheckedExpr) -> Option<&str> {
     if !matches!(
         node.op,
@@ -170,10 +169,9 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The value a `return` of `expression` returns, as the lowering's
-    /// `lower_return_value` builds it: its value, or, in a body returning
-    /// a reference, the reference a `ref` binding it names holds, else
-    /// the `mojito.ref_make` of the place it designates, typed as a
+    /// The value a `return` of `expression` returns: its value, or, in a body
+    /// returning a reference, the reference a `ref` binding it names holds,
+    /// else the `mojito.ref_make` of the place it designates, typed as a
     /// reference to that place. Any other reference is refused.
     pub fn return_value(
         &mut self,
@@ -318,18 +316,17 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The register a read of the referent of `slot`, a reference
-    /// parameter typed `slot_ty` or a `ref` binding holding a reference
-    /// typed `slot_ty`, numbers at `location`, and the handle the read goes
-    /// through, built after it, as the lowering's `read_slot` numbers
-    /// them: the `ref.make` of the slot reached through itself.
-    pub fn slot_handle(
+    /// The referent of `slot`, a reference parameter typed `slot_ty` or a
+    /// `ref` binding holding a reference typed `slot_ty`, read at
+    /// `location` as a `ty` through the `ref.make` of the slot reached
+    /// through itself. The read's register is numbered before the handle's.
+    pub fn referent(
         &mut self,
         ctx: &mut Context,
         slot: VarId,
-        slot_ty: &Ty,
+        (slot_ty, ty): (&Ty, &Ty),
         location: &SourceSpan,
-    ) -> Result<((u32, RegSpan), Value), EmitError> {
+    ) -> Result<Value, EmitError> {
         let read = self.fresh(location, Some(slot));
         // The handle is typed as a reference to the slot's storage, a
         // pointer parameter's pointer, before the place is marked as
@@ -344,33 +341,18 @@ impl<'a> Emitter<'a> {
         };
         place.through = Some(slot);
         let handle = self.place_reference(ctx, &place, &handle_ty, (location, slot))?;
-        Ok((read, handle))
-    }
-
-    /// The referent of `slot`, a reference parameter typed `slot_ty` or a
-    /// `ref` binding holding a reference typed `slot_ty`, read at
-    /// `location` as a `ty` through [`Self::slot_handle`].
-    pub fn referent(
-        &mut self,
-        ctx: &mut Context,
-        slot: VarId,
-        (slot_ty, ty): (&Ty, &Ty),
-        location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
-        let (read, handle) = self.slot_handle(ctx, slot, slot_ty, location)?;
         let ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
         self.define(ctx, op, &[read]);
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// The local slot name node `node` reads, or a call by name calls, as the lowering's
-    /// `local_binding_var` finds it: the slot its binding was bound to,
-    /// or a parameter's, which its first read binds, found by HIR's
-    /// resolution of the name, else, in a statement HIR keeps whole, by
-    /// its spelling. A `match` case's declaration HIR did not run names the
-    /// slot that holds its value (`Cfg::aliases`). A name no local
-    /// binding names and one a compile-time binding denotes are refused.
+    /// The local slot name node `node` reads, or a call by name calls: the
+    /// slot its binding was bound to, or a parameter's, which its first read
+    /// binds, found by HIR's resolution of the name, else, in a statement HIR
+    /// keeps whole, by its spelling. A `match` case's declaration HIR did not
+    /// run names the slot that holds its value (`Cfg::aliases`). A name no
+    /// local binding names and one a compile-time binding denotes are refused.
     pub fn local_slot(&mut self, node: &CheckedExpr) -> Result<VarId, EmitError> {
         let Some(binding) = node.binding else {
             return self.refuse("expr.name");
@@ -410,11 +392,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The function name node `node`, written `name`, reads as a value,
-    /// as the lowering's `identifier_read` finds it: the function the
-    /// check resolved it to; else none for a closure's name, which reads
-    /// its closure ([`Self::closure_value`]); else, for a name no local
-    /// binding or parameter names, its spelling when the program's
+    /// The function name node `node`, written `name`, reads as a value: the
+    /// function the check resolved it to; else none for a closure's name,
+    /// which reads its closure ([`Self::closure_value`]); else, for a name no
+    /// local binding or parameter names, its spelling when the program's
     /// overload sets know it as a function.
     pub fn function_name(&self, node: &CheckedExpr, name: &str) -> Option<String> {
         if let Some(target) = node.op.callable_target() {
@@ -447,10 +428,9 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    /// `value`, the value of `expression` its consumer takes, as the
-    /// lowering's `operand_c` takes it: held in its call-result slot when
-    /// it needs storage ([`Self::result_storage`]) and forwarded out of
-    /// it at the expression, as upstream's consumer takes its
+    /// `value`, the value of `expression` its consumer takes: held in its
+    /// call-result slot when it needs storage ([`Self::result_storage`]) and
+    /// forwarded out of it at the expression, as upstream's consumer takes its
     /// `__call_result_tmp__`; any other value is itself.
     pub fn call_result_operand(
         &mut self,
@@ -493,10 +473,9 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// `rebind[dest](e)` read as a value, `value` the operand read at its
-    /// own type, `operand` when it records none, as the lowering's
-    /// `rebind_value` builds it: `value` when that type is `dest`, else
-    /// its `kgen.rebind` to `dest` at `location`.
+    /// `rebind[dest](e)` read as a value, `value` the operand read at its own
+    /// type, `operand` when it records none: `value` when that type is `dest`,
+    /// else its `kgen.rebind` to `dest` at `location`.
     pub fn rebound_value(
         &mut self,
         ctx: &mut Context,
@@ -521,8 +500,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// `value` materialized at `target` at `location` when it is a literal
-    /// that materializes there, as the lowering's `materialize_register`
-    /// converts it; otherwise `value`.
+    /// that materializes there; otherwise `value`.
     pub fn materialize_at(
         &mut self,
         ctx: &mut Context,
@@ -538,9 +516,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The `kgen.param_constant` of `constant`, node `node`'s value, as
-    /// the lowering's `constant_at` builds it: typed as the constant's
-    /// value ([`Const::value_ty`]), else as the node.
+    /// The `kgen.param_constant` of `constant`, node `node`'s value: typed as
+    /// the constant's value ([`Const::value_ty`]), else as the node.
     pub fn constant(
         &mut self,
         ctx: &mut Context,
@@ -551,9 +528,8 @@ impl<'a> Emitter<'a> {
         self.constant_at(ctx, &node.location(), (typed, node.ty.as_ref()), constant)
     }
 
-    /// The `kgen.param_constant` of `constant` at `location`, as the
-    /// lowering's `constant_at` builds it: typed `typed`, else `fallback`,
-    /// its value's type recorded only when `typed` is.
+    /// The `kgen.param_constant` of `constant` at `location`: typed `typed`,
+    /// else `fallback`, its value's type recorded only when `typed` is.
     pub fn constant_at(
         &mut self,
         ctx: &mut Context,
@@ -574,12 +550,11 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The run-time value of compile-time value `value`, parameter
-    /// constant node `node`, as the lowering's `param_value_register`
-    /// builds it: a closed scalar's or literal's constant, else the
-    /// parameter constant the elaborator folds per instance; then a
-    /// literal materialized at the node's type, and a numeric literal at
-    /// the type its use takes (`literal_target`).
+    /// The run-time value of compile-time value `value`, parameter constant
+    /// node `node`: a closed scalar's or literal's constant, else the
+    /// parameter constant the elaborator folds per instance; then a literal
+    /// materialized at the node's type, and a numeric literal at the type its
+    /// use takes (`literal_target`).
     pub fn param_constant(
         &mut self,
         ctx: &mut Context,
@@ -605,9 +580,8 @@ impl<'a> Emitter<'a> {
         Ok(ParamConstantOp::new(ctx, attribute, handle).get_operation())
     }
 
-    /// Literal `value` materialized at `target`, at `location`, as the
-    /// lowering's `materialize_literal` builds it: at a `SIMD`, its
-    /// `!kgen.simd` storage's `mojito.literal_materialize` and the
+    /// Literal `value` materialized at `target`, at `location`: at a `SIMD`,
+    /// its `!kgen.simd` storage's `mojito.literal_materialize` and the
     /// `kgen.struct_create` of the target over it, as upstream's
     /// `SIMD.__init__(IntLiteral)` converts at `Self._mlir_type`; at a
     /// `!kgen.simd`, the conversion alone. Any other target is refused.
@@ -648,9 +622,8 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The `lit.ref.load` of `place`, after its steps, typed `ty`, its
-    /// value at `location` originating in `origin`: the lowering's
-    /// `place.load`.
+    /// The `lit.ref.load` of `place`, after its steps, typed `ty`, its value
+    /// at `location` originating in `origin`.
     pub fn load_place(
         &mut self,
         ctx: &mut Context,
@@ -664,9 +637,8 @@ impl<'a> Emitter<'a> {
 
     /// The `ty` at `place`, read at `location` as `uses` takes it: its
     /// load, then the copy of that when `uses` copies it; or, for a
-    /// consumer that takes its address, the place's immutable reference and
-    /// no load, as upstream lends an lvalue where a `!lit.ref` is wanted
-    /// and the lowering turns the load into the place's reference.
+    /// consumer that takes its address, the place's immutable reference and no
+    /// load, as upstream lends an lvalue where a `!lit.ref` is wanted.
     pub fn place_use(
         &mut self,
         ctx: &mut Context,
@@ -725,10 +697,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The receiver of a parameter read through a value or a type, the
-    /// operands of `expression`, built for its effects, as the lowering's
-    /// `lower_parameter_receiver` builds it: a value receiver
-    /// (`f().dtype`) still runs, while a name or a type operand, never
-    /// typed as a value, has none.
+    /// operands of `expression`, built for its effects: a value receiver
+    /// (`f().dtype`) still runs, while a name or a type operand, never typed
+    /// as a value, has none.
     pub fn parameter_receiver(
         &mut self,
         ctx: &mut Context,
@@ -748,11 +719,10 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`,
-    /// reads, as the lowering's `lower_dtype_constant` builds it: a known
-    /// one's constant; a symbolic one's binder read, a closed `DType`'s
-    /// constant, or the parameter constant the elaborator answers. Any
-    /// other is refused.
+    /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`, reads:
+    /// a known one's constant; a symbolic one's binder read, a closed
+    /// `DType`'s constant, or the parameter constant the elaborator answers.
+    /// Any other is refused.
     pub fn dtype_constant(
         &mut self,
         ctx: &mut Context,
@@ -867,20 +837,18 @@ impl<'a> Emitter<'a> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// The value of implicit operation `op`, node `node`, over `operand`,
-    /// as the lowering's `implicit_value` builds it: a copy of a place's
-    /// value is the place's read, which copies, and one of a constant, a
-    /// callable constant, a parameter read, a temporary the check
-    /// materialized, or a call's result, which the call returns owned, is
-    /// the value itself; a temporary's materialization
-    /// read as a value is its operand's value, the consumers that want its
-    /// slot taking it through the table's `materialized_temporary`;
-    /// a literal's materialization at its target; a scalar's truthiness
-    /// test, and any other's `__bool__` call ([`Self::bool_call`]); an
-    /// `@implicit` conversion ([`Self::conversion`]); a rebind
-    /// ([`Self::rebound_operand`]); and a function's inflation, whose
-    /// operand its type names ([`Self::inflated_value`]). Any other is
-    /// refused.
+    /// The value of implicit operation `op`, node `node`, over `operand`: a
+    /// copy of a place's value is the place's read, which copies, and one of a
+    /// constant, a callable constant, a parameter read, a temporary the check
+    /// materialized, or a call's result, which the call returns owned, is the
+    /// value itself; a temporary's materialization read as a value is its
+    /// operand's value, the consumers that want its slot taking it through the
+    /// table's `materialized_temporary`; a literal's materialization at its
+    /// target; a scalar's truthiness test, and any other's `__bool__` call
+    /// ([`Self::bool_call`]); an `@implicit` conversion
+    /// ([`Self::conversion`]); a rebind ([`Self::rebound_operand`]); and a
+    /// function's inflation, whose operand its type names
+    /// ([`Self::inflated_value`]). Any other is refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -961,10 +929,9 @@ impl<'a> Emitter<'a> {
         self.place_use(ctx, (&place, dest), &location, Uses { copy, ..uses })
     }
 
-    /// The value of `expression`, an assertion over an operand, as the
-    /// lowering's `located_expr_op` builds it: each `kgen.param.assert`
-    /// ahead of the operand's own op and at its location, the innermost
-    /// first.
+    /// The value of `expression`, an assertion over an operand: each
+    /// `kgen.param.assert` ahead of the operand's own op and at its location,
+    /// the innermost first.
     fn asserted(
         &mut self,
         ctx: &mut Context,
@@ -1001,9 +968,8 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    /// The value of `node`, which `expression` evaluates and is no
-    /// implicit operation, its ops at its location, as the lowering's
-    /// `located_expr_op` builds it.
+    /// The value of `node`, which `expression` evaluates and is no implicit
+    /// operation, its ops at its location.
     fn located_value(
         &mut self,
         ctx: &mut Context,
@@ -1128,9 +1094,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// [`Self::param_constant`] at `location`, typed `ty` when the value
-    /// has a checked type, as the lowering's `param_value_register_at`
-    /// builds it.
+    /// [`Self::param_constant`] at `location`, typed `ty` when the value has a
+    /// checked type.
     fn param_constant_at(
         &mut self,
         ctx: &mut Context,
@@ -1170,9 +1135,8 @@ impl<'a> Emitter<'a> {
 
     /// Whether `expression`, under the copies over it, is a parameter
     /// constant, a literal's materialization, a callable constant, or a
-    /// parameter read through a value, a fresh value a copy of which is
-    /// the value itself, as the lowering's `Node::new` folds it and its
-    /// leaves ignore the copy.
+    /// parameter read through a value, a fresh value a copy of which is the
+    /// value itself.
     fn is_constant_value(&self, expression: &HirExpr) -> bool {
         self.tables
             .expression(self.held(expression).node)
@@ -1240,8 +1204,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The `@implicit` conversion `expression` applies under the uses,
-    /// temporaries, reference reads, and assertions over it, and its
-    /// source, as the lowering's `Node::conversion` finds it.
+    /// temporaries, reference reads, and assertions over it, and its source.
     pub fn converted<'e>(
         &self,
         expression: &'e HirExpr,
@@ -1259,8 +1222,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The node MIR's lowering handles `expression` as: the node under
-    /// the uses, temporaries, reference reads, and assertions over it.
+    /// The node `expression` is built as: the node under the uses,
+    /// temporaries, reference reads, and assertions over it.
     pub fn handled<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
@@ -1283,17 +1246,15 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// A member read `object.field`, node `node`, as the lowering's
-    /// `member_expr` builds it over a place: a pointer's `_mlir_value`
-    /// is the pointer's value converted to its `!kgen.pointer`; any other
-    /// member of a place is the `lit.ref.load` of the field's place,
-    /// typed as the place, then its copy, which names the type's
-    /// `__copyinit__`, when `uses` copies it; one below a call's reference
-    /// result, or below an owned expression temporary, as the lowering's
-    /// `load_temporary_field` reads it, reads the place below the result's
-    /// hidden slot or the temporary's storage ([`Self::lvalue`]), its
-    /// copy, typed as the node, originating in no slot. A field of a value
-    /// no slot holds is taken out of the value.
+    /// A member read `object.field`, node `node`: a pointer's `_mlir_value` is
+    /// the pointer's value converted to its `!kgen.pointer`; any other member
+    /// of a place is the `lit.ref.load` of the field's place, typed as the
+    /// place, then its copy, which names the type's `__copyinit__`, when
+    /// `uses` copies it; one below a call's reference result, or below an
+    /// owned expression temporary, reads the place below the result's hidden
+    /// slot or the temporary's storage ([`Self::lvalue`]), its copy, typed as
+    /// the node, originating in no slot. A field of a value no slot holds is
+    /// taken out of the value.
     fn member_read(
         &mut self,
         ctx: &mut Context,
@@ -1352,11 +1313,10 @@ impl<'a> Emitter<'a> {
         self.place_use(ctx, (&place, &ty), &location, uses)
     }
 
-    /// The function `function` a member or a bracket, node `node`, reads
-    /// as a value, as the lowering's `callable_constant` builds it: the
-    /// constant naming it, at the compile-time arguments its bracket
-    /// bound and the struct instance a static read through a parametric
-    /// struct is a member of. Its object is never evaluated.
+    /// The function `function` a member or a bracket, node `node`, reads as a
+    /// value: the constant naming it, at the compile-time arguments its
+    /// bracket bound and the struct instance a static read through a
+    /// parametric struct is a member of. Its object is never evaluated.
     fn callable_constant(
         &mut self,
         ctx: &mut Context,
@@ -1405,13 +1365,12 @@ impl<'a> Emitter<'a> {
         self.tables.expression(object.node)?.static_value_receiver()
     }
 
-    /// A read of name node `node`, written `name`, as the lowering's
-    /// `identifier_read` reads it: a function's name is the constant
-    /// naming it, and a closure's without storage its value
-    /// ([`Self::closure_value`]); otherwise a read of the whole local slot it names, as
-    /// `read_slot` reads it, a slot's own read, which copies, or, through
-    /// a reference parameter, its referent read through an immutable
-    /// `mojito.ref_make` of it, copied when `uses` copies it.
+    /// A read of name node `node`, written `name`: a function's name is the
+    /// constant naming it, and a closure's without storage its value
+    /// ([`Self::closure_value`]); otherwise a read of the whole local slot it
+    /// names, a slot's own read, which copies, or, through a reference
+    /// parameter, its referent read through an immutable `mojito.ref_make` of
+    /// it, copied when `uses` copies it.
     fn name_read(
         &mut self,
         ctx: &mut Context,
@@ -1454,10 +1413,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The referent of reference parameter `slot`, typed `slot_ty`, or of
-    /// a `ref` binding holding a reference typed `slot_ty`, read by name
-    /// node `node` as `read_slot` reads it: the read's value, typed as the
-    /// node, numbered first, then the handle's, then the copy's when
-    /// `uses` copies it.
+    /// a `ref` binding holding a reference typed `slot_ty`, read by name node
+    /// `node`: the read's value, typed as the node, numbered first, then the
+    /// handle's, then the copy's when `uses` copies it.
     fn reference_read(
         &mut self,
         ctx: &mut Context,
@@ -1478,10 +1436,9 @@ impl<'a> Emitter<'a> {
         self.copy_read(ctx, value, &copy_ty, (&location, Some(slot)))
     }
 
-    /// The referent of `ref` binding `slot`, which aliases `loan`'s
-    /// place, read by name node `node` as `read_slot` reads it: a
-    /// `lit.ref.load` of the place through the binding, after its steps,
-    /// then its copy when `uses` copies it.
+    /// The referent of `ref` binding `slot`, which aliases `loan`'s place,
+    /// read by name node `node`: a `lit.ref.load` of the place through the
+    /// binding, after its steps, then its copy when `uses` copies it.
     fn alias_read(
         &mut self,
         ctx: &mut Context,
@@ -1529,12 +1486,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The transfer `x^` node `node` is, of the operand `operand` under a
-    /// `read` over it, as the lowering's `transfer` lowers it: a trivial
-    /// value's copy, which leaves its source initialized; a field's or a
-    /// `rebind`'s place moved out; the value of an operand that names no
-    /// place; otherwise the whole local slot moved out, running its type's
-    /// `__moveinit__`, or forwarded with no initializer to a consumer that
-    /// owns it.
+    /// `read` over it: a trivial value's copy, which leaves its source
+    /// initialized; a field's or a `rebind`'s place moved out; the value of an
+    /// operand that names no place; otherwise the whole local slot moved out,
+    /// running its type's `__moveinit__`, or forwarded with no initializer to
+    /// a consumer that owns it.
     fn transfer(
         &mut self,
         ctx: &mut Context,
@@ -1639,9 +1595,8 @@ impl<'a> Emitter<'a> {
         Ok(self.defined_value(ctx, op, node, Some(slot)))
     }
 
-    /// The value at `place` moved out by transfer node `node`, as the
-    /// lowering's `place.move` takes it: a `lit.load.consume` of the place
-    /// after its steps, typed as the place.
+    /// The value at `place` moved out by transfer node `node`: a
+    /// `lit.load.consume` of the place after its steps, typed as the place.
     pub fn move_place(
         &mut self,
         ctx: &mut Context,

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter no longer builds a read whose value nothing uses. A place passed
+  by address, a `ref` binding's handle, an element of a `*args` pack, and a
+  materialized temporary bound or iterated in its slot are passed without
+  loading their value first, and a statement that is only a field
+  (`make().x`, `xs[0].x`) evaluates its object and loads nothing, as
+  upstream's `IREmitter` builds them (R3505).
+
 - `run` and `compile` now keep a program's own bodies in the one module the
   emitter built, from the ownership check to the elaborator, as upstream's
   pass manager does. The ownership check and the insertion of destructors are
