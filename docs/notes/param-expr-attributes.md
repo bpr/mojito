@@ -392,8 +392,8 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, a value domain's own type, or a `mojito` gap type for an aggregate (R3074), from `MetaTy::value`'s one canonical spelling. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata. |
-| folding, ordering, replacement, query descriptors | Unchanged pure Rust. |
-| `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary. |
+| folding, ordering, replacement, query descriptors | Unchanged pure Rust. Folding moves onto the attributes in R3542 (W6.5) and replacement in R3545 (W6.8). |
+| `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary until R3562 (W6.25) returns a compile-time result as an attribute. R3586 (W7.21) deletes `CtValue`. |
 
 A `UniquedKey` is an untagged index, so raw keys from two contexts are never
 compared; cross-context clone re-interns. No upstream Pliron addition is a

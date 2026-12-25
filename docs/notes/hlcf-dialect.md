@@ -972,9 +972,8 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    inline `PayloadValue` trees inside a uniqued constant node.
    - Upstream has one `KGEN_ExprAttr` class per node kind. Each
      `PayloadNode` variant keeps its `ParamKind` name and documents the
-     class it stands for. The classes arrive as their own attributes after
-     step 5's stage W4, when the payload replaces `ParamKind` (R3287
-     plans it).
+     class it stands for. The classes arrive as their own attributes in
+     R3587 (W7.22), once `ParamKind` is deleted (R3586, W7.21).
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

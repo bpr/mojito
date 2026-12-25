@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The checked program and its Rust types are to be replaced by the dialects'
+  own ops, types, and attributes, as upstream's parser emits them: stages W6 to
+  W10 of `docs/pliron-backend-pivot-plan.md`, 91 roadmap entries in 13 tracks
+  (R3287). No behavior changes yet. The three slices R751 asked for are R3593
+  to R3595.
+
 - The `mojito-mir` crate and the facade's `mojito::mir` are deleted (R3510).
   The values an op holds are in `mojito-ir` without MIR's prefix: `MirPlace`
   is `Place`, `MirLoc` is `OpLoc`, and so on. Each op declares its own

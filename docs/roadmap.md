@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3538**.
+Next free ID: **R3629**.
 
 ## Ordered Work
 
@@ -1144,8 +1144,10 @@ release carries it.
   - At 150 or more, plan the generator and file its slices. It belongs in
     Pliron if the maintainer takes it
     (`docs/pliron-future.md`, "Recommendation for dialect definitions").
-  - Below 150, record the count there. If no stage R3287 plans adds more
-    ops, move the question to `docs/non-goals.md`.
+  - Below 150, record the count there, and move the question to
+    `docs/non-goals.md`, to reopen at 150. There were 115 on 2026-12-24.
+    Stages W6 to W10 add only ops of upstream's own (`lit.return`,
+    `lit.package`, and the like), about a dozen by estimate.
   - Depends on R3266 (the last of W3's new ops), R3287 (what is left above
     `lit` once W4 has landed).
   - Model: Opus, Not Planned.
@@ -1172,6 +1174,10 @@ entry names its slice there.
   `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`,
   `waist-w4c`, `waist-w4c-tests`, and `waist-w4d` tracks,
   and W5 the `waist-w5` track, so each loop run lands in a day.
+- W6 to W10 replace the checked program and its types with the dialects'
+  own, in 13 tracks, `waist-w6a` to `waist-w10b`. W6's backends and all of
+  W7 wait for the owner to approve crate edges (decision 10 of the plan). From
+  W9.18 on they need packages that hold ops (R3290).
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1315,24 +1321,1182 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its last slice, after
 `waist-w4c`: plan what the checked program and its types still hold
 beside `lit`. It is a track of its own because its plan files new stages.
 The `waist` track's intro holds the stage's rules.
+Its one entry landed as R3287 (2026-12-24), which filed stages W6 to W10.
 
-- [ ] **R3287 The checked program is tables of Rust values, where upstream's
-  parser emits `lit` ops and its types and parameters are attributes**
+### Dialect Types Below The Check: Foundations
 
-  Slice W4.12 of `docs/pliron-backend-pivot-plan.md`.
-  - The emitter copies every `Ty` and
-    `ParamExpr` into a Pliron type or attribute.
-    `docs/notes/param-expr-attributes.md`, "Re-homing into a parametric
-    dialect", has the mapping.
-  - Upstream has no AST and no checked program beside its IR.
-    `docs/pliron-future.md`, "What survives a rearchitecture", lists what
-    separates Mojito's checked nodes from ops.
-  - This entry is the planning alone: write the stages that close both gaps,
-    and file each as entries of one session each.
-  - File each stage in a track of its own, at most eight entries to a
-    track (`AGENTS.md`, "Size every track").
-  - Done when the plan is written and its stages are filed.
+Track: `waist-w6a`.
+
+Stage W6 of `docs/pliron-backend-pivot-plan.md`, its first part. A type is a
+Pliron type once the emitter has built it, yet the passes, the verifiers, the
+elaborator, and the backends turn it back into a `Ty` to read it. Upstream
+has one type.
+
+- What everything else reads moves first: types, declarations, parameters,
+  constants, and places. Then the rules (`waist-w6b`), then the passes and the
+  elaborator that ask them (`waist-w6c`), then the backends (`waist-w6d`).
+- A reader not yet moved keeps its export, and a caller above the seam that
+  still holds a `Ty`, as the emitter does, imports it first.
+- A slice leaves the emitted module's text and the object files unchanged.
+- A slice records its cost and is never gated on it. Only a slowdown of
+  several times stops the stage.
+- The first entry of each part corrects the part's other entries.
+
+- [ ] **R3538 A pass reads a Pliron type by building a whole `Ty` from it**
+
+  Slice W6.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Give each type and parameter attribute a view its reader matches on
+    without building anything, as upstream's `dyn_cast` does. Find out first
+    whether each payload can be borrowed from the context with no guard.
+  - Move the type queries in `crates/mojito-dialect/src/types.rs` and
+    `transforms/callees.rs` onto it.
+  - Count the `export_*` calls again (49 files call `export_type` outside the
+    tests) and correct the entries of the four `waist-w6` tracks.
+  - Done when those two files export no type to answer a query of their own,
+    and the counts are in the pivot plan.
   - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3539 A crate between the check and the dialects holds rules upstream
+  keeps in its dialect libraries and its parser**
+
+  Slice W6.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Move `mojito-ir`'s modules as they are, still over `Ty`. They read each
+    other in cycles (`call_bindings`, `call_contract`, `instantiation`, and
+    `splice` are one), so none can be ported while the crate below holds the
+    rest.
+  - To `mojito-emit`: `origin_loans`, `call_shape`, `call_defaults` less
+    `replace_abstract_self`, and `collectors` less the four functions
+    `list_displays.rs` reads. Only the emitter reads them.
+  - To `mojito-dialect`: every other module.
+  - `VarId` and `SHADOW_SLOT_TAG`, all the crate takes from `mojito-hir`, move
+    to `mojito-common`, so the dialects never reach the region tree.
+  - `owned_in_memory`, `struct_field_index`, `struct_field_index_reaching`,
+    and `reached_struct_fields` stay. They alone read `mojito-native-core`,
+    and moving them needs a new crate edge (R3561 (W6.24)).
+  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
+  - Done when `mojito-ir` holds those four functions and nothing else.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3540 A pass reads a struct from a Rust table rebuilt from the
+  module's own `lit.struct_decl`**
+
+  Slice W6.3 of `docs/pliron-backend-pivot-plan.md`.
+  - `export_type_declarations` (`export.rs`) rebuilds the structs and traits
+    of `Declarations`, which 33 files of the crate name outside the tests.
+  - Read a struct, its fields, and its aliases from the module's symbol table,
+    as upstream's `SymbolTableCollection` lookups do.
+  - A rule still takes the table until its own entry in `waist-w6b` moves it.
+  - Done when no file under `transforms/` looks a struct, a field, or an alias
+    up in `Declarations` itself.
+  - Depends on R3538 (W6.1), R3539 (W6.2).
+  - Model: Opus, Planned.
+
+- [ ] **R3541 A pass reads a trait, a conformance, or a function from a Rust
+  table rebuilt from the module**
+
+  Slice W6.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Read `lit.trait_decl`, `kgen.conformance`, `kgen.witness`, and `lit.fn`
+    from the symbol table, as R3540 (W6.3) reads a struct.
+  - Sites: `callees.rs` (16 mentions of the table), `witness_folds.rs` (10),
+    and the `symbol_table` module.
+  - Done when no file under `transforms/` looks one up in `Declarations`
+    itself.
+  - Depends on R3540 (W6.3).
+  - Model: Opus, Planned.
+
+- [ ] **R3542 A parameter attribute is folded by exporting it to a
+  `ParamExpr`, folding that, and importing the result**
+
+  Slice W6.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Fold a `ParamAttr` where it is built, as upstream's `ParameterEvaluator`
+    does. The folds are in `mojito-types`' `param_expr/fold.rs` and
+    `param_expr.rs`.
+  - The check keeps the `ParamExpr` folds until `waist-w7c`. A change to one
+    copy goes in both until then.
+  - Done when each operator folds alike in both forms over the operators the
+    corpus's modules hold, and no pass folds through an export.
+  - Depends on R3538 (W6.1).
+  - Model: Opus, Planned.
+
+- [ ] **R3543 A constant an op holds is read back as a `CtValue`**
+
+  Slice W6.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Move the `value`, `fold`, `scalar_truth`, and `read_only_memory` modules
+    onto the constant attributes, as upstream folds an op over its operands'
+    attributes.
+  - Done when no pass exports a constant to fold an op.
+  - Depends on R3539 (W6.2), R3542 (W6.5).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3544 A place is read out of its op as a Rust `Place`, its types and
+  origins exported**
+
+  Slice W6.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Hold `Place` and `PlaceLoan` over type handles and the origin attributes
+    of `lit/origin.rs`. The emitter imports before it builds one.
+  - Every lattice of `check-lifetimes` reads `Place`, so it moves before them.
+  - Done when the `place` module names no `Ty` and no `mojito_types::origin`
+    type.
+  - Depends on R3539 (W6.2), R3542 (W6.5).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3545 A parameter is replaced in a type by exporting the type**
+
+  Slice W6.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Write upstream's `ParameterReplacer` over handles and attributes, on the
+    walkers in `attr_type_walker.rs` and `attr_type_replacer.rs`.
+  - It takes the replacing half of the `instantiation` module
+    (`Instantiation::instantiate` and its siblings).
+  - Done when no pass substitutes through a `Ty`.
+  - Depends on R3543 (W6.6), R3544 (W6.7).
+  - Model: Opus, Planned.
+
+### Dialect Types Below The Check: Rules And Verifiers
+
+Track: `waist-w6b`.
+
+Stage W6 of `docs/pliron-backend-pivot-plan.md`, its second part: the rules
+the emitter, the passes, and the backends share. The `waist-w6a` track's intro
+holds the stage's rules.
+
+- A rule moves after the rules it reads.
+- A rule that takes `Declarations` takes the module's symbol table instead,
+  through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
+  before it emits, so its module has the declarations.
+
+- [ ] **R3546 The rules that classify a type take a `Ty`, so each pass exports
+  to ask one**
+
+  Slice W6.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules: `type_facts` (76 matches), `lifecycle_rules` (28),
+    `storage_parts`, `aggregate_parts`, and `effects`' `lane_type`. Upstream's
+    are `LITUtils` and `KGENUtils`.
+  - Done when no function of the five takes or returns a `Ty`.
+  - Depends on R3540 (W6.3), R3543 (W6.6), R3544 (W6.7).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
+
+  Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules: `struct_reads` (22 matches), `destructor_rules`, `pack_deaths`,
+    `pack_spreads`, `consumes`, and `construction`.
+  - Done when no function of the six takes or returns a `Ty`.
+  - Depends on R3546 (W6.9).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3548 The rules that bind a call's operands take a `Ty`**
+
+  Slice W6.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules: `call_bindings` (1,627 lines), `call_contract`,
+    `callable_contract` (49 matches), and `memory_rules`.
+  - `owned_in_memory` still takes a `Ty` until R3561 (W6.24). Ask it at one
+    place, which exports.
+  - Done when no other function of the four takes or returns a `Ty`.
+  - Depends on R3541 (W6.4), R3545 (W6.8), R3546 (W6.9).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3549 The rules for instantiating and inlining a call take a `Ty`**
+
+  Slice W6.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules: what R3545 (W6.8) left of `instantiation`,
+    `replace_abstract_self`, `splice`, `binder_scopes`, `inline_cost`, and
+    `symbol_table`.
+  - Done when no function of them takes or returns a `Ty`.
+  - Depends on R3548 (W6.11).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3550 The rules for the parameters a callee reads take a `Ty`**
+
+  Slice W6.13 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules: `parameter_rules` (533 lines) and `parameter_reads` (1,412).
+  - Done when no function of the two takes or returns a `Ty`.
+  - Depends on R3547 (W6.10), R3549 (W6.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3551 The emitter's own rules for a call's defaults, collectors, and
+  loans take a `Ty`**
+
+  Slice W6.14 of `docs/pliron-backend-pivot-plan.md`.
+  - Modules R3539 (W6.2) moved to `mojito-emit`: `call_shape`,
+    `call_defaults`, `collectors`, and `origin_loans` (24 mentions of an
+    `Origin`).
+  - Move with them the four functions `list_displays.rs` reads.
+  - Done when no function of the four modules takes or returns a `Ty` or an
+    `Origin`.
+  - Depends on R3547 (W6.10), R3549 (W6.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3552 The verifiers of the `kgen` ops check types rebuilt as `Ty`**
+
+  Slice W6.15 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `kgen/call/verify.rs` (17 exports), `kgen/func.rs` (17),
+    `kgen/pog.rs` (18), and `kgen/aggregate.rs` (6). The last three also
+    define exports, which stay until R3565 (W6.28).
+  - Done when no verifier under `kgen/` exports, and the cases of
+    `tests/dialect_verifier/kgen/` are unchanged.
+  - Depends on R3549 (W6.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3553 The verifiers of the `lit`, `mojito`, and `pop` ops check types
+  rebuilt as `Ty`**
+
+  Slice W6.16 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `mojito/slot/verify.rs` (12 exports), `mojito/lifecycle/verify.rs`
+    (4), `pop/call.rs` (5), and the other files of `lit/`, `mojito/`, and
+    `pop/` that export.
+  - Done when no verifier in the crate exports.
+  - Depends on R3548 (W6.11).
+  - Model: Opus, Not Planned.
+
+### Dialect Types Below The Check: The Passes And The Elaborator
+
+Track: `waist-w6c`.
+
+Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
+`waist-w6a` track's intro holds the stage's rules.
+
+- [ ] **R3554 `check-lifetimes` exports each value's type to follow it**
+
+  Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
+  - Move the lattices it reads: `move_lattice`, `loan_lattice`,
+    `register_loan_lattice`, `interior_lattice`, and `value_set`.
+  - Done when nothing under `transforms/check_lifetimes/` exports, and the
+    cases of `tests/dialect_passes/check-lifetimes/` are unchanged.
+  - Depends on R3547 (W6.10), R3548 (W6.11).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3555 The other passes export the types they rewrite**
+
+  Slice W6.18 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: the files of `crates/mojito-dialect/src/transforms/` outside
+    `check_lifetimes/`, `symbol_uses.rs` (9 exports) and `witness_folds.rs`
+    (5) first, and `attr_type_walker.rs` (15).
+  - Done when nothing under `transforms/` calls `export_type`.
+  - Depends on R3550 (W6.13), R3551 (W6.14).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3556 A symbol is mangled from a `Ty` and a `CtValue`**
+
+  Slice W6.19 of `docs/pliron-backend-pivot-plan.md`.
+  - Mangle from the type and attribute handles below the check. The checker
+    keeps the `Ty` entry points of `crates/mojito-symbol/src/symbol.rs` until
+    `waist-w7c`.
+  - `mojito-dialect` depends on `mojito-symbol`, so the handle form lives in
+    the dialects and spells through `mojito-symbol`. The spelling stays one
+    policy (invariant 6).
+  - Done when every symbol of the corpus's modules mangles alike both ways,
+    and the elaborator calls only the handle form.
+  - Depends on R3545 (W6.8).
+  - Model: Opus, Planned.
+
+- [ ] **R3557 The elaborator matches and infers parameters over `Ty`**
+
+  Slice W6.20 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites in `crates/mojito-native/src/native/mono/`: `equiv.rs`, `unify.rs`,
+    `infer.rs`, and `indirect.rs`.
+  - Done when the four files name no `TyKind`.
+  - Depends on R3549 (W6.12), R3556 (W6.19).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3558 The elaborator substitutes an instance's parameters over `Ty`**
+
+  Slice W6.21 of `docs/pliron-backend-pivot-plan.md`.
+  - `mono/substitute.rs` (1,120 lines) becomes calls of R3545 (W6.8)'s
+    replacer. `mono/symbolic.rs` and `mono/availability.rs` move with it.
+  - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
+  - Depends on R3557 (W6.20).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3559 An instance is keyed by its parameters as Rust values**
+
+  Slice W6.22 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `mono/specializer.rs` (3,529 lines), `mono/seam.rs`,
+    `mono/instances.rs`, and `mono/catalog.rs`.
+  - Key an instance by its parameter attributes, as upstream's elaborator
+    does, whose equality is a pointer's.
+  - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
+    asks for a native layout (R3561 (W6.24)).
+  - Depends on R3550 (W6.13), R3558 (W6.21).
+  - Model: Opus, Planned.
+
+- [ ] **R3560 The elaborator exports the types of the ops it clones**
+
+  Slice W6.23 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `elaborate.rs` (30 exports), `elaborate/method_calls.rs` (7), and
+    the other files of `elaborate/`.
+  - Done when `mojito-native` calls no `export_*`, but for a native layout.
+  - Depends on R3559 (W6.22).
+  - Model: Opus, Not Planned.
+
+### Dialect Types Below The Check: The Backends
+
+Track: `waist-w6d`.
+
+Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
+`waist-w6a` track's intro holds the stage's rules.
+
+- [ ] **R3561 A type's native layout is computed from a `Ty`**
+
+  Slice W6.24 of `docs/pliron-backend-pivot-plan.md`.
+  - `layout.rs` (66 mentions) and `materialize.rs` (23) of
+    `mojito-native-core` serve the VM, the LLVM lowering, the elaborator, and
+    `owned_in_memory`.
+  - Move both to `mojito-dialect` over handles, as upstream's types answer for
+    their own layout. The target and the runtime ABI stay where they are.
+  - Move the four functions R3539 (W6.2) left with them, and delete
+    `mojito-ir`.
+  - `mojito-dialect` gains a direct edge to `mojito-native-core`, which it
+    reaches through `mojito-ir` today.
+  - Update the owners named in `docs/native-abi.md`, and the crate list of
+    `AGENTS.md`.
+  - Done when `mojito-native-core` names no `Ty` and `mojito-ir` is gone from
+    the workspace.
+  - Waits on the owner's approval of the direct crate edge, which `AGENTS.md`
+    reserves (decision 10 of the pivot plan).
+  - Depends on R3540 (W6.3), R3543 (W6.6), R3548 (W6.11).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3562 The VM loads each type and constant through a Rust copy**
+
+  Slice W6.25 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `machine/dialect.rs` (5 exports), `machine/load.rs` (18 matches),
+    and `machine/comptime.rs` (20).
+  - A compile-time result returns as an attribute, as upstream's interpreter
+    returns one.
+  - Done when `mojito-vm` exports nothing but declarations.
+  - Depends on R3560 (W6.23), R3561 (W6.24).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3563 The LLVM lowering converts a type by way of `Ty`**
+
+  Slice W6.26 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites in `mojito-pliron`: `type_converter.rs`, `lower_kgen_to_llvm.rs`,
+    `constants.rs`, `lower/types.rs` (22 matches), and `lower/module_env.rs`.
+  - Done when the crate names no `Ty`.
+  - Depends on R3560 (W6.23), R3561 (W6.24).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3564 The declarations are exported from the module for the readers
+  left**
+
+  Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `link.rs`, `artifact.rs`, `package.rs`, `kgen/call.rs`,
+    `kgen_verifier.rs`, the VM's `machine/dialect.rs`, `type_converter.rs`,
+    and the facade's `package.rs`, `compiler.rs`, and `main.rs`.
+  - Read each declaration through the lookups of R3540 (W6.3) and R3541
+    (W6.4).
+  - Done when `export_declarations`, `export_type_declarations`, and
+    `export_function_declaration` are deleted.
+  - Depends on R3552 (W6.15), R3553 (W6.16), R3554 (W6.17), R3555 (W6.18),
+    R3562 (W6.25), R3563 (W6.26).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3565 The export from Pliron types to Rust types has no reader left**
+
+  Slice W6.28 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `export_type`, `ExportContext`, and the other `export_*` of
+    `types.rs`, `kgen/`, `lit/`, and `export.rs`.
+  - A reader found on deletion moves here, not to a new entry.
+  - Record the compile time of `benchmarks/compile/hello.mojo` against the
+    plan's 0.306 s.
+  - Done when no function of the workspace builds a `Ty` from a handle.
+  - Depends on R3564 (W6.27).
+  - Model: Opus, Not Planned.
+
+### The Check Types With The Dialects' Types: Foundations
+
+Track: `waist-w7a`.
+
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
+parser types a program with the dialects' own types, behind a thin wrapper
+(`ASTType`). Mojito's checker has a lattice of its own, which the emitter
+copies.
+
+- The seam now moves up through the emitter and the checker. A file below it
+  imports nothing, and a file above it still holds a `Ty`.
+- A slice leaves the checker's diagnostics and the emitted module's text
+  unchanged.
+- The first entry of each part corrects the part's other entries.
+
+- [ ] **R3566 The checker sits below the dialects, where upstream's parser
+  sits above them**
+
+  Slice W7.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Add the edges from `mojito-checker` to `mojito-dialect` and `pliron`, and
+    move the checker below `mojito-emit` in the list of `AGENTS.md`. No crate
+    from the dialects to the backends depends on the checker, so there is no
+    cycle.
+  - `Compiler` makes the one Pliron context of a compile and hands it to the
+    check, the emitter, and the elaborator.
+  - Correct the entries of `waist-w7a`, `waist-w7b`, and `waist-w7c`.
+  - Done when the checker holds the context the emitter builds in.
+  - Waits on the owner's approval of the crate edges of stages W7 and W9,
+    which `AGENTS.md` reserves (decision 10 of the pivot plan).
+  - Depends on R3565 (W6.28), R609 (one context reaches every phase that
+    builds a type), R610 (a type has no part its identity ignores).
+  - Model: Opus, Planned.
+
+- [ ] **R3567 The checked facts sit below the dialects, so none can hold a
+  dialect's type**
+
+  Slice W7.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Move `mojito-checked`, with `mojito-hir` over it, above `mojito-dialect`.
+    With the checker it is upstream's `MojoParser`, which sits on the
+    dialects.
+  - What the dialects still read of it moves into them first: the declaration
+    records the import builds ops from (`declaration.rs`, `declarations.rs`),
+    `CheckedConst`, `CheckedResultAdapter`, and `ResultConvention`.
+  - `dialect::package` reads a package's units (`Package`, `UnitProgram`).
+    That half moves to `mojito-emit`, which emits them.
+  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
+  - Done when `mojito-dialect` does not depend on `mojito-checked`, and
+    `mojito-checked` depends on it.
+  - Depends on R3566 (W7.1).
+  - Model: Opus, Planned.
+
+- [ ] **R3568 The checker has no wrapper over a dialect type**
+
+  Slice W7.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Write `AstType` in `mojito-checked`, whose facts name it: a copyable
+    handle with upstream's `ASTType` queries, equality ignoring sugar as
+    `isEqualCanon` does.
+  - Give it the queries of `mojito-types`' `types.rs` that the checker calls,
+    as adapters over R3546 (W6.9)'s rules where one exists.
+  - Done when each query answers as `Ty`'s does over the types of the corpus's
+    checked programs.
+  - Depends on R3567 (W7.2).
+  - Model: Opus, Planned.
+
+- [ ] **R3569 A type is spelled in a diagnostic from its `Ty`**
+
+  Slice W7.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Print an `AstType` as `Ty`'s `Display` does, as upstream's `ASTPrinter`
+    prints one.
+  - Done when both spell every type of the corpus's checked programs alike.
+  - Depends on R3568 (W7.3).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3570 Coercions and callable contracts are decided over `Ty`**
+
+  Slice W7.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Move the coercion and contract predicates of `mojito-types`
+    (`generator_converts`, `conformance.rs`, `closure_trait.rs`) onto
+    `AstType`.
+  - Done when each answers alike in both forms over the pairs the corpus's
+    checks ask about.
+  - Depends on R3568 (W7.3), R2144 (one generator type).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3571 A package's types decode to `Ty`, which each use then copies**
+
+  Slice W7.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Move `crates/mojito-types/src/type_section.rs` to the dialects, where it
+    decodes an entry into the compile's context, on first use as today.
+  - An entry holds what the attribute holds, so the package version rises.
+  - Done when a decoded type is a handle, and a `Ty` is made only for a reader
+    `waist-w7b` has yet to move.
+  - Depends on R3568 (W7.3).
+  - Model: Opus, Planned.
+
+### The Check Types With The Dialects' Types: The Checker's Matches
+
+Track: `waist-w7b`.
+
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
+checker's 1,096 mentions of `TyKind`, by file. The `waist-w7a` track's
+intro holds the stage's rules.
+
+- [ ] **R3572 The checker's declaration tables hold `Ty`**
+
+  Slice W7.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `StructInfo` and `TraitInfo` (`checker.rs`, 45 matches),
+    `declarations.rs` (64), `struct_types.rs`, `method_table.rs`,
+    `declaration_table.rs`, `scopes.rs`, and `interface.rs`.
+  - A reader of a table that still wants a `Ty` asks for one there, so the
+    copy is in one place.
+  - Done when each table holds `AstType`.
+  - Depends on R3569 (W7.4), R3570 (W7.5), R3571 (W7.6).
+  - Model: Opus, Planned.
+
+- [ ] **R3573 An annotation resolves to a `Ty`**
+
+  Slice W7.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `type_resolution.rs` (159 matches) and `annotations.rs`.
+  - Done when resolving an annotation gives an `AstType`.
+  - Depends on R3572 (W7.7).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3574 Generic inference unifies `Ty`s**
+
+  Slice W7.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `generics.rs` (127 matches), `call_inference.rs` (40), and
+    `origins/subst.rs` (21).
+  - Done when the three files name no `TyKind`.
+  - Depends on R3573 (W7.8).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3575 Trait conformance is decided over `Ty`**
+
+  Slice W7.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `traits.rs` (90 matches), `traits_support.rs`, and
+    `trait_defaults.rs`.
+  - Done when the three files name no `TyKind`.
+  - Depends on R3574 (W7.9).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3576 A `where` clause is solved over `Ty`**
+
+  Slice W7.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `constraints.rs` (84 matches) and `overload_support.rs`.
+  - Done when the two files name no `TyKind`.
+  - Depends on R3574 (W7.9).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3577 Compile-time code is checked over `Ty`**
+
+  Slice W7.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `comptime_validation.rs` (84 matches), `reflection.rs` (17),
+    `method_calls/mlir_op.rs` (12), `builtin_fold.rs`, and
+    `comptime_iteration.rs`.
+  - Done when the five files name no `TyKind`.
+  - Depends on R3574 (W7.9).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3578 Statements and expressions are typed over `Ty`**
+
+  Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `statements.rs` (38 matches), `inference.rs` (36), `indexing.rs`
+    (28), `origins/ref_params.rs` (24), `origins/solve.rs` (14),
+    `origins/construct.rs` (13), and every checker file with ten or fewer.
+  - Done when no file of `mojito-checker` names `TyKind`.
+  - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
+
+  Slice W7.14 of `docs/pliron-backend-pivot-plan.md`.
+  - `NodeFacts` and `CheckedTables` hold handles, and so do the emitter's 387
+    mentions of a `Ty`, with its 127 matches.
+  - Sites that import most: `exprs.rs`, `stmts.rs`, `calls.rs`,
+    `operators.rs`, and `collectors.rs`.
+  - Done when `import_type` is called by no file of `mojito-emit`.
+  - Depends on R3578 (W7.13).
+  - Model: Opus, Planned.
+
+### The Check Types With The Dialects' Types: Origins And Parameters
+
+Track: `waist-w7c`.
+
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
+some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
+compile-time value. The `waist-w7a` track's intro holds the stage's rules.
+
+- [ ] **R3580 A call's origins are solved over Rust `Origin`s**
+
+  Slice W7.15 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `origins/subst.rs` (197 mentions), `origins/solve.rs` (88), and
+    `origins/sig.rs` (74).
+  - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
+  - Done when the three files name no `mojito_types::origin` type.
+  - Depends on R3579 (W7.14), R589 (a method's reference contract is its
+    argument types).
+  - Model: Opus, Planned.
+
+- [ ] **R3581 A construction's and an argument's origins are Rust values**
+
+  Slice W7.16 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `origins/construct.rs` (84 mentions), `origins/actuals.rs` (77),
+    and `origins/binders.rs` (67).
+  - Done when the three files name no `mojito_types::origin` type.
+  - Depends on R3580 (W7.15).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3582 The rest of the checker reads Rust `Origin`s**
+
+  Slice W7.17 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `generics.rs` (61 mentions), `type_resolution.rs` (43),
+    `origins/transfer.rs` (41), `iteration.rs` (36), and the files with fewer.
+  - Done when no file of `mojito-checker` names `mojito_types::origin`.
+  - Depends on R3581 (W7.16).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3583 The checker builds and folds `ParamExpr`s**
+
+  Slice W7.18 of `docs/pliron-backend-pivot-plan.md`.
+  - Its 431 mentions of `ParamExpr` and 156 of `ParamKind` become R3542
+    (W6.5)'s attributes, folded as they are built. Upstream's parser folds
+    through `ParserEvaluationContext::getAndFold`.
+  - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
+    `type_resolution.rs`.
+  - Done when no file of `mojito-checker` names either type.
+  - Depends on R3579 (W7.14).
+  - Model: Opus, Planned.
+
+- [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
+
+  Slice W7.19 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: the checker's 268 mentions and those of `mojito-comptime`, which
+    gains the checker's edge to the dialects.
+  - Done when neither crate names `CtValue`.
+  - Depends on R3583 (W7.18).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3585 The emitter imports the parameters, values, and origins the
+  check hands it**
+
+  Slice W7.20 of `docs/pliron-backend-pivot-plan.md`.
+  - The facts hold attributes, and `import_param`, `import_value`, and
+    `import_origin` lose their callers.
+  - The `Ty` entry points of `mojito-symbol` go with them.
+  - Done when no `import_*` of a type or an attribute has a caller.
+  - Depends on R3582 (W7.17), R3584 (W7.19).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
+
+  Slice W7.21 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `Ty`, `TyKind`, `ParamExpr`, `ParamKind`, `ParamContext`,
+    `CtValue`, and `Origin`, with their folds and their tests. A test that
+    pins a rule moves to that rule's owner.
+  - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
+  - Done when a type, a parameter, a value, and an origin each have one form.
+  - Depends on R3585 (W7.20).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3587 Every parameter expression is one attribute class, where
+  upstream has a class for each kind**
+
+  Slice W7.22 of `docs/pliron-backend-pivot-plan.md`.
+  - `PayloadNode` has a variant per kind. Upstream derives one attribute per
+    kind from `KGEN_ExprAttr` (`KGENAttrs.td`).
+  - Split it under upstream's names, each class with its own verifier and
+    fold.
+  - Done when `ParamAttr` is an interface over the classes, as upstream's
+    `ParamExprAttr` constraint is.
+  - Depends on R3586 (W7.21).
+  - Model: Opus, Planned.
+
+### A Body Is Final When Its Check Ends
+
+Track: `waist-w8`.
+
+Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
+and its ops are then final. Mojito's check repeats until the loans it infers
+settle, and passes over the whole program afterward complete the facts. An op
+cannot be emitted at its check until both are gone.
+
+- Five of the 2,118 `assets/ok` programs, and the standard library, need a
+  second round. Every other program needs one.
+- A program whose verdict changes must change toward the pin's.
+
+- [ ] **R3588 A callee's loans are inferred from its body, where upstream
+  reads them from its signature**
+
+  Slice W8.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Count the callees of the library and the corpus whose inferred effects
+    (`TransferEffect`, `CallThroughEffect`) are not in the origins of their
+    declared types, and ask the pin about each shape.
+  - The five programs are `callable_binder_forwarded_attribute`,
+    `closure_storage_method_binders`, `comptime_call_function_argument`,
+    `forwarded_callable_binder_argument`, and
+    `trait_default_typed_raises_parameter`.
+  - R49 and R167 are defects of the same inference.
+  - Done when the list and the pin's answers are in the pivot plan, and this
+    track's other entries agree with it.
+  - Depends on R3582 (W7.17).
+  - Model: Opus, Planned.
+
+- [ ] **R3589 A call replays the effects inferred from its callee's body**
+
+  Slice W8.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Read the loans from the callee's argument and result types at the call,
+    and delete `TransferEffect` and `CallThroughEffect` with
+    `origins/transfer.rs`'s inference of them.
+  - Sites: the twelve checker files that name the effects, among them
+    `call_inference.rs`, `declarations.rs`, and
+    `method_calls/receiver_effects.rs`.
+  - Done when no body's check writes a fact its caller's check reads.
+  - Depends on R3588 (W8.1).
+  - Model: Opus, Planned.
+
+- [ ] **R3590 The check of a program runs in rounds**
+
+  Slice W8.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `TRANSFER_EFFECT_ROUNDS`, the loop in `check_program_carrying`,
+    `PassCarry`, and `body_carry.rs`.
+  - Done when each body is checked once.
+  - Depends on R3589 (W8.2).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3591 A pass over the checked program settles how each reference
+  result is read**
+
+  Slice W8.4 of `docs/pliron-backend-pivot-plan.md`.
+  - `check_reference_result_reads` and `record_result_conventions`
+    (`checker.rs`) run after every body. Decide both where the value is
+    consumed, as upstream's conversion of an `LValue` does.
+  - Done when both functions are deleted.
+  - Depends on R3590 (W8.3).
+  - Model: Opus, Planned.
+
+- [ ] **R3592 Conformances are collected for the emitter after every body is
+  checked**
+
+  Slice W8.5 of `docs/pliron-backend-pivot-plan.md`.
+  - `conformance_facts` builds `ConformanceFacts` at the end. A struct's
+    conformances are known once it is declared.
+  - Done when a body's facts can be read before the next body is checked.
+  - Depends on R3590 (W8.3).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3593 An `@explicit_destroy` value that is abandoned whole is found by
+  an AST walk**
+
+  Slice W8.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Report it in `check-lifetimes`, where upstream does
+    (`CheckLifetimes.cpp`), from the liveness the pass has.
+  - Leave the walk's other reports in place.
+  - Done when `explicit_destroy.rs` no longer reports a whole value, and each
+    fixture's diagnostic is unchanged.
+  - Depends on R3554 (W6.17).
+  - Model: Opus, Planned.
+
+- [ ] **R3594 An `@explicit_destroy` value lost on a raise, or in part, is
+  found by an AST walk**
+
+  Slice W8.7 of `docs/pliron-backend-pivot-plan.md`.
+  - The walk models raise edges, operands in flight, and `try` joins by hand
+    (R749). The pass already has those edges.
+  - Done when `check-lifetimes` makes every report `explicit_destroy.rs`
+    makes.
+  - Depends on R3593 (W8.6).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3595 The spliced syntax is kept for the explicit-destruction walk
+  alone**
+
+  Slice W8.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `explicit_destroy.rs` (1,623 lines), `run_explicit_destroy`, and
+    `splice_desugars`, whose syntax only that walk reads.
+  - Done when nothing walks the program between its last body's check and the
+    handoff.
+  - Depends on R3591 (W8.4), R3592 (W8.5), R3594 (W8.7).
+  - Model: Opus, Not Planned.
+
+### The Check Emits: Bodies And Statements
+
+Track: `waist-w9a`.
+
+Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
+parser emits a statement's ops as it checks it. Mojito checks a whole program,
+hands over tables, builds a region tree, and emits from that.
+
+- The unit handed to the emitter shrinks: a program, then a body, then a
+  statement, then an expression.
+- A package's bodies come from their checked nodes through the same entry
+  points until packages hold ops (W5).
+- A slice leaves the emitted module's text unchanged.
+
+- [ ] **R3596 The emitter runs after the whole program is checked**
+
+  Slice W9.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Hand each body to the emitter when its check ends. `mojito-checker` gains
+    an edge to `mojito-emit`, as upstream's parser uses its `IREmitter`.
+  - `closure_analysis` reads one body at a time.
+  - Correct the entries of `waist-w9a`, `waist-w9b`, and `waist-w9c`.
+  - Done when `emit_program` takes no whole `CheckedProgram`.
+  - Depends on R3587 (W7.22), R3595 (W8.8), R626 and R627 (a losing overload
+    candidate leaves nothing behind).
+  - Model: Opus, Planned.
+
+- [ ] **R3597 A straight-line statement goes through a region tree before it
+  is emitted**
+
+  Slice W9.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Emit an expression statement, a declaration, an assignment, a `return`,
+    and a `raise` from the checked statement when its check ends.
+  - Facts: `statement_binding`, `declared_result`, `declared_leaves`,
+    `raised_error`, and `statement_warnings`.
+  - Done when `mojito-hir` lowers none of them.
+  - Depends on R3596 (W9.1).
+  - Model: Opus, Planned.
+
+- [ ] **R3598 A loop or an `if` is emitted from a region tree**
+
+  Slice W9.3 of `docs/pliron-backend-pivot-plan.md`.
+  - The check opens the op's region, checks the body into it, and closes it,
+    `else` and `break` and `continue` included.
+  - Fact: `iteration_protocol`. A comprehension's clause becomes a `for`
+    (R1227).
+  - Done when `mojito-hir` lowers no loop and no `if`.
+  - Depends on R3597 (W9.2), R1227.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3599 A `try` or a `with` is emitted from a region tree**
+
+  Slice W9.4 of `docs/pliron-backend-pivot-plan.md`.
+  - As R3598 (W9.3), for `try`, `except`, `else`, `finally`, and `with`.
+  - Fact: `try_handling`.
+  - Done when `mojito-hir` lowers neither.
+  - Depends on R3598 (W9.3).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3600 A `match` is emitted from a planned list of commands**
+
+  Slice W9.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Emit each `case`'s test as it is checked, as `ExprPatterns.cpp` does.
+  - Fact: `match_plan`.
+  - Done when `mojito-hir` lowers no `match`.
+  - Depends on R3598 (W9.3), R2042 (a pattern's value is one node).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3601 Compile-time control flow is emitted from a region tree**
+
+  Slice W9.6 of `docs/pliron-backend-pivot-plan.md`.
+  - As R3598 (W9.3), for `comptime if`, `comptime for`, `comptime match`, and
+    `comptime assert`.
+  - Facts: `comptime_iteration`, `comptime_conditional`, `comptime_condition`,
+    and `instance_assertions`.
+  - Done when `mojito-hir` lowers no compile-time statement.
+  - Depends on R3599 (W9.4), R3600 (W9.5).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3602 Nested functions and thunks are built from a region tree**
+
+  Slice W9.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: a nested `def`, the module initializer, a default's thunk, and
+    `Cfg::build_checked_thunk`'s callers (`thunks.rs`, `comptime_thunks.rs`,
+    and `defaults.rs`).
+  - Done when `mojito-emit` calls nothing in `mojito-hir`.
+  - Depends on R3601 (W9.6).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3603 The region tree has no reader left**
+
+  Slice W9.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `mojito-hir`, `tests/hir_test.rs`, and R892 with them. `mojito-vm`
+    and `mojito-native` name the crate in Cargo and nowhere else.
+  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
+  - Done when the crate is gone from the workspace.
+  - Depends on R3602 (W9.7).
+  - Model: Opus, Not Planned.
+
+### The Check Emits: An Expression Is Final When Its Check Ends
+
+Track: `waist-w9b`.
+
+Stage W9 of `docs/pliron-backend-pivot-plan.md`, its second part. A checked
+node takes facts after its own check ends, from whatever consumes it, so its
+op cannot be built until the statement is done. Upstream's value is final, and
+its consumer converts it.
+
+- The rule is that a node whose check has ended takes no fact. R3604 (W9.9) puts
+  the check in place and lists every site. The other entries fix them by
+  family.
+- Each family names the facts of `NodeFacts` it owns. The 67 of this track
+  and the 12 of `waist-w9a` are all 79.
+
+- [ ] **R3604 A checked node takes facts after its check has ended**
+
+  Slice W9.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Close a node in `Emitter` when its expression's check returns, and have
+    `record_at` (205 call sites) report a write to a closed one.
+  - List the writes by fact over the corpus, and correct this track's other
+    entries by the list.
+  - Then fix the literals, names, and constants: `ty`, `binding`,
+    `comptime_value`, `lifted_application`, `comptime_display`,
+    `compile_time_load`, `type_operand`, and `failing_assertion`.
+  - Done when the list is in the pivot plan and those facts are never late.
+  - Depends on R3596 (W9.1).
+  - Model: Opus, Planned.
+
+- [ ] **R3605 A conversion is recorded on the value it converts**
+
+  Slice W9.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Make each a node of its own over the value, as upstream's
+    `ExprConversions.cpp` returns a new value.
+  - Facts: `implicit_conversion`, `raise_conversion`,
+    `materialized_temporary`, `copy_place_value_use`, `reference_value_use`,
+    `destroyed_transfer`, `transfer_verdict`, `rebind_assertion`, and
+    `effects`.
+  - Done when none of them is written late.
+  - Depends on R3604 (W9.9).
+  - Model: Opus, Planned.
+
+- [ ] **R3606 A place learns from its consumer how it is read**
+
+  Slice W9.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Return a place as a place, and let the consumer load, borrow, or move it,
+    as upstream's `LValue`, `BValue`, and `RValue` do.
+  - Facts: `place_ty`, `binding_ty`, `reference_result`, `reflected_field`,
+    `interior_reference`, `interior_invalidations`, `field_invocation`,
+    `view_result`, and `index_normalization`.
+  - Done when none of them is written late.
+  - Depends on R3605 (W9.10).
+  - Model: Opus, Planned.
+
+- [ ] **R3607 A call's operands take facts from the call**
+
+  Slice W9.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Facts of the call: `overload_target`, `generic_instantiation`,
+    `bound_instantiation`, `call_transfers`, `selected_call`,
+    `call_conventions`, `borrowed_arguments`, `parameter_attributes`, and
+    `instantiated_callable_contract`.
+  - Facts of its operands and result: `read_temporary_argument`,
+    `borrowed_read_call_place`, `call_place_use`, `pack_borrowed_temporary`,
+    `indirect_result`, `register_passable_result`, `register_passable_read`,
+    and `register_passable_consume`.
+  - Done when none of them is written late.
+  - Depends on R3606 (W9.11).
+  - Model: Opus, Planned.
+
+- [ ] **R3608 A method call's receiver takes facts from the call**
+
+  Slice W9.13 of `docs/pliron-backend-pivot-plan.md`.
+  - Facts: `method_instantiation`, `parameterized_method_call`,
+    `read_place_receiver`, `consumed_receiver`,
+    `implicitly_copied_consuming_receiver`, `receiver_value_result`,
+    `receiver_from_first_argument`, and `call_capture_accesses`.
+  - Done when none of them is written late.
+  - Depends on R3607 (W9.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3609 An operator, a subscript, or a condition is completed after its
+  check**
+
+  Slice W9.14 of `docs/pliron-backend-pivot-plan.md`.
+  - Facts: `operation`, `implicit_operation`, `compare_links`,
+    `truthiness_call`, `truthiness_condition`, `subscript_write_back`,
+    `subscript_store`, `augmented_in_place`, and `setter_value_keyword`.
+  - Done when none of them is written late.
+  - Depends on R3608 (W9.13).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3610 A construction or a display is completed by the type it is
+  consumed at**
+
+  Slice W9.15 of `docs/pliron-backend-pivot-plan.md`.
+  - A display keeps its elements until its consumer names a type, as
+    upstream's `UValue` does.
+  - Facts: `construction`, `spelled_construction`, `display_construction`, and
+    `tuple_unpack_plan`.
+  - Done when none of them is written late.
+  - Depends on R3608 (W9.13).
+  - Model: Opus, Planned.
+
+- [ ] **R3611 A closure's captures are completed after its body**
+
+  Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
+  - Facts: `captures`, `closure_storage`, and `comprehension_bindings`. Sites
+    also include `closure_uses.rs` and the emitter's `closure_analysis.rs`.
+  - Done when no fact in the program is written late, and the check of R3604
+    (W9.9) is an assertion.
+  - Depends on R3609 (W9.14), R3610 (W9.15).
+  - Model: Opus, Planned.
+
+### The Check Emits: Expressions
+
+Track: `waist-w9c`.
+
+Stage W9 of `docs/pliron-backend-pivot-plan.md`, its last part: the check
+emits each expression, and the checked program is deleted. It needs packages
+to hold ops, since an importer emits a package's bodies from its checked nodes
+today.
+
+- [ ] **R3612 The emitter reads an expression's operands from the checked
+  nodes**
+
+  Slice W9.17 of `docs/pliron-backend-pivot-plan.md`.
+  - Each emitter function takes the check's decision and its operands' values,
+    and returns a value, in upstream's classes (`AnyValue`, `LValue`,
+    `BValue`, `RValue`, and `PValue`, `IRValues.h`).
+  - Done when only one walk in `mojito-emit` reads a checked node.
+  - Depends on R3603 (W9.8), R3611 (W9.16).
+  - Model: Opus, Planned.
+
+- [ ] **R3613 An expression typed only to be evaluated leaves records to
+  erase**
+
+  Slice W9.18 of `docs/pliron-backend-pivot-plan.md`.
+  - Emit it into a temporary block, read the block, and erase it, as
+    upstream's `emitExpressionWithoutEvaluatingIt` does.
+  - Sites: the 50 calls of an evaluation or a probe, most in `constraints.rs`,
+    `statements.rs`, and `comptime_validation.rs`.
+  - Done when `probe.rs` and the emitter's undo log are deleted.
+  - Depends on R3612 (W9.17), R3290 (packages hold ops).
+  - Model: Opus, Planned.
+
+- [ ] **R3614 An expression is emitted when its statement ends**
+
+  Slice W9.19 of `docs/pliron-backend-pivot-plan.md`.
+  - Emit each expression of a source program when its check ends. A fact its
+    parent reads comes from the value it returns.
+  - Done when the check of a source program builds no expression node.
+  - Depends on R3613 (W9.18).
+  - Model: Opus, Planned.
+
+- [ ] **R3615 A package's build seals checked nodes for its importers**
+
+  Slice W9.20 of `docs/pliron-backend-pivot-plan.md`.
+  - The build's check emits its bodies into the `lit.package` it writes.
+  - Delete `emitted/seal.rs` (2,276 lines), `unit.rs`, and `closure_uses.rs`.
+    R561 and R611 go with the nodes that named a check's owners.
+  - Done when a package holds no checked node.
+  - Depends on R3614 (W9.19).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3616 The checked program's node tables have no reader left**
+
+  Slice W9.21 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete `NodeFacts`, `EmittedNodes`, `CheckedTables`, `CheckedOp`, and
+    `fact_store.rs`. `CheckedProgram` keeps the declarations until
+    `waist-w10b`.
+  - Invariant 4 of `AGENTS.md` then names the module, not the checked program.
+  - Done when an expression has one form after the check, its ops.
+  - Depends on R3615 (W9.20).
+  - Model: Opus, Not Planned.
+
+### Declarations Are Ops
+
+Track: `waist-w10a`.
+
+Stage W10 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
+declaration is an op, and a small object beside it (`ASTDecl`) resolves its
+signature and body on demand. Mojito's checker has a table for each kind of
+declaration, and the emitter writes the ops from them later.
+
+- A slice leaves the emitted module's text unchanged.
+
+- [ ] **R3617 A struct is a row of the checker's `StructInfo`, copied into its
+  `lit.struct_decl` later**
+
+  Slice W10.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Create the op when the struct's shell registers, with a `StructDecl`
+    wrapper that reads its parameters, fields, and members from the op.
+  - Correct the entries of `waist-w10a` and `waist-w10b`.
+  - Done when `StructInfo` holds nothing the op holds.
+  - Depends on R3616 (W9.21).
+  - Model: Opus, Planned.
+
+- [ ] **R3618 A trait is a row of the checker's `TraitInfo`**
+
+  Slice W10.2 of `docs/pliron-backend-pivot-plan.md`.
+  - As R3617 (W10.1), over `lit.trait_decl`.
+  - Done when `TraitInfo` holds nothing the op holds.
+  - Depends on R3617 (W10.1).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3619 A function's signature is a row of the checker's tables**
+
+  Slice W10.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Create the `lit.fn` op when the signature registers. The body's check
+    fills its region.
+  - Sites: `MethodTable`, `MethodSig`, and the module functions'
+    `DeclarationTable`.
+  - Done when a call reads its callee's signature from the op.
+  - Depends on R3618 (W10.2).
+  - Model: Opus, Planned.
+
+- [ ] **R3620 A `comptime` alias is a row of the checker's tables**
+
+  Slice W10.4 of `docs/pliron-backend-pivot-plan.md`.
+  - As R3617 (W10.1), over `lit.alias_decl`, for a module's alias and a
+    struct's.
+  - Done when an alias is read from its op.
+  - Depends on R3618 (W10.2).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3621 A conformance is recorded in a table, then written as an op**
+
+  Slice W10.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Build the `kgen.conformance` and its witnesses where the check proves the
+    conformance.
+  - Done when `ConformanceFacts` and `DeclarationTables` are deleted.
+  - Depends on R3619 (W10.3), R3620 (W10.4).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3622 A package's declarations are read from their own table format**
+
+  Slice W10.6 of `docs/pliron-backend-pivot-plan.md`.
+  - `interface.rs` (2,251 lines) and `mojito-checked`'s `package.rs` decode
+    rows. Read the declaration from the `lit.package` on first lookup, as
+    upstream's importer does.
+  - Done when both files are deleted.
+  - Depends on R3621 (W10.5).
+  - Model: Opus, Planned.
+
+### Declarations Are Resolved On Demand
+
+Track: `waist-w10b`.
+
+Stage W10 of `docs/pliron-backend-pivot-plan.md`, its last part. Upstream
+collects a file's names, then resolves a signature or a body when something
+needs it (`LazyParsing.md`), with no pass over the syntax before the check.
+
+- [ ] **R3623 Derived methods are written as syntax before the check**
+
+  Slice W10.7 of `docs/pliron-backend-pivot-plan.md`.
+  - `mojito-comptime`'s `synth.rs` (724 lines) writes `copy`, `__hash__`,
+    `__eq__`, `write_to`, and `write_repr_to` as syntax. Emit each where the
+    conformance needs it, as upstream's `StructEmitter` does.
+  - Done when `synth.rs` is deleted.
+  - Depends on R3622 (W10.6).
+  - Model: Opus, Planned.
+
+- [ ] **R3624 An argument's unbound parameters are written into the syntax
+  before the check**
+
+  Slice W10.8 of `docs/pliron-backend-pivot-plan.md`.
+  - `auto_parameterize` (1,841 lines with its submodule) adds the parameters.
+    Add them when the signature resolves, as `Signatures.cpp` does.
+  - Done when it is deleted.
+  - Depends on R3622 (W10.6).
+  - Model: Opus, Planned.
+
+- [ ] **R3625 A pass rewrites a program's syntax before the check**
+
+  Slice W10.9 of `docs/pliron-backend-pivot-plan.md`.
+  - What is left of `mojito-comptime`: `rewrite.rs`, `elab.rs`, `params.rs`,
+    and `pack_qualification.rs`. Each rewrite becomes a decision of the check.
+  - Done when `mojito-comptime` is gone from the workspace.
+  - Depends on R3623 (W10.7), R3624 (W10.8).
+  - Model: Opus, Planned.
+
+- [ ] **R3626 A declaration read too early is typed twice**
+
+  Slice W10.10 of `docs/pliron-backend-pivot-plan.md`.
+  - `demand.rs` abandons an attempt that met a pending declaration, resolves
+    it, and types the item again. Resolve it at the lookup, as upstream's
+    `resolveSignature` does.
+  - A builtin's body folds the same way (R2052).
+  - Done when `DemandDriver` retries nothing.
+  - Depends on R3625 (W10.9), R2052.
+  - Model: Opus, Planned.
+
+- [ ] **R3627 The check hands the compiler a `CheckedProgram` beside its
+  module**
+
+  Slice W10.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Return the module alone. Upstream's parser returns its `ModuleOp`.
+  - Update `AGENTS.md`'s invariants 3 to 5, `docs/architecture.md`, and
+    `docs/symbol-map.md`.
+  - Done when `CheckedProgram` and `mojito-checked` are deleted.
+  - Depends on R3626 (W10.10).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3628 A file is parsed to a whole tree of statements before any is
+  checked**
+
+  Slice W10.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream has no tree of statements. `ParserStmts.cpp` emits each as it
+    parses it, and only an expression has a tree (`ExprNode`), which lasts
+    until it is emitted.
+  - This entry is the planning alone: read what still walks a body's syntax
+    more than once, write the stage that ends it, and file its entries.
+  - Done when the plan is written and its entries are filed.
+  - Depends on R3627 (W10.11).
   - Model: Opus, Planned.
 
 ### Move The Waist: Packages Hold A `lit.package`
@@ -13664,25 +14828,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R751 Explicit-destruction obligations are checked by an AST walk
-  where upstream checks them in its CFG lifetime pass**
-
-  Problem: `explicit_destroy.rs` walks the checked AST and models raise
-  edges, operand consumption, and `try` joins by hand, where upstream
-  reports abandonment from its lifetime pass over the lowered CFG.
-  - Every edge the CFG has must be re-modeled in the walk: R749 added raise
-    points, in-flight operands, and handler joins this way.
-  - MIR already carries those edges, but moving the check below the
-    `CheckedProgram` handoff is a waist decision (AGENTS invariant 5).
-  - Its plan must split the move into one-session slices, each filed as
-    its own entry before any lands.
-  - Probe: `run_explicit_destroy` (`checker.rs`) walks the spliced
-    syntax `splice_desugars` returns, with span-keyed facts; it is the
-    one reader keeping that syntax half alive, which can go with it.
-  - Found while landing R749 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 Upstream's generators keep control flow structured, as `hlcf` region ops,
 until `LowerControlFlow` after elaboration, where Mojito's HIR builds a CFG.

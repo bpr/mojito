@@ -18,8 +18,10 @@ stages that migration (A0 and A1, then W1 to W5, commitment point R3256 (W1.32))
 This document asks the
 question that plan deliberately leaves out: what would it take for Pliron to be
 to Mojito what MLIR is to Mojo, *including above the waist*, and in what order
-should the work happen. The two agree on keeping the AST and `CheckedProgram`;
-they differ in where the remaining distance to Mojo actually lies.
+should the work happen. The two agreed on keeping the AST and `CheckedProgram`
+until 2026-12-24, when that plan's stages W6 to W10 were filed to replace the
+checked program (R3287). They differ in where the remaining distance to Mojo
+actually lies.
 
 ## Direction
 
@@ -374,7 +376,7 @@ Rust line counts are `src` only, excluding tests.
 |---|---|---|
 | lexer, parser, ast, common, module | 11.6 | Reused as is |
 | types, symbol | 6.3 | Mostly reused; parameters gain a symbolic expression form |
-| checker (+ checked handoff) | 37.5 (+2.3) | Name resolution, overloads, trait conformance, and diagnostics carry over. Its output already is emitted ops: the check seals its emitted nodes, each holding its facts as attributes, into the checked tables (R766, R767). What separates them from `lit` ops in regions: nodes are arena slots numbered post-order, not values in regions; the module's and each default wrapper's roots are the nodes the check entered for them, as the module op holds its body ops (R2571), and every fact naming another operation names its node, as an op names its operands' values (R2570); span-keyed copies of per-occurrence facts sit beside the nodes (R2572); and explicit destruction walks syntax (R751). It gains symbolic checking |
+| checker (+ checked handoff) | 37.5 (+2.3) | Name resolution, overloads, trait conformance, and diagnostics carry over. Its output already is emitted ops: the check seals its emitted nodes, each holding its facts as attributes, into the checked tables (R766, R767). What separates them from `lit` ops in regions: nodes are arena slots numbered post-order, not values in regions; the module's and each default wrapper's roots are the nodes the check entered for them, as the module op holds its body ops (R2571), and every fact naming another operation names its node, as an op names its operands' values (R2570); span-keyed copies of per-occurrence facts sit beside the nodes (R2572); and explicit destruction walks syntax (R3593 to R3595, W8.6 to W8.8). It gains symbolic checking |
 | comptime | 17.4 | **Mostly not reusable as code.** The AST-cloning core (`rewrite`/`specialize`/`mono`/`nested`, about 8.7k lines) becomes an elaborator over IR. CTFE-safety rules, the fuel budget, value crossing, and pack/SIMD-width logic carry over, and its tests become the spec |
 | hir | 1.6 | Dropped |
 | mir | 24.8 | Lowering logic (places, partial moves, try regions, calls) is ported. About 6.6k of text writer/parser and 3.9k of verifier are replaced by Pliron op definitions, printer, and verifiers |
@@ -548,7 +550,7 @@ approximate.
 
 | Dialect | Job | Ops / types / attrs | Real names |
 |---|---|---|---|
-| `lit` | Parser output: declarations, calls, places, origins. There is no AST. | 56 / 17 / 26 | `lit.fn`, `lit.call`, `lit.var.decl`, `lit.ref.load`/`store`, `lit.ownership.mark_initialized`/`mark_destroyed`; `!lit.ref<T, origin>`, `!lit.origin`; `#lit.origin.union`/`field`/`subtree`/`mutcast` |
+| `lit` | Parser output: declarations, calls, places, origins. There is no tree of statements, only a short-lived one per expression (`ExprNode`) and an object per declaration (`ASTDecl`). | 56 / 17 / 26 | `lit.fn`, `lit.call`, `lit.var.decl`, `lit.ref.load`/`store`, `lit.ownership.mark_initialized`/`mark_destroyed`; `!lit.ref<T, origin>`, `!lit.origin`; `#lit.origin.union`/`field`/`subtree`/`mutcast` |
 | `kgen` | Program structure and the parametric layer; the canonical IR after checking | 35 / 22 / 86 | `kgen.generator`, `kgen.func`, `kgen.call`, `kgen.param.constant`/`apply`/`yield`, `kgen.struct.extract`; `!kgen.simd`, `!kgen.pointer`, `!kgen.dtype`, `!kgen.string`, `!kgen.param`; `#kgen.param.expr`, `#kgen.dtype.constant` |
 | `pop` | Base operations, parametric before elaboration and concrete after | 73 / 4 / 36 | `pop.add`, `pop.cmp`, `pop.cast`, `pop.load`/`store`, `pop.simd.splat`, `pop.array.gep`, `pop.stack_allocation`; its only types are `!pop.array`, `!pop.union`, `!pop.int_literal`, `!pop.float_literal` |
 | `hlcf` | Structured control flow, run-time and compile-time, every region one block; present before and after elaboration | 20 / 0 / 1 | `hlcf.if`/`if.elifcond.yield`/`switch`/`match`/`for`/`loop`/`break`/`continue`/`yield`/`return`/`unreachable`, `hlcf.comptime.if`/`comptime.for`; `#hlcf.unroll_level` |
@@ -811,16 +813,18 @@ alone.
 
 ## Relationship to the pivot plan
 
-- The pivot plan is right that parser-direct-to-Pliron would discard useful
-  seams, and this assessment does not reopen it.
+- The pivot plan rejected parser-direct-to-Pliron as a first step, for the
+  seams it would discard. Its stages W9 and W10 reopen it, last, once every
+  phase below the check reads the dialects alone.
 - The pivot plan's commitment point, R3256 (W1.32), is below `CheckedProgram`. The
   front-end change it was independent of has landed, so generators reach the
   plan parametric.
 - The pivot plan lacked a parametric layer when this was written. Since
   2026-12-17 it has one: `kgen.generator` bodies, which W1's elaborator clones
   and W2's passes rewrite, in place of `mojito.semantic` and `mojito.core`.
-- What the pivot plan still leaves between Mojito and upstream, a checked
-  program beside the IR and types stored twice, R3287 (W4.12) plans.
+- What W1 to W5 leave between Mojito and upstream, a checked program beside the
+  IR and types stored twice, stages W6 to W10 close (R3287 planned them). The
+  statement tree is what they leave, and R3628 (W10.12) plans it.
 
 ## Sources
 

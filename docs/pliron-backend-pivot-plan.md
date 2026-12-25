@@ -30,7 +30,8 @@ dialects and a lowering from them to LLVM. Stages A2 to A7 below
 parametric layer A2 to A7 lacked and use upstream's dialects in place of
 `mojito.semantic`, `mojito.core`, and `mojito.abi`. Their slices are the
 roadmap's `waist` track (W1 to W3), `waist-w4a` to `waist-w4d` (W4), and
-`waist-w5` (W5). The three questions that plan had to answer:
+`waist-w5` (W5). W6 to W10, filed by R3287 (2026-12-24), go on above `lit`, in
+`waist-w6a` to `waist-w10b`. The three questions that plan had to answer:
 
 | Question | Answer |
 |---|---|
@@ -75,8 +76,8 @@ source -> parse/link/elaborate/check -> CheckedProgram
                                      LLVM IR / object / executable
 ```
 
-`CheckedProgram` remains the language-semantic handoff. Pliron becomes the
-required representation framework below that boundary. The register VM remains
+`CheckedProgram` remains the language-semantic handoff until W9. Pliron becomes
+the required representation framework below that boundary. The register VM remains
 the executable oracle, but it eventually loads verified `kgen.func` ops rather
 than a parallel Rust MIR object model. Ownership and drop elaboration remain
 Mojito passes; moving their IR storage into Pliron does not move their language
@@ -87,9 +88,8 @@ versioned into the canonical textual form of the dialects. Existing artifacts
 continue to load through a compatibility parser. This stage is not
 Mojo's reported parser-direct-to-MLIR frontend: Mojito retains its AST,
 `CheckedProgram`, and explicit semantic checks, which are useful correctness
-boundaries and are not what this migration is for. Closing that part of the
-distance to Mojo is a later question (`docs/pliron-future.md`), not a settled
-difference.
+boundaries and are not what W1 to W5 are for. W6 to W10 close that part of the
+distance to Mojo, all but the statement tree, whose plan is W10.12.
 
 ## What “like Mojo” does and does not mean
 
@@ -289,10 +289,11 @@ analysis, optimization, or multiple lowering paths a stable contract.
   both backends run that. It says nothing about the speed of a VM that walks
   core operations.
 
-### Stages W1 to W5
+### Stages W1 to W10
 
-A2 to A7 planned one switch to a monomorphic core. These replace them, from
-the back of the pipeline to the front.
+A2 to A7 planned one switch to a monomorphic core. W1 to W5 replace them,
+from the back of the pipeline to the front. W6 to W10 close what W4 leaves
+above `lit` (R3287, planned 2026-12-24).
 
 | Stage | What it does | Replaces | Needs bytecode |
 |---|---|---|---|
@@ -301,6 +302,11 @@ the back of the pipeline to the front.
 | W3 | Ownership, drop elaboration, and `lower-lit` run on `lit` | A3 | no |
 | W4 | The checked program lowers straight to `lit`, and MIR is retired | A7 | no |
 | W5 | Packages hold a `lit.package` | none | **yes** |
+| W6 | The passes, the elaborator, the VM, and the LLVM lowering read dialect types, not `Ty` | none | no |
+| W7 | The check types with the dialects' types, and `Ty` is deleted | none | no |
+| W8 | A body is final when its check ends | none | no |
+| W9 | The check emits: bodies, statements, then expressions | none | from W9.18 on |
+| W10 | Declarations are ops, resolved on demand | none | yes, after W9 |
 
 #### Decisions
 
@@ -352,6 +358,35 @@ the back of the pipeline to the front.
    `mojito-symbol`, `mojito-types`, `mojito-dialect`, and `pliron`, every
    edge pointing up the crate list, and never on `mojito-mir`, so the rule
    that it builds no MIR instruction is Cargo's. The root depends on it.
+10. **The check moves above the dialects** (W7), as upstream's `MojoParser`
+    is built on them. `mojito-checked` and `mojito-hir` move with the checker,
+    since a checked fact must hold a dialect's type. No crate from the dialects
+    to the backends depends on the checker, so there is no cycle.
+    - Defining the types in `mojito-types`, on `pliron` alone, would avoid the
+      move. It is rejected, since it puts the dialects' types outside the
+      dialects.
+    - **These edges wait for the owner's approval**, as decision 6's did:
+      `mojito-dialect` to `mojito-native-core` (W6.24), and, asked together at
+      W7.1, `mojito-checker` to `mojito-dialect` and `pliron`,
+      `mojito-checked` to `mojito-dialect` (W7.2), `mojito-comptime` to
+      `mojito-dialect` (W7.19), and `mojito-checker` to `mojito-emit` (W9.1).
+11. **The seam still moves up from the back** in W6 and W7. W6 ends the exports
+    before W7 touches the checker. Starting with the checker would leave every
+    reader below converting back.
+    - `mojito-ir`'s modules move into the dialects before any is ported
+      (W6.2). They read each other in cycles, and a crate below the dialects
+      cannot read what has moved above it.
+    - The rules are ported before the passes and verifiers that ask them
+      (W6.9 to W6.14, then W6.15 to W6.18), or each asker would export again.
+12. **Two copies of the folds and of the type predicates exist** from W6.5 to
+    W7.21, the check's over `Ty` and the dialects'. A fix goes in both, and
+    each port is compared with the original over the corpus. W7.21 deletes the
+    old copy.
+13. **A checked node becomes final before it becomes an op.** W9.9 to W9.16 make
+    every expression final while nodes remain, a family at a time. Emitting a
+    family at a time is rejected: an emitted call's ops would come before
+    those of an operand not yet emitted, which changes evaluation order.
+14. **W6 to W10 record their cost and are not gated on it**, as in decision 5.
 
 "Goldens" in the tables are the cases under `tests/mir_passes`. Every slice
 that moves the import also leaves the object files unchanged: byte-identical
@@ -1095,8 +1130,8 @@ found one session at a time.
 
 #### W4: the checked program lowers to `lit`, and MIR is retired
 
-The AST and `CheckedProgram` stay. R3287 (W4.12) plans what that still leaves
-between Mojito and upstream.
+The AST and `CheckedProgram` stay through W4. W6 to W10 replace the checked
+program.
 
 | Slice | Entry | Work | Stop condition | Depends |
 |---|---|---|---|---|
@@ -1185,7 +1220,7 @@ between Mojito and upstream.
 | W4.11j | R3508 (landed 2026-12-24) | The MIR text and the dialect round trips deleted. With them go what only they read: the import of a whole program and the export of a body, MIR's `lower-memory`, `LoweredMir`, `ConcreteMir`, and the concrete mode of its verifier, the MIR accessors of `CompiledProgram`, the census over MIR, and the shadow's benchmark. `emit-dialect` prints the module the elaborator reads. The round-trip tests of an op have a clean case under `tests/dialect_verifier/` already (W4.11i8 to W4.11i11), so two were ported, on where the lowering places an op and what a module's declarations export. The import of a fragment stays for the elaborator's constants (W4.11c). | Nothing prints MIR. | W4.11f, W4.11i to W4.11i11 |
 | W4.11k | R3509 (landed 2026-12-24) | Re-exports named at their own crates, and a function value named with no `MirInstr`. Landed with `Specializer::name_value` split in two: `name_constant` takes the `Const` a `kgen.param_constant`, a `pop.global_constant`, or a parameter attribute holds, as upstream's `concretizeSymbolsWithin` takes an attribute, and `name_callee` a closure's `FuncSymbolRef`. `struct_field_index`, `CallOperands`, and `matched_parameter_arguments` moved to `mojito-ir`, and the VM keeps its own `RegionFrame`. The capability matrix has one row per op of `DIALECT_OPS`, where seven MIR instructions had none (R3295). | Only the facade depends on `mojito-mir`. | W4.11c, W4.11e, W4.11f |
 | W4.11l | R3510 (landed 2026-12-24) | Delete `mojito-mir` and the facade's `mojito::mir`. Landed with the values an op holds renamed in `mojito-ir` (`Place`, `PlaceLoan`, `CallParamArg`, `GetWitness`, `OpLoc`, and the rest that kept a `Mir` prefix), and with the table of core ops gone: each op declares its own effects (`effects::MemoryEffectsInterface`), as upstream's implement `MemoryEffectOpInterface`, where `CORE_OPS` listed them by MIR's mnemonics, and `DIALECT_OPS` no longer carries a MIR form. Contrary to this plan, `lowering_detail::place_for_lowering` stays: it gives each op the one location the emitter does not yet write, which is R3160's. | **The crate is gone.** | W4.11a to W4.11k |
-| W4.12 | R3287 | Plan what is left above `lit`: types and parameters stored twice, and a checked program upstream has no counterpart for. | Its stages are filed. | W4.11l |
+| W4.12 | R3287 (landed 2026-12-24) | Plan what is left above `lit`: types and parameters stored twice, and a checked program upstream has no counterpart for. Landed as stages W6 to W10 below, with what was measured for them. | Its stages are filed. | W4.11l |
 
 #### W5: packages hold a `lit.package`
 
@@ -1201,10 +1236,144 @@ package's checked syntax.
 | W5.3 | R3290 | Delete the old package format. | One format remains. | W5.2 |
 | W5.4 | R3522 | Finish a package's bodies in the program's context, in place of one of their own. | A compile has one context. | W4.11i5, W4.11i6 |
 
+#### W6: types, parameters, and declarations below the check are the dialects'
+
+| Slice | Entry | Issue | Stop condition | Depends |
+|---|---|---|---|---|
+| W6.1 | R3538 | A pass reads a Pliron type by building a whole `Ty` from it. | `types.rs` and `callees.rs` export no type to answer a query of their own, and the counts are in the pivot plan. | none |
+| W6.2 | R3539 | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
+| W6.3 | R3540 | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. | No file under `transforms/` looks a struct, a field, or an alias up in `Declarations` itself. | W6.1, W6.2 |
+| W6.4 | R3541 | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. | No file under `transforms/` looks one up in `Declarations` itself. | W6.3 |
+| W6.5 | R3542 | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. | Each operator folds alike in both forms over the operators the corpus's modules hold, and no pass folds through an export. | W6.1 |
+| W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5 |
+| W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2, W6.5 |
+| W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.6, W6.7 |
+| W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.3, W6.6, W6.7 |
+| W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
+| W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
+| W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
+| W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
+| W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
+| W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
+| W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
+| W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
+| W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type`. | W6.13, W6.14 |
+| W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
+| W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
+| W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.20 |
+| W6.22 | R3559 | An instance is keyed by its parameters as Rust values. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.13, W6.21 |
+| W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22 |
+| W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11; waits on the owner's approval |
+| W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
+| W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24 |
+| W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
+| W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
+
+#### W7: the check types with the dialects' types
+
+| Slice | Entry | Issue | Stop condition | Depends |
+|---|---|---|---|---|
+| W7.1 | R3566 | The checker sits below the dialects, where upstream's parser sits above them. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores); waits on the owner's approval |
+| W7.2 | R3567 | The checked facts sit below the dialects, so none can hold a dialect's type. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
+| W7.3 | R3568 | The checker has no wrapper over a dialect type. | Each query answers as `Ty`'s does over the types of the corpus's checked programs. | W7.2 |
+| W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
+| W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3, R2144 (one generator type) |
+| W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3 |
+| W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
+| W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
+| W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.8 |
+| W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
+| W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
+| W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
+| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind`. | W7.10, W7.11, W7.12 |
+| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.13 |
+| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14, R589 (a method's reference contract is its argument types) |
+| W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
+| W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
+| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14 |
+| W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
+| W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
+| W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.20 |
+| W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
+
+#### W8: a body is final when its check ends
+
+| Slice | Entry | Issue | Stop condition | Depends |
+|---|---|---|---|---|
+| W8.1 | R3588 | A callee's loans are inferred from its body, where upstream reads them from its signature. | The list and the pin's answers are in the pivot plan, and this track's other entries agree with it. | W7.17 |
+| W8.2 | R3589 | A call replays the effects inferred from its callee's body. | No body's check writes a fact its caller's check reads. | W8.1 |
+| W8.3 | R3590 | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
+| W8.4 | R3591 | A pass over the checked program settles how each reference result is read. | Both functions are deleted. | W8.3 |
+| W8.5 | R3592 | Conformances are collected for the emitter after every body is checked. | A body's facts can be read before the next body is checked. | W8.3 |
+| W8.6 | R3593 | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
+| W8.7 | R3594 | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
+| W8.8 | R3595 | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
+
+#### W9: the check emits
+
+| Slice | Entry | Issue | Stop condition | Depends |
+|---|---|---|---|---|
+| W9.1 | R3596 | The emitter runs after the whole program is checked. | `emit_program` takes no whole `CheckedProgram`. | W7.22, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
+| W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1 |
+| W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
+| W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
+| W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
+| W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
+| W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
+| W9.8 | R3603 | The region tree has no reader left. | The crate is gone from the workspace. | W9.7 |
+| W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1 |
+| W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
+| W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
+| W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
+| W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
+| W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
+| W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
+| W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and the check of R3604 (W9.9) is an assertion. | W9.14, W9.15 |
+| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.8, W9.16 |
+| W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
+| W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
+| W9.20 | R3615 | A package's build seals checked nodes for its importers. | A package holds no checked node. | W9.19 |
+| W9.21 | R3616 | The checked program's node tables have no reader left. | An expression has one form after the check, its ops. | W9.20 |
+
+#### W10: declarations are ops, resolved on demand
+
+| Slice | Entry | Issue | Stop condition | Depends |
+|---|---|---|---|---|
+| W10.1 | R3617 | A struct is a row of the checker's `StructInfo`, copied into its `lit.struct_decl` later. | `StructInfo` holds nothing the op holds. | W9.21 |
+| W10.2 | R3618 | A trait is a row of the checker's `TraitInfo`. | `TraitInfo` holds nothing the op holds. | W10.1 |
+| W10.3 | R3619 | A function's signature is a row of the checker's tables. | A call reads its callee's signature from the op. | W10.2 |
+| W10.4 | R3620 | A `comptime` alias is a row of the checker's tables. | An alias is read from its op. | W10.2 |
+| W10.5 | R3621 | A conformance is recorded in a table, then written as an op. | `ConformanceFacts` and `DeclarationTables` are deleted. | W10.3, W10.4 |
+| W10.6 | R3622 | A package's declarations are read from their own table format. | Both files are deleted. | W10.5 |
+| W10.7 | R3623 | Derived methods are written as syntax before the check. | `synth.rs` is deleted. | W10.6 |
+| W10.8 | R3624 | An argument's unbound parameters are written into the syntax before the check. | It is deleted. | W10.6 |
+| W10.9 | R3625 | A pass rewrites a program's syntax before the check. | `mojito-comptime` is gone from the workspace. | W10.7, W10.8 |
+| W10.10 | R3626 | A declaration read too early is typed twice. | `DemandDriver` retries nothing. | W10.9, R2052 |
+| W10.11 | R3627 | The check hands the compiler a `CheckedProgram` beside its module. | `CheckedProgram` and `mojito-checked` are deleted. | W10.10 |
+| W10.12 | R3628 | A file is parsed to a whole tree of statements before any is checked. | The plan is written and its entries are filed. | W10.11 |
+
 #### What is measured and what is estimated
 
+- What R3287 measured for W6 to W10, on 2026-12-24:
+  - Of the 2,118 `assets/ok` programs, 2,113 are checked in one round and 5 in
+    two, and the standard library's build takes two. So W8 removes a mechanism
+    few programs use.
+  - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
+    emitter's copying of types costs almost nothing, so these stages are for
+    structure, not speed.
+  - `NodeFacts` has 79 facts. The `waist-w9a` and `waist-w9b` entries name each
+    once.
+  - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
+    386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
+    times.
+- Not yet known of W6 to W10, and the entry that asks:
+  - whether a type's payload can be borrowed with no guard (W6.1);
+  - which inferred effects the pin's declared types already express (W8.1);
+  - how many of the 205 `record_at` calls write to a node whose check has
+    ended (W9.9).
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
+  In W6 to W10 the first entry of each part does.
 - W1.18 to W1.25 divide as W1.17's census measured them, above.
 - Pliron's speed at cloning regions and at running these passes is unknown.
   The passes are outside criterion 3's comparison, so W1.13 and W1.27 also
@@ -1224,6 +1393,9 @@ A7's conditions stand, read against the dialects:
 - default builds remain LLVM-free and have acceptable compile time and memory;
 - crash reports can print a minimized canonical IR and pass pipeline;
 - Mojito has a documented response if Pliron becomes unmaintained.
+
+W6 to W10 add one: a type, a parameter, a declaration, and an expression each
+have one form after the check.
 
 ## Build and distribution
 
@@ -1258,6 +1430,7 @@ A7's conditions stand, read against the dialects:
 | Canonical text cost | printing and re-parsing a module costs more than the budget | Fired. A1's canonical form is a print and a parse into a fresh context, about 0.12 to 0.18 ms per operation in a release build, which alone breaks the 20% budget once a closure reaches several thousand operations. Pliron 0.20.0 needs no parse: clone into a fresh context and print (#309) for text, `operation_hash` for equality; A1's focused lane rerun with a hash per compile passes every row, Gate ×64 1.09 (2026-12-11, `docs/notes/pliron-a1.md` "Focused lane rerun"). |
 | Framework introspection gaps | a closed inventory cannot be read back from the framework | A1 found no public enumeration of a dialect's operations at the pin, and a string printer its parser cannot read back. Both are worked around; the enumeration is merged upstream (pliron#331). |
 | Op arena doubling | a module passes 262,144 ops | Pliron's op arena doubles there and never shrinks. `trait_defaults` ×16 peaks at 255,909 live ops after `lower-global-pop-to-llvm`, with the import above the inliner as before it; the inliner's own peak is 223,703 (R3237, W1.13). Raw instances hold more once the elaborator moves. Both inliner copies now erase each function their walk left dead, as upstream's `AutomaticInline` does (R3310); dropping dead instances before inlining is the elaborator's work (W1.17 on). |
+| Two copies of a fold or a type predicate | a fix lands in one | From W6.5 to W7.21 a fix goes in both (decision 12). Each port is compared with the original over the corpus, and W7.21 deletes the original. |
 | Two copies of a pass | a fix lands in one | From R3227 (W1.3) to R3263 (W2.6) a fix goes in both, and the cases both run catch a miss. |
 | Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | Fired: R3251 measured 1.60 in time on the focused lane and 1.65 on the corpus lane, met in heap. The owner made the criterion a measurement (decision 5), so R3255 (W1.31) waits only on R3330's refusal, R3328 landed as an optimization, and R3329 found the rest not worth fixing. Less `place_for_lowering` the corpus lane is at 1.17 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "What R3251 measured"). |
 | False Mojo analogy | architecture expands toward GPU goals ahead of their schedule | scope goals explicitly; add hardware dialects only behind demonstrated programs and funding. |
@@ -1266,8 +1439,9 @@ A7's conditions stand, read against the dialects:
 
 - **Immediate replacement of MIR:** too much simultaneous change, destroys the
   oracle boundary, and makes failures impossible to localize.
-- **Parser direct to Pliron:** copies a reported Mojo choice without Mojito's
-  needs; it would erase valuable AST and checked-semantic seams.
+- **Parser direct to Pliron as a first step:** nothing below would have been
+  ready to read its ops. W9 and W10 reach it last, once every phase below the
+  check reads the dialects alone.
 - **LLVM dialect as the stable waist:** loses ownership, nominal, exact literal,
   structured exception, and target-independent facts too early.
 - **A one-to-one mechanical MIR dialect forever:** adds framework overhead

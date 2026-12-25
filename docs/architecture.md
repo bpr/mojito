@@ -3535,8 +3535,8 @@ for them (`EmittedNodes::roots`, recorded as `check_module_block` enters each
 root statement, and `EmittedNodes::wrapper_bodies`, by the wrapper's position),
 as upstream's module op holds its body ops, and the seal splices each root's
 desugar as it does every body's. `explicit_destroy` still walks the spliced
-syntax with span-keyed facts (R751), the one reader left of the syntax half of
-`desugar::splice_desugars`. An overload candidate — of a free call or of an
+syntax with span-keyed facts (R3593 to R3595), the one reader left of the
+syntax half of `desugar::splice_desugars`. An overload candidate — of a free call or of an
 overloaded function value — is checked inside `Checker::probe`
 (`checker/probe.rs`): every store journals what a write displaces while a probe
 is open, and closing it restores those values and truncates the log (and the
