@@ -1,13 +1,13 @@
 //! The generated native capability matrix (roadmap: native backend, Stage 5).
 //!
-//! Renders `conformance/pliron-capability.tsv`: one row per MIR
-//! instruction mnemonic, one per checked-type constructor spelling, and one
-//! per exported runtime symbol. The instruction and type tables are
-//! maintained here, the first mechanically pinned against the canonical
-//! mnemonics ([`mojito_mir::mir::INSTRUCTION_MNEMONICS`]) — a new MIR
-//! instruction fails the pin until it receives an explicit capability
-//! decision — while the runtime section derives directly from the `rt_abi`
-//! contract tables, `since` versions included.
+//! Renders `conformance/pliron-capability.tsv`: one row per op the dialects
+//! register, one per checked-type constructor spelling, and one per exported
+//! runtime symbol. The op and type tables are maintained here, the first
+//! pinned against the dialects' op registry
+//! ([`mojito_dialect::inventory::DIALECT_OPS`]) — a new op fails the pin
+//! until it receives an explicit capability decision — while the runtime
+//! section derives directly from the `rt_abi` contract tables, `since`
+//! versions included.
 
 use mojito_native::native::rt_abi::{MJRT_ABI_VERSION, RT_DATA_SYMBOLS, RT_SYMBOLS};
 use mojito_types::types::ScalarKind;
@@ -15,10 +15,10 @@ use mojito_types::types::ScalarKind;
 /// Render the complete capability matrix in its canonical TSV form.
 pub fn matrix() -> String {
     let mut out = String::from(
-        "# Pliron native capability matrix (generated; schema-version 1).\n\
+        "# Pliron native capability matrix (generated; schema-version 2).\n\
          # One row per capability subject:\n\
          #   section <TAB> subject <TAB> status <TAB> note\n\
-         # section: instruction (MIR mnemonic) |\n\
+         # section: op (registered dialect op) |\n\
          #          type (checked-type constructor spelling) |\n\
          #          runtime (exported mojito-runtime symbol)\n\
          # status: supported | partial (the note states the lowered condition) |\n\
@@ -26,8 +26,8 @@ pub fn matrix() -> String {
          # Regenerate: UPDATE_EXPECT=1 CARGO_WORKSPACE_DIR=$PWD \\\n\
          #   cargo nextest run --features backend-pliron capability_matrix\n",
     );
-    for (subject, status, note) in INSTR_CAPABILITIES {
-        push_row(&mut out, "instruction", subject, *status, note);
+    for (subject, status, note) in OP_CAPABILITIES {
+        push_row(&mut out, "op", subject, *status, note);
     }
     for (subject, status, note) in TYPE_CAPABILITIES {
         push_row(&mut out, "type", subject, *status, note);
@@ -71,438 +71,532 @@ impl CapabilityStatus {
     }
 }
 
-/// Per-instruction capability, in
-/// [`mojito_mir::mir::INSTRUCTION_MNEMONICS`] order (pinned by the
-/// module tests).
+/// Per-op capability: one row per op the dialects register, in the order of
+/// [`mojito_dialect::inventory::DIALECT_OPS`] (pinned by the module tests).
 ///
 /// `partial` rows state the lowered condition; a `supported` row may still
-/// reject a malformed artifact (untyped registers, missing blocks) — those are
-/// verifier-level anomalies, not capability gaps.
-pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
+/// reject a malformed module, a verifier-level anomaly and no capability gap.
+pub const OP_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
-        "loans.establish",
-        CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
+        "builtin.module",
+        CapabilityStatus::Supported,
+        "the module itself, which stays",
+    ),
+    ("kgen.generator", CapabilityStatus::Unsupported, ELABORATED),
+    (
+        "kgen.func",
+        CapabilityStatus::Supported,
+        "an `llvm.func` by the function's native signature",
     ),
     (
-        "interiors.invalidate",
+        "kgen.extern_generator",
         CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
+        ELABORATED,
     ),
     (
-        "ref.make",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to its place's address; one that survives rejects",
+        "hlcf.return",
+        CapabilityStatus::Supported,
+        "the native return: a scalar, an sret or outcome store, or nothing",
+    ),
+    ("lit.trait_decl", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("lit.fn", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("lit.struct_decl", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("lit.struct_field", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("lit.alias_decl", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("kgen.conformance", CapabilityStatus::Supported, TYPE_SYMBOL),
+    ("kgen.witness", CapabilityStatus::Supported, TYPE_SYMBOL),
+    (
+        "hlcf.if",
+        CapabilityStatus::Supported,
+        "a conditional branch into its regions, its results arguments of the block after it",
     ),
     (
-        "ref.read",
+        "hlcf.if_elifcond_yield",
+        CapabilityStatus::Supported,
+        "a conditional branch to its arm or to the next condition",
+    ),
+    ("hlcf.yield", CapabilityStatus::Supported, BRANCH),
+    (
+        "hlcf.loop",
+        CapabilityStatus::Supported,
+        "a branch into its body, its arguments and results block arguments",
+    ),
+    ("hlcf.break", CapabilityStatus::Supported, BRANCH),
+    ("hlcf.continue", CapabilityStatus::Supported, BRANCH),
+    (
+        "hlcf.match",
+        CapabilityStatus::Supported,
+        "a branch into its first case, each case a block entered with its arguments",
+    ),
+    ("hlcf.match_next", CapabilityStatus::Supported, BRANCH),
+    ("hlcf.match_complete", CapabilityStatus::Supported, BRANCH),
+    (
+        "hlcf.comptime_if",
         CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.load`; one that survives rejects",
+        ELABORATED,
     ),
     (
-        "value.copy",
+        "hlcf.comptime_yield",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "hlcf.comptime_for",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "hlcf.comptime_for_break",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "hlcf.comptime_for_continue",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "hlcf.unreachable",
+        CapabilityStatus::Supported,
+        "`llvm.trap` then `llvm.unreachable`",
+    ),
+    (
+        "lit.try",
+        CapabilityStatus::Supported,
+        "a branch into its body, each handler a block its raises enter",
+    ),
+    ("lit.try_yield", CapabilityStatus::Supported, BRANCH),
+    ("lit.try_raise", CapabilityStatus::Supported, BRANCH),
+    (
+        "lit.error_return",
         CapabilityStatus::Partial,
-        "compiled `__copyinit__` only; raising or uncompiled copy constructors reject",
+        "the function's error slot returned through its tagged outcome; a typed error with fields rejects (R2093)",
     ),
     (
-        "value.move",
-        CapabilityStatus::Unsupported,
-        "the elaborator calls or erases every register move; one that survives rejects",
-    ),
-    (
-        "value.rebind",
-        CapabilityStatus::Unsupported,
-        "the elaborator judges and erases every rebind; one that survives rejects",
-    ),
-    (
-        "ref.write",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects",
-    ),
-    (
-        "closure.make",
+        "kgen.call",
         CapabilityStatus::Partial,
-        "two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses",
+        "a direct `llvm.call` by its callee's native signature, a raising one's outcome branched on; a callee the module does not define, and a raise edge into the slot of a typed error with fields (R2093), reject",
     ),
     (
-        "lifetime.keep_alive",
-        CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
-    ),
-    (
-        "const",
+        "kgen.call_indirect",
         CapabilityStatus::Partial,
-        "Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values",
+        "an `llvm.call` through the `{invoke, env}` value by its contract; a generic callable value rejects",
+    ),
+    ("kgen.call_param", CapabilityStatus::Unsupported, ELABORATED),
+    (
+        "mojito.call_method",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
     ),
     (
-        "store_to_mem",
+        "kgen.param_constant",
+        CapabilityStatus::Partial,
+        "scalars, `DType`s, strings, pointers, aggregates, and function references; a zero-sized value, a numeric literal included, is an `llvm.undef` empty struct; an open value rejects",
+    ),
+    (
+        "mojito.literal_materialize",
+        CapabilityStatus::Unsupported,
+        "canonicalization folds it over the literal its type carries; one that survives rejects",
+    ),
+    (
+        "mojito.store_to_mem",
         CapabilityStatus::Unsupported,
         "compile-time memory has no run-time form; only a lifted compile-time evaluation holds one",
     ),
     (
-        "literal.materialize",
-        CapabilityStatus::Partial,
-        "`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects",
-    ),
-    (
-        "scalar.cast",
-        CapabilityStatus::Unsupported,
-        "`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects",
-    ),
-    (
-        "pointer.convert",
-        CapabilityStatus::Supported,
-        "a `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one `ptr`; the copy is the identity",
-    ),
-    (
-        "pop",
-        CapabilityStatus::Partial,
-        "upstream's `pop` lane ops over SIMD or `index` registers (VM-exact per lane), `!kgen.string` reads, and `!kgen.dtype` code conversions; a `pop` over another register type, or an op bool lanes do not define, rejects",
-    ),
-    (
-        "llvm.intrinsic",
-        CapabilityStatus::Partial,
-        "a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset, over SIMD or Bool registers or a register pack's literal struct; a name outside the subset rejects",
-    ),
-    (
-        "external_call",
-        CapabilityStatus::Partial,
-        "a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects",
-    ),
-    (
-        "atomic",
-        CapabilityStatus::Partial,
-        "LLVM's atomic load, store, atomicrmw, cmpxchg, and fence over an integer, float, or pointer element; `unordered` lowers monotonic and a weak cmpxchg strong; an element of another type rejects",
-    ),
-    (
-        "is_run_in_comptime_interpreter",
+        "kgen.is_run_in_comptime_interpreter",
         CapabilityStatus::Supported,
         "the constant `false`: compiled code never runs in the comptime interpreter",
     ),
     (
         "kgen.source_loc",
-        CapabilityStatus::Unsupported,
-        "`source_locations` folds every site to its constants after inlining; one that survives rejects",
-    ),
-    (
-        "var.use",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.load`, the slot's address, or its constructor's call; one that survives rejects",
-    ),
-    (
-        "var.declare",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to the slot's `pop.stack_allocation`; one that survives rejects",
-    ),
-    (
-        "place.move",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects",
-    ),
-    (
-        "var.store",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects",
-    ),
-    (
-        "unary",
-        CapabilityStatus::Partial,
-        "checked scalar operand types",
-    ),
-    (
-        "binary",
-        CapabilityStatus::Partial,
-        "checked scalar operand types plus pointer `+` element arithmetic; nominal left operands monomorphize to operator-method calls; other forms reject",
-    ),
-    (
-        "call",
-        CapabilityStatus::Partial,
-        "positional and keyword arguments (including `mut`/`ref` places) with constant defaults, plus conversion-dunder rewrites, and the `Pointer` allocation family; value param-args reject",
-    ),
-    (
-        "call.indirect",
-        CapabilityStatus::Partial,
-        "contract-bound positional and keyword arguments through `{invoke, env}` values, raising contracts and collected `*args`/`**kwargs` included; reference returns and generic callable values reject; a struct callee is a verifier error, its call being a `__call__` method call",
-    ),
-    (
-        "call.method",
-        CapabilityStatus::Partial,
-        "positional and keyword contracts on compiled targets, the scalar `__floor__`/`__ceil__`/`__trunc__` intrinsics, the `Writer.write`/`write_to` display dispatches, and the String struct-to-literal bridge; a reference-returning `__next__`'s copy adapter copies the referent out by the `__copyinit__` it names, as a `for` loop's raising `__next__` call does",
-    ),
-    (
-        "pointer.take",
-        CapabilityStatus::Unsupported,
-        "`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects",
-    ),
-    (
-        "pointer.destroy",
-        CapabilityStatus::Unsupported,
-        "`lower-lit` makes it its destructor's call or the `Deinitable` witness call; one that survives rejects",
-    ),
-    (
-        "field.get",
-        CapabilityStatus::Partial,
-        "layoutable base aggregates",
-    ),
-    (
-        "index.get",
-        CapabilityStatus::Unsupported,
-        "the emitter names every subscript as the call of its accessor; one that survives rejects",
-    ),
-    (
-        "index.multi",
-        CapabilityStatus::Unsupported,
-        "the emitter names every subscript as the call of its accessor; one that survives rejects",
-    ),
-    (
-        "index.multi_set",
-        CapabilityStatus::Unsupported,
-        "the emitter names every subscript as the call of its accessor; one that survives rejects",
-    ),
-    (
-        "place.store",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.store` to the place's address; one that survives rejects",
-    ),
-    (
-        "place.store_ref",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.store` of the reference; one that survives rejects",
-    ),
-    (
-        "place.load",
-        CapabilityStatus::Unsupported,
-        "`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects",
-    ),
-    (
-        "tuple.make",
         CapabilityStatus::Supported,
-        "typed element lists; variadic call sites build packs by relocation",
-    ),
-    (
-        "struct.create",
-        CapabilityStatus::Supported,
-        "the struct's storage built from its field values; a literal struct's from its elements, a `!lit.ref.pack`'s one address per element, the `!kgen.struct` of pointers upstream lowers it to",
-    ),
-    (
-        "array.create",
-        CapabilityStatus::Supported,
-        "the `!pop.array` storage built from its element values",
-    ),
-    (
-        "lit.ref.pack.create",
-        CapabilityStatus::Unsupported,
-        "lower-lit makes it a `struct.create`; one that survives rejects",
-    ),
-    (
-        "kgen.struct.load_indirect",
-        CapabilityStatus::Unsupported,
-        "the elaborator spreads every pack load; one that survives rejects",
-    ),
-    (
-        "struct.extract",
-        CapabilityStatus::Partial,
-        "a closed constant index (the elaborator closes a parametric one), the element read at its composed offset; an unclosed index rejects",
-    ),
-    (
-        "array.repeat",
-        CapabilityStatus::Supported,
-        "fresh `!pop.array` storage holding the value at every element's stride",
-    ),
-    (
-        "array.get",
-        CapabilityStatus::Partial,
-        "a closed constant index (the elaborator closes a parametric one), the element read at its stride; an unclosed index rejects",
-    ),
-    (
-        "array.replace",
-        CapabilityStatus::Partial,
-        "a closed constant index, a fresh copy of the storage with the element stored at its stride; an unclosed index rejects",
-    ),
-    (
-        "array.gep",
-        CapabilityStatus::Supported,
-        "the element's address at its stride from the array's `ptr`; no load, no bound check",
+        "the constants of the site its inline count names, or of the outermost",
     ),
     (
         "pop.stack_allocation",
-        CapabilityStatus::Supported,
-        "entry storage for one value of the pointee, hoisted to the function's entry",
-    ),
-    (
-        "pop.stack_alloc.lifetime.start",
         CapabilityStatus::Partial,
-        "nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.start` (R3143)",
+        "entry storage for one value of its element; storage outside the generic address space rejects",
     ),
     (
-        "pop.stack_alloc.lifetime.end",
+        "pop.stack_alloc_lifetime_start",
         CapabilityStatus::Partial,
-        "nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.end` (R3143)",
+        LIFETIME_MARKER,
     ),
     (
-        "kgen.struct.gep",
-        CapabilityStatus::Supported,
-        "the field's address at its offset in the struct's normative layout; no load",
+        "pop.stack_alloc_lifetime_end",
+        CapabilityStatus::Partial,
+        LIFETIME_MARKER,
     ),
     (
         "pop.load",
         CapabilityStatus::Partial,
-        "typed result registers; a by-address read of an aggregate copies its bytes",
+        "a scalar loaded or an aggregate's bytes copied, atomic when it carries an ordering; an atomic element that is no integer, float, or pointer rejects",
     ),
     (
         "pop.store",
         CapabilityStatus::Partial,
-        "typed value registers; a store through an error allocation's address stages the raise as an `MjError`",
+        "a scalar stored or an aggregate's bytes copied, atomic when it carries an ordering; an atomic element that is no integer, float, or pointer rejects",
     ),
     (
-        "pop.variant.bitcast",
+        "kgen.struct_gep",
+        CapabilityStatus::Supported,
+        "the field's address at its offset in the struct's normative layout; no load",
+    ),
+    (
+        "pop.array_gep",
+        CapabilityStatus::Supported,
+        "the element's address at its stride from the array's `ptr`; no load, no bound check",
+    ),
+    ("pop.pointer_bitcast", CapabilityStatus::Supported, RETYPED),
+    (
+        "pop.global_constant",
+        CapabilityStatus::Supported,
+        "the address of a read-only global holding its value's image",
+    ),
+    (
+        "pop.variant_bitcast",
         CapabilityStatus::Supported,
         "the payload's address at the normative Variant layout's payload offset; no tag check",
     ),
     (
-        "pop.variant.discr_gep",
-        CapabilityStatus::Supported,
-        "the `u32` tag's address at offset 0 of the normative Variant layout",
+        "pop.variant_discr_gep",
+        CapabilityStatus::Unsupported,
+        "no concrete program holds one; one that survives rejects",
     ),
     (
-        "variant.make",
-        CapabilityStatus::Supported,
-        "tagged aggregate construction over the normative Variant layout",
-    ),
-    (
-        "variant.is",
-        CapabilityStatus::Supported,
-        "checked tag comparison",
-    ),
-    (
-        "variant.tag",
+        "mojito.variant_tag",
         CapabilityStatus::Supported,
         "the active alternative's discriminant widened to `Int`",
     ),
     (
-        "variant.get",
-        CapabilityStatus::Supported,
-        "checked payload projection",
-    ),
-    (
-        "variant.take",
-        CapabilityStatus::Supported,
-        "consuming payload extraction, whatever the tag",
-    ),
-    (
-        "variant.copy",
-        CapabilityStatus::Supported,
-        "fresh storage holding the alternative, its payload copied in place by the `__copyinit__` named, or bytewise where none is",
-    ),
-    (
-        "simd.make",
-        CapabilityStatus::Supported,
-        "width-1 scalar aliases; multi-lane values assemble a fixed vector (insertelement/splat) with VM-exact lane conversion into lane-aligned storage",
-    ),
-    (
-        "simd.cast",
+        "kgen.variant_create",
         CapabilityStatus::Partial,
-        "vector int rewrap and f64-mediated float conversion; float-to-int converts the whole vector inside the exactly-convertible range and saturates at i128 lane by lane outside it; bool casts reject in the checker",
+        "tagged storage over the normative Variant layout; a payload moved by a raising constructor rejects",
     ),
     (
-        "simd.bitcast",
+        "kgen.variant_is",
         CapabilityStatus::Supported,
-        "the operand's bits reinterpreted as the target type of the same total width, one LLVM `bitcast` over the compute types (a `bool` lane is an `i1`), so it matches the VM's `simd_bitcast` bit for bit",
+        "one tag comparison",
     ),
     (
-        "simd.shuffle",
+        "kgen.variant_get",
+        CapabilityStatus::Supported,
+        "the payload read behind a tag check that traps",
+    ),
+    (
+        "mojito.variant_take",
+        CapabilityStatus::Supported,
+        "the payload read whatever the tag",
+    ),
+    (
+        "mojito.variant_copy",
+        CapabilityStatus::Partial,
+        "fresh storage holding the alternative, its payload copied by the `__copyinit__` named, or bytewise where none is; a raising or undefined constructor rejects",
+    ),
+    ("lit.ref_to_pointer", CapabilityStatus::Supported, RETYPED),
+    (
+        "mojito.pointer_convert",
+        CapabilityStatus::Supported,
+        RETYPED,
+    ),
+    (
+        "kgen.struct_create",
+        CapabilityStatus::Supported,
+        "the struct's storage built from its field values; a register-passable struct of one field is that field",
+    ),
+    (
+        "kgen.struct_extract",
+        CapabilityStatus::Supported,
+        "the element read at its offset in the literal struct",
+    ),
+    (
+        "kgen.struct_concat",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "kgen.struct_load_indirect",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "mojito.field_get",
+        CapabilityStatus::Supported,
+        "the named field read at its offset in the struct's normative layout",
+    ),
+    (
+        "mojito.closure_make",
+        CapabilityStatus::Supported,
+        "a two-word `{invoke, env}` value over its per-target thunk, its environment a frame-local record of the captured addresses",
+    ),
+    ("pop.add", CapabilityStatus::Partial, LANES),
+    ("pop.sub", CapabilityStatus::Partial, LANES),
+    ("pop.mul", CapabilityStatus::Partial, LANES),
+    ("pop.div", CapabilityStatus::Partial, LANES),
+    ("pop.floordiv", CapabilityStatus::Partial, LANES),
+    ("pop.shl", CapabilityStatus::Partial, SHIFT_LANES),
+    ("pop.shr", CapabilityStatus::Partial, SHIFT_LANES),
+    ("pop.simd_and", CapabilityStatus::Partial, INTEGER_LANES),
+    ("pop.simd_or", CapabilityStatus::Partial, INTEGER_LANES),
+    ("pop.simd_xor", CapabilityStatus::Partial, INTEGER_LANES),
+    (
+        "pop.cmp",
+        CapabilityStatus::Partial,
+        "one `icmp` or `fcmp`, a vector of flags over multi-lane lanes; an ordering of `DType`s or addresses rejects",
+    ),
+    (
+        "pop.neg",
+        CapabilityStatus::Partial,
+        "signed integer and float lanes; other lanes reject",
+    ),
+    ("pop.rem", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.abs", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.round", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.floor", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.ceil", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.trunc", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.fma", CapabilityStatus::Partial, LANE_FUNCTION),
+    ("pop.max", CapabilityStatus::Partial, LANE_ORDER),
+    ("pop.min", CapabilityStatus::Partial, LANE_ORDER),
+    ("pop.string_size", CapabilityStatus::Supported, STRING_FIELD),
+    (
+        "pop.string_address",
+        CapabilityStatus::Supported,
+        STRING_FIELD,
+    ),
+    ("pop.dtype_to_ui8", CapabilityStatus::Supported, IDENTITY),
+    ("pop.dtype_from_ui8", CapabilityStatus::Supported, IDENTITY),
+    (
+        "pop.pointer_to_index",
+        CapabilityStatus::Supported,
+        "the address as an `i64`",
+    ),
+    (
+        "pop.offset",
+        CapabilityStatus::Supported,
+        "the address `index` elements on, checked before its first use by `guard-pointer-offsets`",
+    ),
+    ("pop.cast_to_builtin", CapabilityStatus::Supported, IDENTITY),
+    (
+        "pop.cast_from_builtin",
+        CapabilityStatus::Supported,
+        IDENTITY,
+    ),
+    (
+        "pop.select",
+        CapabilityStatus::Supported,
+        "one `select` of two scalars, or of two aggregates' addresses whose chosen bytes are copied",
+    ),
+    ("index.add", CapabilityStatus::Supported, INDEX),
+    ("index.sub", CapabilityStatus::Supported, INDEX),
+    ("index.mul", CapabilityStatus::Supported, INDEX),
+    (
+        "index.divs",
+        CapabilityStatus::Supported,
+        "the signless `i64` op behind a zero-divisor trap",
+    ),
+    ("index.and", CapabilityStatus::Supported, INDEX),
+    ("index.shrs", CapabilityStatus::Supported, INDEX),
+    ("index.cmp", CapabilityStatus::Supported, INDEX),
+    (
+        "mojito.not",
+        CapabilityStatus::Supported,
+        "the condition `xor` true",
+    ),
+    (
+        "mojito.operator_call",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "mojito.scalar_truth",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
+    ),
+    (
+        "mojito.value_copy",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    (
+        "mojito.value_move",
+        CapabilityStatus::Unsupported,
+        ELABORATED,
+    ),
+    ("mojito.drop_reg", CapabilityStatus::Unsupported, ELABORATED),
+    (
+        "pop.array_create",
+        CapabilityStatus::Supported,
+        "the `!pop.array` storage built from its element values",
+    ),
+    (
+        "pop.array_repeat",
+        CapabilityStatus::Supported,
+        "fresh `!pop.array` storage holding the value at every element's stride",
+    ),
+    (
+        "pop.array_get",
+        CapabilityStatus::Supported,
+        "the element read at its stride",
+    ),
+    (
+        "pop.array_replace",
+        CapabilityStatus::Supported,
+        "a fresh copy of the storage with the element stored at its stride",
+    ),
+    (
+        "kgen.rebind",
+        CapabilityStatus::Unsupported,
+        "the elaborator judges and erases it; one that survives rejects",
+    ),
+    (
+        "kgen.param_assert",
+        CapabilityStatus::Unsupported,
+        "the elaborator judges and erases it; one that survives rejects",
+    ),
+    (
+        "pop.simd_splat",
+        CapabilityStatus::Supported,
+        "the lane itself at width one, else every lane of a fixed vector stored lane-aligned",
+    ),
+    (
+        "pop.cast",
+        CapabilityStatus::Partial,
+        "integer lanes resized, float ones converted through `f64`, and a float to an integer truncated, saturating at `i128`; address lanes reject",
+    ),
+    (
+        "pop.bitcast",
+        CapabilityStatus::Supported,
+        "the operand's bits as the result type of the same total width",
+    ),
+    (
+        "pop.simd_shuffle",
         CapabilityStatus::Supported,
         "one shufflevector per compile-time mask (a one-lane mask extracts the scalar)",
     ),
     (
-        "simd.select",
+        "pop.simd_select",
         CapabilityStatus::Supported,
         "one `select` over the `<N x i1>` mask, or the `i1` of a width-one mask",
     ),
     (
-        "simd.extract",
+        "pop.simd_extractelement",
         CapabilityStatus::Supported,
         "one `extractelement` behind the lane-index guard (a width-one vector is its lane)",
     ),
     (
-        "simd.insert",
+        "pop.simd_insertelement",
         CapabilityStatus::Supported,
         "one `insertelement` behind the lane-index guard (a width-one vector is the new lane)",
     ),
     (
-        "simd.reduce",
+        "pop.simd_reduce_and",
         CapabilityStatus::Supported,
-        "`llvm.vector.reduce.and`/`or` over integer or bool lanes (a width-one vector is its lane)",
+        REDUCTION,
+    ),
+    ("pop.simd_reduce_or", CapabilityStatus::Supported, REDUCTION),
+    ("pop.atomic_rmw", CapabilityStatus::Partial, ATOMIC),
+    ("pop.atomic_cmpxchg", CapabilityStatus::Partial, ATOMIC),
+    ("pop.fence", CapabilityStatus::Supported, "LLVM's own"),
+    (
+        "pop.external_call",
+        CapabilityStatus::Partial,
+        "a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects",
     ),
     (
-        "try",
+        "pop.call_llvm_intrinsic",
+        CapabilityStatus::Partial,
+        "a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset; a name outside it rejects",
+    ),
+    (
+        "mojito.unrealized_conversion_cast",
         CapabilityStatus::Supported,
-        "lowered to LLVM blocks as `LowerControlFlow` lowers `lit.try`, with cleanup drops and finally dispatch",
+        "`reconcile-unrealized-casts` erases it, once every reader has converted",
     ),
     (
-        "if",
+        "mojito.trap_if",
         CapabilityStatus::Supported,
-        "lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.if`: a conditional branch into its regions, its results arguments of the block after it",
+        "a conditional branch to the function's `mjrt_trap` block for its category",
     ),
+    ("lit.var_decl", CapabilityStatus::Unsupported, LIT_LOWERED),
     (
-        "loop",
-        CapabilityStatus::Supported,
-        "lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.loop`: its arguments and results block arguments, a break or continue crossing `finally` regions through the pending-outcome dispatch",
-    ),
-    (
-        "comptime.if",
+        "mojito.var_declare",
         CapabilityStatus::Unsupported,
-        "the elaborator decides it; concrete MIR carries none",
+        LIT_LOWERED,
     ),
+    ("lit.ref_load", CapabilityStatus::Unsupported, LIT_LOWERED),
     (
-        "comptime.for",
+        "lit.load_consume",
         CapabilityStatus::Unsupported,
-        "the elaborator decides it; concrete MIR carries none",
+        LIT_LOWERED,
     ),
+    ("lit.ref_store", CapabilityStatus::Unsupported, LIT_LOWERED),
     (
-        "comptime.assert",
+        "lit.ref_struct_ger",
         CapabilityStatus::Unsupported,
-        "the elaborator judges it; concrete MIR carries none",
+        LIT_LOWERED,
     ),
     (
-        "match",
-        CapabilityStatus::Supported,
-        "lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.match`: each case a block entered with its arguments, its results arguments of the block after it",
-    ),
-    (
-        "drop.reg",
+        "mojito.ref_project",
         CapabilityStatus::Unsupported,
-        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
+        LIT_LOWERED,
     ),
     (
-        "drop.var",
+        "mojito.storage_get",
         CapabilityStatus::Unsupported,
-        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
+        LIT_LOWERED,
     ),
     (
-        "consume.var",
+        "mojito.ref_make",
         CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
+        LIT_LOWERED,
     ),
     (
-        "drop.place",
+        "lit.ownership_use",
         CapabilityStatus::Unsupported,
-        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
+        LIT_LOWERED,
     ),
     (
-        "ownership.mark_initialized",
+        "lit.ref_pack_create",
         CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
+        LIT_LOWERED,
     ),
     (
-        "ownership.mark_destroyed",
+        "lit.ref_pack_concat",
         CapabilityStatus::Unsupported,
-        "`lower-lit` erases every lifetime marker; one that survives rejects",
+        LIT_LOWERED,
     ),
     (
-        "unsupported",
+        "lit.ownership_mark_initialized",
         CapabilityStatus::Unsupported,
-        "explicit lowering marker; rejects by definition",
+        LIT_LOWERED,
+    ),
+    (
+        "lit.ownership_mark_destroyed",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
+    ),
+    ("mojito.destroy", CapabilityStatus::Unsupported, LIT_LOWERED),
+    (
+        "mojito.pointer_take",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
+    ),
+    (
+        "mojito.pointer_destroy",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
+    ),
+    (
+        "mojito.loans_establish",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
+    ),
+    (
+        "mojito.interiors_invalidate",
+        CapabilityStatus::Unsupported,
+        LIT_LOWERED,
     ),
 ];
 
@@ -548,7 +642,7 @@ pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "Infer",
         CapabilityStatus::Unsupported,
-        "checker-internal; must not reach verified MIR",
+        "checker-internal; no op holds it",
     ),
     (
         "func",
@@ -634,6 +728,30 @@ pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
 ];
 
+// The notes more than one op shares.
+const ELABORATED: &str =
+    "the elaborator replaces it before the lowering; one that survives rejects";
+const LIT_LOWERED: &str =
+    "`lower-lit` lowers or erases it before elaboration; one that survives rejects";
+const TYPE_SYMBOL: &str = "the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait";
+const LANES: &str = "one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects";
+const INTEGER_LANES: &str = "one LLVM op per integer or `bool` lane; float lanes reject";
+const SHIFT_LANES: &str = "integer lanes, the count masked to the lane width; other lanes reject";
+const LANE_FUNCTION: &str =
+    "integer and float lanes, a float one by its LLVM intrinsic; other lanes reject";
+const LANE_ORDER: &str =
+    "integer, float, and `bool` lanes, a float one by its LLVM intrinsic; other lanes reject";
+const INDEX: &str = "the signless `i64` op";
+const IDENTITY: &str = "its operand, of the same LLVM type";
+const RETYPED: &str = "one `ptr` within its address space, or an `addrspacecast` between two";
+const BRANCH: &str = "`lower-control-flow` makes it a branch to the target its region op resolves";
+const REDUCTION: &str =
+    "`llvm.vector.reduce.and`/`or` over integer or `bool` lanes (a width-one vector is its lane)";
+const ATOMIC: &str =
+    "LLVM's own over an integer, float, or pointer element; an element of another type rejects";
+const LIFETIME_MARKER: &str = "nothing: the alloca lives its whole frame, where upstream emits the `llvm.lifetime` intrinsic (R3143)";
+const STRING_FIELD: &str = "one load from the `!kgen.string`'s `MjStrDesc` descriptor";
+
 #[allow(
     clippy::format_push_string,
     reason = "TODO: write! into the buffer instead"
@@ -648,19 +766,20 @@ fn push_row(out: &mut String, section: &str, subject: &str, status: CapabilitySt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_mir::mir::INSTRUCTION_MNEMONICS;
+    use mojito_dialect::inventory::DIALECT_OPS;
 
-    /// A new MIR instruction must receive an explicit capability decision.
+    /// A new op must receive an explicit capability decision.
     #[test]
-    fn pliron_instr_capabilities_cover_the_instruction_vocabulary() {
-        let subjects: Vec<&str> = INSTR_CAPABILITIES
+    fn pliron_op_capabilities_cover_the_registered_ops() {
+        let subjects: Vec<&str> = OP_CAPABILITIES
             .iter()
             .map(|(subject, _, _)| *subject)
             .collect();
+        let registered: Vec<&str> = DIALECT_OPS.iter().map(|op| op.name).collect();
         assert_eq!(
-            subjects, INSTRUCTION_MNEMONICS,
-            "instruction capability rows must match the canonical mnemonic \
-             inventory exactly (same members, same order)"
+            subjects, registered,
+            "op capability rows must match the dialects' op inventory exactly \
+             (same members, same order)"
         );
     }
 }

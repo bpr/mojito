@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::{
     ScalarForm, binary_operator, export_function_declaration, export_type_declarations,
     mir_ordered_ops, scalar_form, value_register,
@@ -74,7 +75,8 @@ use mojito_dialect::pop::simd::{
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::types::{ExportContext, export_type};
-use mojito_mir::mir::{Const, MirDeclarations, Reg, entry_parameter_bindings_of};
+use mojito_ir::call_bindings::entry_parameter_bindings_of;
+use mojito_ir::{Const, Reg};
 use mojito_native_core::layout::LayoutCx;
 use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
@@ -111,7 +113,7 @@ impl super::VmBackend {
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
         let declarations = export_type_declarations(ctx, &ExportContext::default(), module)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
-        let structs = mojito_mir::mir::struct_field_index(&declarations);
+        let structs = mojito_ir::call_bindings::struct_field_index(&declarations);
         let loaded = LoadedProgram::load_module(
             ctx,
             module,
@@ -142,10 +144,10 @@ impl super::VmBackend {
         &self,
         ctx: &Context,
         module: ModuleOp,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
     ) -> Result<ConcreteProgram, RuntimeError> {
         let target = self.native_target()?;
-        let structs = mojito_mir::mir::struct_field_index(declarations);
+        let structs = mojito_ir::call_bindings::struct_field_index(declarations);
         let program = LoadedProgram::load_module(
             ctx,
             module,
@@ -171,7 +173,7 @@ impl LoadedProgram {
     fn load_module(
         ctx: &Context,
         module: ModuleOp,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         layout: LayoutCx<'_>,
         locations: SourceLocations,
     ) -> Result<Self, String> {
@@ -493,7 +495,7 @@ impl Loader<'_> {
                 // `resolve_source_loc` materializes it.
                 let point = match func.locations {
                     SourceLocations::Reported => source_loc.reported(site.ctx).value(),
-                    SourceLocations::Placeholder => mojito_mir::mir::unknown_source_location(),
+                    SourceLocations::Placeholder => mojito_ir::unknown_source_location(),
                 };
                 self.decode_source_location(site.dest()?, &point, loaded)?
             } else {
@@ -787,7 +789,7 @@ impl FuncBody {
         ctx: &Context,
         params: &ExportContext,
         op: Ptr<Operation>,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         locations: SourceLocations,
     ) -> Result<Self, String> {
         let refused = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
@@ -838,7 +840,7 @@ impl FuncBody {
             .map(|reg| reg_types.get(&reg.0).cloned())
             .collect();
         let bindings = entry_parameter_bindings_of(
-            mojito_mir::mir::Signature::of(declaration.as_ref()),
+            mojito_checked::declarations::Signature::of(declaration.as_ref()),
             &entry_tys,
             declarations,
         );

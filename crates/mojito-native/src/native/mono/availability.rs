@@ -35,7 +35,7 @@ pub(super) enum Availability {
 impl Specializer<'_> {
     pub(super) fn availability(
         &self,
-        declaration: &MirFunctionDeclaration,
+        declaration: &FunctionDeclaration,
         bindings: &Bindings,
     ) -> Availability {
         let mut verdict = Availability::Proven;

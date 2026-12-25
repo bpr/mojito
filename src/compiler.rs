@@ -10,7 +10,6 @@ use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::dialect::transforms::verify_parameters;
 use crate::emit::{Declared, EmittedProgram, declare_program};
 use crate::error::{OwnershipError, ParseError, TypeError};
-use crate::mir::MirDeclarations;
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
@@ -21,6 +20,7 @@ use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
+use mojito_checked::declarations::Declarations;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[derive(Debug)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
-    declarations: MirDeclarations,
+    declarations: Declarations,
     /// The functions the emitter defined, in the module's order.
     functions: Vec<String>,
     /// The functions of [`Self::functions`] each emission unit defined, in
@@ -85,7 +85,7 @@ impl CompiledProgram {
     /// any body ([`crate::emit::declare_program`]), what the emitter lifts as
     /// it emits (nested `def`s, closure storages, compile-time expression
     /// functions) among them, and linked with an imported package's.
-    pub const fn declarations(&self) -> &MirDeclarations {
+    pub const fn declarations(&self) -> &Declarations {
         &self.declarations
     }
 
@@ -106,7 +106,7 @@ impl CompiledProgram {
     /// The line and column the pin reports for `span`, against the texts
     /// the compilation read (`SourceTexts::locate`); `None` when no text
     /// holds it.
-    pub fn source_point(&self, span: &crate::token::SourceSpan) -> Option<crate::mir::SourcePoint> {
+    pub fn source_point(&self, span: &crate::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
         self.sources.locate(span)
     }
 
@@ -1216,7 +1216,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
 fn declare_importing(
     checked: &CheckedProgram,
     package: Option<&ImportedPackage>,
-) -> Result<MirDeclarations, CompilerError> {
+) -> Result<Declarations, CompilerError> {
     let _declare = timing::span("declare");
     let Declared {
         declarations,
@@ -1242,7 +1242,7 @@ fn declare_importing(
 /// that was not emitted, a pass's refusal, or a verifier's finding.
 fn emit_and_check(
     checked: &CheckedProgram,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     sources: &SourceTexts,
 ) -> Result<(ProgramModule, EmittedProgram), CompilerError> {
     let mut ctx = Context::new();

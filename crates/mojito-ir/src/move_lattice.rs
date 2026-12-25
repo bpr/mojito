@@ -413,7 +413,7 @@ pub fn may_alias_owned_storage(ty: &Ty) -> bool {
 /// `TrivialRegisterPassable` `IntLiteral[v]`/`FloatLiteral[v]`) owns none.
 /// Kept textually aligned with the drop analysis'
 /// `may_alias_owned_storage`, which drop elaboration refines by
-/// `MirDeclarations::copy_is_identity`.
+/// `Declarations::copy_is_identity`.
 #[must_use]
 pub fn owns_droppable_storage(ty: &Ty) -> bool {
     (ty.is_non_simd_struct() && !copy_is_identity(ty.kind()))

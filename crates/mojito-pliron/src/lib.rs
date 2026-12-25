@@ -32,7 +32,7 @@ use std::path::Path;
 use mojito_common::token::LineIndex;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::transforms::finish::ConcretePipeline;
-use mojito_mir::mir::SourcePoint;
+use mojito_ir::SourcePoint;
 use mojito_native::native::mono::{MonoError, MonoErrorKind};
 
 pub use emit::link_object;

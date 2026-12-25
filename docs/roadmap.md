@@ -1338,30 +1338,9 @@ its instructions went with R3501 (2026-12-24). Nothing prints MIR since R3508
 (2026-12-24), which deleted its text, the round trips through the dialects,
 and the export of a body to it. What the emitter kept to match the MIR
 lowering's text went with R3505 (2026-12-23), and the declaration pass and the
-closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
-track's intro holds the stage's rules.
-
-- [ ] **R3509 The native backend and the VM still name MIR's types**
-
-  Slice W4.11k of `docs/pliron-backend-pivot-plan.md`.
-  - 18 files of `mojito-native`, 10 of `mojito-vm`, and 8 of
-    `mojito-pliron` name `mojito_mir`, and none of `mojito-dialect` since
-    R3501 (2026-12-24). Most name a re-export of `mojito-ir` or
-    `mojito-checked`, such as `MirDeclarations`, `Signature`, or
-    `BodySignature`.
-  - Name each at its own crate, and move below MIR what a pass still reads
-    of `mir/{call_addresses, core, symbols}.rs`.
-  - `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lists
-    MIR instructions. List ops.
-  - Probe: `rg "MirInstr" crates/mojito-native/src` finds
-    `Specializer::name_value` and its steps (`mono/seam.rs`,
-    `mono/specializer.rs`), which take a function value, a global constant,
-    or a closure as the `MirInstr` it stands for
-    (`elaborate/function_values.rs`). Pass the `Const` or the callee, as
-    upstream's `concretizeSymbolsWithin` takes an attribute.
-  - Done when only the facade depends on `mojito-mir`.
-  - Depends on R3501, R3504.
-  - Model: Opus, Not Planned.
+closure analysis are the emitter's since R3506 (2026-12-23). No crate but the
+facade depends on `mojito-mir` since R3509 (2026-12-24). The `waist` track's
+intro holds the stage's rules.
 
 - [ ] **R3510 `mojito-mir` has no user**
 
@@ -1369,8 +1348,12 @@ track's intro holds the stage's rules.
   - Delete the crate and the facade's `mojito::mir`. What
     `mojito_dialect::export` holds is over ops alone since R3508, and what
     `import` holds since R3501.
-  - `mir::verify` has no caller since R3508 but `types_agree`, which
-    `native/mono/rebind.rs` reads.
+  - Nothing outside the crate reads it since R3509 but the facade's
+    re-export.
+  - Probe: `rg "Mir[A-Z]" crates/mojito-ir/src` finds the values an op holds
+    still under MIR's names (`MirPlace`, `MirParamArg`, `MirWitness`), and
+    `CORE_OPS` (`effects.rs`) and `DIALECT_OPS`' `form` name ops by MIR's
+    mnemonics. Rename them with the crate gone.
   - `lowering_detail::place_for_lowering` goes too, once each op is written
     at its own location.
   - Take MIR out of `docs/architecture.md`, `docs/symbol-map.md`, and the
@@ -17047,21 +17030,6 @@ Track: `tooling`.
     binary 100 s into the run, and 33 fixtures failed. A run with nothing
     beside it passed on the same commit.
   - Done when a smoke run passes with a plain `cargo build` started during it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3295 Seven MIR instructions have no Pliron capability row**
-
-  `pliron_instr_capabilities_cover_the_instruction_vocabulary` fails:
-  `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lacks
-  `builtin.cast`, `pointer.bitcast`, `call.param`, `lit.ref.pack.concat`,
-  `kgen.struct.concat`, `pop.global_constant`, and `select`.
-  - Read each one's status from its lowering arm, and give the rows the
-    order of `INSTRUCTION_MNEMONICS` (`crates/mojito-mir/src/mir/text.rs`).
-  - Add the same rows to `conformance/pliron-capability.tsv`.
-  - Done when that test passes and `tests/pliron_backend_test.rs` matches
-    the file.
-  - Found while landing R3226 (2026-12-17), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

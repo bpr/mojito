@@ -6,23 +6,23 @@
 //! value by its concrete function (`concretizeSymbolsWithin`, `:598`).
 //!
 //! Each is named by the shared specializer's code
-//! ([`Specializer::name_value`]), in this order at the one site: a body
-//! nested in a `comptime for`'s region under the clone's iteration, then a
-//! body nested in the instance's template under the instance, then a
-//! generic function's value at its bracket's arguments, then a concrete
-//! body or a closed value's symbols. A generic nested body names its
-//! generator under the instance, where the pin's `#kgen.func.symbol` of a
-//! nested `def` leaves its own binders open. Each instance a site names is
-//! a reference of the instance, which is refused once that one is.
+//! ([`Specializer::name_constant`], and [`Specializer::name_callee`] for a
+//! closure's callee), in this order at the one site: a body nested in a
+//! `comptime for`'s region under the clone's iteration, then a body nested
+//! in the instance's template under the instance, then a generic function's
+//! value at its bracket's arguments, then a concrete body or a closed
+//! value's symbols. A generic nested body names its generator under the
+//! instance, where the pin's `#kgen.func.symbol` of a nested `def` leaves
+//! its own binders open. Each instance a site names is a reference of the
+//! instance, which is refused once that one is.
 //!
 //! Upstream has no nested body to name: its parser promotes a nested `def`
 //! to a function of the module over its enclosing binders
 //! (`promoteClosure`), whose value is its symbol's constant, not a closure
 //! (R1431, R1947).
 //!
-//! [`Specializer::name_value`]: crate::native::mono::Specializer::name_value
-
-use std::collections::HashMap;
+//! [`Specializer::name_constant`]: crate::native::mono::Specializer::name_constant
+//! [`Specializer::name_callee`]: crate::native::mono::Specializer::name_callee
 
 use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
@@ -34,12 +34,12 @@ use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::types::{export_ty_args, export_type};
-use mojito_mir::mir::{Const, MirInstr, Reg};
+use mojito_ir::Const;
+use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::Ty;
 
 use super::{Construct, Instantiation};
-use crate::native::mono::{Bindings, MonoError, NamedValue};
+use crate::native::mono::{Bindings, Closed, MonoError, NamedValue, Specializer};
 
 impl Instantiation<'_, '_, '_, '_> {
     /// Set the closed `k` of `constant`, which names a function, as the
@@ -48,13 +48,16 @@ impl Instantiation<'_, '_, '_, '_> {
     pub(super) fn set_function_value(
         &mut self,
         constant: ParamConstantOp,
-        k: Const,
+        k: &Const,
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let result = constant.get_result(self.ctx);
-        let instruction = MirInstr::Const { dest: Reg(0), k };
-        let Some(MirInstr::Const { k, .. }) =
-            self.name_function_values(&instruction, Some(result), bindings, "kgen.param_constant")?
+        let ty = export_type(self.ctx, self.params, result.get_type(self.ctx)).ok();
+        let Some(k) = self.name_function_values(
+            Some(result),
+            "kgen.param_constant",
+            |specializer, template| specializer.name_constant(template, k, ty.as_ref(), bindings),
+        )?
         else {
             return Ok(false);
         };
@@ -81,19 +84,12 @@ impl Instantiation<'_, '_, '_, '_> {
     /// refused.
     pub(super) fn name_global_value(
         &mut self,
-        k: Const,
+        k: &Const,
         bindings: &Bindings,
     ) -> Result<Option<Const>, MonoError> {
-        let instruction = MirInstr::GlobalConstant {
-            dest: Reg(0),
-            value: k,
-        };
-        Ok(
-            match self.name_function_values(&instruction, None, bindings, "pop.global_constant")? {
-                Some(MirInstr::GlobalConstant { value, .. }) => Some(value),
-                _ => None,
-            },
-        )
+        self.name_function_values(None, "pop.global_constant", |specializer, template| {
+            specializer.name_constant(template, k, None, bindings)
+        })
     }
 
     /// Name the instances the closed value of the `pop.global_constant`
@@ -109,7 +105,7 @@ impl Instantiation<'_, '_, '_, '_> {
         else {
             return Ok(());
         };
-        let Some(k) = self.name_global_value(k, bindings)? else {
+        let Some(k) = self.name_global_value(&k, bindings)? else {
             return Ok(());
         };
         let ty = global.get_result(self.ctx).get_type(self.ctx);
@@ -150,26 +146,21 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        let instruction = MirInstr::MakeClosure {
-            dest: Reg(0),
-            function: SymbolRef::new(&callee.symbol),
-            captures: Vec::new(),
-            captured: Vec::new(),
+        let named = FuncSymbolRef {
+            symbol: SymbolRef::new(&callee.symbol),
             arguments,
         };
         let result = closure.get_result(self.ctx);
-        if let Some(MirInstr::MakeClosure {
-            function,
-            arguments,
-            ..
-        }) =
-            self.name_function_values(&instruction, Some(result), bindings, "mojito.closure_make")?
-        {
+        if let Some(named) = self.name_function_values(
+            Some(result),
+            "mojito.closure_make",
+            |specializer, template| specializer.name_callee(template, &named, bindings),
+        )? {
             closure.set_callee(
                 self.ctx,
                 FuncSymbolAttr {
-                    symbol: function.to_string(),
-                    arguments: if arguments.is_empty() {
+                    symbol: named.symbol.to_string(),
+                    arguments: if named.is_bare() {
                         Vec::new()
                     } else {
                         callee.arguments
@@ -181,30 +172,21 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// `instruction`, the function value an `op` stands for, its result
-    /// typed by `result`'s closed type, with each instance it names under
-    /// `bindings` named ([`Specializer::name_value`]) and recorded as a
-    /// reference, and the body a call through `result` calls recorded as
-    /// its callable; `None` when a compile-time application its naming runs
-    /// reaches a refused instance.
-    ///
-    /// [`Specializer::name_value`]: crate::native::mono::Specializer::name_value
-    fn name_function_values(
+    /// The function value of an `op` that `name` names by the shared
+    /// specializer, given the instance's template, each instance it names
+    /// recorded as a reference, and the body a call through `result` calls
+    /// as its callable; `None` when a compile-time application its naming
+    /// runs reaches a refused instance.
+    fn name_function_values<T>(
         &mut self,
-        instruction: &MirInstr,
         result: Option<Value>,
-        bindings: &Bindings,
         op: &str,
-    ) -> Result<Option<MirInstr>, MonoError> {
-        let reg_types: HashMap<u32, Ty> = result
-            .and_then(|result| export_type(self.ctx, self.params, result.get_type(self.ctx)).ok())
-            .map_or_default(|ty| HashMap::from([(0, ty)]));
+        name: impl Fn(&mut Specializer<'_>, &str) -> Result<Closed<NamedValue<T>>, MonoError>,
+    ) -> Result<Option<T>, MonoError> {
         let template = self.template.clone();
-        match self.answered(|specializer| {
-            specializer.name_value(&template, instruction, &reg_types, bindings)
-        })? {
+        match self.answered(|specializer| name(specializer, &template))? {
             Ok(NamedValue {
-                instruction,
+                value,
                 instances,
                 callable,
             }) => {
@@ -212,7 +194,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 if let (Some(result), Some(callable)) = (result, callable) {
                     self.callables.insert(result, callable);
                 }
-                Ok(Some(instruction))
+                Ok(Some(value))
             }
             Err((construct, detail)) => {
                 self.refuse(construct, format!("`{op}`: {detail}"));

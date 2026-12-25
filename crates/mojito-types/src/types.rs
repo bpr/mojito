@@ -7703,7 +7703,7 @@ pub const fn binder_read_takes_slot(ty: &TyKind) -> bool {
 /// `__copyinit__` runs. A lane's dtype may still be a parameter; every
 /// instance closes it to a scalar. A copy of a value held in storage is the
 /// identity too when its type is register-passable trivial:
-/// `MirDeclarations::copy_is_identity` answers for those.
+/// `Declarations::copy_is_identity` answers for those.
 pub fn copy_is_identity(ty: &TyKind) -> bool {
     matches!(
         ty,

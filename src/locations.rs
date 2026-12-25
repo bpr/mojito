@@ -7,8 +7,8 @@
 //! disk when a site first names it.
 
 use crate::lexer::Lexer;
-use crate::mir::SourcePoint;
 use crate::token::{LineIndex, SourceSpan, Span, Token};
+use mojito_ir::SourcePoint;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 

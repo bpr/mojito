@@ -9,7 +9,7 @@
 
 use super::load::{BlockId, LoadedFunction, Op, RegionOp, Term};
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::{LoopLabel, Reg, RegionFrame, TryLabel};
+use mojito_ir::{LoopLabel, Reg, TryLabel};
 
 /// A frame's registers as the cursor reads and binds them: the values a
 /// region transfer carries, and the condition an `if` or elif tests.
@@ -409,6 +409,27 @@ enum RegionRef {
     TryBody(TryLabel),
     TryHandler(u32),
     TryElse,
+}
+
+/// The kind of region op a region exit leaves to: a `break` or `continue`
+/// names the nearest loop carrying its label, any loop when it has none,
+/// and `hlcf.match_next` or `hlcf.match_complete` the nearest `match` case.
+#[derive(Clone, Copy)]
+enum RegionFrame {
+    Loop(Option<LoopLabel>),
+    MatchCase,
+}
+
+impl RegionFrame {
+    /// Whether an exit naming `self` resolves to the enclosing frame
+    /// `frame`.
+    fn names(self, frame: Self) -> bool {
+        match (self, frame) {
+            (Self::Loop(label), Self::Loop(found)) => label.is_none() || found == label,
+            (Self::MatchCase, Self::MatchCase) => true,
+            _ => false,
+        }
+    }
 }
 
 impl RegionRef {

@@ -196,6 +196,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::export::mir_ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
@@ -280,9 +281,8 @@ use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
-use mojito_mir::mir::{
-    Const, DestroyLowering, MirDeclarations, SourcePoint, is_destroy_requirement,
-};
+use mojito_ir::consumes::{DestroyLowering, is_destroy_requirement};
+use mojito_ir::{Const, SourcePoint};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_simd_message};
@@ -530,7 +530,7 @@ pub fn elaborate_module(
     ctx: &mut Context,
     locate: &Placing<'_>,
     place: Option<(&Placing<'_>, PlacementFor)>,
-    (module, declarations): (ModuleOp, &MirDeclarations),
+    (module, declarations): (ModuleOp, &Declarations),
     package: Option<&PackageBodies>,
     entries: &[String],
     options: ElaboratorOptions<'_>,
@@ -992,7 +992,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn declare(
         &mut self,
         instance: Ptr<Operation>,
-        declaration: Option<mojito_mir::mir::MirFunctionDeclaration>,
+        declaration: Option<mojito_checked::declaration::FunctionDeclaration>,
     ) -> Result<(), MonoError> {
         let mut handles = Vec::new();
         for op in std::iter::once(instance).chain(nested_ops(self.ctx, instance)) {
@@ -1079,7 +1079,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// runs no code forwarded. A drop of a register the instance ends by its
     /// parts, and a site naming a member it cannot call, are refused.
     fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
-        let declarations = MirDeclarations::default();
+        let declarations = Declarations::default();
         let types = TrivialTypes::new(declarations);
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
@@ -1180,7 +1180,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 self.specializer
                     .member_declaration(&member)
                     .is_some_and(|declaration| {
-                        mojito_mir::mir::constructs_from_one_value(&member, declaration)
+                        mojito_ir::lifecycle_rules::constructs_from_one_value(&member, declaration)
                     });
             if !callable {
                 self.refuse(
@@ -1358,7 +1358,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     .is_some_and(|declaration| {
                         mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
                             .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
-                            && mojito_mir::mir::returns_out_self(
+                            && mojito_ir::slots::returns_out_self(
                                 &declaration.lowered_name,
                                 declaration,
                             )
@@ -1395,7 +1395,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         if calls.is_empty() {
             return;
         }
-        let types = TrivialTypes::new(MirDeclarations::default());
+        let types = TrivialTypes::new(Declarations::default());
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -1448,7 +1448,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// program reaches is refused.
     fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         self.prime_registers(instance);
-        let declarations = MirDeclarations::default();
+        let declarations = Declarations::default();
         let types = TrivialTypes::new(declarations);
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
@@ -1792,7 +1792,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }) {
             Some((_, Ok(Const::Param(value)))) => value,
             Some((_, Ok(k))) if names_function(&k) => {
-                return self.set_function_value(constant, k, bindings);
+                return self.set_function_value(constant, &k, bindings);
             }
             // A closed value keeps the type its template spelled it at,
             // which the instance closes with the result's, as upstream's
@@ -1823,7 +1823,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 return Ok(false);
             }
             Ok(Some(k)) if names_function(&k) => {
-                return self.set_function_value(constant, k, bindings);
+                return self.set_function_value(constant, &k, bindings);
             }
             Ok(Some(k)) => k,
         };
@@ -1885,7 +1885,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         edit: impl FnOnce(&mut Context, &mut PatternRewriter<'_>) -> T,
     ) -> T {
-        let types = TrivialTypes::new(MirDeclarations::default());
+        let types = TrivialTypes::new(Declarations::default());
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -2025,7 +2025,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn instance_op(
         &mut self,
         generator: Ptr<Operation>,
-        declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
+        declaration: Option<&mojito_checked::declaration::FunctionDeclaration>,
         error_slot: PayloadErrorSlot,
         bindings: &Bindings,
     ) -> Result<Result<Ptr<Operation>, (Construct, String)>, MonoError> {
@@ -2069,7 +2069,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn instance_func(
         &mut self,
         generator: Ptr<Operation>,
-        declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
+        declaration: Option<&mojito_checked::declaration::FunctionDeclaration>,
         error_slot: PayloadErrorSlot,
         inputs: Vec<TypeHandle>,
         results: Vec<TypeHandle>,
@@ -2085,7 +2085,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             Some(declaration) => {
                 let result = import_type(
                     ctx,
-                    &mojito_mir::mir::Signature::of(Some(declaration)).ret_ty(),
+                    &mojito_checked::declarations::Signature::of(Some(declaration)).ret_ty(),
                 )
                 .map_err(|error| detail(error, ctx))?;
                 FunctionType::get(ctx, inputs, vec![result]).into()
@@ -2268,7 +2268,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let mut positions: Vec<usize> = (0..call.arguments(ctx).len()).collect();
         let mut dropped = self.specializer.drop_removed_call_arguments(
             target,
-            mojito_mir::mir::CallOperands {
+            mojito_ir::parameter_rules::CallOperands {
                 args: &mut positions,
                 spread: &mut None,
             },
@@ -2384,7 +2384,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{open}`"),
                 )),
-                Ok(k) if names_function(&k) => match self.name_global_value(k, bindings)? {
+                Ok(k) if names_function(&k) => match self.name_global_value(&k, bindings)? {
                     Some(k) => set_closed_attribute(self.ctx, op, &key, &k)
                         .err()
                         .map(|detail| {
@@ -2717,7 +2717,7 @@ fn type_by_instances(
                 .map(|declared| (name.clone(), declared))
         })
         .collect();
-    let types = TrivialTypes::new(MirDeclarations::default());
+    let types = TrivialTypes::new(Declarations::default());
     let callees = Callees::default();
     let constants = |_: &Context, _: Value| None;
     let mut refusals = Vec::new();
@@ -3241,7 +3241,7 @@ fn module_failure(construct: impl fmt::Display) -> MonoError {
 /// `declarations` reached that does not decode: a miss to every lookup that
 /// reached it, so it outranks whatever that miss made the elaboration
 /// conclude, an import's failure and an instance's refusal included.
-fn undecodable_declarations(declarations: &MirDeclarations) -> Option<MonoError> {
+fn undecodable_declarations(declarations: &Declarations) -> Option<MonoError> {
     let failures = declarations
         .imported
         .as_ref()

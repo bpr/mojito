@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- No crate but the root facade depends on `mojito-mir`: the elaborator, the VM,
+  and the LLVM backend name what they read at `mojito-ir` and
+  `mojito-checked`. `mir::struct_field_index` is
+  `mojito_ir::call_bindings::struct_field_index`, and `mir::CallOperands` and
+  `mir::matched_parameter_arguments` are in `mojito_ir::parameter_rules`. The
+  elaborator names a function value from its constant or its callee, where it
+  built a MIR instruction (R3509).
+
+- `conformance/pliron-capability.tsv` has one row per op the dialects
+  register, where it listed MIR instructions and lacked seven
+  (`capability::OP_CAPABILITIES`, was `INSTR_CAPABILITIES`; schema-version 2)
+  (R3509, R3295).
+
 - The elaborator writes what an initializer's witness, a storage's destroy or
   copy by its parts, and a reflected name list construct as ops, in place.
   `GeneratorModule::import_ops` and the import of MIR instructions are gone,

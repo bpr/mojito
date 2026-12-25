@@ -64,7 +64,7 @@ pub struct StructDeclaration {
     /// `TrivialRegisterPassable` with no condition, directly or through a
     /// refining trait: upstream's declaration-level register-passability,
     /// by which `LowerKGENToLLVM` holds a one-field struct as its field
-    /// (`MirDeclarations::register_field`). It is decided on the template,
+    /// (`Declarations::register_field`). It is decided on the template,
     /// before the elaborator decides an instance's conditional
     /// [`Self::declared`] rows, and every instance keeps the template's
     /// answer.
@@ -103,7 +103,7 @@ pub struct StructDeclaration {
     /// member functions: in a template, the lifecycle members it declares
     /// (its destructor, copy, and move constructors); in a concrete struct,
     /// every full instance of a lifecycle member, other special method, or
-    /// trait requirement (`MirDeclarations::reached_from_type`) the
+    /// trait requirement (`Declarations::reached_from_type`) the
     /// elaborator made for it, as upstream's witness tables name a
     /// conformance's members. The generator a call names without its unused
     /// arguments (`_REMOVED_ARG`) is no entry: no backend reaches it from

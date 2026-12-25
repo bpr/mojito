@@ -1264,7 +1264,26 @@ pub fn operand_list(args: &[Reg], parameters: &[Option<usize>]) -> Vec<(Reg, Opt
         .collect()
 }
 
-/// MIR's `struct_field_index` over the structs `ty` reaches, each looked up in
+/// The native layout's struct-field index: each declared struct's field
+/// types, by its name.
+pub fn struct_field_index(
+    declarations: &Declarations,
+) -> mojito_native_core::layout::StructFieldIndex {
+    let mut index = mojito_native_core::layout::StructFieldIndex::default();
+    for declaration in &declarations.structs {
+        index.insert(
+            declaration.name.clone(),
+            declaration
+                .fields
+                .iter()
+                .map(|(_, ty)| ty.clone())
+                .collect(),
+        );
+    }
+    index
+}
+
+/// [`struct_field_index`] over the structs `ty` reaches, each looked up in
 /// `declarations`.
 pub fn struct_field_index_reaching(
     declarations: &Declarations,

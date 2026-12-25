@@ -20,16 +20,16 @@ pub(super) type ConformsAnswer<'a> = dyn Fn(&ParamExpr, &str) -> Option<bool> + 
 /// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
 /// copy is a value read: `Some(false)` for the value itself, `Some(true)`
 /// for a receiver passed by address, as upstream's `read self` operand
-/// `!lit.ref<Self>` ([`mojito_mir::mir::addressed_receiver`]); `None` for
+/// `!lit.ref<Self>` ([`mojito_checked::declarations::addressed_receiver`]); `None` for
 /// any other receiver.
 pub(super) fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
-    let addressed = mojito_mir::mir::addressed_receiver(ty);
+    let addressed = mojito_checked::declarations::addressed_receiver(ty);
     let value = addressed.map_or(ty, |reference| &reference.referent);
     mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
 }
 
 pub(super) fn substitute_declaration(
-    decl: &mut MirFunctionDeclaration,
+    decl: &mut FunctionDeclaration,
     bindings: &Bindings,
 ) -> Result<(), MonoError> {
     for ty in &mut decl.param_types {
@@ -76,7 +76,7 @@ pub(super) struct StructInstance<'b> {
     /// The source declaration's name, which a generic instance's symbol
     /// extends.
     pub(super) template: &'b str,
-    pub(super) declaration: &'b MirStructDeclaration,
+    pub(super) declaration: &'b StructDeclaration,
     /// The bindings a member type over the struct's own parameters
     /// substitutes under.
     pub(super) bindings: Bindings,
@@ -888,9 +888,9 @@ pub(super) fn answer_arg_conformances(
 
 /// The failure of an initializer witness call of `witness` an instance
 /// left unfolded ([`Specializer::unconstructed`]).
-pub(super) fn unconstructed_error(witness: &mojito_mir::mir::MirWitness) -> MonoError {
+pub(super) fn unconstructed_error(witness: &mojito_ir::MirWitness) -> MonoError {
     let verb = if witness.requirement.as_str()
-        == mojito_mir::mir::TraitDeclaration::copy_initializer().dispatch
+        == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
     {
         "copying through"
     } else {

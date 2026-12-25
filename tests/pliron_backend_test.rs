@@ -1096,9 +1096,9 @@ def main():
 }
 
 /// The generated capability matrix pins the advertised support surface per
-/// MIR instruction mnemonic, checked-type constructor, and runtime symbol.
-/// Module tests pin the instruction and type rows against the canonical
-/// schema vocabulary, so a new MIR form forces a capability decision here.
+/// registered dialect op, checked-type constructor, and runtime symbol.
+/// A module test pins the op rows against the dialects' registry, so a new
+/// op forces a capability decision here.
 #[test]
 fn capability_matrix_is_current() {
     expect_test::expect_file!["../conformance/pliron-capability.tsv"]

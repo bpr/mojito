@@ -10,7 +10,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use mojito_mir::mir::{Destroyed, Relocated};
+use mojito_ir::lifecycle_rules::{Destroyed, Relocated};
 use mojito_types::symbol_ref::SymbolRef;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,14 +29,13 @@ pub(in crate::native) use infer::CallReceiver;
 use infer::ReceiverCall;
 pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_checked::declarations::{Declarations, Signature};
 use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_mir::mir::{
-    Const, MirClosureCapture, MirDeclarations, MirFunctionDeclaration, MirInstr,
-    MirStructDeclaration, Signature,
-};
+use mojito_ir::{Const, MirClosureCapture};
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
 use mojito_symbol::symbol::InstanceArg;
@@ -212,8 +211,8 @@ impl std::fmt::Display for MonoError {
 
 impl std::error::Error for MonoError {}
 
-impl From<mojito_mir::mir::construction::TypeConstructionError> for MonoError {
-    fn from(error: mojito_mir::mir::construction::TypeConstructionError) -> Self {
+impl From<mojito_ir::construction::TypeConstructionError> for MonoError {
+    fn from(error: mojito_ir::construction::TypeConstructionError) -> Self {
         Self {
             kind: MonoErrorKind::Unsupported,
             function: None,
@@ -361,12 +360,12 @@ pub(in crate::native) enum DirectReceiver {
 
 pub(in crate::native) struct Specializer<'a> {
     /// The program's declarations, its package's behind them.
-    source: &'a MirDeclarations,
+    source: &'a Declarations,
     /// The target every layout query is answered for.
     target: Option<&'a NativeTarget>,
     functions: headers::Headers<'a>,
-    declarations: Catalog<'a, MirFunctionDeclaration>,
-    structs: Catalog<'a, MirStructDeclaration>,
+    declarations: Catalog<'a, FunctionDeclaration>,
+    structs: Catalog<'a, StructDeclaration>,
     struct_catalog: Rc<StructCatalog>,
     queue: VecDeque<(InstanceKey, Bindings)>,
     instances: Vec<(InstanceKey, String)>,
@@ -414,12 +413,12 @@ pub(in crate::native) struct Specializer<'a> {
     /// The struct types [`Specializer::discover_struct_stack`] has walked: a
     /// type met again in a later body has nothing left to discover.
     discovered_types: HashSet<Ty>,
-    output_function_decls: Vec<MirFunctionDeclaration>,
+    output_function_decls: Vec<FunctionDeclaration>,
     /// Each output function declaration's position in
     /// `output_function_decls`, by name, until the finished program sorts
     /// them.
     output_decl_positions: HashMap<String, usize>,
-    output_structs: Vec<MirStructDeclaration>,
+    output_structs: Vec<StructDeclaration>,
     /// Each output struct's position in `output_structs`, by name.
     output_struct_positions: HashMap<String, usize>,
     /// The member instances demanded of a struct not yet declared, by its

@@ -15,7 +15,8 @@ use super::host::Callee;
 use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_mir::mir::{Const, LoopLabel, MirDeclarations, Raises, Reg, TryLabel};
+use mojito_checked::declarations::Declarations;
+use mojito_ir::{Const, LoopLabel, Raises, Reg, TryLabel};
 use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
@@ -26,8 +27,8 @@ use mojito_types::types::{Ty, TyKind};
 use std::cell::Cell;
 use std::collections::HashMap;
 
-/// How a call binds a parameter: [`mojito_mir::mir::ParameterBinding`].
-pub(super) use mojito_mir::mir::ParameterBinding as Binding;
+/// How a call binds a parameter: [`mojito_ir::call_bindings::ParameterBinding`].
+pub(super) use mojito_ir::call_bindings::ParameterBinding as Binding;
 
 /// A concrete program as the engine runs it: each function loaded, by the
 /// index its calls name it by, with the declarations its values are laid
@@ -36,7 +37,7 @@ pub(super) struct LoadedProgram {
     pub(super) functions: Vec<LoadedFunction>,
     /// The program's function, struct, and trait declarations: what a
     /// compile-time application's signature and a frozen struct read.
-    pub(super) declarations: MirDeclarations,
+    pub(super) declarations: Declarations,
     /// How each function binds each of its parameters, by index.
     pub(super) bindings: Vec<Vec<Binding>>,
     /// The type of each function's entry registers, by index.
@@ -751,7 +752,7 @@ pub(super) fn operand_form(
 pub(super) struct Loader<'l> {
     pub(super) program: &'l LoadedProgram,
     /// The program's declarations, which give a nominal struct its fields.
-    pub(super) declarations: &'l MirDeclarations,
+    pub(super) declarations: &'l Declarations,
     pub(super) body: Body<'l>,
     pub(super) layout: LayoutCx<'l>,
 }

@@ -78,7 +78,7 @@ impl ScalarTy {
 }
 
 /// Classify a checked type for lowering, through the type LLVM translation
-/// sees ([`MirDeclarations::translated_type`]): a vector classifies as its
+/// sees ([`Declarations::translated_type`]): a vector classifies as its
 /// `!kgen.simd` storage, and a one-field `TrivialRegisterPassable` struct as
 /// its field, as upstream's `LowerKGENToLLVM` type converter unwraps both;
 /// scalars (a one-lane storage) stay SSA; `None`, the field-less literals,
@@ -93,7 +93,7 @@ pub fn lower_ty(
     function: &str,
     ty: &Ty,
     layout: &LayoutCx<'_>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     location: Option<SourceSpan>,
 ) -> Result<LowerTy, PlironError> {
     // A literal is upstream's field-less `IntLiteral[v]`,

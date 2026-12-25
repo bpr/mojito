@@ -27,7 +27,9 @@ design decisions and divergences per slice; the normative ABI contract stays
   until it receives an explicit `supported`/`partial`/`unsupported` decision.
   `partial` rows state the lowered condition; `supported` rows may still
   reject malformed artifacts (untyped registers, missing blocks), which are
-  verifier-level anomalies rather than capability gaps.
+  verifier-level anomalies rather than capability gaps. Since R3509
+  (2026-12-24) the first section is one row per op the dialects register,
+  pinned against `mojito_dialect::inventory::DIALECT_OPS`.
 
 ## Narrow scalars and literal value types (S5.1)
 

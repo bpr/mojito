@@ -21,13 +21,13 @@ pub(super) trait Declared: Sized {
     fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self>;
 }
 
-impl Declared for MirFunctionDeclaration {
+impl Declared for FunctionDeclaration {
     fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self> {
         imported.function(name)
     }
 }
 
-impl Declared for MirStructDeclaration {
+impl Declared for StructDeclaration {
     fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self> {
         imported.structure(name)
     }
@@ -57,7 +57,7 @@ impl<'a, T: Declared> Catalog<'a, T> {
     }
 }
 
-impl<'a> Catalog<'a, MirFunctionDeclaration> {
+impl<'a> Catalog<'a, FunctionDeclaration> {
     /// Every function name starting with `prefix`, own first, each in name
     /// order, decoding nothing: a range of each by-name table.
     pub(super) fn prefixed<'s>(&'s self, prefix: &'s str) -> impl Iterator<Item = &'a str> + 's {
@@ -90,12 +90,12 @@ impl<T: Declared> std::ops::Index<&str> for Catalog<'_, T> {
 /// a name reaches them.
 #[derive(Default)]
 pub(super) struct StructCatalog {
-    own: HashMap<String, MirStructDeclaration>,
+    own: HashMap<String, StructDeclaration>,
     imported: Option<ImportedDeclarations>,
 }
 
 impl StructCatalog {
-    pub(super) fn new(declarations: &MirDeclarations) -> Self {
+    pub(super) fn new(declarations: &Declarations) -> Self {
         Self {
             own: declarations
                 .structs
@@ -116,7 +116,7 @@ impl StructCatalog {
                 .map(|name| {
                     (
                         (*name).to_string(),
-                        MirStructDeclaration {
+                        StructDeclaration {
                             name: (*name).to_string(),
                             module: String::new(),
                             fields: Vec::new(),
@@ -155,7 +155,7 @@ impl StructCatalog {
 
     /// The declaration of the struct `name`, a package's decoded on first
     /// use.
-    pub(super) fn declaration(&self, name: &str) -> Option<&MirStructDeclaration> {
+    pub(super) fn declaration(&self, name: &str) -> Option<&StructDeclaration> {
         self.own
             .get(name)
             .or_else(|| self.imported.as_ref()?.structure(name))
@@ -164,7 +164,7 @@ impl StructCatalog {
     /// Join to `index` each non-generic struct `ty` reaches, through its
     /// own structure and its structs' fields, that `index` lacks.
     pub(super) fn fill_layout(&self, index: &RefCell<StructFieldIndex>, ty: &Ty) {
-        let reached = mojito_mir::mir::reached_struct_fields(ty, |name| {
+        let reached = mojito_ir::call_bindings::reached_struct_fields(ty, |name| {
             index.borrow().get(name).map(<[Ty]>::to_vec).or_else(|| {
                 self.declaration(name)
                     .filter(|declaration| declaration.argument_binders().next().is_none())

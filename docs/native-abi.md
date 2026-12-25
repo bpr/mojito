@@ -190,7 +190,7 @@ divergence.
 ## Layout
 
 Owned by `native::layout::LayoutCx`, keyed off checker `Ty` plus the
-program's `MirDeclarations` struct index (MIR-level struct identity is the
+program's `Declarations` struct index (MIR-level struct identity is the
 specialized name; an erased instance, `Box$mono$V$REMOVED$ARG`, is declared
 with the same fields as every instance agreeing on its kept arguments, so it
 lays out identically and its values cross the call boundary unchanged).
@@ -220,7 +220,7 @@ Rules:
   checked type requires it — no checked type does today. Dangling ZST-style
   pointers are aligned sentinels, never null.
 - `Tuple`/`RuntimePack`/nominal structs are ordinary aggregates of their
-  element/field types. A struct `MirDeclarations::translated_type` unwraps
+  element/field types. A struct `Declarations::translated_type` unwraps
   (one field, declaring `RegisterPassable` or `TrivialRegisterPassable`
   unconditionally, lifecycle members or not) lays out as its field, which
   is the same size, alignment, and offset 0.
@@ -421,7 +421,7 @@ Rules:
   1:1 to deterministically mangled native symbols.
 - Scalars pass and return by value (`Bool` as i1 in SSA, byte-sized at ABI
   boundaries as above).
-- A struct `MirDeclarations::translated_type` unwraps (one field, declaring
+- A struct `Declarations::translated_type` unwraps (one field, declaring
   `RegisterPassable` or `TrivialRegisterPassable` unconditionally) passes
   and returns as its field type would, as upstream's `LowerKGENToLLVM`
   lowers a one-element register-passable struct to its element: `struct L
@@ -441,7 +441,7 @@ Rules:
   (The runtime C ABI itself passes only primitives and pointers, so this rule
   binds generated-code-to-generated-code calls from Stage 3 on.)
 - An owned (`var`) aggregate parameter of a register-passable trivial type
-  (`MirDeclarations::copy_is_identity`: a SIMD vector, `StringLiteral`, or a
+  (`Declarations::copy_is_identity`: a SIMD vector, `StringLiteral`, or a
   struct declaring `TrivialRegisterPassable`) still passes by reference, but
   its callee copies the addressed value into a slot of its own at entry,
   as upstream passes such a value by value: the caller's storage is a

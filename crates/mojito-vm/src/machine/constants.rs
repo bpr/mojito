@@ -11,7 +11,7 @@
 //! function's code, and `env` a record of one address per captured storage.
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
-use mojito_mir::mir::{Const, Reg};
+use mojito_ir::{Const, Reg};
 use mojito_native_core::materialize::{Image, Relocation, Target, materialize};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::mlir::PopOp;

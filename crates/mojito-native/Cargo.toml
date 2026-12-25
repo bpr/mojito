@@ -12,7 +12,7 @@ mojito-common = { path = "../mojito-common" }
 # The elaborator over `kgen.generator` ops (`native::elaborate`). LLVM-free.
 mojito-dialect = { path = "../mojito-dialect" }
 mojito-hir = { path = "../mojito-hir" }
-mojito-mir = { path = "../mojito-mir" }
+mojito-ir = { path = "../mojito-ir" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }

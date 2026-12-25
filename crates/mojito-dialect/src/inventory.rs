@@ -6,7 +6,7 @@
 pub const DIALECT_OPS: &[DialectOp] = &[
     DialectOp {
         name: "builtin.module",
-        form: "a program (`MirProgram`)",
+        form: "a program",
         entry: "R3048",
         malformed_tests: &[],
     },

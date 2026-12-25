@@ -246,9 +246,8 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         )
         .collect();
     let (mut reach, module) = elaborable()?;
-    let mut generators =
-        GeneratorModule::of_module(&mut reach, module, &declarations, &locate, None)
-            .map_err(|error| format!("read: {}", first_line(&error.err.to_string())))?;
+    let mut generators = GeneratorModule::of_module(&reach, module, &declarations, None)
+        .map_err(|error| format!("read: {}", first_line(&error.err.to_string())))?;
     for template in reached {
         let op = match bodies {
             Some(bodies) => generators.materialize(&mut reach, bodies, template),

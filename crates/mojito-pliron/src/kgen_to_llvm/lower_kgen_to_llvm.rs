@@ -107,6 +107,7 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
+use mojito_checked::declarations::{Signature, entry_parameter_ty};
 use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
@@ -117,7 +118,7 @@ use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use mojito_mir::mir::{ParameterBinding, Signature, entry_parameter_ty};
+use mojito_ir::call_bindings::ParameterBinding;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_types::types::{Ty, TyKind};
@@ -238,7 +239,7 @@ struct FunctionAbi {
 impl FunctionAbi {
     /// The ABI of `func`: its declaration's signature, the receiver and
     /// collectors typed by its entry block's arguments, as
-    /// [`mojito_mir::mir::Signature::param_ty`] types them by a body's
+    /// [`mojito_checked::declarations::Signature::param_ty`] types them by a body's
     /// entry registers.
     fn of(ctx: &Context, converter: &TypeConverter, func: KgenFuncOp) -> Result<Self> {
         let op = func.get_operation();

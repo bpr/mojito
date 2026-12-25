@@ -1,98 +1,162 @@
-# Pliron native capability matrix (generated; schema-version 1).
+# Pliron native capability matrix (generated; schema-version 2).
 # One row per capability subject:
 #   section <TAB> subject <TAB> status <TAB> note
-# section: instruction (MIR mnemonic) |
+# section: op (registered dialect op) |
 #          type (checked-type constructor spelling) |
 #          runtime (exported mojito-runtime symbol)
 # status: supported | partial (the note states the lowered condition) |
 #         unsupported (contextual rejection; the note names the gap)
 # Regenerate: UPDATE_EXPECT=1 CARGO_WORKSPACE_DIR=$PWD \
 #   cargo nextest run --features backend-pliron capability_matrix
-instruction	loans.establish	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	interiors.invalidate	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	ref.make	unsupported	`lower-memory`, which runs first, lowers it to its place's address; one that survives rejects
-instruction	ref.read	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load`; one that survives rejects
-instruction	value.copy	partial	compiled `__copyinit__` only; raising or uncompiled copy constructors reject
-instruction	value.move	unsupported	the elaborator calls or erases every register move; one that survives rejects
-instruction	value.rebind	unsupported	the elaborator judges and erases every rebind; one that survives rejects
-instruction	ref.write	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects
-instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses
-instruction	lifetime.keep_alive	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	const	partial	Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values
-instruction	store_to_mem	unsupported	compile-time memory has no run-time form; only a lifted compile-time evaluation holds one
-instruction	literal.materialize	partial	`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects
-instruction	scalar.cast	unsupported	`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects
-instruction	pointer.convert	supported	a `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one `ptr`; the copy is the identity
-instruction	pop	partial	upstream's `pop` lane ops over SIMD or `index` registers (VM-exact per lane), `!kgen.string` reads, and `!kgen.dtype` code conversions; a `pop` over another register type, or an op bool lanes do not define, rejects
-instruction	llvm.intrinsic	partial	a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset, over SIMD or Bool registers or a register pack's literal struct; a name outside the subset rejects
-instruction	external_call	partial	a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects
-instruction	atomic	partial	LLVM's atomic load, store, atomicrmw, cmpxchg, and fence over an integer, float, or pointer element; `unordered` lowers monotonic and a weak cmpxchg strong; an element of another type rejects
-instruction	is_run_in_comptime_interpreter	supported	the constant `false`: compiled code never runs in the comptime interpreter
-instruction	kgen.source_loc	unsupported	`source_locations` folds every site to its constants after inlining; one that survives rejects
-instruction	var.use	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load`, the slot's address, or its constructor's call; one that survives rejects
-instruction	var.declare	unsupported	`lower-memory`, which runs first, lowers it to the slot's `pop.stack_allocation`; one that survives rejects
-instruction	place.move	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects
-instruction	var.store	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects
-instruction	unary	partial	checked scalar operand types
-instruction	binary	partial	checked scalar operand types plus pointer `+` element arithmetic; nominal left operands monomorphize to operator-method calls; other forms reject
-instruction	call	partial	positional and keyword arguments (including `mut`/`ref` places) with constant defaults, plus conversion-dunder rewrites, and the `Pointer` allocation family; value param-args reject
-instruction	call.indirect	partial	contract-bound positional and keyword arguments through `{invoke, env}` values, raising contracts and collected `*args`/`**kwargs` included; reference returns and generic callable values reject; a struct callee is a verifier error, its call being a `__call__` method call
-instruction	call.method	partial	positional and keyword contracts on compiled targets, the scalar `__floor__`/`__ceil__`/`__trunc__` intrinsics, the `Writer.write`/`write_to` display dispatches, and the String struct-to-literal bridge; a reference-returning `__next__`'s copy adapter copies the referent out by the `__copyinit__` it names, as a `for` loop's raising `__next__` call does
-instruction	pointer.take	unsupported	`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects
-instruction	pointer.destroy	unsupported	`lower-lit` makes it its destructor's call or the `Deinitable` witness call; one that survives rejects
-instruction	field.get	partial	layoutable base aggregates
-instruction	index.get	unsupported	the emitter names every subscript as the call of its accessor; one that survives rejects
-instruction	index.multi	unsupported	the emitter names every subscript as the call of its accessor; one that survives rejects
-instruction	index.multi_set	unsupported	the emitter names every subscript as the call of its accessor; one that survives rejects
-instruction	place.store	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` to the place's address; one that survives rejects
-instruction	place.store_ref	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` of the reference; one that survives rejects
-instruction	place.load	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects
-instruction	tuple.make	supported	typed element lists; variadic call sites build packs by relocation
-instruction	struct.create	supported	the struct's storage built from its field values; a literal struct's from its elements, a `!lit.ref.pack`'s one address per element, the `!kgen.struct` of pointers upstream lowers it to
-instruction	array.create	supported	the `!pop.array` storage built from its element values
-instruction	lit.ref.pack.create	unsupported	lower-lit makes it a `struct.create`; one that survives rejects
-instruction	kgen.struct.load_indirect	unsupported	the elaborator spreads every pack load; one that survives rejects
-instruction	struct.extract	partial	a closed constant index (the elaborator closes a parametric one), the element read at its composed offset; an unclosed index rejects
-instruction	array.repeat	supported	fresh `!pop.array` storage holding the value at every element's stride
-instruction	array.get	partial	a closed constant index (the elaborator closes a parametric one), the element read at its stride; an unclosed index rejects
-instruction	array.replace	partial	a closed constant index, a fresh copy of the storage with the element stored at its stride; an unclosed index rejects
-instruction	array.gep	supported	the element's address at its stride from the array's `ptr`; no load, no bound check
-instruction	pop.stack_allocation	supported	entry storage for one value of the pointee, hoisted to the function's entry
-instruction	pop.stack_alloc.lifetime.start	partial	nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.start` (R3143)
-instruction	pop.stack_alloc.lifetime.end	partial	nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.end` (R3143)
-instruction	kgen.struct.gep	supported	the field's address at its offset in the struct's normative layout; no load
-instruction	pop.load	partial	typed result registers; a by-address read of an aggregate copies its bytes
-instruction	pop.store	partial	typed value registers; a store through an error allocation's address stages the raise as an `MjError`
-instruction	pop.variant.bitcast	supported	the payload's address at the normative Variant layout's payload offset; no tag check
-instruction	pop.variant.discr_gep	supported	the `u32` tag's address at offset 0 of the normative Variant layout
-instruction	variant.make	supported	tagged aggregate construction over the normative Variant layout
-instruction	variant.is	supported	checked tag comparison
-instruction	variant.tag	supported	the active alternative's discriminant widened to `Int`
-instruction	variant.get	supported	checked payload projection
-instruction	variant.take	supported	consuming payload extraction, whatever the tag
-instruction	variant.copy	supported	fresh storage holding the alternative, its payload copied in place by the `__copyinit__` named, or bytewise where none is
-instruction	simd.make	supported	width-1 scalar aliases; multi-lane values assemble a fixed vector (insertelement/splat) with VM-exact lane conversion into lane-aligned storage
-instruction	simd.cast	partial	vector int rewrap and f64-mediated float conversion; float-to-int converts the whole vector inside the exactly-convertible range and saturates at i128 lane by lane outside it; bool casts reject in the checker
-instruction	simd.bitcast	supported	the operand's bits reinterpreted as the target type of the same total width, one LLVM `bitcast` over the compute types (a `bool` lane is an `i1`), so it matches the VM's `simd_bitcast` bit for bit
-instruction	simd.shuffle	supported	one shufflevector per compile-time mask (a one-lane mask extracts the scalar)
-instruction	simd.select	supported	one `select` over the `<N x i1>` mask, or the `i1` of a width-one mask
-instruction	simd.extract	supported	one `extractelement` behind the lane-index guard (a width-one vector is its lane)
-instruction	simd.insert	supported	one `insertelement` behind the lane-index guard (a width-one vector is the new lane)
-instruction	simd.reduce	supported	`llvm.vector.reduce.and`/`or` over integer or bool lanes (a width-one vector is its lane)
-instruction	try	supported	lowered to LLVM blocks as `LowerControlFlow` lowers `lit.try`, with cleanup drops and finally dispatch
-instruction	if	supported	lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.if`: a conditional branch into its regions, its results arguments of the block after it
-instruction	loop	supported	lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.loop`: its arguments and results block arguments, a break or continue crossing `finally` regions through the pending-outcome dispatch
-instruction	comptime.if	unsupported	the elaborator decides it; concrete MIR carries none
-instruction	comptime.for	unsupported	the elaborator decides it; concrete MIR carries none
-instruction	comptime.assert	unsupported	the elaborator judges it; concrete MIR carries none
-instruction	match	supported	lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.match`: each case a block entered with its arguments, its results arguments of the block after it
-instruction	drop.reg	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
-instruction	drop.var	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
-instruction	consume.var	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	drop.place	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
-instruction	ownership.mark_initialized	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	ownership.mark_destroyed	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	unsupported	unsupported	explicit lowering marker; rejects by definition
+op	builtin.module	supported	the module itself, which stays
+op	kgen.generator	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	kgen.func	supported	an `llvm.func` by the function's native signature
+op	kgen.extern_generator	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.return	supported	the native return: a scalar, an sret or outcome store, or nothing
+op	lit.trait_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	lit.fn	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	lit.struct_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	lit.struct_field	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	lit.alias_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	kgen.conformance	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	kgen.witness	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	hlcf.if	supported	a conditional branch into its regions, its results arguments of the block after it
+op	hlcf.if_elifcond_yield	supported	a conditional branch to its arm or to the next condition
+op	hlcf.yield	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	hlcf.loop	supported	a branch into its body, its arguments and results block arguments
+op	hlcf.break	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	hlcf.continue	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	hlcf.match	supported	a branch into its first case, each case a block entered with its arguments
+op	hlcf.match_next	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	hlcf.match_complete	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	hlcf.comptime_if	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.comptime_yield	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.comptime_for	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.comptime_for_break	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.comptime_for_continue	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	hlcf.unreachable	supported	`llvm.trap` then `llvm.unreachable`
+op	lit.try	supported	a branch into its body, each handler a block its raises enter
+op	lit.try_yield	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	lit.try_raise	supported	`lower-control-flow` makes it a branch to the target its region op resolves
+op	lit.error_return	partial	the function's error slot returned through its tagged outcome; a typed error with fields rejects (R2093)
+op	kgen.call	partial	a direct `llvm.call` by its callee's native signature, a raising one's outcome branched on; a callee the module does not define, and a raise edge into the slot of a typed error with fields (R2093), reject
+op	kgen.call_indirect	partial	an `llvm.call` through the `{invoke, env}` value by its contract; a generic callable value rejects
+op	kgen.call_param	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	mojito.call_method	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	kgen.param_constant	partial	scalars, `DType`s, strings, pointers, aggregates, and function references; a zero-sized value, a numeric literal included, is an `llvm.undef` empty struct; an open value rejects
+op	mojito.literal_materialize	unsupported	canonicalization folds it over the literal its type carries; one that survives rejects
+op	mojito.store_to_mem	unsupported	compile-time memory has no run-time form; only a lifted compile-time evaluation holds one
+op	kgen.is_run_in_comptime_interpreter	supported	the constant `false`: compiled code never runs in the comptime interpreter
+op	kgen.source_loc	supported	the constants of the site its inline count names, or of the outermost
+op	pop.stack_allocation	partial	entry storage for one value of its element; storage outside the generic address space rejects
+op	pop.stack_alloc_lifetime_start	partial	nothing: the alloca lives its whole frame, where upstream emits the `llvm.lifetime` intrinsic (R3143)
+op	pop.stack_alloc_lifetime_end	partial	nothing: the alloca lives its whole frame, where upstream emits the `llvm.lifetime` intrinsic (R3143)
+op	pop.load	partial	a scalar loaded or an aggregate's bytes copied, atomic when it carries an ordering; an atomic element that is no integer, float, or pointer rejects
+op	pop.store	partial	a scalar stored or an aggregate's bytes copied, atomic when it carries an ordering; an atomic element that is no integer, float, or pointer rejects
+op	kgen.struct_gep	supported	the field's address at its offset in the struct's normative layout; no load
+op	pop.array_gep	supported	the element's address at its stride from the array's `ptr`; no load, no bound check
+op	pop.pointer_bitcast	supported	one `ptr` within its address space, or an `addrspacecast` between two
+op	pop.global_constant	supported	the address of a read-only global holding its value's image
+op	pop.variant_bitcast	supported	the payload's address at the normative Variant layout's payload offset; no tag check
+op	pop.variant_discr_gep	unsupported	no concrete program holds one; one that survives rejects
+op	mojito.variant_tag	supported	the active alternative's discriminant widened to `Int`
+op	kgen.variant_create	partial	tagged storage over the normative Variant layout; a payload moved by a raising constructor rejects
+op	kgen.variant_is	supported	one tag comparison
+op	kgen.variant_get	supported	the payload read behind a tag check that traps
+op	mojito.variant_take	supported	the payload read whatever the tag
+op	mojito.variant_copy	partial	fresh storage holding the alternative, its payload copied by the `__copyinit__` named, or bytewise where none is; a raising or undefined constructor rejects
+op	lit.ref_to_pointer	supported	one `ptr` within its address space, or an `addrspacecast` between two
+op	mojito.pointer_convert	supported	one `ptr` within its address space, or an `addrspacecast` between two
+op	kgen.struct_create	supported	the struct's storage built from its field values; a register-passable struct of one field is that field
+op	kgen.struct_extract	supported	the element read at its offset in the literal struct
+op	kgen.struct_concat	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	kgen.struct_load_indirect	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	mojito.field_get	supported	the named field read at its offset in the struct's normative layout
+op	mojito.closure_make	supported	a two-word `{invoke, env}` value over its per-target thunk, its environment a frame-local record of the captured addresses
+op	pop.add	partial	one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects
+op	pop.sub	partial	one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects
+op	pop.mul	partial	one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects
+op	pop.div	partial	one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects
+op	pop.floordiv	partial	one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects
+op	pop.shl	partial	integer lanes, the count masked to the lane width; other lanes reject
+op	pop.shr	partial	integer lanes, the count masked to the lane width; other lanes reject
+op	pop.simd_and	partial	one LLVM op per integer or `bool` lane; float lanes reject
+op	pop.simd_or	partial	one LLVM op per integer or `bool` lane; float lanes reject
+op	pop.simd_xor	partial	one LLVM op per integer or `bool` lane; float lanes reject
+op	pop.cmp	partial	one `icmp` or `fcmp`, a vector of flags over multi-lane lanes; an ordering of `DType`s or addresses rejects
+op	pop.neg	partial	signed integer and float lanes; other lanes reject
+op	pop.rem	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.abs	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.round	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.floor	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.ceil	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.trunc	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.fma	partial	integer and float lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.max	partial	integer, float, and `bool` lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.min	partial	integer, float, and `bool` lanes, a float one by its LLVM intrinsic; other lanes reject
+op	pop.string_size	supported	one load from the `!kgen.string`'s `MjStrDesc` descriptor
+op	pop.string_address	supported	one load from the `!kgen.string`'s `MjStrDesc` descriptor
+op	pop.dtype_to_ui8	supported	its operand, of the same LLVM type
+op	pop.dtype_from_ui8	supported	its operand, of the same LLVM type
+op	pop.pointer_to_index	supported	the address as an `i64`
+op	pop.offset	supported	the address `index` elements on, checked before its first use by `guard-pointer-offsets`
+op	pop.cast_to_builtin	supported	its operand, of the same LLVM type
+op	pop.cast_from_builtin	supported	its operand, of the same LLVM type
+op	pop.select	supported	one `select` of two scalars, or of two aggregates' addresses whose chosen bytes are copied
+op	index.add	supported	the signless `i64` op
+op	index.sub	supported	the signless `i64` op
+op	index.mul	supported	the signless `i64` op
+op	index.divs	supported	the signless `i64` op behind a zero-divisor trap
+op	index.and	supported	the signless `i64` op
+op	index.shrs	supported	the signless `i64` op
+op	index.cmp	supported	the signless `i64` op
+op	mojito.not	supported	the condition `xor` true
+op	mojito.operator_call	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	mojito.scalar_truth	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.value_copy	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	mojito.value_move	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	mojito.drop_reg	unsupported	the elaborator replaces it before the lowering; one that survives rejects
+op	pop.array_create	supported	the `!pop.array` storage built from its element values
+op	pop.array_repeat	supported	fresh `!pop.array` storage holding the value at every element's stride
+op	pop.array_get	supported	the element read at its stride
+op	pop.array_replace	supported	a fresh copy of the storage with the element stored at its stride
+op	kgen.rebind	unsupported	the elaborator judges and erases it; one that survives rejects
+op	kgen.param_assert	unsupported	the elaborator judges and erases it; one that survives rejects
+op	pop.simd_splat	supported	the lane itself at width one, else every lane of a fixed vector stored lane-aligned
+op	pop.cast	partial	integer lanes resized, float ones converted through `f64`, and a float to an integer truncated, saturating at `i128`; address lanes reject
+op	pop.bitcast	supported	the operand's bits as the result type of the same total width
+op	pop.simd_shuffle	supported	one shufflevector per compile-time mask (a one-lane mask extracts the scalar)
+op	pop.simd_select	supported	one `select` over the `<N x i1>` mask, or the `i1` of a width-one mask
+op	pop.simd_extractelement	supported	one `extractelement` behind the lane-index guard (a width-one vector is its lane)
+op	pop.simd_insertelement	supported	one `insertelement` behind the lane-index guard (a width-one vector is the new lane)
+op	pop.simd_reduce_and	supported	`llvm.vector.reduce.and`/`or` over integer or `bool` lanes (a width-one vector is its lane)
+op	pop.simd_reduce_or	supported	`llvm.vector.reduce.and`/`or` over integer or `bool` lanes (a width-one vector is its lane)
+op	pop.atomic_rmw	partial	LLVM's own over an integer, float, or pointer element; an element of another type rejects
+op	pop.atomic_cmpxchg	partial	LLVM's own over an integer, float, or pointer element; an element of another type rejects
+op	pop.fence	supported	LLVM's own
+op	pop.external_call	partial	a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects
+op	pop.call_llvm_intrinsic	partial	a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset; a name outside it rejects
+op	mojito.unrealized_conversion_cast	supported	`reconcile-unrealized-casts` erases it, once every reader has converted
+op	mojito.trap_if	supported	a conditional branch to the function's `mjrt_trap` block for its category
+op	lit.var_decl	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.var_declare	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ref_load	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.load_consume	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ref_store	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ref_struct_ger	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.ref_project	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.storage_get	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.ref_make	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ownership_use	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ref_pack_create	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ref_pack_concat	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ownership_mark_initialized	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	lit.ownership_mark_destroyed	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.destroy	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.pointer_take	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.pointer_destroy	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.loans_establish	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
+op	mojito.interiors_invalidate	unsupported	`lower-lit` lowers or erases it before elaboration; one that survives rejects
 type	Int	supported	signless i64
 type	UInt	supported	signless i64; unsigned operator selection
 type	Bool	supported	i1
@@ -102,7 +166,7 @@ type	None	supported	zero-sized
 type	Never	unsupported	uninhabited; no lowering
 type	IntLiteral	supported	zero-sized; its readers convert the number its type carries
 type	FloatLiteral	supported	zero-sized; its readers convert the number its type carries
-type	Infer	unsupported	checker-internal; must not reach verified MIR
+type	Infer	unsupported	checker-internal; no op holds it
 type	func	partial	two-word `{invoke, env}` value; the environment record is frame-local
 type	generic_func	unsupported	semantic-only; Stage 5 monomorphization target
 type	overload	unsupported	semantic-only

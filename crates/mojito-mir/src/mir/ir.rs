@@ -319,22 +319,6 @@ pub fn function_register_reads(function: &mut MirFunction) -> Vec<u32> {
     register_reads(&mut function.body, function.error_slot, function.n_regs)
 }
 
-/// Each supplied compile-time argument with a run-time register paired
-/// with the declaration it names, and that register.
-pub fn matched_parameter_arguments<'a>(
-    decls: &'a [ParamDecl],
-    arguments: &'a [MirParamArg],
-) -> Vec<(&'a ParamDecl, Reg, &'a MirParamArg)> {
-    supplied_parameter_arguments(decls, arguments)
-        .into_iter()
-        .filter_map(|(declaration, argument)| {
-            argument
-                .value
-                .map(|value_reg| (declaration, value_reg, argument))
-        })
-        .collect()
-}
-
 /// Every slot an instruction names, none of its regions' among them.
 ///
 /// Those are its place roots and `through` slots, its capture-access

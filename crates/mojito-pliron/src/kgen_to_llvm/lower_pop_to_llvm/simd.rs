@@ -56,7 +56,7 @@ use mojito_dialect::kgen::types::SimdWidthSlot;
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::scalar::{Lanes, simd_lanes};
 use mojito_dialect::pop::simd::{ShuffleOp, export_mask};
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_native::native::layout::Layout;
 use mojito_types::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
 use mojito_types::types::{LaneMask, Ty, TyKind, canonical_simd_ty};

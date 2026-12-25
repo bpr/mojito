@@ -17,9 +17,9 @@ use pliron::r#type::{TypeHandle, type_impls};
 use pliron::utils::table::HMap;
 use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
+use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::export_type_declarations;
 use mojito_dialect::types::{ExportContext, export_type};
-use mojito_mir::mir::MirDeclarations;
 use mojito_native::native::layout::{LayoutCx, StructFieldIndex};
 use mojito_native::native::target::NativeTarget;
 use mojito_types::types::Ty;
@@ -33,7 +33,7 @@ use crate::lower::{LowerTy, lower_ty};
 /// Each type exports and lowers once, as MLIR's `TypeConverter` caches its
 /// conversions: a type handle is unique to its type in one context.
 pub struct TypeConverter {
-    declarations: MirDeclarations,
+    declarations: Declarations,
     params: ExportContext,
     structs: StructFieldIndex,
     target: NativeTarget,
@@ -54,7 +54,7 @@ impl TypeConverter {
     ) -> pliron::result::Result<Self> {
         let params = ExportContext::default();
         let declarations = export_type_declarations(ctx, &params, module)?;
-        let structs = mojito_mir::mir::struct_field_index(&declarations);
+        let structs = mojito_ir::call_bindings::struct_field_index(&declarations);
         Ok(Self {
             declarations,
             params,
@@ -67,7 +67,7 @@ impl TypeConverter {
     }
 
     /// The module's struct and trait declarations.
-    pub const fn declarations(&self) -> &MirDeclarations {
+    pub const fn declarations(&self) -> &Declarations {
         &self.declarations
     }
 
@@ -172,7 +172,7 @@ pub struct StructFields {
     pub names: Vec<String>,
     pub tys: Vec<Ty>,
     /// Whether a value of the struct is its one field
-    /// ([`MirDeclarations::register_field`]).
+    /// ([`Declarations::register_field`]).
     pub held: bool,
 }
 

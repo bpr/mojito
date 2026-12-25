@@ -3,13 +3,14 @@
 //! `kgen.struct_load_indirect` of a struct of pointers, and each pack an
 //! LLVM intrinsic call spreads is expanded
 //! (`mojito_dialect::transforms::pack_spreads`), by the decision
-//! [`mojito_mir::mir::spread_expansion`] takes, after the loops are unrolled
+//! [`mojito_ir::pack_spreads::spread_expansion`] takes, after the loops are unrolled
 //! and before the rebinds are discharged. An intrinsic call it expands is
 //! checked once it takes its elements.
 //!
 //! Upstream expands the first two in `LowerCallingConventions` and the
 //! third in its LLVM lowering, after elaboration; the gap is R3325.
 
+use mojito_checked::declarations::Declarations;
 use mojito_dialect::PatternRewriter;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -18,7 +19,6 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::pack_spreads::{Unexpanded, expand_pack_spreads};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_mir::mir::MirDeclarations;
 
 use super::{Construct, Instantiation};
 use crate::native::mono::{MonoError, MonoErrorKind};
@@ -32,7 +32,7 @@ impl Instantiation<'_, '_, '_, '_> {
         instance: Ptr<Operation>,
     ) -> Result<(), MonoError> {
         self.prime_registers(instance);
-        let types = TrivialTypes::new(MirDeclarations::default());
+        let types = TrivialTypes::new(Declarations::default());
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);

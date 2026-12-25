@@ -37,7 +37,7 @@ use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::{rename_error_slots, replace_with_region};
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::param_expr::ParamExpr;
 
 use super::{Construct, Flow, Instantiation, may_leave, nested_ops};

@@ -47,8 +47,7 @@ on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
 dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and
 needs `pliron` but never LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). A program's
-declarations (`mojito_checked::declarations::Declarations`, MIR's
-`MirDeclarations`) sit in `mojito-checked`, below both, and the values an
+declarations (`mojito_checked::declarations::Declarations`) sit in `mojito-checked`, below both, and the values an
 op holds (registers, constants, a call's compile-time arguments and
 contracts, places, loans, labels, source locations, and the core rows'
 effects), with the ownership rules MIR's lifetime passes and the
@@ -70,7 +69,9 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
 (`Replacement`: a call's binding, or the move of a closure storage's
 binders), and the callees and lifecycle members a body runs from
-`transforms::callee_reads`. The crate does not depend on `mojito-mir`.
+`transforms::callee_reads`. No crate but the root facade
+depends on `mojito-mir` (R3509): `mojito-native`, `mojito-vm`, and
+`mojito-pliron` name what they read at `mojito-ir` and `mojito-checked`.
 `mojito-dialect` is a dependency of the root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron`, each edge required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -203,8 +204,7 @@ before `lower-arg-conventions` (`Backend::load_fragment`).
 `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
-(`declaration`: `StructDeclaration` and `FunctionDeclaration`, which `mir`
-re-exports as `MirStructDeclaration` and `MirFunctionDeclaration`) and a
+(`declaration`: `StructDeclaration` and `FunctionDeclaration`) and a
 compiled package's declaration records (`package`), so the checker and MIR
 read one encoding of a library declaration with no edge between them.
 
@@ -394,14 +394,14 @@ import (every compilation that links the bundled library):
   it with the lowered part (`DeclarationInterface::join`).
 - **The declarations** are attached, never copied
   (`mojito_checked::declarations::link_declarations`): the importer's
-  `Declarations` (MIR's `MirDeclarations`) holds
+  `Declarations` holds
   its own declarations and an `ImportedDeclarations`, the shared
   `PackageDeclarations` (the declaration records' lowered parts), to
-  which the importer adds nothing. `MirDeclarations::{function, structure,
+  which the importer adds nothing. `Declarations::{function, structure,
   trait_declaration}` answer from the
   program's own declarations first, then the package's, so every phase
   looks a declaration up by name; only a consumer of the whole program
-  (through `MirDeclarations::materialized`) decodes them
+  (through `Declarations::materialized`) decodes them
   all. The verifier checks the program's own declarations; the package's
   were verified when it was written.
 - **A module record** (`module::package::PackageModule`) is what linking
@@ -915,7 +915,7 @@ block, as `mir::verify` requires. MIR destroys every register it owns
 register's death, and the operand that takes it ends it otherwise, so
 Pliron keeps no register bookkeeping of its own and releases no register
 temporary. A register whose type's `IsTriviallyDeinitable` row holds at
-its arguments (`MirDeclarations::drop_runs_no_code`) owns nothing, as
+its arguments (`Declarations::drop_runs_no_code`) owns nothing, as
 upstream's `CheckLifetimes` binds a struct's
 `__unsafe_is_trivially_deinitable` witness to the instance and calls no
 destructor where it is `True`. A `raise` of a `String` register MIR owns consumes it, so its
@@ -1053,15 +1053,15 @@ policy or data-model responsibilities to focused children:
   program's declarations by shared reference. A
   lifted function without storage (a capture-free `def`) is a generator over its enclosing declarations'
   binders: its declaration names the declaration it is nested in
-  (`MirFunctionDeclaration::enclosing`), whose binders the verifier's scope
+  (`FunctionDeclaration::enclosing`), whose binders the verifier's scope
   admits in its body, and the elaborator instantiates it under each instance
-  of that declaration (`Specializer::{bind_region_call, name_nested_value}`). A
+  of that declaration (`Specializer::{bind_region_call, name_nested_constant, name_nested_callee}`). A
   bracket binding its own parameters read as a value (`var f =
   inner[1]`) is a `MakeClosure` carrying the bracket's arguments, which
   the elaborator resolves to that instance's closure, as upstream's
   bracket names the specialization. One
   declared inside a kept `comptime for` is a generator over the loop's
-  index too (`MirFunctionDeclaration::region_binders`), instantiated once
+  index too (`FunctionDeclaration::region_binders`), instantiated once
   per unrolled copy of the loop (`Specializer::region_reference`). Every
   statement-declared `def` with a non-empty capture list
   (`CheckedDef::capture_list`) builds its closure's storage struct at its
@@ -1312,7 +1312,7 @@ stay the built-in ones there. Whether a declared trait is a trait row or
 refines it (`RegisterPassable`, `TrivialRegisterPassable`, and a
 generic `for` bound's `Iterable`/`IterableOwned`) is one
 `is_or_refines` predicate keyed by the row, `Checker::is_or_refines` in the
-check and `MirDeclarations::is_or_refines` below it. A row's kind is a struct, trait, function,
+check and `Declarations::is_or_refines` below it. A row's kind is a struct, trait, function,
 or module `comptime` declaration; the `std.origin` aliases the checker prints
 or synthesizes (`MutUntrackedOrigin`) are `comptime` rows, while what an
 alias names is read from its declaration. The linker
@@ -1952,12 +1952,12 @@ elaborator's `Instantiation::fold_initializers`
 `mojito_dialect::transforms::initializers::construct`) writes every initializer witness call whose type the bindings decide as that
 type's own — a nullary one as its default construction, at a struct (a
 `SIMD` among them) the call of the `__init__` its `Defaultable` witness table records
-(`MirDeclarations::witness`), `T(copy=x)` as the value copy or
+(`Declarations::witness`), `T(copy=x)` as the value copy or
 `mir::struct_copy`'s, each call passing the struct's arguments as
 `instantiated_args`, as upstream's substitution folds the witness to the
 member symbol (`inline-parametric` folds a call through a bound at a
 `SIMD` receiver to its witness's member alike, through
-`MirDeclarations::witness`) — before unrolling for a parameter
+`Declarations::witness`) — before unrolling for a parameter
 or a literal index, and in each unrolled copy for the loop's index; a
 binding of the element under the loop takes the copy's own slot at its
 element type. `inline-parametric` runs the same rewrite on an inlined
@@ -2732,7 +2732,7 @@ records the compile-time arguments the checker solved on the call
 (`MirInstr::Call::instantiated_args`), so the elaborator binds a type
 parameter no runtime parameter or result spells (`bytes[Int]()`); an
 associated type the signature does not spell (`C.Element` as a loop
-variable's type) is solved from `MirStructDeclaration.associated_types` once
+variable's type) is solved from `StructDeclaration.associated_types` once
 `C` is bound, and a parameterized one (`C.IteratorType[origin_of(xs)]`, a
 split loop iterator's type) from `parameterized_associated_types`;
 `inline-parametric` reads the same rows to close a projection its
@@ -2995,7 +2995,7 @@ read and `Ty::new` folds when closed
 (`canonical_numeric_literal_application`). Its construction and copy
 are the declared struct's: the elaborator declares the field-less
 `IntLiteral`/`FloatLiteral` under its template name, as any non-`SIMD`
-application (`as_non_simd_struct`), so `MirDeclarations::struct_instance`
+application (`as_non_simd_struct`), so `Declarations::struct_instance`
 reads it at its value, `IntLiteral[v]()` and `T()` call the declared
 `__init__(out self)`, and a `struct.create` of it is the VM's empty literal
 struct and Pliron's erased register. `as_non_simd_struct` answers it as
@@ -3041,7 +3041,7 @@ struct register there is a finding, as upstream's `pop` ops verify only
 `!pop.simd` operands. An `llvm.intrinsic` and a `select` take struct
 values, as upstream's `pop.call_llvm_intrinsic` and `pop.select` do, and
 their checks read the types LLVM translation sees
-(`MirDeclarations::translated_intrinsic_type`).
+(`Declarations::translated_intrinsic_type`).
 
 Generic value parameters are also materialization boundaries. Their resolved
 `ParamDecl`s cross `CheckedProgram` through stable declaration-owned
@@ -3314,7 +3314,7 @@ every such reader addresses. A `call.indirect`, and a `def(...)` bound's
 point. No call can pass a keyword operand: the fill places each recorded
 keyword at its parameter's slot or reports an invariant error naming it. A `call.method` or checked subscript
 accessor through a trait bound (`__trait_dispatch.…`) binds the requirement
-`MirDeclarations::call_requirement` finds over its recorded `refined_bound`
+`Declarations::call_requirement` finds over its recorded `refined_bound`
 (a pack element's always records its element bound), else the receiver type
 parameter's bounds, the one resolver lowering's
 `Callees::requirement` and `register_ends::Callee::resolve` also use, as
@@ -3403,7 +3403,7 @@ retains its hidden handle slot's place, `through` that handle
 (`Emitter::retained_operand`), so lowering passes the
 reference the call returned, as upstream passes the `!lit.ref` itself. A
 method call through a trait bound binds its operands by the requirement
-the bound declares (`MirDeclarations::bound_requirement`), its receiver
+the bound declares (`Declarations::bound_requirement`), its receiver
 by the call's recorded `receiver_convention`, as upstream's call of a
 requirement reads the requirement's signature, and a memory-only
 temporary a `read` receiver takes retains its call-result slot as its
@@ -4454,7 +4454,7 @@ those origins (`Checker::coerces_by_origins`,
 an unbound origin (`Span[mut=False, Int, _]`) still decides, so a mutable span
 converts through the implicit immutable-view constructor, as upstream's
 does; an unsolved value agrees with any (`types::coerces`), and no `mut=`
-value changes a layout (`MirDeclarations::translated_type`, the checker's
+value changes a layout (`Declarations::translated_type`, the checker's
 rebind check). Every reader below the checker pairs a list of binders with
 an instance's arguments by kind (`ParamDecl::aligned_pairs`,
 `aligned_argument`): an argument view, which declares no
@@ -6236,13 +6236,13 @@ request runs a body holding one, the VM carrying the attribute as an
 opaque value, and translation legality decides what survives.
 
 A struct member's `where` clause is declaration metadata:
-`MirFunctionDeclaration.availability`. What decides it rides with it.
-`MirStructDeclaration.declared` holds the struct's declared conformances,
+`FunctionDeclaration.availability`. What decides it rides with it.
+`StructDeclaration.declared` holds the struct's declared conformances,
 each with its condition over the struct's binders;
-`MirStructDeclaration.conformances` holds the struct's synthesized answer
+`StructDeclaration.conformances` holds the struct's synthesized answer
 for each lifecycle trait and `IsTrivially*` spelling
 (`mojito_types::conformance::LIFECYCLE_TRAITS`), which depends on its
-methods and fields as well; and `MirDeclarations.traits` holds each declared
+methods and fields as well; and `Declarations.traits` holds each declared
 trait with its parents (a package's, through `trait_declaration`, decoded on
 first lookup). The checker states these facts once per declaration
 (`Checker::conformance_facts`), the package build for every library struct
@@ -6264,12 +6264,12 @@ adds the `sig_carried(type)` signature origin; schema 1.42 adds a struct's
 as parentless.
 
 A struct's unparameterized associated types ride the same way:
-`MirStructDeclaration.associated_types` holds each member's type over the
+`StructDeclaration.associated_types` holds each member's type over the
 struct's own binders (`ConformanceFacts::associated`, text schema 1.12). The
 elaborator substitutes a signature's `C.Element` from the member of the
 struct `C` is bound to (`declared_associated_type`,
 `mono/substitute.rs`), never from a call's types. A parameterized member rides in
-`MirStructDeclaration.parameterized_associated_types`
+`StructDeclaration.parameterized_associated_types`
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its
 template plus every parameter it declares, its infer-only `mut=` binders
 included (schema 1.240), each keyed as the template names it, a value
@@ -6317,7 +6317,7 @@ type. `mir::verify` rejects
 a `UseVar` or `DropVar` slot with no type.
 
 A struct's compile-time value members ride beside them:
-`MirStructDeclaration.associated_values` holds each member's value as a
+`StructDeclaration.associated_values` holds each member's value as a
 parameter expression over the struct's own binders
 (`ConformanceFacts::associated_values`, text schema 1.36). A read of a
 member through a type that is still a parameter (`T.K`, `Self.T.K`) is a
@@ -6336,7 +6336,7 @@ substitution reads the witness's attribute. A field read off such a
 member (`T.V.a`) is a `ParamKind::Field` over the read, as for a
 compile-time binding, so only the field crosses. A read on a closed type (`A.K`, `B[4].K`, `Self.K`) folds in the
 checker. A parameterized value member, upstream's generator, rides in
-`MirStructDeclaration.parameterized_associated_values`
+`StructDeclaration.parameterized_associated_values`
 (`ConformanceFacts::parameterized_values`, text schema 1.80): its body over
 the struct's binders and its own parameters. A read through a bound
 (`T.get[0]`) is a `TypeMember` node carrying the arguments the checker
@@ -6408,7 +6408,7 @@ function's declaration (R3531).
 
 `mir::verify` is the semantic verifier over MIR. No program is MIR, so only
 `mojito-mir`'s own tests run it, until R3510 deletes the crate. From MIR plus
-`MirDeclarations` alone it checks place completeness and projection
+`Declarations` alone it checks place completeness and projection
 consistency, register bounds and register-type completeness, store/binding/
 return/call-argument type consistency (through the checker's coercion
 predicate — never re-derived rules), structured shape (one block per region,
@@ -6429,7 +6429,7 @@ concrete body declaration until runtime retargeting; its complete selected
 requirement is therefore retained as typed call-local MIR metadata (including
 argument conventions/place requirements, result ABI, effects, generic
 arguments, and any result adapter) and verified as the abstract declaration of
-record. Concrete targets are additionally checked against `MirDeclarations`. The
+record. Concrete targets are additionally checked against `Declarations`. The
 pipeline composes it with
 `dialect::transforms::check_lifetimes::check_and_elaborate`, upstream's
 `CheckLifetimes` over the `kgen.generator` ops the emitter built, which owns the ownership dataflow:
@@ -6765,7 +6765,7 @@ binds the signature its solved arguments instantiate, else the symbolic one
 under the bound's binders. Where the bound closes, the call folds as a witness
 lookup does, by one rule in `inline-parametric` and in the specializer: on a
 struct, closure storage included, to the member its `def(...)` conformance
-records (`MirDeclarations::callable_witness` when the bound spells its
+records (`Declarations::callable_witness` when the bound spells its
 signature over the callee's binders), on a function's inflated type to its
 callee's direct call (`transforms::witness_folds::fold_witnesses`, the bound's
 compile-time arguments renamed to the callee's by `mir::witness_arguments`).
@@ -7107,7 +7107,7 @@ same symbol with its own binders left open, a module or static generic
 function, a nested generic `def`, or a capture-free generic lambda, so no
 register carries it: the elaborator names a nested generator's symbol at a
 `GenericFunc` register as that generator under the instance its symbol
-applies it to (`Specializer::name_nested_value`), and each call
+applies it to (`Specializer::name_nested_constant`), and each call
 through the binder binds the rest. A
 function named where a compile-time
 value is read (`comptime h = sq`, `comptime f: OptionalReg[F] = sq`) is the
@@ -7634,7 +7634,7 @@ the emitter built:
   The module initializer gets the lowering alone.
 
 The rules, which MIR's deleted copies shared, are in `mojito-ir`, below
-MIR and the dialects, which `mojito_mir::mir` re-exports: the
+the dialects: the
 move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
 `mojito_ir::move_lattice`, and the loan lattice (`LoanAccess`,
@@ -7972,7 +7972,7 @@ any struct's, so a builtin body's `return {}` at
 and closes to the concatenated text. The elaborator still keeps a
 literal's type under its template name, so a literal receiver carries its
 per-text instance in its slots, as a `SIMD`'s does (R2065);
-`MirDeclarations::field_types`
+`Declarations::field_types`
 (R1971) still leaves it out. `StringLiteral[v]()` and its copy run the
 declared `__init__` and copy. There is no value-less
 string literal type: a literal's members are the struct's, never a
@@ -8276,7 +8276,7 @@ MirInstr::DropVar { var, destructor }
 after each variable's last use. Its destructor naming
 (`check_lifetimes/destructor_calls.rs`) sets each `DropVar` and `DropPlace`'s
 `destructor` to the `__deinit__` the dropped value's struct records in its
-member table (`MirDeclarations::destructor`), as upstream's destructor
+member table (`Declarations::destructor`), as upstream's destructor
 insertion leaves a call naming the `__del__` at each death, so a symbol
 walk, the elaborator, and `eliminate-dead-symbols` follow the destructor as
 they follow a call's callee, and neither backend looks it up from the
@@ -8411,7 +8411,7 @@ key the operand's passing on its type. Both backends run the
 variant store's and capture's destructors as the `call`s the elaborator
 writes for them. A `Tuple`'s private storage is upstream's trivially
 destructible `!kgen.struct`: its drop runs no code
-(`MirDeclarations::drop_runs_no_code`), since the declared
+(`Declarations::drop_runs_no_code`), since the declared
 `Tuple.__deinit__` destroys each element through `unsafe_deinit_pointee`.
 A heterogeneous owning collector (and an elaborated `RuntimePack`) has no
 destructor of its own either, but owns its elements: a `drop.var` or
@@ -8434,7 +8434,7 @@ moving `UseVar`, each `CopyValue`, each owned `MakeClosure` capture, each
 `MakeVariant` payload store, and each
 `MethodCall` result adapter's `constructor` to the
 `__copyinit__` or `__moveinit__` the value's struct records
-(`MirDeclarations::struct_member`), as upstream's copy/move insertion leaves
+(`Declarations::struct_member`), as upstream's copy/move insertion leaves
 a call naming the constructor at each site. A call naming a struct over one
 `copy=` keyword (`S(copy=x)` over a synthesized copy, which the check
 resolves to no written constructor) becomes `mir::struct_copy`'s: the call
@@ -8636,7 +8636,7 @@ current Mojo:
   `T(copy=x)` (still a witness call at that point), a field source,
   `.copy()`, and a source that dies only on a successor edge stay copies,
   and so does every copy of a struct whose `IsTriviallyCopyable` row holds
-  at its arguments (`MirDeclarations::copy_runs_no_code`) and whose
+  at its arguments (`Declarations::copy_runs_no_code`) and whose
   destruction runs code: upstream copies such a value bit for bit, with no
   copy initialization for its lifetime check to fold, so the source still
   dies after its copy (`a < b < c` over
@@ -8841,7 +8841,7 @@ current Mojo:
   callee's declared contract says (`ArgumentPassing`, `register_loans.rs`):
   its declaration's, or for a call through a trait bound in a generic body,
   the requirement the bound trait or a parent declares, found by the call's
-  `__trait_dispatch.*` symbol (`MirDeclarations::bound_requirement`), as
+  `__trait_dispatch.*` symbol (`Declarations::bound_requirement`), as
   upstream binds such a call to the trait's declared requirement. The
   bound is the one the call records it was selected through
   (`refined_bound`) when that differs from the receiver type's: a type
@@ -8859,7 +8859,7 @@ current Mojo:
   call, and owners dying together there drop in descending `VarId`, after
   the call's in-place result binding and its slot, if any. A
   trivially register-passable `read` or `var` parameter
-  (`MirDeclarations::copy_is_identity`: a scalar, or a user struct
+  (`Declarations::copy_is_identity`: a scalar, or a user struct
   declaring `TrivialRegisterPassable`), a `read self` receiver of such a
   type, or a built-in operator's operand is loaded at call setup instead, in parameter order, so an owner whose last use it is drops just
   before the consumer, in that load order (`RegisterUses::loaded`). The
@@ -9529,7 +9529,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   outside it with two constants `7`, where a runtime `if` arm shares the
   one outside). Only a `const`
   whose register has one definition and holds a
-  `MirDeclarations::copy_is_identity` value takes part; any other stays
+  `Declarations::copy_is_identity` value takes part; any other stays
   where it is (`tests/dialect_passes/canonicalize/constants_uniqued_at_entry.mlir`). On a structured body it then applies
   upstream's `hlcf` canonicalization patterns (`HLCFOpsCanonicalizers.cpp`,
   in `analysis/canonicalize/hlcf.rs`, R879), innermost regions first and
@@ -9568,7 +9568,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   both yield a value defined once outside the `if` into a `pop.select`
   after the `if`, which keeps its
   effects without that result (the three patterns select only a result
-  `MirDeclarations::copy_is_identity` accepts, the type `pop.select`
+  `Declarations::copy_is_identity` accepts, the type `pop.select`
   carries, and read the condition's `!kgen.scalar<bool>` storage through
   a `field.get _mlir_value` of a `Bool`, or `pop.cast_from_builtin` of an
   `i1`, as `_select_register_value` spells it; an `if` with elifs keeps
@@ -9608,7 +9608,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Mojo has no `cf` dialect. It then folds each `value.copy`, and each `value.move` naming no constructor (R2057), that is the identity to its operand (R780,
   the op's fold returning an operand, as MLIR's does): when
   source and destination are typed alike by a type
-  `MirDeclarations::copy_is_identity` accepts, the copy is removed and every
+  `Declarations::copy_is_identity` accepts, the copy is removed and every
   reader names the source, chains resolved to their root. That is a value
   held whole in one register on both backends (`types::copy_is_identity`: a
   scalar, pointer, `None`, or one SIMD lane), or a register-passable trivial
@@ -9770,7 +9770,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `struct.create` or `field.get` of a `@__transparent_wrapper` struct
   (an `Int` from its storage), which upstream's `LowerLIT` replaces by
   its one field (`SingletonTypeHelper`,
-  `MirDeclarations::transparent_wrapper`); any other struct of one
+  `Declarations::transparent_wrapper`); any other struct of one
   field stays a `!kgen.struct` there, so its creation and field read
   cost one each (R3001: `raise E(x)` over a `@fieldwise_init` register-
   passable `E` of one `Int` costs 8, and 7 when `E` carries the
@@ -10009,7 +10009,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   field its users extract, with a `struct.create` of every field's load
   for any other user. A struct of a generic body splits as its
   declaration lays its fields out at its arguments
-  (`MirDeclarations::struct_gep_fields`), and a struct of one field
+  (`Declarations::struct_gep_fields`), and a struct of one field
   into that field, as upstream's splits it, or as `LowerLIT` has
   already replaced a `@__transparent_wrapper` struct by it
   (`SingletonTypeHelper.h`). A struct whose field list its arguments
@@ -10258,7 +10258,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   one `DBox.__deinit__$mono`, as upstream's struct nests its member
   generators. The table names each other special method and trait
   requirement the struct's type reaches, too
-  (`MirDeclarations::reached_from_type`), each
+  (`Declarations::reached_from_type`), each
   a full instance: the generator a
   call names without its unused arguments is no entry
   (`Specializer::enqueue`),
@@ -10269,7 +10269,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `WBox.write_to$mono`. It also names every other instance of a member the
   struct's type reaches, as upstream's conformance witness tables do: a
   special method or a requirement of a trait the struct declares
-  (`mir::MirDeclarations::reached_from_type`, `Specializer::table_key`,
+  (`declarations::Declarations::reached_from_type`, `Specializer::table_key`,
   R1006). Those stay live through the calls that name them. A `SIMD`
   instance type has such a concrete declaration too
   (`SIMD$mono$VDType$int32$VSIMDLength$4$`), as upstream's `SIMD[dt, n]` is
@@ -10392,7 +10392,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   never uses (R997), upstream's `identifyUnusedArguments`: it records as
   `MirFunction::removed_args` each parameter slot that no instruction or
   handler binding names but to drop a value whose drop
-  runs no code (`transforms::unused_arguments::identify_unused_arguments`, `MirDeclarations::drop_runs_no_code`,
+  runs no code (`transforms::unused_arguments::identify_unused_arguments`, `Declarations::drop_runs_no_code`,
   upstream's `IsTriviallyDeinitable`), or, in a lowered body, whose entry
   register nothing reads but its dead spill,
   and reads the body and declaration
@@ -10823,7 +10823,7 @@ bindings, each read as its declared type's constant
 folds, and the check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation
-sees, `MirDeclarations::translated_type` (R1547): a struct
+sees, `Declarations::translated_type` (R1547): a struct
 `register_field` answers is its field, as `LowerKGENToLLVM` unwraps it, and
 a `TyKind::Tuple` (upstream's `!kgen.struct<…>`, which the check
 resolves to tuple storage) is LLVM's literal struct, never unwrapped. The
@@ -11030,7 +11030,7 @@ temporary itself.
 `lower-arg-conventions` (`transforms::lower_arg_conventions`,
 `crates/mojito-dialect/src/transforms/mem_2_reg.rs`, R787, R1268) is that callee half: each `read` or
 owned parameter of a register-passable type
-(`MirDeclarations::register_passable`) that `mem-2-reg` would promote, or
+(`Declarations::register_passable`) that `mem-2-reg` would promote, or
 `sroa` split, were it stored at the entry, gets a fresh local every mention
 of it names, stored from one read of the parameter at the entry (a
 `var.use` copy of a type whose copy is the value itself, else a whole-root
@@ -11150,7 +11150,7 @@ another, as upstream's elaborator substitutes a generator body's types.
   `try` always; a read that
   misses shadows the entry it matched for the rest of its scope. Only a
   result of a register-passable trivial type
-  (`MirDeclarations::copy_is_identity`: a scalar, pointer, SIMD vector of
+  (`Declarations::copy_is_identity`: a scalar, pointer, SIMD vector of
   any width, `StringLiteral`, or a struct declaring
   `TrivialRegisterPassable`), or a reference handle, is merged, as
   upstream's parser holds only such a value in an SSA value (R930). A
@@ -11341,7 +11341,7 @@ declarations, `kgen::call::verify_symbol_uses` refuses a `var.use copy`, `value.
 `variant.copy` naming no constructor of a value or payload whose copy
 runs code (`Typing::IdentityCopy`):
 a copy is a bit copy unless it names its `__copyinit__`, as upstream's
-`IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`), so
+`IsTriviallyCopyable` answers (`Declarations::copy_runs_no_code`), so
 neither backend copies a value by its type. A copy of `Variant` storage
 whose copy runs code is the elaborator's tag switch
 (`transforms::storage_parts::copy_storage`, over the
@@ -11867,7 +11867,7 @@ The main pressure points are:
   binder facts cross HIR without source-name/span reconstruction. The remaining
   compatibility boundaries are name-based callee fallbacks kept only for the
   unchecked phase-test path and nominal callable-conformance facts in
-  `MirDeclarations`
+  `Declarations`
 - the backend-ready MIR checkpoint is closed: abstract erased-dispatch
   requirements live in typed call-local contracts, callable-value requirements
   live in their stored `TyKind::Func`/`TyKind::GenericFunc` contracts, variadic

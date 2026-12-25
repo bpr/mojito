@@ -94,7 +94,7 @@ impl VmBackend {
                     .get(slot)
                     .cloned()
                     .flatten()
-                    .map(|ty| mojito_mir::mir::entry_parameter_ty(&ty).clone())
+                    .map(|ty| mojito_checked::declarations::entry_parameter_ty(&ty).clone())
             };
             let ty = signature.param_ty_with(slot, entry).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))

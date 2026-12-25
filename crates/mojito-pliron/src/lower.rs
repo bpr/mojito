@@ -33,8 +33,10 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{ArrayType, FuncType, PointerType, VoidType};
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
+use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::{Const as MirConst, MirDeclarations, ParameterBinding};
+use mojito_ir::Const as MirConst;
+use mojito_ir::call_bindings::ParameterBinding;
 use mojito_types::types::Ty;
 
 use mojito_native::native::layout::{Layout, LayoutCx, LayoutError};
@@ -69,14 +71,14 @@ pub struct FnSignature {
     /// (write-through), so the final value is visible to the caller.
     pub ref_params: Vec<bool>,
     /// How the body binds each parameter slot
-    /// ([`mojito_mir::mir::parameter_bindings`]).
+    /// ([`mojito_ir::call_bindings::parameter_bindings_of`]).
     pub bindings: Vec<ParameterBinding>,
     /// Whether the receiver (parameter 0) is a `deinit` destructor receiver —
     /// its final state writes back to the caller's receiver place, exactly
     /// like a `mut` receiver.
     pub deinit_receiver: bool,
     /// Whether the last parameter is the caller's result storage, upstream's
-    /// `byref_result` input ([`mojito_mir::mir::Signature::result_slot`]):
+    /// `byref_result` input ([`mojito_checked::declarations::Signature::result_slot`]):
     /// a function value of the function returns through that slot.
     pub byref_result: bool,
     /// Whether the result is the value itself or a reference to it.

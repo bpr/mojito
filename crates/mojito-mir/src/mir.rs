@@ -81,7 +81,7 @@ pub use mojito_ir::call_bindings::{
     passes_receiver, passes_result_slot, reached_struct_fields, requirement_by_address_parameter,
     requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
     signature_operand_parameters, spilled_call_operands, spilled_indirect_call_operands,
-    struct_field_index_reaching,
+    struct_field_index, struct_field_index_reaching,
 };
 mod call_operands;
 use call_operands::AddressedOperands;
@@ -98,8 +98,8 @@ pub use method_calls::witness_calls_as_method_calls;
 mod mnemonics;
 pub use mnemonics::{INSTRUCTION_MNEMONICS, instruction_mnemonic, terminator_mnemonic};
 pub use mojito_ir::parameter_rules::{
-    Removals, UnreadParameters, has_parameters, is_lifecycle_constructor_call, is_view_cast,
-    method_owner_params, supplied_parameter_arguments,
+    CallOperands, Removals, UnreadParameters, has_parameters, is_lifecycle_constructor_call,
+    is_view_cast, matched_parameter_arguments, method_owner_params, supplied_parameter_arguments,
 };
 mod out_results;
 pub use mojito_ir::pack_spreads::{
@@ -117,7 +117,7 @@ pub use mojito_ir::parameter_rules::{
     argument_candidates, declaration_without_arguments, removed_argument_operands,
     removed_call_operands,
 };
-pub use unused_args::{CallOperands, direct_call_target};
+pub use unused_args::direct_call_target;
 
 /// A whole program's bodies, keyed by name.
 ///
@@ -165,23 +165,6 @@ pub fn entry_roots(program: &MirProgram) -> Vec<String> {
         .filter(|entry| program.functions.iter().any(|(name, _)| name == entry))
         .map(str::to_string)
         .collect()
-}
-
-/// Build the native layout's struct-field index from MIR declaration metadata.
-///
-/// Lives with MIR (not `native::layout`) so the layout vocabulary stays below
-/// the MIR waist while this MIR-consuming constructor sits at it.
-pub fn struct_field_index(
-    declarations: &MirDeclarations,
-) -> mojito_native_core::layout::StructFieldIndex {
-    let mut index = mojito_native_core::layout::StructFieldIndex::default();
-    for decl in &declarations.structs {
-        index.insert(
-            decl.name.clone(),
-            decl.fields.iter().map(|(_, ty)| ty.clone()).collect(),
-        );
-    }
-    index
 }
 
 /// Whether `place` reaches storage through a pointer stored below its

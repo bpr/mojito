@@ -82,7 +82,7 @@ impl Specializer<'_> {
         owner: &str,
         receiver: &CallReceiver,
         site: MethodCallSite<'_>,
-        param_args: &mut [mojito_mir::mir::MirParamArg],
+        param_args: &mut [mojito_ir::MirParamArg],
         instantiated: &[TyArg],
     ) -> Result<Option<ResolvedMethod>, MonoError> {
         // A borrowed receiver dispatches on its referent.
@@ -122,11 +122,7 @@ impl Specializer<'_> {
         if dispatch.is_some()
             && let Some(declaration) = declaration
         {
-            mojito_mir::mir::witness_arguments(
-                site.param_decls,
-                &declaration.param_decls,
-                param_args,
-            );
+            mojito_ir::witness_arguments(site.param_decls, &declaration.param_decls, param_args);
         }
         let returns_reference =
             declaration.is_some_and(|declaration| declaration.returns_reference);

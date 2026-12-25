@@ -12,7 +12,7 @@
 //! ([`declaration_without_arguments`]), and the operands a call of it
 //! drops ([`removed_call_operands`]).
 
-use crate::value::MirParamArg;
+use crate::value::{MirParamArg, Reg};
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::SlotParameter;
@@ -31,6 +31,29 @@ use std::collections::BTreeSet;
 pub struct UnreadParameters {
     pub params: Vec<ParamId>,
     pub member_callees: BTreeSet<String>,
+}
+
+/// The runtime operands of one call, with the position of the positional
+/// collector it passes.
+pub struct CallOperands<'c, T> {
+    pub args: &'c mut Vec<T>,
+    pub spread: &'c mut Option<usize>,
+}
+
+impl<T> CallOperands<'_, T> {
+    /// Remove the operands at the `positional` indexes, the collector's
+    /// position following its operand, or leaving with it; gives the
+    /// operands removed.
+    pub fn remove(&mut self, positional: &BTreeSet<usize>) -> Vec<T> {
+        *self.spread = self.spread.and_then(|spread| {
+            (!positional.contains(&spread)).then(|| spread - positional.range(..spread).count())
+        });
+        positional
+            .iter()
+            .rev()
+            .map(|&index| self.args.remove(index))
+            .collect()
+    }
 }
 
 /// The removals of a body the function being analyzed names, by its name:
@@ -182,6 +205,22 @@ pub fn supplied_parameter_arguments<'a>(
     arguments
         .iter()
         .filter_map(|argument| Some((&decls[argument.declaration_index(decls)?], argument)))
+        .collect()
+}
+
+/// Each supplied compile-time argument with a run-time register paired
+/// with the declaration it names, and that register.
+pub fn matched_parameter_arguments<'a>(
+    decls: &'a [ParamDecl],
+    arguments: &'a [MirParamArg],
+) -> Vec<(&'a ParamDecl, Reg, &'a MirParamArg)> {
+    supplied_parameter_arguments(decls, arguments)
+        .into_iter()
+        .filter_map(|(declaration, argument)| {
+            argument
+                .value
+                .map(|value_reg| (declaration, value_reg, argument))
+        })
         .collect()
 }
 

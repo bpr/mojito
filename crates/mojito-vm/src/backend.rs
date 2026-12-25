@@ -12,7 +12,7 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::MirDeclarations;
+use mojito_checked::declarations::Declarations;
 use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
@@ -73,7 +73,7 @@ impl Backend {
         &self,
         ctx: &mojito_dialect::pliron::context::Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
     ) -> Result<ConcreteProgram, RuntimeError> {
         match self {
             Self::Vm(vm) => vm.load_fragment(ctx, module, declarations),
@@ -182,7 +182,7 @@ impl ConcreteProgram {
     /// The fragment whose functions are `loaded`, declared by
     /// `declarations`.
     pub(crate) fn loaded_from(
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         loaded: crate::machine::LoadedFragment,
     ) -> Self {
         Self {
@@ -204,7 +204,7 @@ impl ConcreteProgram {
 }
 
 /// The names of the struct instances `declarations` declares.
-fn struct_names(declarations: &MirDeclarations) -> std::collections::HashSet<String> {
+fn struct_names(declarations: &Declarations) -> std::collections::HashSet<String> {
     declarations
         .structs
         .iter()

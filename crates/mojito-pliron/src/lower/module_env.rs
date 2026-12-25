@@ -72,10 +72,10 @@ pub fn thunk_function(
 pub fn native_signature(
     ctx: &Context,
     name: &str,
-    signature: mojito_mir::mir::Signature<'_>,
+    signature: mojito_checked::declarations::Signature<'_>,
     slot_tys: &[Option<Ty>],
     layout: &LayoutCx<'_>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     lower: &dyn Fn(&Ty) -> Result<LowerTy, PlironError>,
 ) -> Result<FnSignature, PlironError> {
     let ret_ty = &signature.ret_ty();
@@ -178,12 +178,14 @@ pub fn native_signature(
     // An owned parameter `lower-arg-conventions` keeps in memory passes as
     // the pointer to its caller's temporary, as a `mut` one passes its
     // caller's storage.
-    let bindings = mojito_mir::mir::parameter_bindings_of(signature, slot_tys, declarations);
+    let bindings =
+        mojito_ir::call_bindings::parameter_bindings_of(signature, slot_tys, declarations);
     let mut ref_params: Vec<bool> = (0..param_types.len())
         .map(|slot| {
             signature.is_ref(slot)
                 || (signature.is_owned(slot)
-                    && bindings.get(slot) == Some(&mojito_mir::mir::ParameterBinding::Address))
+                    && bindings.get(slot)
+                        == Some(&mojito_ir::call_bindings::ParameterBinding::Address))
         })
         .collect();
     // A `byref_result` held as a scalar is the caller's result storage, as
@@ -252,7 +254,7 @@ pub fn contract_abi(
     name: &str,
     contract: &Ty,
     layout: &LayoutCx<'_>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<ContractAbi, PlironError> {
     let refuse = |construct: String| PlironError {
         function: Some(name.to_string()),
@@ -375,7 +377,7 @@ pub fn contract_abi(
         // passes the pointer to the caller's temporary.
         let by_ref = addressed
             || convention == Some(ArgConvention::Var)
-                && mojito_mir::mir::owned_in_memory(&ty, declarations);
+                && mojito_ir::call_bindings::owned_in_memory(&ty, declarations);
         match &lowered {
             _ if by_ref => param_handles.push(ptr_ty),
             LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),

@@ -25,11 +25,12 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_mir::mir::MirWitness;
-use mojito_mir::mir::construction::{InitializerConstruction, initializer_construction};
-use mojito_mir::mir::storage_parts::{
+use mojito_ir::MirWitness;
+use mojito_ir::construction::{InitializerConstruction, initializer_construction};
+use mojito_ir::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
+use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, FieldIndex, LaneMask,
@@ -77,7 +78,7 @@ pub(in crate::native) struct FragmentRequest {
     pub(in crate::native) members: Vec<String>,
     /// The struct, trait, and member function declarations the fragment
     /// lays its values out and binds its calls by.
-    pub(in crate::native) declarations: MirDeclarations,
+    pub(in crate::native) declarations: Declarations,
 }
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
@@ -96,10 +97,10 @@ pub(in crate::native) enum DirectBinding {
 }
 
 /// A function value named at the instances it names
-/// ([`Specializer::name_value`]).
-pub(in crate::native) struct NamedValue {
-    /// The value's instruction, renamed.
-    pub(in crate::native) instruction: MirInstr,
+/// ([`Specializer::name_constant`], [`Specializer::name_callee`]).
+pub(in crate::native) struct NamedValue<T> {
+    /// The value, renamed.
+    pub(in crate::native) value: T,
     /// Each instance it names.
     pub(in crate::native) instances: Vec<String>,
     /// The body a call through a closure's or a function constant's value
@@ -124,7 +125,7 @@ pub(in crate::native) struct Suspended(FunctionFrame);
 pub(in crate::native) struct CallFacts {
     pub(in crate::native) receiver: Option<CallReceiver>,
     /// Its compile-time arguments.
-    pub(in crate::native) param_args: Vec<mojito_mir::mir::MirParamArg>,
+    pub(in crate::native) param_args: Vec<mojito_ir::MirParamArg>,
     /// The arguments the checker solved.
     pub(in crate::native) instantiated: Vec<TyArg>,
     /// Its spelled receiver.
@@ -211,7 +212,7 @@ impl<'a> Specializer<'a> {
         ctx: &mojito_dialect::pliron::context::Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
         (template, name): (&str, &str),
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
     ) -> Result<ConcreteProgram, MonoError> {
         self.vm
             .load_fragment(ctx, module, declarations)
@@ -290,7 +291,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The source declaration of `name`, the program's or its package's.
-    pub(in crate::native) fn declaration(&self, name: &str) -> Option<&MirFunctionDeclaration> {
+    pub(in crate::native) fn declaration(&self, name: &str) -> Option<&FunctionDeclaration> {
         self.declarations.get(name)
     }
 
@@ -298,7 +299,7 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn declare_instance(
         &mut self,
         name: &str,
-        declaration: Option<MirFunctionDeclaration>,
+        declaration: Option<FunctionDeclaration>,
     ) {
         if let Some(declaration) = declaration {
             self.output_decl_positions
@@ -391,15 +392,15 @@ impl<'a> Specializer<'a> {
                 .map(|&position| &self.output_structs[position])
         };
         let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
-        let destroyed = mojito_mir::mir::close_over_fields(
+        let destroyed = mojito_ir::lifecycle_rules::close_over_fields(
             torn_down.into_iter().map(|ty| (ty, true)).collect(),
             &fields,
         );
         let (copied, copied_symbolic) =
-            mojito_mir::mir::relocated_types(copied, "__copyinit__", &structs);
+            mojito_ir::lifecycle_rules::relocated_types(copied, "__copyinit__", &structs);
         let (moved, moved_symbolic) =
-            mojito_mir::mir::relocated_types(moved, "__moveinit__", &structs);
-        let relocated = mojito_mir::mir::Relocated {
+            mojito_ir::lifecycle_rules::relocated_types(moved, "__moveinit__", &structs);
+        let relocated = mojito_ir::lifecycle_rules::Relocated {
             copied,
             moved,
             symbolic: copied_symbolic || moved_symbolic,
@@ -408,7 +409,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The struct instances declared so far, in declaration order.
-    pub(in crate::native) fn output_structs(&self) -> &[MirStructDeclaration] {
+    pub(in crate::native) fn output_structs(&self) -> &[StructDeclaration] {
         &self.output_structs
     }
 
@@ -448,28 +449,28 @@ impl<'a> Specializer<'a> {
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
     /// to in an instance, by the judge of an instance's consuming loads
-    /// ([`mojito_mir::mir::destroy_lowering`]).
+    /// ([`mojito_ir::consumes::destroy_lowering`]).
     pub(in crate::native) fn destroy_lowering(
         &self,
         element: &Ty,
         destructor: Option<&str>,
-    ) -> mojito_mir::mir::DestroyLowering {
+    ) -> mojito_ir::consumes::DestroyLowering {
         self.with_instance_consume_judge(|judge| {
-            mojito_mir::mir::destroy_lowering(judge, element, destructor)
+            mojito_ir::consumes::destroy_lowering(judge, element, destructor)
         })
     }
 
     /// Whether a register of `ty` owns a value whose death a drop ends
-    /// ([`mojito_mir::mir::owned_register`]), by the source declarations.
+    /// ([`mojito_ir::call_contract::owned_register`]), by the source declarations.
     pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
-        mojito_mir::mir::owned_register(ty, self.source)
+        mojito_ir::call_contract::owned_register(ty, self.source)
     }
 
     /// The declaration of the template the instance `instance` is of.
     pub(in crate::native) fn member_declaration(
         &self,
         instance: &str,
-    ) -> Option<&MirFunctionDeclaration> {
+    ) -> Option<&FunctionDeclaration> {
         self.template_declaration(instance)
     }
 
@@ -606,77 +607,79 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Name the instances the function value `instruction` of `owner` names
-    /// in the clone `iteration` binds: a body nested in
-    /// a `comptime for` region under the copy's iteration
+    /// Name the instances the closed constant `k` of `owner`, of type `ty`,
+    /// names in the clone `iteration` binds: a body nested in a `comptime
+    /// for` region under the copy's iteration
     /// ([`Self::region_reference`]), then a body nested in `owner` under
-    /// its instance ([`Self::name_nested_value`]), then a generic
+    /// its instance ([`Self::name_nested_constant`]), then a generic
     /// function's value at its bracket's arguments
-    /// ([`Self::name_function_value`]), then a concrete body or a closed
-    /// constant's symbols ([`Self::name_reached_value`]). `reg_types` types
-    /// its result. Answers the instruction renamed, each instance it now
-    /// names, and the body a call through a closure's or a function
-    /// constant's value calls: its symbol before the instance is named.
+    /// ([`Self::name_function_value`]), then a concrete body
+    /// ([`Self::name_reached_body`]) or a closed value's symbols
+    /// ([`Self::name_value_symbols`]).
     ///
     /// # Errors
     ///
     /// A binding that fails.
-    pub(in crate::native) fn name_value(
+    pub(in crate::native) fn name_constant(
         &mut self,
         owner: &str,
-        instruction: &MirInstr,
-        reg_types: &HashMap<u32, Ty>,
+        k: &Const,
+        ty: Option<&Ty>,
         iteration: &Bindings,
-    ) -> Result<Closed<NamedValue>, MonoError> {
+    ) -> Result<Closed<NamedValue<Const>>, MonoError> {
         self.closing(|this| {
-            let mut named = instruction.clone();
-            if let MirInstr::MakeClosure {
-                function: target, ..
-            }
-            | MirInstr::Const {
-                k: Const::Function(target),
-                ..
-            } = &mut named
-            {
+            let mut named = k.clone();
+            if let Const::Function(target) = &mut named {
                 this.region_reference(owner, target, false, iteration)?;
             }
-            this.name_nested_value(owner, reg_types, &mut named)?;
+            this.name_nested_constant(owner, ty, &mut named)?;
             this.name_function_value(owner, &mut named)?;
-            let callable = match &named {
-                MirInstr::MakeClosure { function, .. }
-                | MirInstr::Const {
-                    k: Const::Function(function),
-                    ..
-                } => Some(function.to_string()),
-                _ => None,
-            };
-            this.name_reached_value(owner, &mut named)?;
+            let mut callable = None;
             let mut symbols = Vec::new();
             match &mut named {
-                MirInstr::MakeClosure { function, .. }
-                | MirInstr::Const {
-                    k: Const::Function(function),
-                    ..
-                } => symbols.push(function.to_string()),
-                MirInstr::Const {
-                    k: Const::Value(value),
-                    ..
+                Const::Function(function) => {
+                    callable = Some(function.to_string());
+                    this.name_reached_body(function)?;
+                    symbols.push(function.to_string());
                 }
-                | MirInstr::GlobalConstant {
-                    value: Const::Value(value),
-                    ..
-                } => value.visit_func_symbols_mut(&mut |target| {
-                    symbols.push(target.symbol.to_string());
-                    Ok::<_, MonoError>(())
-                })?,
+                Const::Value(value) => {
+                    this.name_value_symbols(owner, value)?;
+                    symbols.extend(
+                        value
+                            .func_symbols()
+                            .into_iter()
+                            .map(|target| target.symbol.to_string()),
+                    );
+                }
                 _ => {}
             }
-            symbols.retain(|symbol| this.instance_names.contains_key(symbol));
-            Ok(NamedValue {
-                instruction: named,
-                instances: symbols,
-                callable,
-            })
+            Ok(this.named_value(named, symbols, callable))
+        })
+    }
+
+    /// Name the instance the callee `callee` of a closure made in `owner`
+    /// names in the clone `iteration` binds, in the order of
+    /// [`Self::name_constant`]: a nested body a bracket binds at its
+    /// arguments ([`Self::name_nested_callee`]), which the callee then
+    /// holds none of.
+    ///
+    /// # Errors
+    ///
+    /// A binding that fails.
+    pub(in crate::native) fn name_callee(
+        &mut self,
+        owner: &str,
+        callee: &FuncSymbolRef,
+        iteration: &Bindings,
+    ) -> Result<Closed<NamedValue<FuncSymbolRef>>, MonoError> {
+        self.closing(|this| {
+            let mut named = callee.clone();
+            this.region_reference(owner, &mut named.symbol, false, iteration)?;
+            this.name_nested_callee(owner, &mut named)?;
+            let callable = named.symbol.to_string();
+            this.name_reached_body(&mut named.symbol)?;
+            let symbols = vec![named.symbol.to_string()];
+            Ok(this.named_value(named, symbols, Some(callable)))
         })
     }
 
@@ -802,10 +805,10 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn close_declaration(
         &mut self,
         template: &str,
-        declaration: &MirFunctionDeclaration,
+        declaration: &FunctionDeclaration,
         bindings: &Bindings,
         name: &str,
-    ) -> Result<Closed<MirFunctionDeclaration>, MonoError> {
+    ) -> Result<Closed<FunctionDeclaration>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.closing(|this| {
             this.function_instance_declaration(template, declaration.clone(), &bindings, name)
@@ -905,7 +908,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         op: &str,
         array: Option<&Ty>,
-        index: &mojito_mir::mir::Const,
+        index: &mojito_ir::Const,
     ) -> Result<(), MonoError> {
         gather::verify_array_index(op, array, index)
             .map_err(|message| self.instantiation_failure(template, message))
@@ -1019,13 +1022,13 @@ impl<'a> Specializer<'a> {
 
     /// The program's own declarations and its package's, which the
     /// construction the elaborator writes names its callees by.
-    pub(in crate::native) const fn source_declarations(&self) -> &'a MirDeclarations {
+    pub(in crate::native) const fn source_declarations(&self) -> &'a Declarations {
         self.source
     }
 
     /// What the call of the initializer `witness` in `template`'s instance,
     /// passing `operands` operands, constructs once `bindings` close its
-    /// type ([`mojito_mir::mir::construction::initializer_construction`]): a
+    /// type ([`mojito_ir::construction::initializer_construction`]): a
     /// scalar's zero, a call of the member its conformance records, or a
     /// value copy. `None` inside while the call stays open.
     ///
@@ -1053,7 +1056,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// What destroying storage of the type `element` in an instance of
-    /// `owner` runs ([`mojito_mir::mir::storage_parts::destruction`]), each part's
+    /// `owner` runs ([`mojito_ir::storage_parts::destruction`]), each part's
     /// destructor demanded; `None` when one of its parts names nothing.
     ///
     /// # Errors
@@ -1073,7 +1076,7 @@ impl<'a> Specializer<'a> {
 
     /// The copy constructor each alternative of the `Variant` storage `ty`
     /// runs in an instance of `owner`
-    /// ([`mojito_mir::mir::storage_parts::payload_constructors`]), demanded;
+    /// ([`mojito_ir::storage_parts::payload_constructors`]), demanded;
     /// `None` when one of them names nothing, whose copy stays.
     ///
     /// # Errors
@@ -1382,6 +1385,22 @@ impl<'a> Specializer<'a> {
         close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
         self.closing_answering(Some((template, bindings)), close)
+    }
+
+    /// `value`, a function value naming `symbols`, with the instances among
+    /// them.
+    fn named_value<T>(
+        &self,
+        value: T,
+        mut symbols: Vec<String>,
+        callable: Option<String>,
+    ) -> NamedValue<T> {
+        symbols.retain(|symbol| self.instance_names.contains_key(symbol));
+        NamedValue {
+            value,
+            instances: symbols,
+            callable,
+        }
     }
 
     /// `close`, run once: an application a substitution in it meets with

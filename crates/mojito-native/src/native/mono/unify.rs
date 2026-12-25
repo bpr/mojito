@@ -135,13 +135,14 @@ pub(super) fn owner_instance_ty(
 pub(super) fn bind_explicit_value_arguments(
     decls: &[ParamDecl],
     removed: &[mojito_types::param_expr::ParamId],
-    arguments: &[mojito_mir::mir::MirParamArg],
+    arguments: &[mojito_ir::MirParamArg],
     bindings: &mut Bindings,
     target: &str,
     enclosing: &Bindings,
 ) -> Result<(), MonoError> {
     let mut packs: Vec<(ParamRef, Vec<CtValue>)> = Vec::new();
-    for (declaration, _, argument) in mojito_mir::mir::matched_parameter_arguments(decls, arguments)
+    for (declaration, _, argument) in
+        mojito_ir::parameter_rules::matched_parameter_arguments(decls, arguments)
     {
         match declaration {
             // A constant register is the value; an argument built from the

@@ -14,7 +14,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::verify::types_agree;
+use mojito_ir::type_facts::types_agree;
 use mojito_types::param_expr::ParamOp;
 
 impl Specializer<'_> {

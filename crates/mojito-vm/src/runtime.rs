@@ -12,7 +12,7 @@ use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 
 /// The trap a typed read of uninitialized memory raises: an `!pop.array`
-/// element no store has written, or [`Const::UninitMem`](mojito_mir::mir::Const::UninitMem).
+/// element no store has written, or [`Const::UninitMem`](mojito_ir::Const::UninitMem).
 pub const UNINIT_READ: &str = "vm: read of uninitialized memory";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

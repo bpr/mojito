@@ -31,7 +31,7 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
-use mojito_mir::mir::Reg;
+use mojito_ir::Reg;
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::rt_abi;

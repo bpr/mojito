@@ -12,7 +12,7 @@ use super::load::{LaneSlot, LoadedFunction, Loader, Op, Slot, register};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::{Const, Reg};
+use mojito_ir::{Const, Reg};
 use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
 use mojito_types::mlir::{Lane, SimdReduction};
 use mojito_types::types::{LaneMask, Ty, TyKind};

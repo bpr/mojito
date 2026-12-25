@@ -131,7 +131,7 @@ impl<'a> Specializer<'a> {
         }
         self.declarations
             .get(callee)
-            .is_some_and(mojito_mir::mir::passes_receiver)
+            .is_some_and(mojito_ir::call_bindings::passes_receiver)
             .then_some(DirectReceiver::FirstArgument)
     }
 
@@ -202,19 +202,19 @@ impl<'a> Specializer<'a> {
     /// is never evaluated, leaves nothing. A method call's arguments follow
     /// its receiver, so a removed slot past the receiver binds the
     /// declaration's position one lower, and the call's collector
-    /// position follows the collector's operand ([`mojito_mir::mir::CallOperands::remove`]).
+    /// position follows the collector's operand ([`mojito_ir::parameter_rules::CallOperands::remove`]).
     /// It gives the operands the call no longer passes.
     pub(in crate::native) fn drop_removed_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_mir::mir::CallOperands<'_, T>,
+        mut operands: mojito_ir::parameter_rules::CallOperands<'_, T>,
     ) -> Vec<T> {
         let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
-        let positional = mojito_mir::mir::removed_argument_operands(
+        let positional = mojito_ir::parameter_rules::removed_argument_operands(
             declaration,
             &header.removed_args,
             operands.args.len(),
@@ -225,18 +225,18 @@ impl<'a> Specializer<'a> {
     /// Drop from a direct `call` of `target`'s reduced generator the
     /// operands that bind the parameters it removed, as
     /// [`Self::drop_removed_arguments`] does, a receiver the call passes as
-    /// its operand 0 ([`mojito_mir::mir::passes_receiver`]) included.
+    /// its operand 0 ([`mojito_ir::call_bindings::passes_receiver`]) included.
     pub(in crate::native) fn drop_removed_call_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_mir::mir::CallOperands<'_, T>,
+        mut operands: mojito_ir::parameter_rules::CallOperands<'_, T>,
     ) -> Vec<T> {
         let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
-        let positional = mojito_mir::mir::removed_call_operands(
+        let positional = mojito_ir::parameter_rules::removed_call_operands(
             declaration,
             &header.removed_args,
             operands.args.len(),
@@ -259,10 +259,9 @@ impl<'a> Specializer<'a> {
                 scope
                     .iter()
                     .chain(
-                        self.structs
-                            .get(&id.owner)
-                            .into_iter()
-                            .flat_map(mojito_mir::mir::MirStructDeclaration::argument_binders),
+                        self.structs.get(&id.owner).into_iter().flat_map(
+                            mojito_checked::declaration::StructDeclaration::argument_binders,
+                        ),
                     )
                     .find(|decl| decl.id() == id)
                     .map_or_else(
@@ -305,7 +304,7 @@ impl<'a> Specializer<'a> {
     /// as [`owner_argument`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
-        declaration: &MirFunctionDeclaration,
+        declaration: &FunctionDeclaration,
         bindings: &mut Bindings,
         target: &str,
     ) -> Result<Vec<InstanceArg>, MonoError> {
@@ -614,7 +613,7 @@ impl<'a> Specializer<'a> {
     /// `template` under, when a backend reaches it from the struct's type:
     /// a lifecycle member under its bare name (`__deinit__`); another
     /// special method or a requirement of a trait the struct declares
-    /// (`MirDeclarations::reached_from_type`) under the template's method
+    /// (`Declarations::reached_from_type`) under the template's method
     /// spelling, overload qualifier included (`__eq__$ov$Self`), as
     /// upstream's struct nests these members and its conformances' witness
     /// tables name them. `None` for any other function, and for a
@@ -629,7 +628,7 @@ impl<'a> Specializer<'a> {
                 if base == "__init__" {
                     return None;
                 }
-                if mojito_mir::mir::LIFECYCLE_MEMBERS.contains(&base) {
+                if mojito_ir::struct_reads::LIFECYCLE_MEMBERS.contains(&base) {
                     return Some(base.to_string());
                 }
                 // Only the `Writable` witness is reached from the type; a
@@ -837,10 +836,10 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn function_instance_declaration(
         &mut self,
         template: &str,
-        mut declaration: MirFunctionDeclaration,
+        mut declaration: FunctionDeclaration,
         bindings: &Bindings,
         name: &str,
-    ) -> Result<MirFunctionDeclaration, MonoError> {
+    ) -> Result<FunctionDeclaration, MonoError> {
         substitute_declaration(&mut declaration, bindings)?;
         name.clone_into(&mut declaration.lowered_name);
         declaration.param_decls.clear();
@@ -1160,7 +1159,7 @@ impl<'a> Specializer<'a> {
     /// elaborator builds, is verified as the fragment the VM runs, and the
     /// frozen result is cached by the instance's name. The leading
     /// arguments bind the function's compile-time parameters but its
-    /// origins, in declared order ([`MirFunctionDeclaration::application_view`]),
+    /// origins, in declared order ([`FunctionDeclaration::application_view`]),
     /// an origin's `mut=` binder among them. The
     /// arguments past the function's compile-time parameters are the values
     /// of its runtime ones (`h(n)`, a `def` the check applied by name), which
@@ -1541,9 +1540,9 @@ impl<'a> Specializer<'a> {
 
     /// The binders a compile-time application of the nested body
     /// `function` binds before its own parameters
-    /// ([`mojito_mir::mir::nested_application_scope`]).
+    /// ([`mojito_ir::binder_scopes::nested_application_scope`]).
     fn nested_application_scope(&self, function: &str) -> Vec<ParamDecl> {
-        mojito_mir::mir::nested_application_scope(
+        mojito_ir::binder_scopes::nested_application_scope(
             function,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
@@ -1692,12 +1691,12 @@ impl<'a> Specializer<'a> {
     /// The declarations of the fragment whose members are at `closure`:
     /// every struct instance, its member table cut to the members, each
     /// member's function declaration, and the source's traits.
-    fn fragment_declarations(&self, closure: &[usize]) -> MirDeclarations {
+    fn fragment_declarations(&self, closure: &[usize]) -> Declarations {
         let names: HashSet<&str> = closure
             .iter()
             .map(|&member| self.instances[member].1.as_str())
             .collect();
-        MirDeclarations {
+        Declarations {
             // A member table names only the instances the fragment
             // holds.
             structs: self
@@ -1780,7 +1779,7 @@ impl<'a> Specializer<'a> {
 
     /// Add `declaration` to the output structs and, unless a non-generic
     /// source struct already answers its name, to the layout field index.
-    fn declare_output_struct(&mut self, mut declaration: MirStructDeclaration) {
+    fn declare_output_struct(&mut self, mut declaration: StructDeclaration) {
         for (member, instance) in self
             .pending_struct_members
             .remove(&declaration.name)
@@ -1973,7 +1972,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The type LLVM translation sees for a value of `ty`
-    /// (`MirDeclarations::translated_type`), asked of a struct instance's
+    /// (`Declarations::translated_type`), asked of a struct instance's
     /// template at the instance's arguments, since the instance is
     /// declared only once its body is discovered.
     pub(super) fn translated_type(&self, ty: &Ty) -> Ty {
@@ -2116,7 +2115,7 @@ impl<'a> Specializer<'a> {
     fn instantiate_constructed_defaults(
         &mut self,
         owner: &str,
-        declaration: &mut MirFunctionDeclaration,
+        declaration: &mut FunctionDeclaration,
     ) -> Result<(), MonoError> {
         let value_types = declaration.value_types();
         for (index, default) in declaration.defaults.iter_mut().enumerate() {
@@ -2183,7 +2182,7 @@ impl<'a> Specializer<'a> {
         self.trait_owner_binders(template)
             .unwrap_or_default()
             .iter()
-            .chain(mojito_mir::mir::binder_scope(
+            .chain(mojito_ir::binder_scopes::binder_scope(
                 template,
                 |name| self.declarations.get(name),
                 |name| self.structs.get(name),
@@ -2208,7 +2207,7 @@ impl<'a> Specializer<'a> {
     /// as a struct's binders enclose its methods, so each of its instances
     /// is keyed on it. `None` for any other function.
     pub(super) fn trait_owner_binders(&self, template: &str) -> Option<&[ParamDecl]> {
-        mojito_mir::mir::trait_owner_binders(
+        mojito_ir::binder_scopes::trait_owner_binders(
             template,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
@@ -2216,94 +2215,81 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// Name the instance the one `instruction`, a constant or closure
-    /// naming a body nested in `owner`, names under `owner`'s instance; any
-    /// other is left.
-    pub(super) fn name_nested_value(
+    /// Name the instance the constant `k` of type `ty`, naming a body
+    /// nested in `owner`, names under `owner`'s instance; any other is
+    /// left.
+    pub(super) fn name_nested_constant(
         &mut self,
         owner: &str,
-        reg_types: &HashMap<u32, Ty>,
-        instruction: &mut MirInstr,
+        ty: Option<&Ty>,
+        k: &mut Const,
     ) -> Result<(), MonoError> {
-        // A clone without unused arguments declares its generator's
-        // nested bodies.
-        let generator = mojito_symbol::symbol::removed_argument_generator(owner);
-        match instruction {
-            MirInstr::Const {
-                dest,
-                k:
-                    Const::FunctionInstance {
-                        function: target,
-                        arguments,
-                        receiver: None,
-                    },
+        match k {
+            Const::FunctionInstance {
+                function: target,
+                arguments,
+                receiver: None,
             } if self.is_nested(target)
-                && reg_types
-                    .get(&dest.0)
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
+                && ty.is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
                 && self.nested_application_scope(target).len() == arguments.len() =>
             {
                 let mut generator = target.clone();
                 self.apply_nested_generator(owner, &mut generator, arguments)?;
-                *instruction = MirInstr::Const {
-                    dest: *dest,
-                    k: Const::Function(generator),
-                };
+                *k = Const::Function(generator);
+                Ok(())
             }
-            // A bracket binding a generic nested body's own parameters
-            // (`inner[1]`, or only its origin binders as in
-            // `borrow[origin_of(x)]`) makes the closure of that instance.
-            MirInstr::MakeClosure {
-                function: target,
-                arguments,
-                ..
-            } if !arguments.is_empty()
-                && self
-                    .declarations
-                    .get(target.as_str())
-                    .is_some_and(|declaration| {
-                        declaration.enclosing.as_deref() == Some(generator)
-                    }) =>
-            {
-                *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
-                arguments.clear();
-            }
-            MirInstr::MakeClosure {
-                function: target, ..
-            }
-            | MirInstr::Const {
-                k: Const::Function(target),
-                ..
-            } if self
-                .declarations
-                .get(target.as_str())
-                .is_some_and(|declaration| {
-                    declaration.enclosing.as_deref() == Some(generator)
-                        && declaration.argument_binders().next().is_none()
-                }) =>
-            {
-                let (bindings, arguments) = self.nested_bindings(target, &self.enclosing, false)?;
-                *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
-            }
-            MirInstr::MakeClosure {
-                function: target, ..
-            }
-            | MirInstr::Const {
-                k: Const::Function(target),
-                ..
-            } if self
-                .declarations
-                .get(target.as_str())
-                .is_some_and(|declaration| declaration.enclosing.as_deref() == Some(generator)) =>
-            {
-                let (bindings, arguments) = self.nested_bindings(target, &self.enclosing, false)?;
-                if !arguments.is_empty() || bindings.self_instance.is_some() {
-                    *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
-                }
-            }
-            _ => {}
+            Const::Function(target) => self.name_nested_body(owner, target),
+            _ => Ok(()),
+        }
+    }
+
+    /// Name the instance the closure callee `callee`, naming a body nested
+    /// in `owner`, names under `owner`'s instance; any other is left. A
+    /// bracket binding a generic nested body's own parameters (`inner[1]`,
+    /// or only its origin binders as in `borrow[origin_of(x)]`) makes the
+    /// closure of that instance.
+    pub(super) fn name_nested_callee(
+        &mut self,
+        owner: &str,
+        callee: &mut FuncSymbolRef,
+    ) -> Result<(), MonoError> {
+        if callee.is_bare() {
+            return self.name_nested_body(owner, &mut callee.symbol);
+        }
+        if self.nested_in(owner, &callee.symbol).is_some() {
+            let instance = self.nested_value_instance(owner, &callee.symbol, &callee.arguments)?;
+            *callee = FuncSymbolRef::bare(instance);
         }
         Ok(())
+    }
+
+    /// Name the instance `target` names under `owner`'s instance when it is
+    /// a body nested in `owner`: a generic one's generator applied to the
+    /// enclosing binders, a concrete one's instance.
+    fn name_nested_body(&mut self, owner: &str, target: &mut SymbolRef) -> Result<(), MonoError> {
+        let Some(concrete) = self
+            .nested_in(owner, target)
+            .map(|declaration| declaration.argument_binders().next().is_none())
+        else {
+            return Ok(());
+        };
+        let (bindings, arguments) = self.nested_bindings(target, &self.enclosing, false)?;
+        if concrete {
+            *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
+        } else if !arguments.is_empty() || bindings.self_instance.is_some() {
+            *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
+        }
+        Ok(())
+    }
+
+    /// The declaration of `target` when it is a body nested in `owner`. A
+    /// clone without unused arguments declares its generator's nested
+    /// bodies.
+    fn nested_in(&self, owner: &str, target: &str) -> Option<&FunctionDeclaration> {
+        let generator = mojito_symbol::symbol::removed_argument_generator(owner);
+        self.declarations
+            .get(target)
+            .filter(|declaration| declaration.enclosing.as_deref() == Some(generator))
     }
 
     /// The instance the closure of the generic nested body `target`
@@ -2339,19 +2325,18 @@ impl<'a> Specializer<'a> {
         self.enqueue(target, bindings, instance_arguments)
     }
 
-    /// Name the instance the one `instruction`, a generic function's value,
+    /// Name the instance the constant `k`, a generic function's value,
     /// names at its bracket's arguments; any other is left.
     pub(super) fn name_function_value(
         &mut self,
         owner: &str,
-        instruction: &mut MirInstr,
+        k: &mut Const,
     ) -> Result<(), MonoError> {
-        if let MirInstr::Const { k, .. } = instruction
-            && let Const::FunctionInstance {
-                function,
-                arguments,
-                receiver,
-            } = k
+        if let Const::FunctionInstance {
+            function,
+            arguments,
+            receiver,
+        } = k
         {
             let instance =
                 self.function_value_instance(owner, function, arguments, receiver.as_ref())?;
@@ -2567,7 +2552,7 @@ impl<'a> Specializer<'a> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut enclosing: Vec<&MirFunctionDeclaration> = std::iter::successors(
+        let mut enclosing: Vec<&FunctionDeclaration> = std::iter::successors(
             self.declarations
                 .get(target)
                 .and_then(|declaration| declaration.enclosing.as_deref()),
@@ -2691,60 +2676,36 @@ impl<'a> Specializer<'a> {
             .map(Some)
     }
 
-    /// Name the instance the function value `instruction` reaches: a
-    /// retained callable names its lifted body on the instruction, enqueued
-    /// so the reachable graph carries the compiled target the thunk will
-    /// call. A body nested in this one already names its instance
-    /// ([`Self::name_nested_value`]). A generic nested `def` is no
-    /// body of its own: each call site binding its parameters enqueues an
-    /// instance. A closed constant's function symbols (an `OptionalReg` of
-    /// a function, frozen, or a pack of callables' static array) are
-    /// function values the instance reaches, each named at its instance.
-    /// Any other instruction is left.
-    pub(super) fn name_reached_value(
+    /// Name the instance the concrete body `target` of a function value
+    /// is, enqueued so the reachable graph carries the compiled target the
+    /// thunk will call. A body nested in the instance already names its own
+    /// ([`Self::name_nested_body`]). A generic nested `def` is no body of
+    /// its own: each call site binding its parameters enqueues an instance.
+    pub(super) fn name_reached_body(&mut self, target: &mut SymbolRef) -> Result<(), MonoError> {
+        if let Some(instance) = self.enqueue_function_value(target)? {
+            *target = SymbolRef::new(instance);
+        }
+        Ok(())
+    }
+
+    /// Name the instance each function symbol within the closed `value` (an
+    /// `OptionalReg` of a function, frozen, or a pack of callables' static
+    /// array) names, as upstream's `concretizeSymbolsWithin` replaces each
+    /// within an attribute.
+    pub(super) fn name_value_symbols(
         &mut self,
         owner: &str,
-        instruction: &mut MirInstr,
+        value: &mut CtValue,
     ) -> Result<(), MonoError> {
-        match instruction {
-            MirInstr::MakeClosure {
-                function: target, ..
+        value.visit_func_symbols_mut(&mut |target| {
+            if target.is_bare() && !self.is_nested(&target.symbol) {
+                return self.name_reached_body(&mut target.symbol);
             }
-            | MirInstr::Const {
-                k: Const::Function(target),
-                ..
-            } => {
-                if let Some(instance) = self.enqueue_function_value(target)? {
-                    *target = SymbolRef::new(instance);
-                }
-                Ok(())
-            }
-            MirInstr::Const {
-                k: Const::Value(value),
-                ..
-            }
-            | MirInstr::GlobalConstant {
-                value: Const::Value(value),
-                ..
-            } => value.visit_func_symbols_mut(&mut |target| {
-                if target.is_bare() && !self.is_nested(&target.symbol) {
-                    if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
-                        target.symbol = SymbolRef::new(instance);
-                    }
-                    Ok::<_, MonoError>(())
-                } else {
-                    let instance = self.function_value_instance(
-                        owner,
-                        &target.symbol,
-                        &target.arguments,
-                        None,
-                    )?;
-                    *target = FuncSymbolRef::bare(instance);
-                    Ok(())
-                }
-            }),
-            _ => Ok(()),
-        }
+            let instance =
+                self.function_value_instance(owner, &target.symbol, &target.arguments, None)?;
+            *target = FuncSymbolRef::bare(instance);
+            Ok(())
+        })
     }
 
     /// The signature of the output instance `name`, read from the
@@ -2984,11 +2945,11 @@ impl<'a> Specializer<'a> {
     /// conformances decided under `bindings`.
     fn instance_declaration(
         &self,
-        template: &MirStructDeclaration,
+        template: &StructDeclaration,
         name: &str,
         fields: Vec<(String, Ty)>,
         bindings: &Bindings,
-    ) -> MirStructDeclaration {
+    ) -> StructDeclaration {
         let mut declaration = template.clone();
         declaration.fields = fields;
         declaration.name = name.to_string();
@@ -3011,7 +2972,7 @@ impl<'a> Specializer<'a> {
     fn erased_layout(
         &self,
         owner: &str,
-        template: &MirStructDeclaration,
+        template: &StructDeclaration,
         bindings: &Bindings,
         fields: Result<Vec<(String, Ty)>, MonoError>,
     ) -> Result<Vec<(String, Ty)>, MonoError> {
@@ -3097,10 +3058,7 @@ impl<'a> Specializer<'a> {
 
     /// The declaration of the template the instance `instance` is of, or of
     /// `instance` itself where it is a template's own name.
-    pub(super) fn template_declaration(
-        &self,
-        instance: &str,
-    ) -> Option<&'a MirFunctionDeclaration> {
+    pub(super) fn template_declaration(&self, instance: &str) -> Option<&'a FunctionDeclaration> {
         self.declarations.get(self.instance_template(instance))
     }
 
@@ -3115,13 +3073,13 @@ impl<'a> Specializer<'a> {
     }
 
     /// Run `f` with the judge an instance's destroys lower by
-    /// ([`mojito_mir::mir::destroy_lowering`]), every destructor one names
+    /// ([`mojito_ir::consumes::destroy_lowering`]), every destructor one names
     /// available in the instance.
     pub(super) fn with_instance_consume_judge<R>(
         &self,
-        f: impl FnOnce(&mojito_mir::mir::ConsumeJudge<'_>) -> R,
+        f: impl FnOnce(&mojito_ir::consumes::ConsumeJudge<'_>) -> R,
     ) -> R {
-        f(&mojito_mir::mir::ConsumeJudge {
+        f(&mojito_ir::consumes::ConsumeJudge {
             register_passable: &|ty| self.source.register_passable(ty),
             // A struct element names its `__deinit__` by now when it has
             // one.
@@ -3134,7 +3092,7 @@ impl<'a> Specializer<'a> {
 
     /// Whether copying a value of the instance type `ty` runs no code: as
     /// the source declarations answer
-    /// ([`mojito_mir::mir::MirDeclarations::copy_runs_no_code`]), or, for a
+    /// ([`mojito_checked::declarations::Declarations::copy_runs_no_code`]), or, for a
     /// struct instance, as its laid-out declaration's `IsTriviallyCopyable`
     /// row holds.
     pub(super) fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
@@ -3155,7 +3113,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The laid-out declaration of the struct instance `ty`.
-    pub(super) fn instance_struct(&self, ty: &Ty) -> Option<&MirStructDeclaration> {
+    pub(super) fn instance_struct(&self, ty: &Ty) -> Option<&StructDeclaration> {
         let (name, _) = ty.kind().as_non_simd_struct()?;
         let position = *self.output_struct_positions.get(name.as_str())?;
         Some(&self.output_structs[position])
@@ -3293,7 +3251,7 @@ impl<'a> Specializer<'a> {
         template_name: &str,
         bindings: &Bindings,
         method: &str,
-        select: &dyn Fn(&str, &MirFunctionDeclaration) -> bool,
+        select: &dyn Fn(&str, &FunctionDeclaration) -> bool,
     ) -> Result<Vec<(String, String)>, MonoError> {
         let mut enqueued = Vec::new();
         let Some(template) = self.structs.get(template_name) else {
@@ -3451,7 +3409,7 @@ pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::Infi
 
 /// Whether `declaration` collects a variadic parameter whose element count a
 /// call site keys (`var *values: T`), rather than a runtime pack or a tuple.
-fn arity_keyed_variadic(declaration: &MirFunctionDeclaration) -> bool {
+fn arity_keyed_variadic(declaration: &FunctionDeclaration) -> bool {
     matches!(&declaration.variadic, Some(element)
         if !matches!(element.kind(), TyKind::RuntimePack(_) | TyKind::Tuple(_)))
 }

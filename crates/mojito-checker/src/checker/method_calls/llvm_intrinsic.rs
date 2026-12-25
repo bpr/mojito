@@ -21,7 +21,7 @@ impl Checker {
     /// the intrinsic's signature, as LLVM translation checks them. A struct
     /// result is checked where it is elaborated, since LLVM translation
     /// sees a one-field register-passable struct as its field
-    /// (`MirDeclarations::translated_type`).
+    /// (`Declarations::translated_type`).
     pub(super) fn infer_llvm_intrinsic_op(
         &self,
         span: &SourceSpan,

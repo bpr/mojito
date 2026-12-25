@@ -15,7 +15,7 @@ use super::VmBackend;
 use super::load::{LoadedFunction, Loader, Op, register};
 use super::memory::{AllocationKind, Held};
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::Reg;
+use mojito_ir::Reg;
 use mojito_native_core::rt_abi;
 use mojito_types::types::TyKind;
 use std::collections::{HashMap, VecDeque};

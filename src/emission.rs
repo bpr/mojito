@@ -10,8 +10,8 @@ use crate::dialect::pliron::context::{Context, Ptr};
 use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
 use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
-use crate::mir::MirDeclarations;
 use crate::timing;
+use mojito_checked::declarations::Declarations;
 
 /// Emit `checked`, declared by `declarations`, into `ctx`, registering the
 /// dialects there: its module, each site of it placed by `locate`.
@@ -23,7 +23,7 @@ use crate::timing;
 pub fn emit_declared_program(
     ctx: &mut Context,
     checked: &CheckedProgram,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     locate: Locate<'_>,
 ) -> Result<EmittedProgram, Vec<String>> {
     crate::dialect::register(ctx).map_err(|error| vec![error.disp(ctx).to_string()])?;
@@ -52,7 +52,7 @@ pub fn emit_declared_program(
 pub fn emit_package_unit(
     ctx: &mut Context,
     unit: &UnitProgram,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<(String, Ptr<Operation>)>, String> {
     let lowering = unit
         .unit()

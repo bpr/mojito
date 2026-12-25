@@ -17,6 +17,7 @@
 //!
 //! [`Specializer::resolve_method_call`]: crate::native::mono::Specializer::resolve_method_call
 
+use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::{binary_operator, mir_ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
@@ -41,7 +42,6 @@ use mojito_dialect::transforms::method_calls::{
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{PayloadTyArg, export_ty_args, export_type};
 use mojito_dialect::{PatternRewriter, named_register_bound};
-use mojito_mir::mir::MirDeclarations;
 use mojito_types::types::{ParamDecl, Ty};
 
 use super::{Construct, Instantiation, member_symbol};
@@ -180,7 +180,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 .map(|(position, op)| (op, position))
                 .collect();
         pending.sort_by_key(|postlude| order.get(&postlude.call().get_operation()).copied());
-        let types = TrivialTypes::new(MirDeclarations::default());
+        let types = TrivialTypes::new(Declarations::default());
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -472,7 +472,7 @@ impl Instantiation<'_, '_, '_, '_> {
         if bound.reduced {
             self.specializer.drop_removed_arguments(
                 &bound.target,
-                mojito_mir::mir::CallOperands {
+                mojito_ir::parameter_rules::CallOperands {
                     args: &mut kept,
                     spread: &mut spread,
                 },
@@ -567,11 +567,7 @@ impl Instantiation<'_, '_, '_, '_> {
         }
         let mut param_args = facts.param_args;
         if let Some(declaration) = self.specializer.declaration(&symbol) {
-            mojito_mir::mir::witness_arguments(
-                &param_decls,
-                &declaration.param_decls,
-                &mut param_args,
-            );
+            mojito_ir::witness_arguments(&param_decls, &declaration.param_decls, &mut param_args);
         }
         let out = {
             let ctx = &*self.ctx;
@@ -641,7 +637,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 if reduced {
                     self.specializer.drop_removed_call_arguments(
                         &target,
-                        mojito_mir::mir::CallOperands {
+                        mojito_ir::parameter_rules::CallOperands {
                             args: &mut arguments,
                             spread: &mut spread,
                         },
