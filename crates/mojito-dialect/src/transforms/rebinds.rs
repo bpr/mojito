@@ -25,6 +25,10 @@
 //!   `LowerLIT` types apart reads through that address bitcast to its new
 //!   type.
 //!
+//!   A root read at more than one type keeps its own, and a rebind of it
+//!   to a type `LowerLIT` types apart reads it back from a temporary at
+//!   that type.
+//!
 //! A rebind of a constant other ops read is a shape no program reaches: it
 //! is refused by name ([`Undischarged::Refused`]).
 
@@ -39,7 +43,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ir::type_facts::{accessible_as, rebound_types};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use crate::import::pointer_conversion;
 use crate::kgen::aggregate::StructCreateOp;
@@ -47,7 +51,10 @@ use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
 use crate::kgen::ops::FuncOp;
 use crate::mojito::lifecycle::ValueCopyOp;
-use crate::pop::memory::{LoadOp, PointerBitcastOp};
+use crate::pop::memory::{
+    LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
+    StackAllocationOp, StoreOp,
+};
 use crate::rewriter::{PatternRewriter, nested_ops};
 use crate::types::{ExportContext, export_type, import_type};
 
@@ -68,7 +75,8 @@ pub enum Undischarged {
 /// `judge` tells whether a rebind's two types agree. New values are named
 /// by `rewriter`, in this order: each reference bitcast's two
 /// addresses in body order, then each retyped `pop.load`'s addresses, then
-/// each retyped `kgen.struct_create`'s element addresses.
+/// each retyped `kgen.struct_create`'s element addresses, then the
+/// temporary and the viewed address of each value read back at another type.
 ///
 /// # Errors
 ///
@@ -168,6 +176,15 @@ pub fn discharge_rebinds(
             bitcasts.push((rebind, imported(ctx, &from)?, imported(ctx, &to)?));
         }
     }
+    let mut viewed = HashMap::new();
+    for rebind in &aliases {
+        let kept = !roots.contains_key(&chain_root(&aliases, rebind.value));
+        if kept && !accessible_as(&rebind.result, &rebind.input) {
+            let pointer = |ty: &Ty| Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC);
+            let held = imported(ctx, &pointer(&rebind.input))?;
+            viewed.insert(rebind.op, (held, imported(ctx, &pointer(&rebind.result))?));
+        }
+    }
     let mut created = Vec::new();
     for &op in &ops {
         let Some(create) = Operation::get_op::<StructCreateOp>(op, ctx) else {
@@ -260,6 +277,10 @@ pub fn discharge_rebinds(
     }
     for rebind in aliases {
         let value = rebind.op.deref(ctx).get_operand(0);
+        if let Some(pointers) = viewed.remove(&rebind.op) {
+            read_back(ctx, rewriter, rebind, value, pointers);
+            continue;
+        }
         rebind.dest.replace_all_uses_with(ctx, &value);
         Operation::erase(rebind.op, ctx);
     }
@@ -355,6 +376,43 @@ fn replace_rebind(
     rewriter.replace_result(ctx, rebind.op, rebind.dest, made);
     made.insert_before(ctx, rebind.op);
     Operation::erase(rebind.op, ctx);
+}
+
+/// Put in the rebind's place the load of `value` from a temporary holding
+/// it, `pointers` being the temporary's address at the type it is stored at
+/// and at the type it is read back at.
+fn read_back(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    rebind: &Judged,
+    value: Value,
+    (held, read): (TypeHandle, TypeHandle),
+) {
+    let site = rebind.op;
+    let allocation = StackAllocationOp::new(ctx, held).get_operation();
+    let address = rewriter.define_like(ctx, site, allocation, rebind.dest);
+    let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
+    rewriter.locate_at(ctx, site, start);
+    let store = StoreOp::new(ctx, value, address).get_operation();
+    rewriter.locate_at(ctx, site, store);
+    let bitcast = PointerBitcastOp::new(ctx, address, read).get_operation();
+    let viewed = rewriter.define_like(ctx, site, bitcast, rebind.dest);
+    for made in [allocation, start, store, bitcast] {
+        made.insert_before(ctx, site);
+    }
+    let load = LoadOp::new(ctx, viewed, rebind.dest.get_type(ctx)).get_operation();
+    replace_rebind(ctx, rewriter, rebind, load);
+    let end = StackAllocLifetimeEndOp::new(ctx, vec![address]).get_operation();
+    rewriter.locate_at(ctx, load, end);
+    end.insert_after(ctx, load);
+}
+
+/// The value the chain of `aliases` ending at `value` starts from.
+fn chain_root(aliases: &[&Judged], mut value: Value) -> Value {
+    while let Some(rebind) = aliases.iter().find(|rebind| rebind.dest == value) {
+        value = rebind.value;
+    }
+    value
 }
 
 /// Whether the rebind from `input` to `result` retypes the storage they

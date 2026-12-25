@@ -64,6 +64,7 @@ use mojito_ir::inline_cost::{
     empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
     owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
+use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 
@@ -323,12 +324,15 @@ impl<'a> Pricing<'a> {
 
     /// What the pin's splice of `function`, a generator, holds for
     /// rebinding its compile-time parameters ([`SymbolicReads::rebinds`]),
-    /// building an initializer's result through `out_self`, its `out self`
-    /// entry, only reading the value it stores.
+    /// building an initializer's result, through `out_self`, its `out self`
+    /// entry, or as the value it returns, only reading the values it holds.
     fn binder_rebinds(&self, function: Ptr<Operation>, out_self: Option<Value>) -> Result<usize> {
         let ctx = self.ctx;
         let body = region_block(ctx, function, 0);
         let mut built: HashMap<Value, Value> = out_self.iter().map(|out| (*out, *out)).collect();
+        if is_initializer_symbol(&Signature::of(ctx, function)?.symbol) {
+            built.extend(created_results(ctx, body).map(|created| (created, created)));
+        }
         result_uses(ctx, body, &mut built, &mut HashSet::new());
         let entries = arguments(ctx, body);
         let mut symbolic = Vec::new();
@@ -345,7 +349,7 @@ impl<'a> Pricing<'a> {
     /// Record in `reads` what the ops of `block` and their regions read of
     /// values typed over the generator's compile-time parameters, its
     /// `entries` beside it; an access through `built`, the initializer
-    /// result's addresses, only names what it reads.
+    /// result and its addresses, only names what it reads.
     fn symbolic_reads(
         &self,
         block: Ptr<BasicBlock>,
@@ -358,6 +362,9 @@ impl<'a> Pricing<'a> {
             let derived = derived_address(ctx, op);
             let builds = match derived {
                 Some((_, base)) => built.contains_key(&base),
+                None if Operation::is_op::<StructCreateOp>(op, ctx) => {
+                    built.contains_key(&op.deref(ctx).get_result(0))
+                }
                 None => {
                     Operation::is_op::<StoreOp>(op, ctx)
                         && built.contains_key(&op.deref(ctx).get_operand(1))
@@ -1088,6 +1095,18 @@ fn pointer_traffic(
             pointer_traffic(ctx, region, aliases, access);
         }
     }
+}
+
+/// Each value `body`, an initializer's, returns that a `kgen.struct_create`
+/// builds: its `out self`, when it is passed no slot for it.
+fn created_results(ctx: &Context, body: Ptr<BasicBlock>) -> impl Iterator<Item = Value> {
+    let mut read = Vec::new();
+    terminator_reads(ctx, body, &mut read);
+    read.into_iter().filter(|value| {
+        value
+            .defining_op()
+            .is_some_and(|op| Operation::is_op::<StructCreateOp>(op, ctx))
+    })
 }
 
 /// Add to `roots`, mapping each address of `block` and its regions to the

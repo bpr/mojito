@@ -816,7 +816,13 @@ impl Checker {
             None => self.infer_as_expression(value),
         });
         self.restore_lifts(snapshot);
-        typed.map(|ty| !mojito_types::types::is_metatype(&ty))
+        match typed {
+            Ok(ty) => Ok(!mojito_types::types::is_metatype(&ty)),
+            Err(TypeError::UnhandledRaise(_)) => {
+                Err(super::comptime_validation::raising_initializer())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Check the statements of a block in the current scope. `ret` is the
@@ -3511,13 +3517,13 @@ impl Checker {
         self.push_assumptions(known);
         // A parameter typed by a dependent pack projection (`values.Ts[index]`
         // in a `Tuple.consume_elements` handler) is opaque inside the user's
-        // handler body, as upstream: the trait its list types it by (the
-        // pack's `Movable` bound, `Copyable` for a read through
-        // `TypeList[Trait=Copyable, raw].__getitem_param__[i]`), else
-        // `Movable`, is all the body may use of it. Generated (`$`) clones bind the concrete
-        // element instead. An element of a pack in scope (`x: Ts[0]`), or of
+        // handler body, as upstream: `Movable` is all the body may use of it.
+        // Generated (`$`) clones bind the concrete
+        // element instead. An element of a pack in scope (`x: Ts[0]`), of
         // a type's raw-list member (`x: TypeList[Trait=AnyType,
-        // T._types]()[0]`), keeps its dependent type, whose capabilities are
+        // T._types]()[0]`), or of a raw-list parameter (`x:
+        // TypeList[Trait=Copyable, raw].__getitem_param__[i]`), keeps its
+        // dependent type, whose capabilities are
         // the list's element trait, as does a generator's application (`x:
         // G[Int]`), whose capabilities are its generator type's result, and
         // a conditional type (`x: Int if n > 0 else Float64`), whose
@@ -3529,7 +3535,8 @@ impl Checker {
                 (!name.contains('$')
                     && param.kind == mojito_ast::ast::ParamKind::Regular
                     && matches!(ty.kind(), TyKind::Dependent(dependent)
-                    if !dependent.pack_element().is_some_and(|(list, _)| {
+                    if dependent.expr().meta().type_traits().is_none()
+                        && !dependent.pack_element().is_some_and(|(list, _)| {
                         self.pack_in_scope(list)
                             || matches!(
                                 list.kind(),
@@ -3544,14 +3551,9 @@ impl Checker {
                             }
                     )))
                 .then(|| {
-                    let bounds = match ty.kind() {
-                        TyKind::Dependent(dependent) => dependent.expr().meta().type_traits(),
-                        _ => None,
-                    }
-                    .map_or_else(|| vec!["Movable".to_string()], <[String]>::to_vec);
                     TyKind::Param {
                         binder: synthetic_binder(&dependent_projection_spelling(&param.ty)),
-                        bounds,
+                        bounds: vec!["Movable".to_string()],
                         callable_bound: None,
                         trait_param: None,
                     }

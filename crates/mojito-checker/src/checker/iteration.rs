@@ -114,7 +114,7 @@ impl Checker {
         Self::resolve_iterator_origin(source, &mut protocol);
         protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
         if let Some(resolved) =
-            Self::resolve_borrowed_iteration_reference(source_mutable, &mut protocol)
+            Self::resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)
         {
             yielded_ty = resolved;
         }
@@ -314,11 +314,13 @@ impl Checker {
     /// leaves symbolic: a `Mutability::Param` yielded reference (a generic
     /// body's, or a temporary source's) takes the source's mutability (an
     /// owned temporary is loop-owned and therefore mutable), and an abstract
-    /// origin takes the attached borrowed origin. Fixed `mut=True`/`mut=False`
-    /// declarations are never touched. Returns the resolved yielded type when
-    /// anything changed.
+    /// origin takes the attached borrowed origin. An origin the iterable's own
+    /// type names (`o` of `xs: Span[T, o]`) is the enclosing declaration's
+    /// binder, and stays. Fixed `mut=True`/`mut=False` declarations are never
+    /// touched. Returns the resolved yielded type when anything changed.
     pub(super) fn resolve_borrowed_iteration_reference(
         source_mutable: bool,
+        iter_ty: &Ty,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) -> Option<Ty> {
         use mojito_types::origin::{Mutability, Origin};
@@ -337,6 +339,9 @@ impl Checker {
             };
         }
         if matches!(reference.origin, Origin::Param(_) | Origin::SelfParam)
+            && !mojito_types::types::named_origins(iter_ty)
+                .iter()
+                .any(|origin| origin.uncast().projection_base() == &reference.origin)
             && let Some(borrowed) = protocol.borrowed_origin.clone()
         {
             reference.origin = Origin::Place(borrowed);

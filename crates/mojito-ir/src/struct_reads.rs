@@ -779,7 +779,10 @@ mod tests {
         assert_eq!(structs.member_reads(&holder, "__deinit__"), vec![n.clone()]);
         assert!(structs.consulted().is_empty());
         let boxed = applied("Holder", TyArg::Ty(applied("Box", n.clone())));
-        assert!(structs.member_reads(&boxed, "__deinit__").is_empty());
+        assert_eq!(
+            structs.member_reads(&boxed, "__deinit__"),
+            [] as [mojito_types::types::TyArg; 0]
+        );
         let generic = applied("Holder", TyArg::Ty(param("f", "T")));
         assert_eq!(
             structs.member_reads(&generic, "__deinit__"),
@@ -793,8 +796,14 @@ mod tests {
         let removed = [ParamId::new("NBox", 0)];
         let removing = |symbol: &str| (symbol == "NBox.__deinit__").then_some(&removed[..]);
         let structs = StructReads::with_members(&declarations, &removing);
-        assert!(structs.member_reads(&nbox, "__deinit__").is_empty());
-        assert!(structs.member_reads(&holder, "__deinit__").is_empty());
+        assert_eq!(
+            structs.member_reads(&nbox, "__deinit__"),
+            [] as [mojito_types::types::TyArg; 0]
+        );
+        assert_eq!(
+            structs.member_reads(&holder, "__deinit__"),
+            [] as [mojito_types::types::TyArg; 0]
+        );
         assert_eq!(
             structs.consulted(),
             BTreeSet::from(["NBox.__deinit__".to_string()])

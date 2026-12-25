@@ -1817,7 +1817,7 @@ mod tests {
             let shape: String = attribute.split_whitespace().collect();
             assert_eq!(
                 Origin::from_lit_attribute(&shape, None),
-                Some((origin.clone(), mutable))
+                Some((origin, mutable))
             );
         }
         assert_eq!(
@@ -1922,7 +1922,7 @@ mod tests {
             projected.without_projection(&[element.clone(), OriginSeg::Subtree]),
             Some(place(1, std::slice::from_ref(&field)))
         );
-        assert_eq!(projected.without_projection(&[]), Some(projected.clone()));
+        assert_eq!(projected.without_projection(&[]), Some(projected));
         assert!(
             place(1, std::slice::from_ref(&element))
                 .without_projection(&[OriginSeg::Subtree])
@@ -2086,7 +2086,7 @@ mod tests {
         assert!(place(1, std::slice::from_ref(&element)).is_specialized_within(&owner));
         assert!(place(1, &[field("t"), element.clone()]).is_specialized_within(&owner));
         let binder = Origin::Param(OriginParamId(0));
-        let projected = Origin::Projected(Box::new(binder.clone()), vec![element.clone()]);
+        let projected = Origin::Projected(Box::new(binder.clone()), vec![element]);
         assert!(projected.is_specialized_within(&binder));
 
         assert!(
@@ -2213,7 +2213,10 @@ mod tests {
         let first = OriginSeg::Element(ElementIndex::Known(0));
         let second = OriginSeg::Element(ElementIndex::Known(1));
         assert!(!place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[second])));
-        assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[first.clone()])));
+        assert!(
+            place(1, std::slice::from_ref(&first))
+                .overlaps(&place(1, std::slice::from_ref(&first)))
+        );
         // An element is part of its base, and a dynamic index may be any.
         assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[])));
         assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[OriginSeg::AnyIndex])));

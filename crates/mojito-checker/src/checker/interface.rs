@@ -2226,7 +2226,10 @@ mod tests {
         let lowered = constant_n(3);
         let mut residue = residue_of_n(3);
         residue.project(&lowered).expect("the rows agree");
-        assert!(residue.comptimes.is_empty());
+        assert_eq!(
+            residue.comptimes,
+            [] as [(std::string::String, mojito_common::literal::IntLiteral); 0]
+        );
         let bytes = postcard::to_stdvec(&residue).expect("encodes");
         let mut decoded: DeclarationInterface = postcard::from_bytes(&bytes).expect("decodes");
         decoded.join(&KEYS, &lowered).expect("joins");

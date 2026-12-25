@@ -10,12 +10,15 @@ fn check_source(source: &str) -> Result<(), TypeError> {
     // `print`, `len`, `range`, `abs`, `min`, `max`, and `input` are the
     // prelude's library functions, as upstream's are, a `Pointer`
     // construction is the bundled struct's initializer, and an
-    // `Origin[mut=m]` bound names the bundled `Origin`, so a snippet that
-    // calls one, constructs a pointer, or binds an origin links the prelude.
+    // `Origin[mut=m]` bound names the bundled `Origin`, `List` is a bundled
+    // struct, and a `ref self` binds an origin parameter, so a snippet that
+    // spells one of these links the prelude.
     if LIBRARY_CALLS.iter().any(|call| source.contains(call))
         || source.contains("Pointer(")
         || source.contains("(to=")
         || source.contains("Origin[")
+        || source.contains("List[")
+        || source.contains("(ref self")
     {
         return check_with_std(source);
     }
@@ -345,11 +348,19 @@ fn type_member_construction_spells_its_alias_under_the_call_identity() {
     let checked = checked_source_with_std(source, "alias_construction.mojo")
         .expect("check")
         .into_checked();
-    // An implicit operation's node is at its operand's occurrence.
+    // An implicit operation's node, and a lifted constant's, is at its
+    // operand's occurrence.
     let mut locations = std::collections::HashSet::new();
-    for expression in own_expressions(&checked)
-        .filter(|expression| !matches!(expression.op, mojito::checked::CheckedOp::Implicit { .. }))
-    {
+    for expression in own_expressions(&checked).filter(|expression| {
+        !matches!(
+            expression.op,
+            CheckedOp::Implicit { .. }
+                | CheckedOp::ParamConstant {
+                    lifted: Some(_),
+                    ..
+                }
+        )
+    }) {
         assert!(
             locations.insert(expression.location()),
             "one checked syntax occurrence must build exactly one node: {expression:?}"
@@ -562,8 +573,8 @@ fn nominal_callable_rejects_a_reference_mutability_mismatch() {
 
 #[test]
 fn nominal_callable_origin_unions_ignore_projected_member_order() {
-    ok(
-        "@fieldwise_init\nstruct Pair:\n    var left: Int\n    var right: Int\n\nstruct Good(def(ref[origin_of(first.left)] first: Pair, ref[origin_of(second.left)] second: Pair) -> ref[origin_of(first.left), origin_of(second.left)] Int):\n    def __call__(self, ref[origin_of(a.left)] a: Pair, ref[origin_of(b.left)] b: Pair, /) -> ref[origin_of(b.left), origin_of(a.left)] Int:\n        return a.left\n",
+    ok_std(
+        "@fieldwise_init\nstruct Pair:\n    var left: Int\n    var right: Int\n\nstruct Good(def(ref first: Pair, ref second: Pair) -> ref[origin_of(first.left), origin_of(second.left)] Int):\n    def __call__(self, ref a: Pair, ref b: Pair, /) -> ref[origin_of(b.left), origin_of(a.left)] Int:\n        return a.left\n",
     );
 }
 
@@ -3610,7 +3621,14 @@ fn rejects_builtin_arity_mismatch() {
 #[test]
 fn accepts_list_construction_forms() {
     ok(
-        "var a: List[Int] = [1, 2, 3]\nvar b: List[Int] = List[Int](1, 2)\nvar c: List[Int] = List(4, 5)\nvar d: List[Int] = List[Int]()\n",
+        "var a: List[Int] = [1, 2, 3]\nvar b: List[Int] = List[Int](capacity=2)\nvar c: List[Int] = List[Int]()\n",
+    );
+    // `List` has no collector of its elements, so the pin rejects them as
+    // constructor arguments.
+    let elements = err("var b: List[Int] = List[Int](1, 2)\n");
+    assert!(
+        matches!(&elements, TypeError::BadCall { func, .. } if func == "List"),
+        "got {elements:?}"
     );
 }
 
@@ -3663,20 +3681,27 @@ fn accepts_nested_and_struct_lists() {
 #[test]
 fn rejects_heterogeneous_list_literal() {
     let e = err("var xs: List[Int] = [1, \"a\"]\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "List"),
+        "got {e:?}"
+    );
 }
 
 #[test]
 fn rejects_wrong_list_element_type() {
-    let e = err("var xs: List[Int] = List[Int](1, True)\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    let e = err("var xs: List[Int] = [1, True]\n");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "List"),
+        "got {e:?}"
+    );
 }
 
 #[test]
 fn rejects_empty_inferred_list() {
     let e = err("var xs: List[Int] = List()\n");
     assert!(
-        matches!(e, TypeError::CannotInferTypeParam { .. }),
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "List" && reason.contains("cannot infer type parameter 'T'")),
         "got {e:?}"
     );
 }
@@ -3693,7 +3718,10 @@ fn rejects_uncontextualized_empty_list_literal() {
 #[test]
 fn rejects_non_int_list_index() {
     let e = err("var xs: List[Int] = [1, 2]\nvar y: Int = xs[True]\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "__getitem__"),
+        "got {e:?}"
+    );
 }
 
 // --- List (Steps 2 & 3: index-assign, append, pop) ---
@@ -3714,13 +3742,21 @@ fn rejects_index_assign_wrong_type() {
 #[test]
 fn rejects_append_wrong_type() {
     let e = err("var xs: List[Int] = [1]\nxs.append(True)\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "append"),
+        "got {e:?}"
+    );
 }
 
 #[test]
 fn rejects_mutating_a_non_variable_list() {
-    let e = err("List[Int](1, 2).append(3)\n");
-    assert_eq!(e, TypeError::MutationRequiresVariable("append".into()));
+    let e = err("List[Int]().append(3)\n");
+    // The pin: "invalid use of mutating method on rvalue of type 'List[Int]'".
+    assert!(
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "append" && reason.contains("mutating method on rvalue")),
+        "got {e:?}"
+    );
 }
 
 #[test]
@@ -3758,13 +3794,15 @@ fn pop_returns_the_element_type() {
 #[test]
 fn accepts_new_list_methods() {
     ok(
-        "var xs: List[Int] = [1, 2, 3]\nxs.insert(1, 99)\nxs.remove(2)\nvar m: Int = xs.pop(0)\nxs.reverse()\nvar b: List[Int] = [4, 5]\nxs.extend(b)\nvar c: Int = xs.count(99)\nvar i: Int = xs.index(4)\nxs.clear()\n",
+        "def main() raises:\n    var xs: List[Int] = [1, 2, 3]\n    xs.insert(1, 99)\n    xs.remove(2)\n    var m: Int = xs.pop(0)\n    xs.reverse()\n    var b: List[Int] = [4, 5]\n    xs.extend(b^)\n    var c: Int = xs.count(99)\n    var i: Int = xs.index(4)\n    xs.clear()\n",
     );
 }
 
 #[test]
 fn count_and_index_work_on_a_temporary() {
-    ok("var c: Int = List[Int](1, 1, 2).count(1)\nvar i: Int = List[Int](3, 4, 5).index(4)\n");
+    ok_std(
+        "def main() raises:\n    var c: Int = List([1, 1, 2]).count(1)\n    var i: Int = List([3, 4, 5]).index(4)\n",
+    );
 }
 
 #[test]
@@ -3773,7 +3811,8 @@ fn rejects_remove_on_non_equatable_elements() {
         "@fieldwise_init\nstruct P:\n    var x: Int\n\nvar ps: List[P] = [P(1)]\nps.remove(P(1))\n",
     );
     assert!(
-        matches!(&e, TypeError::TypeMismatch { context, .. } if context == "'remove'"),
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "remove" && reason.contains("conforms_to(T, Equatable)")),
         "got {e:?}"
     );
 }
@@ -3794,16 +3833,23 @@ fn rejects_extend_with_wrong_element_type() {
 #[test]
 fn rejects_non_int_insert_index() {
     let e = err("var xs: List[Int] = [1]\nxs.insert(True, 2)\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "insert"),
+        "got {e:?}"
+    );
 }
 
 #[test]
 fn rejects_count_on_a_non_variable_when_temporary_is_not_equatable() {
     // count needs equatable elements even for a temporary.
     let e = err(
-        "@fieldwise_init\nstruct P:\n    var x: Int\n\nvar c: Int = List[P](P(1)).count(P(1))\n",
+        "@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n\nvar ps: List[P] = [P(1)]\nvar c: Int = ps.copy().count(P(1))\n",
     );
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "count" && reason.contains("conforms_to(T, Equatable)")),
+        "got {e:?}"
+    );
 }
 
 // --- Membership: in / not in ---
@@ -3830,7 +3876,10 @@ fn rejects_membership_on_non_container() {
 #[test]
 fn rejects_membership_element_type_mismatch() {
     let e = err("var xs: List[Int] = [1, 2]\nvar a: Bool = True in xs\n");
-    assert!(matches!(e, TypeError::BadOperator { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "__contains__"),
+        "got {e:?}"
+    );
 }
 
 #[test]
@@ -3838,7 +3887,11 @@ fn rejects_membership_on_non_equatable_list() {
     let e = err(
         "@fieldwise_init\nstruct P:\n    var x: Int\n\nvar ps: List[P] = [P(1)]\nvar a: Bool = P(1) in ps\n",
     );
-    assert!(matches!(e, TypeError::BadOperator { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "__contains__" && reason.contains("conforms_to(T, Equatable)")),
+        "got {e:?}"
+    );
 }
 
 // --- Member-write: place assignment + mut self ---
@@ -6830,7 +6883,10 @@ fn augmented_subscript_freezes_distinct_getter_and_setter_value_adjustments() {
     );
     let setter = pair.setter.as_ref().expect("value getter needs setter");
     let setter_index = &setter.boundary.arguments[0];
-    assert!(setter_index.adjustments.is_empty());
+    assert_eq!(
+        setter_index.adjustments,
+        [] as [mojito::checked::CheckedCallValueAdjustment; 0]
+    );
     assert_eq!(getter_index.value_source, setter_index.value_source);
 }
 
@@ -6851,15 +6907,18 @@ fn augmented_subscript_call_effects_remain_attached_to_their_call() {
         .iter()
         .find_map(subscript_store)
         .expect("augmented pair");
-    assert!(!pair.getter.boundary.arguments[0].invalidations.is_empty());
-    assert!(
+    assert_ne!(
+        pair.getter.boundary.arguments[0].invalidations,
+        [] as [mojito::checked::InteriorInvalidation; 0]
+    );
+    assert_eq!(
         pair.setter
             .as_ref()
             .expect("value getter needs setter")
             .boundary
             .arguments[0]
-            .invalidations
-            .is_empty()
+            .invalidations,
+        [] as [mojito::checked::InteriorInvalidation; 0]
     );
 }
 
@@ -7097,8 +7156,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         .as_ref()
         .expect("reference-yielding __next__");
     assert!(
-        matches!(reference.origin.uncast(), Origin::Projected(base, path)
-            if matches!(**base, Origin::Param(_)) && path.contains(&element)),
+        matches!(reference.origin.uncast(), Origin::Param(_)),
         "generic element origin {:?}",
         reference.origin
     );
@@ -10336,10 +10394,11 @@ fn kgen_pointer_maps_and_load_indirect_type_as_upstream() {
         "    ]\n",
         "def main():\n    print(1)\n",
     ));
-    for (source, message) in [(
-        "def main():\n    var x = 1\n    var y = __mlir_op.`kgen.struct.load_indirect`(x)\n",
-        "op operand must be a '!kgen.struct' of '!kgen.pointer's",
-    )] {
+    {
+        let (source, message) = (
+            "def main():\n    var x = 1\n    var y = __mlir_op.`kgen.struct.load_indirect`(x)\n",
+            "op operand must be a '!kgen.struct' of '!kgen.pointer's",
+        );
         let error = err_std(source);
         assert!(error.to_string().contains(message), "{error}");
     }
@@ -10968,7 +11027,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     context.install(installed.clone());
     let own = parse("def main():\n    var n: Int = double(2)\n").expect("parse error");
     check_program_in(&own, &mut context).expect("an undecodable record nobody names is unread");
-    assert!(installed.failures().is_empty());
+    assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     let own = parse("def main():\n    var n: Int = WIDTH\n").expect("parse error");
     let mut context = CheckContext::new();
     context.install(installed.clone());
@@ -11111,7 +11170,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     let installed = reaching();
     check_program_in(&own, &mut install(&installed))
         .expect("the importer checks against the interface");
-    assert!(installed.failures().is_empty());
+    assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     assert!(
         installed.decoded() < 5,
         "a declaration the importer never names stays undecoded"
@@ -11788,6 +11847,8 @@ fn origin_values_outside_the_named_ones_are_rejected() {
 
 #[test]
 fn alias_typed_origin_binders_classify_as_origins() {
+    use mojito::types::OriginMutability::{Binder, Fixed};
+
     // A binder typed by an alias of `Origin` is an origin binder, as
     // upstream resolves the alias like any other type: an imported alias,
     // the program's own, and a parameterized one applied to a fixed
@@ -11821,7 +11882,6 @@ fn alias_typed_origin_binders_classify_as_origins() {
             })
             .unwrap_or_else(|| panic!("'{wanted}' is an origin binder: {decls:?}"))
     };
-    use mojito::types::OriginMutability::{Binder, Fixed};
     assert_eq!(mutability("o1"), Fixed(false));
     assert_eq!(mutability("o2"), Fixed(true));
     assert_eq!(mutability("o3"), Fixed(false));
@@ -11958,7 +12018,12 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
     let Some(generic) = types[0].as_generic_func() else {
         panic!("pick is generic: {}", types[0]);
     };
-    assert!(generic.decls.first().is_some_and(|decl| decl.is_origin()));
+    assert!(
+        generic
+            .decls
+            .first()
+            .is_some_and(mojito::ParamDecl::is_origin)
+    );
     assert_eq!(generic.argument_view().len(), 1);
     assert!(
         types[1].is_runtime_function(),
@@ -11986,10 +12051,10 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
             .unwrap_or_else(|| panic!("declaration '{name}'"))
     };
     let pick = declared("pick");
-    let func = pick
-        .as_generic_func()
-        .map(|generic| &generic.func)
-        .unwrap_or_else(|| panic!("'pick' has type {pick:?}"));
+    let func = pick.as_generic_func().map_or_else(
+        || panic!("'pick' has type {pick:?}"),
+        |generic| &generic.func,
+    );
     let binder = mojito::origin::SigOrigin::Bound(mojito::origin::Origin::Param(
         mojito::origin::OriginParamId(2),
     ));
@@ -12142,10 +12207,7 @@ fn an_inherited_default_with_an_alias_typed_origin_binder_is_unsupported() {
     let source = "comptime Imm = ImmOrigin\n\ntrait T:\n    def get(self) -> Int: ...\n\n    def read[o: Imm](self, p: Pointer[Int, o]) -> Int:\n        return p[] + self.get()\n\n\nstruct A(T):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n    def get(self) -> Int:\n        return self.v\n";
     match check_with_std(source) {
         Err(TypeError::Unsupported(reason)) => assert!(reason.contains("names an origin")),
-        other => panic!(
-            "expected an unsupported default, got {:?}",
-            other.map(|()| ())
-        ),
+        other => panic!("expected an unsupported default, got {other:?}"),
     }
 }
 

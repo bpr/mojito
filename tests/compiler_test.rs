@@ -2130,8 +2130,7 @@ fn unavailable_initializer_is_rejected() {
         let error = Compiler::default()
             .compile_source(source, std::path::Path::new("unavailable_initializer.mojo"))
             .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
+            .map_or_default(|error| error.to_string());
         assert!(
             error.contains("Defaultable"),
             "the call reports the failed clause: {error}"
@@ -4071,7 +4070,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     })
     .expect("write");
     let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
-    assert!(!modules.is_empty());
+    assert_ne!(modules, [] as [mojito::checked_package::PackagedModule; 0]);
     assert_eq!(package.declarations.modules().len(), modules.len());
     for (position, (read, written)) in package.declarations.modules().zip(&modules).enumerate() {
         assert_eq!(

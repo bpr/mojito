@@ -12026,7 +12026,7 @@ mod parameter_replacement_tests {
             trait_param: None,
         }
         .into();
-        let subst: TySubst = [(ParamId::new("callee", 0), pack)].into_iter().collect();
+        let subst: TySubst = std::iter::once((ParamId::new("callee", 0), pack)).collect();
         assert_eq!(substitute(&element("callee"), &subst), element("caller"));
         assert_eq!(
             referenced_binders(&element("callee"))[0],
@@ -12561,7 +12561,7 @@ mod pointer_application_tests {
                 Origin::Unbound,
                 generic(),
             )),
-            application(pointer_args(deferred.clone(), Origin::Unbound, generic())),
+            application(pointer_args(deferred, Origin::Unbound, generic())),
             application(pointer_args(CtValue::Bool(true), Origin::Static, generic())),
             application(pointer_args(CtValue::Int(1), Origin::Static, generic())),
         ] {

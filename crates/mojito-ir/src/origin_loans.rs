@@ -463,6 +463,9 @@ mod tests {
     fn an_origins_place_roots_are_its_places_owners_in_order() {
         let origin = Origin::Union(vec![place(3), Origin::Static, place(1)]);
         assert_eq!(origin_place_roots(&origin), vec![OwnerId(3), OwnerId(1)]);
-        assert!(origin_place_roots(&Origin::Static).is_empty());
+        assert_eq!(
+            origin_place_roots(&Origin::Static),
+            [] as [mojito_types::origin::OwnerId; 0]
+        );
     }
 }

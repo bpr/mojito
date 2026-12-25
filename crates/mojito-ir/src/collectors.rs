@@ -519,7 +519,7 @@ mod tests {
             collected.regular,
             vec![Bound::Positional(0), Bound::Keyword(0)]
         );
-        assert!(collected.overflow.is_empty());
+        assert_eq!(collected.overflow, [] as [usize; 0]);
         assert_eq!(collected.moved(), vec![0]);
     }
 

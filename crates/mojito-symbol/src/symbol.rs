@@ -3000,7 +3000,7 @@ mod tests {
             trait_param: None,
         });
         let holder = |argument| Ty::new(TyKind::Struct(SymbolRef::new("Pack"), vec![argument]));
-        let open = TyArg::type_list(vec![t.clone(), Ty::int()]);
+        let open = TyArg::type_list(vec![t, Ty::int()]);
         assert!(open.as_residual().is_some());
         let closed = TyArg::value(CtValue::Tuple(vec![
             CtValue::Type(Ty::int()),

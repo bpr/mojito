@@ -96,7 +96,7 @@ fn corrupted_artifacts_fail_to_read() {
     let lines: Vec<&str> = text.lines().collect();
     let definition = lines
         .iter()
-        .position(|line| line.trim_start().starts_with("r") && line.contains(" = "))
+        .position(|line| line.trim_start().starts_with('r') && line.contains(" = "))
         .expect("a value definition");
     let version = lines
         .iter()
@@ -107,7 +107,7 @@ fn corrupted_artifacts_fail_to_read() {
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != deleted)
-            .map(|(_, line)| format!("{line}\n"))
+            .flat_map(|(_, line)| [*line, "\n"])
             .collect();
         match run_artifact(corrupted.as_bytes(), "corrupted.mlir", BackendKind::Vm) {
             Err(ArtifactRunError::Read(_)) => {}
@@ -406,13 +406,7 @@ fn vm_runs_compile_time_evaluation() {
                 def main():\n    comptime n = spin()\n    print(n)\n";
     let compiler = Compiler::default();
     let compiled = compiler.compile_path(&path).expect("compile fixture");
-    assert!(
-        !compiler
-            .execute(&compiled)
-            .expect("run fixture")
-            .output
-            .is_empty()
-    );
+    assert_ne!(compiler.execute(&compiled).expect("run fixture").output, "");
     let compiled = compiler
         .compile_source(source, Path::new("scaled.mojo"))
         .expect("compile source");

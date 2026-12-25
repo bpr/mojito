@@ -440,6 +440,11 @@ pub(super) struct ApplicableDeclaration<'a> {
     pub(super) params: &'a [mojito_ast::ast::FnParam],
 }
 
+/// The pin's rejection of a `comptime` initializer that raises.
+pub(super) fn raising_initializer() -> TypeError {
+    TypeError::Unsupported("cannot call raising function in comptime initializer".to_string())
+}
+
 /// The argument slots of a callable whose binders `owner` owns
 /// ([`Checker::registered_slots`]): its own compile-time binders
 /// `decls` (those its application binds by position, every binder but an
@@ -2490,9 +2495,10 @@ impl Checker {
     /// Whether `expr` calls an `@always_inline("builtin")` callable, every
     /// argument of the call a parameter expression.
     pub(super) fn applies_builtin(&self, expr: &Expr) -> bool {
-        self.selected_application(expr).is_some_and(|selected| {
-            selected.function.inline == mojito_checked::declaration::InlineLevel::Builtin
-        })
+        let builtin = |function: &ApplicableFunction| {
+            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+        };
+        self.selected_application_of(expr, &builtin).is_some()
     }
 
     /// The application of the operator dunder call `expr`
@@ -2562,11 +2568,11 @@ impl Checker {
         ) {
             return None;
         }
-        let selected = self.selected_application(expr).filter(|selected| {
-            selected.function.inline == mojito_checked::declaration::InlineLevel::Builtin
-                && selected.function.folded_body.is_some()
-        })?;
-        self.selected_call(selected)
+        let folded_builtin = |function: &ApplicableFunction| {
+            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+                && function.folded_body.is_some()
+        };
+        self.selected_call(self.selected_application_of(expr, &folded_builtin)?)
     }
 
     /// Whether `expr` calls an `@always_inline("builtin")` callable whose
@@ -2574,11 +2580,13 @@ impl Checker {
     /// ([`Self::fold_builtin_bodies`]), every argument of the call a
     /// parameter expression.
     pub(super) fn applies_folded_builtin(&self, expr: &Expr) -> bool {
-        self.selected_application(expr).is_some_and(|selected| {
-            selected.function.inline == mojito_checked::declaration::InlineLevel::Builtin
-                && selected.function.folded_body.is_some()
-                && selected.function.assertions == BuiltinAssertions::Dropped
-        })
+        let folded_builtin = |function: &ApplicableFunction| {
+            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+                && function.folded_body.is_some()
+                && function.assertions == BuiltinAssertions::Dropped
+        };
+        self.selected_application_of(expr, &folded_builtin)
+            .is_some()
     }
 
     /// The application of the `@implicit` `__init__` of the struct `ty` that
@@ -2960,11 +2968,24 @@ impl Checker {
     /// spelled as ([`Self::spelled_construction`]), selected inside an
     /// evaluation.
     fn selected_application(&self, expr: &Expr) -> Option<Selected<'_>> {
+        self.selected_application_of(expr, &|_| true)
+    }
+
+    /// [`Self::selected_application`] of a call whose callee `admits`. The
+    /// callee is asked before the arguments are built: a caller that wants
+    /// builtin callables alone would otherwise build every other call's
+    /// arguments for nothing, which costs a nest of calls time exponential
+    /// in its depth.
+    fn selected_application_of(
+        &self,
+        expr: &Expr,
+        admits: &dyn Fn(&ApplicableFunction) -> bool,
+    ) -> Option<Selected<'_>> {
         match &expr.kind {
             ExprKind::Index { index, .. } if index.is_slice_literal() => {
-                self.evaluating(|| self.selection_at(expr))
+                self.evaluating(|| self.selection_at(expr, admits))
             }
-            _ => self.selection_at(expr),
+            _ => self.selection_at(expr, admits),
         }
     }
 
@@ -2976,7 +2997,11 @@ impl Checker {
     /// [`Self::selected_application`]'s selection: the call's receiver and
     /// instance and its arguments as it spells them, applied as its check
     /// bound it.
-    fn selection_at(&self, expr: &Expr) -> Option<Selected<'_>> {
+    fn selection_at(
+        &self,
+        expr: &Expr,
+        admits: &dyn Fn(&ApplicableFunction) -> bool,
+    ) -> Option<Selected<'_>> {
         let slice_spelling: Vec<Expr>;
         let index_args: Vec<Expr>;
         let no_kwargs: Vec<mojito_ast::ast::KwArg> = Vec::new();
@@ -3076,6 +3101,10 @@ impl Checker {
         // A call the check bound is the application of its contract, as
         // upstream wraps the call it already bound in `#pop.apply`.
         let contract = self.checked_contract(expr)?;
+        let function = self.listed_callee(&contract.target)?;
+        if !admits(function) {
+            return None;
+        }
         // A literal receiver whose own dunder takes no operand was
         // materialized to its default type, whose dunder the check bound
         // (`10 % n` is `Int(10).__mod__(n)`), as `infer_operator_call` types it.
@@ -5024,9 +5053,7 @@ impl Checker {
                 .and_then(Ty::callable)
                 .is_some_and(|func| func.raises)
         {
-            return Err(TypeError::Unsupported(
-                "cannot call raising function in comptime initializer".to_string(),
-            ));
+            return Err(raising_initializer());
         }
         if !self.reads_compile_time_alone(value) {
             return Err(self.dynamic_value_error(value, "comptime initializer"));
@@ -5041,9 +5068,7 @@ impl Checker {
             }
         });
         if raised || matches!(ty, Err(TypeError::UnhandledRaise(_))) {
-            return Err(TypeError::Unsupported(
-                "cannot call raising function in comptime initializer".to_string(),
-            ));
+            return Err(raising_initializer());
         }
         let ty = mojito_types::types::default_literal(&ty?);
         let application = self.named_application(value, &names_read(value), ty.clone());

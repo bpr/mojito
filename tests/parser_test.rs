@@ -470,7 +470,7 @@ fn annotation_slots_store_the_annotation_expression() {
     else {
         panic!("expected a union");
     };
-    assert!(fields.is_empty());
+    assert_eq!(fields.as_slice(), []);
     let payload = &enum_cases.as_ref().expect("cases")[0].payload;
     assert_eq!(payload[0].kind, ExprKind::Identifier("Float64".into()));
     let StmtKind::Struct { fields, .. } =
@@ -1407,7 +1407,7 @@ fn parses_generator_types_as_parameter_types_and_alias_bodies() {
     assert_eq!(params.len(), 2);
     assert_eq!(result, *ident("T"));
     let (params, result) = generator_type(type_params[1].value_type.as_ref().unwrap());
-    assert!(params.is_empty());
+    assert_eq!(params, [] as [mojito::TypeParam; 0]);
     assert_eq!(result, *ident("Int"));
 }
 
@@ -4706,7 +4706,7 @@ fn parses_function_type_where_clauses_bind_innermost() {
     // (upstream's innermost-binding rule).
     let ty =
         var_function_type("var f: def() thin -> def(Int) thin -> None where (True, \"m\") = g\n");
-    assert!(ty.where_clauses.is_empty());
+    assert_eq!(ty.where_clauses, [] as [mojito::Expr; 0]);
     assert_eq!(function_type(&ty.ret).where_clauses.len(), 1);
 }
 
@@ -4761,7 +4761,7 @@ fn retains_callable_parameter_bounds_and_thin_effects() {
         panic!("expected a def");
     };
     assert_eq!(type_params.len(), 2);
-    assert!(type_params[0].bounds.is_empty());
+    assert_eq!(type_params[0].bounds, [] as [mojito::Expr; 0]);
     let callable = function_type(type_params[0].callable_bound.as_ref().unwrap());
     assert!(!callable.thin);
     assert_eq!(callable.ret, *ident("Int"));
@@ -4826,7 +4826,7 @@ fn a_function_type_result_takes_a_later_composition() {
             .first()
             .and_then(|param| param.callable_bound.as_ref())
             .unwrap_or(&params[0].ty);
-        function_type(ty).ret.clone()
+        function_type(ty).ret
     };
     for (source, op) in [
         (
@@ -4883,7 +4883,7 @@ fn parses_a_type_parameter_bound_as_one_expression() {
         panic!("expected a def");
     };
     // `Origin[mut=m]` is a value type like any other application.
-    assert!(type_params[1].bounds.is_empty());
+    assert_eq!(type_params[1].bounds, [] as [mojito::Expr; 0]);
     assert_eq!(
         type_params[1].type_keyword_name("mut").as_deref(),
         Some("m")
@@ -5776,7 +5776,7 @@ fn parses_enum_and_union_cases_as_struct_declarations() {
         else {
             panic!("expected an enum or union");
         };
-        assert!(fields.is_empty());
+        assert_eq!(fields.as_slice(), []);
         (
             cases.kind,
             cases

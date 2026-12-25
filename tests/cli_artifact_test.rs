@@ -18,7 +18,7 @@ fn emit_mir_file_writes_only_a_canonical_artifact() {
         .output()
         .expect("run emit-mir");
     assert!(output.status.success());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(output.stdout.starts_with(header().as_bytes()));
     assert!(output.stdout.ends_with(b"\n"));
     assert!(!output.stdout.ends_with(b"\n\n"));
@@ -54,7 +54,7 @@ fn emit_mir_stdin_pipes_into_exec() {
     let executed = exec.wait_with_output().expect("wait for exec");
     assert!(executed.status.success());
     assert_eq!(executed.stdout, b"42\n");
-    assert!(executed.stderr.is_empty());
+    assert_eq!(executed.stderr, [] as [u8; 0]);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn emit_mir_reports_source_failures_on_stderr() {
         .expect("write invalid source");
     let output = child.wait_with_output().expect("wait for emit-mir");
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(String::from_utf8_lossy(&output.stderr).contains("emit-mir error:"));
 }
 

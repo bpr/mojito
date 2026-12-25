@@ -1419,6 +1419,35 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A view converted from another view at a call (`first(m)`, where `m` is a
+  mutable `Span` and `first` takes an immutable one) keeps the storage both
+  name alive until the call ends. The list was freed before the call read it.
+- Nested calls of functions that are not `@always_inline("builtin")` check in
+  linear time again: each call's arguments were built once only to learn that
+  its callee is no builtin. `nested_overloaded_operator_folds.mojo` runs in
+  0.6 s, where it took 28 minutes in the gate.
+- A parameter typed as an element of a raw type list
+  (`x: TypeList[Trait=Copyable, raw].__getitem_param__[i]`) keeps that type in
+  the body, so it can be passed on under it, and it elaborates with the
+  pre-elaboration passes off.
+- `remove-unused-params` keeps the variables of a program's module-scope
+  statements, which the VM reports once the program ends.
+- One `Span` read at both mutabilities in one function runs: the elaborator
+  reads it back at the other type, where it passed the unconverted span (R3205).
+- `inline-parametric` prices a generic register-passable initializer as the
+  pin does again, so eight calls the pin keeps are kept (R3498).
+- A debug build reports a failed `comptime assert` over a `bool` vector or a
+  `bitcast`, as a release build does, where it reported an internal error
+  (R3534).
+- A `comptime` initializer that raises through a subscript or an operator is
+  rejected as the pin words it.
+- A literal parameter read as a value (`x` in `half[x: FloatLiteral]`) runs
+  with the pre-elaboration passes off, and `return b` from a `Bool` to a
+  `SIMD[DType.bool, width]` runs.
+- A `for ref` element over a `Span` of an origin parameter keeps that
+  parameter as its origin, and a struct whose `__call__` takes a bare `ref`
+  argument conforms to a `def(ref ...)` bound.
+
 - `T(copy=h)`, with `h` a `ref` binding of a call's reference result,
   now copies the referent the binding reaches, as the pin does, where
   it read uninitialized or dangling memory (R3408).

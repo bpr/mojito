@@ -518,7 +518,7 @@ mod tests {
                 &image.init[..8],
                 &[true, false, false, false, false, false, false, false]
             );
-            assert!(image.relocations.is_empty());
+            assert_eq!(image.relocations.len(), 0);
         });
     }
 

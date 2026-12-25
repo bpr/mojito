@@ -1525,7 +1525,7 @@ mod tests {
     struct Param(ParamKind);
 
     impl DeclaredParam for Param {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "xs"
         }
 

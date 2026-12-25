@@ -464,7 +464,7 @@ fn parity_exe_manifest_and_differential() {
     let excluded = count("excluded");
     if !focused {
         assert!(
-            differential == 2177,
+            differential == 2178,
             "exe-differential coverage must cover the complete runnable inventory: {differential} != 862"
         );
         assert!(
@@ -573,7 +573,7 @@ fn pliron_debug_info_verifies_across_the_corpus() {
         let dir = tempfile::tempdir().expect("tempdir");
         let options = CompileOptions {
             entries: vec!["main".to_string()],
-            sources: vec![(rel.clone(), src.clone())],
+            sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
         };

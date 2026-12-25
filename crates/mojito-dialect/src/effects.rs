@@ -69,7 +69,7 @@ pub(crate) mod tests {
     /// Check each op of the clean case `case` ([`verifier_case`]) against
     /// `expected` of its name: what it may do besides computing its results,
     /// and whether it is dead when nothing reads them.
-    pub(crate) fn case_declares(case: &str, expected: impl Fn(&str) -> (Effects, bool)) {
+    pub fn case_declares(case: &str, expected: impl Fn(&str) -> (Effects, bool)) {
         let (ctx, module) = verifier_case(case);
         for op in nested_ops(&ctx, module.get_operation()) {
             let name = op_name(&ctx, op);

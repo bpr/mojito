@@ -51,11 +51,7 @@ fn orderings_cross() {
     let ordering = Ordering::import(&ctx, &template).unwrap();
     assert!(ordering.known().is_none());
     assert_eq!(
-        spelled(
-            &ordering
-                .export(&ctx, &ExportContext::from(params.clone()))
-                .unwrap()
-        ),
+        spelled(&ordering.export(&ctx, &ExportContext::from(params)).unwrap()),
         spelled(&template)
     );
 }

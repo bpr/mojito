@@ -8,13 +8,44 @@
 # recorded and the run continues. Exit status is nonzero if any step failed.
 # GATES_DRY_RUN=1 replaces the heavy steps with no-ops to test the plumbing;
 # MOJO_PIXI_MANIFEST overrides the pinned conformance environment.
+#
+# The run holds itself to GATES_MEMORY_MAX (60% of RAM by default) and 4G of
+# swap, in a systemd scope of its own. The terminal's unit has
+# OOMPolicy=stop, so a process the kernel kills there closes the terminal and
+# the run with it. In the scope only the process that ran away dies, and its
+# step fails. The raised OOM score has the kernel choose the gate before the
+# desktop when the whole machine runs short.
+#
+# It also refuses to start with under GATES_MIN_FREE_GB (40) free on the
+# build's disk, since a full disk fails every step after it.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 DRY_RUN="${GATES_DRY_RUN:-}"
+MIN_FREE_GB="${GATES_MIN_FREE_GB:-40}"
+mkdir -p target
+free_gb="$(df --output=avail -BG target | tail -1 | tr -dc 0-9)"
+if [[ -z "${DRY_RUN}" && "${free_gb}" -lt "${MIN_FREE_GB}" ]]; then
+    echo "run-overnight-gates: ${free_gb} GB free, and the gate wants ${MIN_FREE_GB}." >&2
+    echo "scripts/clean-target lists what can go, and --delete deletes it." >&2
+    exit 2
+fi
+
+if [[ -z "${GATES_SCOPED:-}" ]]; then
+    export GATES_SCOPED=1
+    exec choom -n 800 -- systemd-run --user --scope --quiet \
+        -p "MemoryMax=${GATES_MEMORY_MAX:-60%}" -p MemorySwapMax=4G \
+        -p OOMPolicy=continue scripts/run-overnight-gates "$@"
+fi
+
 LOG_ROOT="target/overnight-gates/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${LOG_ROOT}"
+
+# The gate spends its time running the compiler, not building it, and an
+# unoptimized build runs the passes over the dialects about five times slower.
+# Debug assertions, overflow checks, and the verifier after each pass stay on.
+export CARGO_PROFILE_DEV_OPT_LEVEL=1
 RESULTS="${LOG_ROOT}/RESULTS.md"
 MOJO_PIXI_MANIFEST="${MOJO_PIXI_MANIFEST:-${HOME}/src/mojo/envs/mojo-2026120405/pixi.toml}"
 

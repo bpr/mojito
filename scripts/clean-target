@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Free disk space by deleting old build output and probe dumps.
+
+Usage: scripts/clean-target [--delete] [--free GB] [--days N] [--min-mb MB]
+
+Without --delete it only lists what it would delete. It works through the
+kinds below, cheapest to lose first, and stops once --free GB (default 400)
+are free on the disk:
+
+  1. cargo target directories under target/probes and ~/claude/probes;
+  2. probe dumps: directories of at least --min-mb (default 200) directly
+     inside a probe;
+  3. cargo target directories in target/ itself, except debug and release;
+  4. the build, incremental, deps, and .fingerprint directories of
+     target/debug, which the next build writes again from scratch.
+
+A cargo target directory is one that holds cargo's CACHEDIR.TAG. Kinds 1 to 3
+skip a directory written to in the last --days days (default 3). A dump is
+also skipped, and listed as kept, when it holds a script, a patch, Rust
+source, notes, or a git checkout, or when a document names it. Loose files in
+a probe, and probes of small files, are never touched.
+
+With --delete it refuses to run (exit 2) beside cargo, the overnight gate, or
+scripts/claude_loop.py, whose files it would delete, and beside VS Code, whose
+Mojo extension can start a search of the whole tree for each deleted `.mojo`
+file and has run this machine out of memory that way. Exit 1 means a
+directory could not be deleted.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROBE_ROOTS = (ROOT / "target/probes", Path.home() / "claude/probes")
+CITING = ("docs", "scripts", "tests", "AGENTS.md")
+KEEP_SUFFIXES = {".py", ".sh", ".rs", ".patch", ".diff", ".md"}
+DEBUG_CACHES = ("build", "incremental", "deps", ".fingerprint")
+KEPT_TARGETS = {"debug", "release", "probes"}
+GB = 1024**3
+
+
+def main():
+    args = parse_args()
+    if args.delete and (busy := blockers()):
+        print("clean-target: not deleting while these run: " + ", ".join(busy), file=sys.stderr)
+        return 2
+
+    newest = time.time() - args.days * 86400
+    free = shutil.disk_usage(ROOT).free
+    goal = args.free * GB
+    print(f"{free / GB:.0f} GB free; the goal is {args.free} GB")
+
+    freed, failed, taken = 0, 0, []
+    for title, find in (
+        ("cargo builds in probes", probe_targets),
+        ("probe dumps", probe_dumps),
+        ("other builds in target/", side_targets),
+        ("target/debug", debug_caches),
+    ):
+        if free + freed >= goal:
+            break
+        status(f"looking for {title} ...")
+        found = [p for p in find(args, newest) if not any(inside(p, t) for t in taken)]
+        sized = sorted(((size(p), p) for p in found), reverse=True)
+        status("")
+        print(f"\n{title}: {sum(s for s, _ in sized) / GB:.1f} GB")
+        for bytes_, path in sized:
+            if free + freed >= goal:
+                break
+            print(f"  {bytes_ / GB:7.1f} GB  {path}")
+            taken.append(path)
+            if args.delete and not remove(path):
+                failed += 1
+                continue
+            freed += bytes_
+
+    verb = "freed" if args.delete else "would free"
+    print(f"\n{verb} about {freed / GB:.1f} GB")
+    if args.delete:
+        print(f"{shutil.disk_usage(ROOT).free / GB:.0f} GB free now")
+    elif freed:
+        print("rerun with --delete to delete them")
+    return 1 if failed else 0
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--delete", action="store_true", help="delete, rather than list")
+    parser.add_argument("--free", type=int, default=400, metavar="GB",
+                        help="stop once this much is free (default 400)")
+    parser.add_argument("--days", type=float, default=3, metavar="N",
+                        help="keep probe output written in the last N days (default 3)")
+    parser.add_argument("--min-mb", type=int, default=200, metavar="MB",
+                        help="smallest probe dump to delete (default 200)")
+    return parser.parse_args()
+
+
+def probe_targets(_args, newest):
+    return [p for root in PROBE_ROOTS for p in cargo_targets(root, 4) if not recent(p, newest)]
+
+
+def probe_dumps(args, newest):
+    """The large directories directly inside a probe that hold only output."""
+    dirs = [d for root in PROBE_ROOTS for probe in subdirs(root) for d in subdirs(probe)]
+    with ThreadPoolExecutor(8) as pool:
+        large = [d for d, s in zip(dirs, pool.map(size, dirs)) if s >= args.min_mb * 1024**2]
+    documents = cited_text()
+    dumps = []
+    for d in large:
+        if reason := reason_to_keep(d, newest, documents):
+            status("")
+            print(f"  kept, {reason}: {d}")
+        else:
+            dumps.append(d)
+    return dumps
+
+
+def side_targets(_args, newest):
+    return [p for p in cargo_targets(ROOT / "target", 1)
+            if p.name not in KEPT_TARGETS and not recent(p, newest)]
+
+
+def debug_caches(_args, _newest):
+    debug = ROOT / "target/debug"
+    return [p for p in subdirs(debug) if p.name in DEBUG_CACHES]
+
+
+def cargo_targets(root, depth):
+    """The outermost cargo target directories at most `depth` below `root`."""
+    found = []
+    for d in subdirs(root):
+        if is_cargo_target(d):
+            found.append(d)
+        elif depth > 1:
+            found += cargo_targets(d, depth - 1)
+    return found
+
+
+def is_cargo_target(path):
+    try:
+        return "created by cargo" in (path / "CACHEDIR.TAG").read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def reason_to_keep(path, newest, documents):
+    """Why the dump `path` must stay, or None when it holds only old output."""
+    if any(f"{path.parent.name}/{path.name}{end}" in documents for end in "/`) \n"):
+        return "a document names it"
+    latest = 0.0
+    for folder, names, files in os.walk(path):
+        if ".git" in names or ".git" in files:
+            return "it holds a git checkout"
+        for name in files:
+            if os.path.splitext(name)[1] in KEEP_SUFFIXES:
+                return f"it holds {os.path.relpath(os.path.join(folder, name), path)}"
+        latest = max(latest, os.lstat(folder).st_mtime)
+    return "written recently" if latest >= newest else None
+
+
+def recent(target, newest):
+    """Whether cargo wrote to `target` since `newest`: a build touches the
+    profile directories, not always the root."""
+    folders = [target, *subdirs(target), *(d for p in subdirs(target) for d in subdirs(p))]
+    return any(os.lstat(d).st_mtime >= newest for d in folders)
+
+
+def cited_text():
+    text = []
+    for name in CITING:
+        path = ROOT / name
+        files = [path] if path.is_file() else (p for p in path.rglob("*") if p.is_file())
+        text += [f.read_text(errors="replace") for f in files]
+    return "\n".join(text)
+
+
+def subdirs(path):
+    try:
+        with os.scandir(path) as entries:
+            return sorted(Path(e.path) for e in entries if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+
+
+def inside(path, parent):
+    return path == parent or parent in path.parents
+
+
+def size(path):
+    """The bytes `path` holds on disk, counting a hard link once."""
+    out = subprocess.run(["nice", "du", "-s", "--block-size=1", str(path)],
+                         capture_output=True, text=True).stdout
+    return int(out.split()[0]) if out else 0
+
+
+def remove(path):
+    status(f"deleting {path} ...")
+    errors = []
+    shutil.rmtree(path, onerror=lambda _f, p, info: errors.append((p, info[1])))
+    status("")
+    if errors:
+        print(f"clean-target: {len(errors)} not deleted, first {errors[0][0]}: {errors[0][1]}",
+              file=sys.stderr)
+    return not errors
+
+
+def blockers():
+    """What is running that a deletion would break, or that would react to it."""
+    scripts = ("run-overnight-gates", "claude_loop.py", "check-pliron-heavy", "scripts/smoke",
+               "scripts/focused")
+    found = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            argv = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        program = os.path.basename(argv[0])
+        if program in ("cargo", "rustc", "cargo-nextest"):
+            found.add(program)
+        elif program in ("code", "code-insiders"):
+            found.add("VS Code")
+        elif program.startswith(("bash", "python")):
+            found.update(s for s in scripts if any(a.endswith(s) for a in argv[1:3]))
+    return sorted(found)
+
+
+def status(text):
+    """Show `text` on one line, replacing the last, on a terminal only."""
+    if sys.stdout.isatty():
+        width = shutil.get_terminal_size().columns - 1
+        print(f"\r\033[K{text[:width]}", end="", flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

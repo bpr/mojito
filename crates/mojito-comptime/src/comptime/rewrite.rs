@@ -896,11 +896,11 @@ mod tests {
         Box::new(Expr::from(ExprKind::Index { object, index }))
     }
 
-    fn call(callee: &str, operand: Box<Expr>) -> Box<Expr> {
+    fn call(callee: &str, operand: Expr) -> Box<Expr> {
         Box::new(Expr::from(ExprKind::Call {
             name: callee.to_string(),
             param_args: Vec::new(),
-            args: vec![*operand],
+            args: vec![operand],
             kwargs: Vec::new(),
         }))
     }
@@ -913,27 +913,30 @@ mod tests {
         matches!(binder, "T" | "U" | "M").then(|| *list_of_int())
     }
 
-    /// `annotation`'s substitution is `expected`.
-    fn assert_retyped(mut annotation: Box<Expr>, expected: Box<Expr>) {
+    /// `annotation` once its binders are substituted.
+    fn retyped(mut annotation: Box<Expr>) -> Box<Expr> {
         retype_annotation(&mut annotation, &subs);
-        assert_eq!(annotation, expected);
+        annotation
     }
 
     #[test]
     fn an_annotation_substitutes_its_type_positions() {
         // `T`, `Self.T`, `Self`, `None`.
-        assert_retyped(name("T"), list_of_int());
-        assert_retyped(member(name("Self"), "T"), list_of_int());
-        assert_retyped(name("Self"), name("Self"));
+        assert_eq!(retyped(name("T")), list_of_int());
+        assert_eq!(retyped(member(name("Self"), "T")), list_of_int());
+        assert_eq!(retyped(name("Self")), name("Self"));
         let none = || Box::new(Expr::from(ExprKind::None));
-        assert_retyped(none(), none());
+        assert_eq!(retyped(none()), none());
         // `List[T]`, `T[Int]` (a head keeps its spelling), `Dict[T, Self.U]`,
         // `List[f(T)]` (a value operand keeps its spelling).
-        assert_retyped(
-            index(name("List"), name("T")),
+        assert_eq!(
+            retyped(index(name("List"), name("T"))),
             index(name("List"), list_of_int()),
         );
-        assert_retyped(index(name("T"), name("Int")), index(name("T"), name("Int")));
+        assert_eq!(
+            retyped(index(name("T"), name("Int"))),
+            index(name("T"), name("Int"))
+        );
         let dict = |key: Box<Expr>, value: Box<Expr>| {
             Box::new(Expr::from(ExprKind::MultiIndex {
                 object: name("Dict"),
@@ -946,29 +949,32 @@ mod tests {
                 ],
             }))
         };
-        assert_retyped(
-            dict(name("T"), member(name("Self"), "U")),
+        assert_eq!(
+            retyped(dict(name("T"), member(name("Self"), "U"))),
             dict(list_of_int(), list_of_int()),
         );
-        assert_retyped(
-            index(name("List"), call("f", name("T"))),
-            index(name("List"), call("f", name("T"))),
+        assert_eq!(
+            retyped(index(name("List"), call("f", *name("T")))),
+            index(name("List"), call("f", *name("T"))),
         );
         // `M.A` (a namespace base substitutes), `Self.A[T]` (a projection's
         // index keeps its spelling), `Self.T[0]`.
-        assert_retyped(member(name("M"), "A"), member(list_of_int(), "A"));
-        assert_retyped(
-            index(member(name("Self"), "A"), name("T")),
+        assert_eq!(retyped(member(name("M"), "A")), member(list_of_int(), "A"));
+        assert_eq!(
+            retyped(index(member(name("Self"), "A"), name("T"))),
             index(member(name("Self"), "A"), name("T")),
         );
         let zero = || Box::new(Expr::from(ExprKind::Int(0.into())));
-        assert_retyped(
-            index(member(name("Self"), "T"), zero()),
+        assert_eq!(
+            retyped(index(member(name("Self"), "T"), zero())),
             index(list_of_int(), zero()),
         );
         // `type_of(T)` reads no binder; `T if c else U` evaluates, and a
         // name it reads is a value.
-        assert_retyped(call("type_of", name("T")), call("type_of", name("T")));
+        assert_eq!(
+            retyped(call("type_of", *name("T"))),
+            call("type_of", *name("T"))
+        );
         let conditional = || {
             Box::new(Expr::from(ExprKind::IfExpr {
                 cond: name("c"),
@@ -976,7 +982,7 @@ mod tests {
                 else_branch: name("U"),
             }))
         };
-        assert_retyped(conditional(), conditional());
+        assert_eq!(retyped(conditional()), conditional());
     }
 
     #[test]

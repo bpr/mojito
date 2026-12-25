@@ -811,6 +811,12 @@ mod tests {
         ));
         let (own, spans) = op_spans(&ctx, &location, 0).unwrap();
         assert_eq!(own, Some(loc));
-        assert!(spans.is_empty());
+        assert_eq!(
+            spans,
+            [] as [std::option::Option<(
+                mojito_common::token::SourceSpan,
+                std::option::Option<u32>
+            )>; 0]
+        );
     }
 }

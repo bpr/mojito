@@ -86,12 +86,12 @@ impl Directive {
         for part in &self.parts {
             match part {
                 Part::Literal(text) => regex.push_str(&regex::escape(text)),
-                Part::Regex(text) => regex.push_str(&format!("(?:{text})")),
-                Part::Define(name, text) => regex.push_str(&format!("(?P<{name}>{text})")),
+                Part::Regex(text) => regex.extend(["(?:", text, ")"]),
+                Part::Define(name, text) => regex.extend(["(?P<", name, ">", text, ")"]),
                 Part::Read(name) => {
                     regex.push_str(&regex::escape(names.get(name).ok_or_else(|| {
                         self.error(&format!("`{name}` is not defined before it"))
-                    })?))
+                    })?));
                 }
             }
         }
@@ -207,15 +207,14 @@ impl Section<'_> {
             let (start, end) = loop {
                 let (start, end, captures) = find(&regex, self.lines, at, self.limit)
                     .ok_or_else(|| self.missing(directive, from))?;
-                match matched
+                if let Some((_, other_end)) = matched
                     .iter()
                     .find(|(other, other_end)| start < *other_end && *other < end)
                 {
-                    Some((_, other_end)) => at = *other_end,
-                    None => {
-                        define(self.names, directive, &captures);
-                        break (start, end);
-                    }
+                    at = *other_end;
+                } else {
+                    define(self.names, directive, &captures);
+                    break (start, end);
                 }
             };
             matched.push((start, end));

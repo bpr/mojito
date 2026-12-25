@@ -41,8 +41,10 @@ use pliron::operation::Operation;
 use pliron::operation::verify_operation;
 use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
-use pliron::result::Result;
+use pliron::result::{Error, Result};
 use pliron::value::Value;
+
+use mojito_ir::Const;
 
 use super::callee_reads::followed_callees;
 use super::callees::{PackageSeam, SeamCaller};
@@ -53,10 +55,12 @@ use super::remove_unused_params::{self, remove_unused_params};
 use super::verify_parameters::verify_parameters;
 use crate::export::body_removals;
 use crate::kgen::call::verify_symbol_uses;
+use crate::kgen::comptime::ParamAssertOp;
+use crate::kgen::constant::export_const;
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
-use crate::rewriter::{named_register_bound, named_values};
+use crate::rewriter::{named_register_bound, named_values, nested_ops};
 use crate::types::ExportContext;
 use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
@@ -520,6 +524,11 @@ fn lower_semantic_cf_module(ctx: &mut Context, module: ModuleOp) -> Vec<String> 
 ///
 /// With `parameters` that is `verify-parameters` too
 /// ([`verify_parameters`]), which reads each symbol use itself.
+///
+/// Upstream's shipped compiler verifies an op after elaboration only
+/// (`configurePassManager`), so a function whose assertion fails reports the
+/// assertion: a finding beside one the elaborator has yet to judge is no
+/// finding here ([`awaits_assertion`]).
 fn verified(
     ctx: &Context,
     module: ModuleOp,
@@ -530,6 +539,7 @@ fn verified(
         return Vec::new();
     }
     verify_operation(module.get_operation(), ctx)
+        .or_else(|error| verify_asserted(ctx, module, error))
         .and_then(|()| {
             if parameters {
                 verify_parameters(ctx, module)
@@ -541,6 +551,37 @@ fn verified(
         .map(|error| format!("after {step}: {}", error.disp(ctx)))
         .into_iter()
         .collect()
+}
+
+/// The finding `error` of the verifier over `module`, unless each function it
+/// refuses awaits an assertion ([`awaits_assertion`]).
+fn verify_asserted(ctx: &Context, module: ModuleOp, error: Error) -> Result<()> {
+    let mut asserted = false;
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        if let Err(finding) = verify_operation(op, ctx) {
+            if !awaits_assertion(ctx, op) {
+                return Err(finding);
+            }
+            asserted = true;
+        }
+    }
+    if asserted { Ok(()) } else { Err(error) }
+}
+
+/// Whether `function` holds a `kgen.param_assert` whose condition is not known
+/// to hold, which the elaborator judges.
+fn awaits_assertion(ctx: &Context, function: Ptr<Operation>) -> bool {
+    let params = ExportContext::default();
+    nested_ops(ctx, function).into_iter().any(|op| {
+        Operation::get_op::<ParamAssertOp>(op, ctx)
+            .and_then(|assert| assert.cond(ctx))
+            .and_then(|cond| export_const(ctx, &params, &cond).ok())
+            .is_some_and(|cond| match cond {
+                Const::Bool(holds) => !holds,
+                Const::Param(cond) => cond.as_bool() != Some(true),
+                _ => false,
+            })
+    })
 }
 
 /// Whether `verify-parameters` runs after the pass at `stage` of

@@ -761,7 +761,8 @@ enum Rewrite {
 /// ([`Body::erase_forward_chains`]): an op only a dropped operand read, an
 /// allocation only stored to, with its stores and its lifetime markers,
 /// and an `hlcf.if` or `hlcf.loop` result nothing reads, with what its
-/// exits carry for it, if any.
+/// exits carry for it, if any. The module initializer keeps them all: the VM
+/// reads its variables once the program ends.
 fn retarget_calls(
     ctx: &mut Context,
     types: &TrivialTypes,
@@ -799,7 +800,9 @@ fn retarget_calls(
         types,
         destroy_indexes: &HashSet::new(),
     };
-    body.erase_forward_chains(&mut view)?;
+    if caller != MODULE_INITIALIZER {
+        body.erase_forward_chains(&mut view)?;
+    }
     let dropped = apply_exits(ctx, &view);
     for (op, rewrite) in rewrites {
         rewrite_call(ctx, op, rewrite, target)?;

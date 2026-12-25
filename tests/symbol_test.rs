@@ -1231,8 +1231,8 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
     assert_eq!(prefixed("f"), expected("f"));
     assert_eq!(prefixed("g"), ["g"]);
     assert_eq!(prefixed("fs."), ["fs.get"]);
-    assert!(prefixed("h").is_empty());
-    assert!(prefixed("f$ov$Z").is_empty());
+    assert_eq!(prefixed("h"), [] as [std::string::String; 0]);
+    assert_eq!(prefixed("f$ov$Z"), [] as [std::string::String; 0]);
     assert_eq!(package.struct_count(), 0);
 }
 

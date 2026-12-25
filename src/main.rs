@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
         return ExitCode::FAILURE;
     }
-    if command != Some("opt") && (!cli.passes.is_empty() || cli.emit_dialect || cli.link_package) {
+    if command != Some("opt") && cli.opt.is_given() {
         eprintln!("--pass, --link, and --emit-dialect are only valid with the opt command");
         return ExitCode::FAILURE;
     }
@@ -158,14 +158,27 @@ struct CliArgs {
     /// `-D NAME[=VALUE]` (also `--define`): the compile-time defines every
     /// compiling command folds `get_env` against, in occurrence order.
     defines: Vec<(String, String)>,
-    /// `--pass NAME` for `opt`, repeatable: the passes to run, in order.
+    /// The options only `opt` takes.
+    opt: OptOptions,
+}
+
+/// What `opt` does to an artifact.
+#[derive(Default)]
+struct OptOptions {
+    /// `--pass NAME`, repeatable: the passes to run, in order.
     passes: Vec<String>,
-    /// `--emit-dialect` for `opt`: print an artifact as plain dialect text,
-    /// after its passes.
+    /// `--emit-dialect`: print an artifact as plain dialect text, after its
+    /// passes.
     emit_dialect: bool,
-    /// `--link` for `opt`: declare what the package the module links
-    /// declares in the module itself, before the passes.
+    /// `--link`: declare what the package the module links declares in the
+    /// module itself, before the passes.
     link_package: bool,
+}
+
+impl OptOptions {
+    const fn is_given(&self) -> bool {
+        !self.passes.is_empty() || self.emit_dialect || self.link_package
+    }
 }
 
 impl CliArgs {
@@ -198,9 +211,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut timings = false;
     let mut native_debug = None;
     let mut runtime_lib = None;
-    let mut passes = Vec::new();
-    let mut emit_dialect = false;
-    let mut link_package = false;
+    let mut opt = OptOptions::default();
     let mut defines = Vec::new();
     let mut iter = raw.into_iter();
     while let Some(arg) = iter.next() {
@@ -280,13 +291,14 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         {
             defines.push(parse_define("-D", define)?);
         } else if let Some(name) = arg.strip_prefix("--pass=") {
-            passes.push(name.to_string());
+            opt.passes.push(name.to_string());
         } else if arg == "--pass" {
-            passes.push(iter.next().ok_or("--pass requires a name")?);
+            opt.passes
+                .push(iter.next().ok_or("--pass requires a name")?);
         } else if arg == "--emit-dialect" {
-            emit_dialect = true;
+            opt.emit_dialect = true;
         } else if arg == "--link" {
-            link_package = true;
+            opt.link_package = true;
         } else if arg.starts_with('-') && arg != "-" && !matches!(arg.as_str(), "-h" | "--help") {
             return Err(format!("unknown option '{arg}'"));
         } else {
@@ -310,9 +322,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         timings,
         native_debug,
         runtime_lib,
-        passes,
-        emit_dialect,
-        link_package,
+        opt,
         defines,
     })
 }
@@ -1012,7 +1022,7 @@ fn stage_opt(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 /// version, which `--emit-dialect` takes off.
 fn opt_input(bytes: &[u8], cli: &CliArgs) -> Result<String, String> {
     use mojito::dialect::artifact::{artifact_version, clear_artifact_version, read_module};
-    let passes = opt_passes(&cli.passes)?;
+    let passes = opt_passes(&cli.opt.passes)?;
     let mut ctx = dialect_context()?;
     if !is_dialect_text(bytes) {
         return Err("the input is not dialect text: it opens no `builtin.module`".to_string());
@@ -1022,12 +1032,12 @@ fn opt_input(bytes: &[u8], cli: &CliArgs) -> Result<String, String> {
         .map_err(|e| e.disp(&ctx).to_string())?;
     if artifact_version(&ctx, module).is_some() {
         read_module(&ctx, module).map_err(|e| e.to_string())?;
-        if cli.emit_dialect {
+        if cli.opt.emit_dialect {
             clear_artifact_version(&ctx, module);
         }
     }
     let package = load_linked_package(&mut ctx, module)?;
-    if cli.link_package {
+    if cli.opt.link_package {
         mojito::dialect::link::link_package(&mut ctx, module, None, &[])
             .map_err(|e| format!("the package does not link: {}", e.disp(&ctx)))?;
     }

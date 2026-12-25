@@ -408,12 +408,26 @@ pub(super) fn method_callable_ty(method: &MethodSig) -> Ty {
 
 /// Whether `method`, a read-receiver `__call__`, answers a struct's
 /// `def(...)` conformance `contract`: a generic contract's binders must be
-/// its own, up to spelling, over a mutually coercible signature.
+/// its own, up to spelling, over a mutually coercible signature. A bare `ref`
+/// argument's implicit binders are no part of either: the contract's `ref`
+/// declares none.
 pub(super) fn call_method_matches_contract(method: &MethodSig, contract: &Ty) -> bool {
     if matches!(contract.kind(), TyKind::GenericFunc(_)) {
         return generic_callable_shapes_match(&method_generic_callable_ty(method), contract);
     }
-    let actual = method_callable_ty(method);
+    let mut method = method.clone();
+    let implicit = super::origins::implicit_ref_origins(&method.declared);
+    for sig in method.ref_params.iter_mut().flatten() {
+        if matches!(
+            &sig.origin,
+            mojito_types::origin::SigOrigin::Bound(mojito_types::origin::Origin::Param(id))
+                if implicit.contains(id)
+        ) {
+            sig.origin = mojito_types::origin::SigOrigin::Infer;
+            sig.mutability = mojito_types::origin::SigMutability::Infer;
+        }
+    }
+    let actual = method_callable_ty(&method);
     coerces(&actual, contract) && coerces(contract, &actual)
 }
 

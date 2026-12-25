@@ -1572,6 +1572,7 @@ assets/ok/some_parameter_literal_argument.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/some_parameter_method_nested_def_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/some_parameter_nested_def_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/some_trait_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/span_converted_view_keeps_owner.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_element_implicit_string_slice_conversion.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_from_array.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_generic_free_def_view.mojo	-	ineligible	no-scalar-entry-shape

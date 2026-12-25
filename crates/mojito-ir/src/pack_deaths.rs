@@ -145,7 +145,7 @@ mod tests {
         let storage: Ty = TyKind::Tuple(vec![noisy(), inner]).into();
         let mut place = Place::root(0, Some(noisy()));
         place.project(Proj::Field("storage".into()), storage.clone());
-        assert!(shape(&place, None).unwrap().is_empty());
+        assert_eq!(shape(&place, None).unwrap(), [] as [std::string::String; 0]);
         assert_eq!(
             shape(&Place::root(0, Some(storage)), None).unwrap(),
             ["consume $0"]

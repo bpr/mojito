@@ -3081,8 +3081,9 @@ facts' by-value loads and reference-result owners (`register_loans.rs`),
 (`inline_parametric.rs`, whose `owner_ty` reads a reference receiver's
 referent), drop elaboration's liveness (`destructors/`), the move check
 (`moves.rs`), the interior check (`interior.rs`), copy elision, and
-unused-parameter removal (`remove_unused_params.rs`) read it; a free call's
-tracked-pointer result inherits the provenance of the operands whose types name
+unused-parameter removal (`remove_unused_params.rs`) read it; a call's result
+whose type names an origin (a tracked pointer, a reference, a view such as
+`Span`) inherits the provenance of the operands whose types name
 its origin (`RegisterLoanStep`'s `origin_operands`, `types::named_origins`), as
 upstream keeps an origin's memory live while a value whose type names it is,
 and copy elision's `lend` re-roots the operand's `mojito.ref_make`. The

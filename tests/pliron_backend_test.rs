@@ -870,7 +870,7 @@ fn print_fixture_exes_match_vm_output() {
             .unwrap_or_else(|error| panic!("{fixture}: must run on the VM: {error}"));
         let options = CompileOptions {
             entries: vec!["main".to_string()],
-            sources: vec![(fixture.to_string(), src.clone())],
+            sources: vec![(fixture.to_string(), src)],
             target: host_target(),
             trace_lifecycle: false,
         };
@@ -1188,7 +1188,7 @@ fn lifecycle_event_traces_match_the_vm() {
 
         let options = CompileOptions {
             entries: program_entries(&compiled),
-            sources: vec![(fixture.to_string(), src.clone())],
+            sources: vec![(fixture.to_string(), src)],
             target: host_target(),
             trace_lifecycle: true,
         };

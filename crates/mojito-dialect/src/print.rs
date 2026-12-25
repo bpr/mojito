@@ -164,13 +164,13 @@ pub(crate) mod tests {
     /// The clean case `name`, `<dialect>/<case>`, of
     /// `tests/dialect_verifier/`, read into a fresh context and verified as
     /// that directory's runner verifies it.
-    pub(crate) fn verifier_case(name: &str) -> (Context, ModuleOp) {
+    pub fn verifier_case(name: &str) -> (Context, ModuleOp) {
         case("dialect_verifier", name)
     }
 
     /// The input of the case `name`, `<pass>/<case>`, of
     /// `tests/dialect_passes/`, read as [`verifier_case`] reads one.
-    pub(crate) fn pass_case(name: &str) -> (Context, ModuleOp) {
+    pub fn pass_case(name: &str) -> (Context, ModuleOp) {
         case("dialect_passes", name)
     }
 

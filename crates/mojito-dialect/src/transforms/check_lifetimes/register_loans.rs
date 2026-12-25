@@ -455,9 +455,9 @@ impl StepReader<'_> {
             }
         }
 
-        // A call or subscript returning a tracked pointer or a reference
-        // keeps alive the storage its result type's origin names, which the
-        // operands whose types name that origin carry.
+        // A call or subscript whose result type names an origin (a tracked
+        // pointer, a reference, a view) keeps alive the storage it names,
+        // which the operands whose types name that origin carry.
         let call_operands: Option<Vec<Value>> = if Operation::is_op::<CallOp>(op, ctx) {
             split.as_ref().map(|split| split.arguments.clone())
         } else if Operation::is_op::<CallMethodOp>(op, ctx)
@@ -474,10 +474,10 @@ impl StepReader<'_> {
             storage.map(|_| operands(ctx, op))
         };
         let mut origin_operands = Vec::new();
+        let named = named_storage(dest_ty);
         if let Some(candidates) = call_operands
-            && (tracked_pointer(dest_ty) || matches!(dest_ty.map(Ty::kind), Some(TyKind::Ref(_))))
+            && (tracked_pointer(dest_ty) || !named.is_empty())
         {
-            let named = named_storage(dest_ty);
             let constructs_pointer =
                 Operation::is_op::<CallOp>(op, ctx) && tracked_pointer(dest_ty);
             for operand in candidates {

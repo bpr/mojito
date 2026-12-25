@@ -45,7 +45,7 @@ fn a_templates_mask_crosses() {
     let known = LaneMask::Known(vec![3, 1]);
     let attr = import_mask(&ctx, &known).unwrap();
     assert_eq!(
-        export_mask(&ctx, &ExportContext::from(params.clone()), &attr).unwrap(),
+        export_mask(&ctx, &ExportContext::from(params), &attr).unwrap(),
         known
     );
 }

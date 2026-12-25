@@ -4192,7 +4192,7 @@ def main():
 
 /// Truthiness tests of vectors, whose `__bool__` takes the name's value:
 /// a parameter, a local, a `ref` binding, a field, and a `comptime` value.
-const VECTOR_TRUTH: &str = r#"
+const VECTOR_TRUTH: &str = r"
 @fieldwise_init
 struct V(Copyable):
     var v: SIMD[DType.int32, 4]
@@ -4226,7 +4226,7 @@ def main():
     var v = SIMD[DType.int32, 4](2)
     print(parameter(v), local(), bound(v), field(V(v)))
     constant()
-"#;
+";
 
 #[test]
 fn emits_pack_elements_with_no_place() {
@@ -4696,7 +4696,7 @@ fn emits_consumed_and_converted_operands_beside_tuples() {
 /// positional, by reordered keywords, nested, a dictionary's of tuples, of
 /// `in`, and of a setter and a method, whose assigned value is built where
 /// written.
-const DISPLAY_ORDER: &str = r#"
+const DISPLAY_ORDER: &str = r"
 def both(a: List[Int], b: Tuple[Int, Int], c: List[Int]) -> Int:
     return a[0] + b[0] + c[0]
 
@@ -4748,7 +4748,7 @@ def s6():
 def main():
     print(s1(), s2(), s3(), s4(), s5())
     s6()
-"#;
+";
 
 /// Empty displays, an initializer list's keyword and `copy=` entries, one
 /// at a type parameter, a raising callee with a default, and a receiver's
@@ -4802,7 +4802,7 @@ def main():
 
 /// Reads of a compile-time tuple the check materialized, each an accessor
 /// call over a value built where the read is written.
-const MATERIALIZED_READS: &str = r#"
+const MATERIALIZED_READS: &str = r"
 def one[n: Int]() -> Int:
     comptime t: Tuple[Int, Int] = {n, n * 2}
     return t[0]
@@ -4829,7 +4829,7 @@ def args[n: Int]() -> Int:
 
 def main():
     print(one[1](), two[2](), tup[3](), args[4]())
-"#;
+";
 
 /// Defaults and collectors a call's fill builds at an operator's, a
 /// comparison chain's, or a display's setup, and in the parts of a `try`.
@@ -4956,7 +4956,7 @@ def names(l: S) -> Int:
 "#;
 
 /// Reads of literal variables beside an operand evaluated where written.
-const LITERAL_READS: &str = r#"
+const LITERAL_READS: &str = r"
 def add(a: Int, b: Int) -> Int:
     return a + b
 
@@ -4969,7 +4969,7 @@ def reads() -> Int:
 
 def main():
     print(reads())
-"#;
+";
 
 #[test]
 fn emits_display_constructions() {
@@ -8443,7 +8443,7 @@ fn emits_walruses() {
     // A written-back subscript evaluates its index's walrus once, for both
     // accessors.
     emits(
-        r#"
+        r"
 struct P(Copyable, Movable):
     var x: Int
 
@@ -8472,7 +8472,7 @@ def main():
     var k = 0
     s[(k := 1)].bump(k)
     print(s.a.x, k)
-"#,
+",
         &["main"],
     );
 }
@@ -8779,7 +8779,7 @@ fn emits_deferred_reference_calls_in_order() {
 
 /// Constants a type carries (its lane dtype, a parameter read off it) as
 /// arguments of every convention.
-const TYPE_CONSTANTS: &str = r#"
+const TYPE_CONSTANTS: &str = r"
 struct S[o: Bool, n: Int](TrivialRegisterPassable):
     def __init__(out self):
         pass
@@ -8826,7 +8826,7 @@ def main():
     print(Int8.dtype == DType.int8, Float32.dtype)
     var t = (Int8.dtype, S[False, 1].o)
     print(t[0], t[1])
-"#;
+";
 
 #[test]
 fn emits_type_constants() {
@@ -9047,7 +9047,7 @@ fn locates<O: Op>(source: &str, values: &[(&str, Option<u32>)]) {
         .filter(|op| Operation::is_op::<O>(*op, &ctx))
         .map(|op| {
             let results = op.deref(&ctx).get_num_results();
-            let (_, spans) = op_spans(&ctx, &op.deref(&ctx).loc(), results)
+            let (_, spans) = op_spans(&ctx, op.deref(&ctx).loc(), results)
                 .unwrap_or_else(|error| panic!("no spans: {}", error.disp(&ctx)));
             spans[0].clone().expect("the value has a span")
         })

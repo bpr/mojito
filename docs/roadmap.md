@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3629**.
+Next free ID: **R3633**.
 
 ## Ordered Work
 
@@ -105,29 +105,6 @@ the `pmir` track, staged in
     `canonicalize`'s round-trip fold take an erased instance and one it
     agrees with (`type_facts::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3205 A pre-elaboration pass passes a mutable `Span` where its
-  callee takes the immutable view it converts to**
-
-  `Span`'s implicit view constructor converts a `Span[mut=True]` argument
-  to the `Span[mut=False]` an `ImmOrigin`-bound parameter takes. After the
-  pre-elaboration passes, the call passes the unconverted span, and the
-  call's own verifier refuses it: "`kgen.call` of `V.__init__$mono` passes a
-  Span$mono$Vtrue$TInt[true, Int] as argument #0, declared
-  Span$mono$Vfalse$TInt[false, Int]".
-  - At the pin the call passes the constructor's result, whatever the
-    passes fold.
-  - Probe: `cargo run -- run
-    assets/ok/span_mutable_converts_to_immutable_view.mojo` fails at
-    elaboration for `first(m)` and `V(Span(xs))`, and runs with
-    `MOJITO_PRE_ELABORATION=0` (2026-12-16), so it never reaches the
-    elaborator. The `var s: Span[...ImmOrigin...] = m`
-    conversion survives.
-  - Lever: find the pass (likely an inline or `canonicalize` fold that
-    forwards the constructor's operand) that treats two `Span` instances
-    differing in `mut` as one type, and keep the converted value.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2596,6 +2573,22 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3629 `Pointer(to=xs[0])` over a `Span` of an origin parameter
+  reads its pointee as a reference to a reference**
+
+  Problem: in `def join[o: ImmOrigin](xs: Span[String, o])`,
+  `var p = Pointer(to=xs[0])` then `out += p[]` fails with "`kgen.call` of
+  `String.__iadd__` receives argument #0 by address, but is passed a
+  ref[ImmUntrackedOrigin] ref[ImmUntrackedOrigin] StringSpan[false] value".
+  The pin runs it.
+  - The same body runs where `xs` is a local `List[String]`.
+  - Workaround: annotate the pointer (`var p: Pointer[String, o] = ...`).
+  - Lever: the emission of `p[]` where the `String` converts to the
+    `StringSpan` that `__iadd__` takes.
+  - Found while fixing the gate (2026-12-24), and failing before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2941 A `ref` binding passed beside the place it borrows is not
   an aliasing error**
 
@@ -4177,6 +4170,40 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3630 A function with a bare `ref` parameter does not conform to a
+  `def(ref ...)` bound**
+
+  Problem: `pick(ref a: Pair, b: Int) -> Int` passed to
+  `use[F: def(ref p: Pair, q: Int) -> Int](f: F, ref p: Pair)` is refused
+  with "declared callable contract ... is incompatible". The pin runs it.
+  - Cause: the function keeps the mutability and origin binders its `ref`
+    declares, and the bound has none.
+  - A struct whose `__call__` takes the same parameters does conform:
+    `call_method_matches_contract` in
+    `crates/mojito-checker/src/checker/traits_support.rs` reads such binders
+    as inferred. Function values need the same rule.
+  - Found while fixing the gate (2026-12-24), and failing before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3632 A nest of run-time operators with the call on its right
+  checks in time exponential in its depth**
+
+  Problem: `2.0 * (2.0 * (... f(1.5)))` takes about six times longer per
+  level: 0.2 s at four levels, 7.5 s at six. The left nest
+  `((f(1.5) * 2.0) * 2.0)` stays at 9 ms.
+  - The same holds over a local (`2 * (2 * n)`, 0.9 s at six levels) and
+    for `+`.
+  - It is as slow on 2026-12-11, so it is not what slowed
+    `nested_overloaded_operator_folds.mojo` until 2026-12-24.
+  - Lever: `infix_value` in
+    `crates/mojito-checker/src/checker/constraints.rs` and its callers,
+    which build a right operand more than once.
+  - Done when a fixture of twelve levels checks in under a second.
+  - Found while fixing the gate (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2958 A call passing `__list_literal__` binds its callee's
   `__literal_size__` only through a refined `out self` type**
@@ -9349,6 +9376,16 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3631 `List` has a `remove` method the pin's `List` lacks**
+
+  Problem: `xs.remove(2)` over a `List[Int]` runs in Mojito, and the pin
+  rejects it: its `List` declares no `remove`.
+  - Lever: `List.remove` in `stdlib/std/collections/list.mojo`. Withdraw it
+    with the fixtures and `docs/features.md` text that use it. `Set.remove`
+    stays.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3521 A method named `__moveinit__` or `__copyinit__` is taken as the
   struct's move or copy initializer**
@@ -15229,24 +15266,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3136.
   - Model: Opus, Not Planned.
 
-- [ ] **R3498 Eight `*_priced_kept` fixtures are inlined where the pin
-  keeps the call**
-
-  Problem: `assets/type_error/always_inline_closed_assert_priced_kept.mojo`
-  fails with "function instantiation of `gen` failed", where it expects `M`:
-  `M`, or the body it splices, now prices too low, so `M` is inlined into
-  `gen` and the failed constraint names the caller.
-  - The others: `dropped_address`, `fresh_splice`, `generic_initializer`,
-    `forwarding_splice`, `package_first_run`, `parameter_rebinding`, and
-    `simd_comparison`. The other eleven `*_priced_kept` fixtures pass.
-  - The cause is not known. Each was presumably green when it landed, so
-    bisect for the commit that moved the price first.
-  - Lever: `crates/mojito-dialect/src/transforms/inline_cost.rs`.
-  - Done when the eight pass as `corpus_test`'s `assets_type_error` cases.
-  - Found while landing R3474 (2026-12-23), and failing before it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
   splices `Bool.__eq__`**
 
@@ -15905,25 +15924,6 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3524 (2026-12-24).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R3534 A debug build reports an internal error where a `bool` vector's
-  arithmetic breaks its constraint**
-
-  `m % m` over a `SIMD[DType.bool, 4]` fails with "after pre-elaboration pass
-  `inline-parametric`: … verification failed", where a release build prints
-  "constraint failed: the type must be numeric".
-  - Cause: `inline-parametric` splices the operator's body beside its
-    `comptime assert`, and the verifier refuses the `pop` op before the
-    elaborator reaches the assertion.
-  - Decide what upstream's verifier does with such an op after its
-    `InlineParametric`, and follow it.
-  - Probe: `cargo run -- run assets/type_error/simd_bool_mask_mod.mojo`, and
-    the same for 15 more: the other `simd_bool_mask_*` and `simd_bool_lane_*`
-    fixtures, `simd_float_bitwise_and`, `simd_fma_bool_lanes`,
-    `bool_mask_conversion_wide`, `memory_pack_bits_width`, and `memory_bitcast_width_mismatch`.
-  - Found while landing R3524 (2026-12-24), and failing before it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3327 A call through a compile-time function value is an
   indirect call both elaborators devirtualize, where upstream emits a

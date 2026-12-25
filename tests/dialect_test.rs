@@ -585,8 +585,7 @@ fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     let main_callees = functions
         .iter()
         .find(|(name, _)| name == "main")
-        .map(|(_, main)| module_ops::callees(&ctx, *main))
-        .unwrap_or_default()
+        .map_or_default(|(_, main)| module_ops::callees(&ctx, *main))
         .into_iter()
         .map(|(callee, _)| callee)
         .collect();
@@ -1485,27 +1484,17 @@ fn elaborates_compile_time_applications() {
     }
 }
 
-/// A compile-time application whose fragment reaches an instance the
-/// elaborator refused refuses the use, naming the application and the
-/// instance: `main`'s `comptime for` over a local's reflected field names
-/// runs an application whose own body keeps variable slots, which R900
-/// leaves refused.
+/// A compile-time application whose own body reads a local's reflected
+/// field names elaborates: `main`'s `comptime for` over them runs it, so no
+/// use is refused for an instance its fragment reaches.
 #[test]
-fn elaborating_refuses_an_application_reaching_a_refused_instance() {
+fn elaborates_an_application_over_a_reflected_name_list() {
     let compiled = Compiler::default()
         .compile_path(Path::new(
             "assets/ok/comptime_local_display_applications.mojo",
         ))
         .expect("the fixture compiles");
-    let refusals = elaborate_refusals(&compiled);
-    assert!(
-        refusals.iter().any(|(construct, detail)| {
-            *construct == "application-refused"
-                && detail.contains("the application of `$comptime$main$c")
-                && detail.ends_with("which is refused")
-        }),
-        "{refusals:?}"
-    );
+    assert_eq!(elaborate_refusals(&compiled), Vec::new());
 }
 
 /// A call of a generator without its unused arguments, upstream's

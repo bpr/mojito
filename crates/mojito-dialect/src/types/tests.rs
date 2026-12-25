@@ -281,7 +281,7 @@ fn binder_spellings_are_two_types() {
     );
     assert_ne!(t, u);
     assert_eq!(
-        export_type(&ctx, &ExportContext::from(params.clone()), u)
+        export_type(&ctx, &ExportContext::from(params), u)
             .expect("exports")
             .to_string(),
         "U"

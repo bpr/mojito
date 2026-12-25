@@ -358,7 +358,7 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     .into();
     let handle = import_type(&ctx, &ty).expect("imports");
     assert!(
-        export_type(&ctx, &ExportContext::from(params.clone()), handle)
+        export_type(&ctx, &ExportContext::from(params), handle)
             .expect("exports")
             .is_runtime_function()
     );
@@ -416,7 +416,7 @@ fn shapes_export_would_not_give_back_are_refused() {
         func.keyword_only = Some(1);
     }));
     refused(with(|func| {
-        func.variadic_convention = Some(ArgConvention::Var)
+        func.variadic_convention = Some(ArgConvention::Var);
     }));
     refused(with(|func| func.error = Some(Ty::error())));
     let decl = |mutate: fn(&mut ParamDecl)| -> Ty {

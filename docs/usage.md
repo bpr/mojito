@@ -89,6 +89,15 @@ failing corpus trial to its file through the harness); a
 fixture that is red today waits for the entry that owns it, so the tier
 stays green until something regresses.
 
+### Freeing disk space
+
+`scripts/clean-target` lists the old cargo builds and probe dumps that can be
+deleted, and `scripts/clean-target --delete` deletes them, cheapest to lose
+first, until 400 GB are free (`--free GB`). It keeps what the last three days
+wrote (`--days N`), what holds a script or notes, and what a document names,
+except that its last resort is the `target/debug` build. It
+refuses to delete beside a build, the overnight gate, the loop, or VS Code.
+
 ### Emission cases
 
 `tests/emission/` holds Mojo programs with the ops expected of them written

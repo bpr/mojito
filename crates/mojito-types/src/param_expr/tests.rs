@@ -1294,7 +1294,7 @@ fn dtype_code_folds_through_ui8() {
         .typed_constant(CtValue::Dtype(Dtype::Int32), &Ty::kgen_dtype())
         .expect("a dtype is a constant");
     let code = context
-        .op(ParamOp::DtypeToUi8, &[int32.clone()])
+        .op(ParamOp::DtypeToUi8, std::slice::from_ref(&int32))
         .expect("a dtype has a code");
     assert_eq!(*code.meta(), MetaTy::value(Ty::ui8()));
     assert_eq!(code, ui8_code(&context, Dtype::Int32.code()));
@@ -1326,15 +1326,15 @@ fn ui8_round_trips_are_the_identity() {
     let context = ParamContext::new();
     let dtype = context.register(ParamId::new("f", 0), "d", MetaTy::value(Ty::kgen_dtype()));
     let code = context
-        .op(ParamOp::DtypeToUi8, &[dtype.clone()])
+        .op(ParamOp::DtypeToUi8, std::slice::from_ref(&dtype))
         .expect("a dtype has a code");
     assert_eq!(*code.meta(), MetaTy::value(Ty::ui8()));
     assert_eq!(
-        context.op(ParamOp::DtypeFromUi8, &[code.clone()]),
+        context.op(ParamOp::DtypeFromUi8, std::slice::from_ref(&code)),
         Ok(dtype)
     );
     let storage = context
-        .op(ParamOp::CastFromBuiltin, &[code.clone()])
+        .op(ParamOp::CastFromBuiltin, std::slice::from_ref(&code))
         .expect("a ui8 casts to its storage");
     assert_eq!(
         *storage.meta(),
@@ -1370,7 +1370,7 @@ fn closed_storage_and_keeps_its_storage_type() {
     let masked = context
         .op(ParamOp::BitAnd, &[lane(139), lane(64)])
         .expect("storage lanes mask");
-    assert_eq!(masked, lane(139 & 64));
+    assert_eq!(masked, lane(0x8b & 0x40));
     assert_eq!(*masked.meta(), MetaTy::value(storage));
 }
 
@@ -2320,7 +2320,7 @@ fn a_value_argument_keeps_a_closed_declared_type() {
     );
     // The declared type is part of the argument's identity, as upstream
     // compares typed attributes.
-    assert_ne!(argument, TyArg::value(writable.clone()));
+    assert_ne!(argument, TyArg::value(writable));
     assert_eq!(argument, TyArg::pack_trait(vec!["Writable".to_string()]));
 
     // A rewrite keeps the declared type with the value.
@@ -2392,7 +2392,7 @@ fn unsolved_slots_of_one_meta_type_are_one_node() {
     assert_eq!(unsolved.to_string(), "?");
     assert!(!unsolved.is_closed());
     assert!(unsolved.as_constant().is_none());
-    assert!(unsolved.free_parameters().is_empty());
+    assert_eq!(unsolved.free_parameters().len(), 0);
     let decoded: ParamExpr =
         postcard::from_bytes(&postcard::to_stdvec(&unsolved).expect("encode")).expect("decode");
     assert_eq!(decoded, unsolved);
@@ -2485,7 +2485,7 @@ fn rebind_folds_to_its_operand_once_the_types_agree() {
     .into();
     let v = context.decl_ref(ParamId::new("g", 1), "v", MetaTy::value(binder));
     let rebound = context
-        .op(ParamOp::Rebind, &[int.clone(), v.clone()])
+        .op(ParamOp::Rebind, &[int.clone(), v])
         .expect("a rebind builds");
     assert!(matches!(
         rebound.kind(),

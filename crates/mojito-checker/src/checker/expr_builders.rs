@@ -1,7 +1,7 @@
 //! Expression builders for the checker's unit tests of predicates that read
 //! an annotation or `comptime` body off its expression.
 
-use mojito_ast::ast::{Expr, ExprKind, InfixOp, SubscriptArg};
+use mojito_ast::ast::{Expr, ExprKind, SubscriptArg};
 
 pub(super) fn ident(name: &str) -> Expr {
     Expr::from(ExprKind::Identifier(name.into()))
@@ -38,21 +38,5 @@ pub(super) fn call(name: &str, args: Vec<Expr>) -> Expr {
         param_args: Vec::new(),
         args,
         kwargs: Vec::new(),
-    })
-}
-
-pub(super) fn add(left: Expr, right: Expr) -> Expr {
-    Expr::from(ExprKind::Infix(
-        InfixOp::Add,
-        Box::new(left),
-        Box::new(right),
-    ))
-}
-
-pub(super) fn conditional(then_branch: Expr, else_branch: Expr) -> Expr {
-    Expr::from(ExprKind::IfExpr {
-        cond: Box::new(ident("c")),
-        then_branch: Box::new(then_branch),
-        else_branch: Box::new(else_branch),
     })
 }

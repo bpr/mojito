@@ -301,6 +301,12 @@ impl Const {
             {
                 Some(Self::Value(value.clone()))
             }
+            CtValue::IntLiteral(value) if slot_ty.is_none_or(Ty::is_int_literal) => {
+                Some(Self::IntLiteral(value.clone()))
+            }
+            CtValue::FloatLiteral(value) if slot_ty.is_none_or(Ty::is_float_literal) => {
+                Some(Self::FloatLiteral(value.clone()))
+            }
             // A generator read as a run-time value is upstream's trivial
             // register value of `!kgen.generator` type, which holds nothing.
             CtValue::Generator(_)

@@ -24,16 +24,13 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 2_176;
+const DIALECT_RUNS: usize = 2_178;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
-const REFUSALS: &[(&str, &str)] = &[
-    // The fixtures that do not elaborate, which no native path lowers.
-    ("Span$mono$Vtrue", "R3205"),
-];
+const REFUSALS: &[(&str, &str)] = &[];
 
 /// Each fixture that lowers but runs other than its parity row pins, with
 /// the open roadmap entry that owns the difference. A fixture that runs as

@@ -1177,8 +1177,9 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether `expression` is a name, a member read, or a copy of one: a
-    /// read of a place, which copies where the check copies it.
+    /// Whether `expression` is a name, a member read, or a copy of or an
+    /// assertion over one: a read of a place, which copies where the check
+    /// copies it.
     fn reads_place(&self, expression: &HirExpr) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(
@@ -1192,7 +1193,7 @@ impl<'a> Emitter<'a> {
             ) => true,
             Some(op @ CheckedOp::Index { .. }) => op.selected_call().is_none(),
             Some(CheckedOp::Implicit {
-                op: ImplicitOp::Copy,
+                op: ImplicitOp::Copy | ImplicitOp::ParamAssert { .. },
                 ..
             }) => expression
                 .children

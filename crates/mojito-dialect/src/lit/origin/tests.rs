@@ -169,7 +169,7 @@ fn a_reference_holds_its_mutability_as_the_origin_type() {
     let params = ParamContext::detached();
     assert_eq!(
         mutable
-            .export(&ctx, &ExportContext::from(params.clone()))
+            .export(&ctx, &ExportContext::from(params))
             .expect("exports"),
         (origin, Mutability::Mutable)
     );
@@ -227,5 +227,5 @@ fn export_refuses_a_bare_static_root() {
         },
     );
     assert!(export_origin(&ctx, &ExportContext::from(params.clone()), root).is_err());
-    assert!(export_origin(&ctx, &ExportContext::from(params.clone()), other).is_err());
+    assert!(export_origin(&ctx, &ExportContext::from(params), other).is_err());
 }
