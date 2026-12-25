@@ -58,7 +58,7 @@ impl Program {
 
     /// The generators, as the specializer looks one up.
     fn generator_module(&self) -> GeneratorModule<'_> {
-        GeneratorModule::of_module(&self.ctx, self.module, &self.declarations, &|_| None, None)
+        GeneratorModule::of_module(&self.ctx, self.module, &self.declarations, None)
             .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
     }
 

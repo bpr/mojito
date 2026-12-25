@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The elaborator writes what an initializer's witness, a storage's destroy or
+  copy by its parts, and a reflected name list construct as ops, in place.
+  `GeneratorModule::import_ops` and the import of MIR instructions are gone,
+  and so are `mojito::mir::{construct_initializer, RegisterTable,
+  destroy_storage_by_parts, copy_storage_by_parts, lower_pointer_consumes}`
+  and `mojito::mir::variadics` (R3501).
+
 - MIR has no text and no program: `mojito::mir::text`,
   `mir::{ConcreteMir, LoweredMir, lower_memory}`,
   `mir::verify::verify_concrete`, `CompiledProgram::{mir, lit_lowered_mir,

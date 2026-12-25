@@ -465,39 +465,6 @@ pub fn value_location(ctx: &Context, value: Value) -> Location {
     }
 }
 
-/// Locate each op of `imported`, the construction standing for `op`, at
-/// `op`'s location.
-///
-/// The value standing for `op`'s result, when `kept` pairs them, keeps
-/// that result's span, and every other value has none. An op the regions
-/// of an imported op hold takes its enclosing op's location.
-pub fn locate_imported(
-    ctx: &Context,
-    imported: &[Ptr<Operation>],
-    op: Ptr<Operation>,
-    kept: Option<(Value, Value)>,
-) {
-    let location = op.deref(ctx).loc().clone();
-    let kept = kept.map(|(result, value)| (value_location(ctx, result), value));
-    for &new in imported {
-        let spans = new
-            .deref(ctx)
-            .results()
-            .map(|defined| match &kept {
-                Some((span, value)) if defined == *value => span.clone(),
-                _ => Location::Unknown,
-            })
-            .collect();
-        let located = fused_location(&location, spans);
-        let own = match &located {
-            Location::Fused { locations, .. } => locations.first().cloned(),
-            _ => None,
-        };
-        new.deref_mut(ctx).set_loc(located);
-        locate_unlocated(ctx, new, own.as_ref());
-    }
-}
-
 /// Give each op the regions of `op` hold that has no location of its own
 /// its nearest located enclosing op's.
 ///

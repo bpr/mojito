@@ -1295,26 +1295,10 @@ the `waist-w4b` tracks. Since R3286 (2026-12-23) the emitter
 MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
 in the module the emitter built until they run, and since R3500
 (2026-12-24) a package's bodies are ops in the package's own context. Since
-R3504 (2026-12-24) an artifact is written and read as ops. MIR is left in the
-elaborator's constants (R3501).
-These entries take it out of the pipeline, and the `waist-w4c-retire` track
-deletes it. The `waist` track's intro holds the stage's rules.
-
-- [ ] **R3501 The elaborator writes a constant's construction as MIR
-  instructions and imports them**
-
-  Slice W4.11c of `docs/pliron-backend-pivot-plan.md`.
-  - `Specializer::{construct_constant, construct_initializer}`
-    (`native/mono/seam.rs`) build `MirInstr`s, which
-    `GeneratorModule::import_ops` turns into ops.
-  - Its three callers are in `native/elaborate.rs`,
-    `native/elaborate/initializers.rs`, and
-    `native/elaborate/by_parts.rs`.
-  - The rule both write through is `mir/type_construction.rs`. The
-    dialects have it over ops in `transforms/initializers.rs`.
-  - Done when `import_ops` is gone.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+R3504 (2026-12-24) an artifact is written and read as ops. Its last entry,
+the elaborator's constructions written as ops, landed as R3501 (2026-12-24),
+so no op is imported from a MIR instruction. The `waist-w4c-retire` track
+deletes what is left. The `waist` track's intro holds the stage's rules.
 
 ### Move The Waist: The Front End's And The Backend's Tests Read Ops
 
@@ -1349,43 +1333,49 @@ program defines or calls reads its module (`tests/module_ops/mod.rs`).
 Track: `waist-w4c-retire`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c` and `waist-w4c-tests`: the crate and the import are
-deleted. Nothing prints MIR since R3508 (2026-12-24), which deleted its
-text, the round trips through the dialects, and the export of a body to it.
-What the emitter kept to match the MIR lowering's text went with R3505
-(2026-12-23), and the declaration pass and the closure analysis are the
-emitter's since R3506 (2026-12-23). The `waist` track's intro holds the
-stage's rules.
+after `waist-w4c` and `waist-w4c-tests`: the crate is deleted. The import of
+its instructions went with R3501 (2026-12-24). Nothing prints MIR since R3508
+(2026-12-24), which deleted its text, the round trips through the dialects,
+and the export of a body to it. What the emitter kept to match the MIR
+lowering's text went with R3505 (2026-12-23), and the declaration pass and the
+closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
+track's intro holds the stage's rules.
 
 - [ ] **R3509 The native backend and the VM still name MIR's types**
 
   Slice W4.11k of `docs/pliron-backend-pivot-plan.md`.
-  - 39 files of `mojito-dialect`, 21 of `mojito-native`, 10 of
-    `mojito-vm`, and 9 of `mojito-pliron` import `mojito_mir`. Most name a
-    re-export of `mojito-ir` or `mojito-checked`, such as
-    `MirDeclarations`, `Signature`, or `BodySignature`.
+  - 18 files of `mojito-native`, 10 of `mojito-vm`, and 8 of
+    `mojito-pliron` name `mojito_mir`, and none of `mojito-dialect` since
+    R3501 (2026-12-24). Most name a re-export of `mojito-ir` or
+    `mojito-checked`, such as `MirDeclarations`, `Signature`, or
+    `BodySignature`.
   - Name each at its own crate, and move below MIR what a pass still reads
-    of `mir/{by_type_drops, call_addresses, core, symbols}.rs`.
+    of `mir/{call_addresses, core, symbols}.rs`.
   - `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lists
     MIR instructions. List ops.
-  - Done when only the import depends on `mojito-mir`.
+  - Probe: `rg "MirInstr" crates/mojito-native/src` finds
+    `Specializer::name_value` and its steps (`mono/seam.rs`,
+    `mono/specializer.rs`), which take a function value, a global constant,
+    or a closure as the `MirInstr` it stands for
+    (`elaborate/function_values.rs`). Pass the `Const` or the callee, as
+    upstream's `concretizeSymbolsWithin` takes an attribute.
+  - Done when only the facade depends on `mojito-mir`.
   - Depends on R3501, R3504.
   - Model: Opus, Not Planned.
 
-- [ ] **R3510 `mojito-mir` and the import of its instructions have no user**
+- [ ] **R3510 `mojito-mir` has no user**
 
   Slice W4.11l of `docs/pliron-backend-pivot-plan.md`, the last of W4.11.
-  - Delete the crate, what `mojito_dialect::import` holds but
-    `GeneratorModule` and the helpers over ops its users keep
-    (`register_name`), and the facade's `mojito::mir`. What `export` holds is
-    over ops alone since R3508.
+  - Delete the crate and the facade's `mojito::mir`. What
+    `mojito_dialect::export` holds is over ops alone since R3508, and what
+    `import` holds since R3501.
   - `mir::verify` has no caller since R3508 but `types_agree`, which
     `native/mono/rebind.rs` reads.
   - `lowering_detail::place_for_lowering` goes too, once each op is written
     at its own location.
   - Take MIR out of `docs/architecture.md`, `docs/symbol-map.md`, and the
     crate list, pipeline, and invariants of `AGENTS.md`.
-  - Done when no import of any kind remains.
+  - Done when the crate is gone.
   - Depends on every other entry in this track, R3499, R3500, R3501.
   - Model: Opus, Not Planned.
 
@@ -7701,9 +7691,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     mutable loans, and its `VariadicList` instance at `elt_is_mutable=True`.
   - Probe: the program above (pin: `2 3`).
   - Probe: a heterogeneous `mut *args: *Ts` parses the same way. Past the
-    parser, `reference_pack` (`mir/variadics.rs`) and the emitter's
-    `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
-    already build a mutable reference pack for a `mut` collector, which
+    parser, `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
+    already builds a mutable reference pack for a `mut` collector, which
     nothing has run.
   - `Checker::bound_origin_mutability` answers the pack origin
     (`OriginParamId::pack_binder`) `Immutable`, a `read` collector's
@@ -10620,7 +10609,7 @@ Track: `divergences`.
   constructor a null `!lit.ref<!pop.array<0, …>>`, whose `pop.array.gep`
   addresses nothing without reading it.
   - Cause: MIR has no null-address constant, so
-    `mir::variadics::build_variadic_list` stores an empty
+    `Emitter::construct_list` stores an empty
     `!pop.array<0, …>` in the slot and passes its `!lit.ref`. A null
     `!lit.ref` needs a `Const` that both the VM and Pliron lower.
   - Observable only through the span's address: an empty list's
@@ -12378,8 +12367,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   location (`MirOp::loc`). MLIR reads a value's location from its
   defining op, or from its block argument.
   - Probe: a pass that renumbers or replaces a register keeps the table
-    in step by hand (`fresh_register`, `retire_unnamed_registers`), and
-    the dialect fuses each op's own location with its results' spans
+    in step by hand, and the dialect fuses each op's own location with its results' spans
     (`crates/mojito-dialect/src/location.rs`, `op_location`).
   - Lever: read a result's span from its defining op, give entry and
     region arguments their own locations, and delete the span half of
@@ -12499,8 +12487,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Upstream's `field_names()` is a stdlib function returning
     `Array[StaticString, count]`; once it is bundled, its compile-time value
     is a CTFE application, served as display constants are.
-  - The fix deletes `array_display_construction`, `ConstructionDecls`, and
-    `constructed_parameter_constant` (`mono/substitute.rs`).
+  - The fix deletes `Specializer::constant_display` (`mono/seam.rs`),
+    `Instantiation::construct_display` (`elaborate.rs`), and
+    `transforms/list_displays.rs` of `mojito-dialect`.
   - The fix also deletes the dialect's `PayloadConstForm::NameList` gap
     and rule P4 (`mojito-dialect` `kgen::constant`), which type the list's
     `kgen.param_constant` at the `Array` and keep its meta-type, 28
@@ -12515,9 +12504,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `comptime_for_value_pack_iterator.mojo`,
     `comptime_local_display_applications.mojo`,
     `list_reflected_fields.mojo`, and `reflection_comptime_for_served.mojo`
-    with lowered ops, since a body with no slot is both forms
-    (`construct_constant`, R3250, 2026-12-18); the construction itself is
-    what this entry removes.
+    with lowered ops.
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
   - Model: Opus, Not Planned.
@@ -13266,8 +13253,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The `enum` storage's own intrinsic is R1408, which ports
     `__UnionStorage`.
   - Probe: a destroy of the storage naming no destructor is destroyed by
-    its parts in compiler code, `mir::destroy_storage_by_parts`, which
-    `mono` and the elaborator over the dialects both call. Upstream's
+    its parts in compiler code, `mojito_ir::storage_parts::destruction`,
+    which the elaborator writes as ops. Upstream's
     `_DefaultVariantStorage.__deinit__` makes the same tag tests in library
     code; once it is ported, that function has no `Variant` input.
   - Found landing R3202 (2026-12-16).
@@ -14004,9 +13991,6 @@ follow-ups the landed producer stages filed come last.
     `Specializer::reduces`, `removes_receiver`,
     `drop_removed_arguments`, `drop_removed_call_arguments`, and the
     clone mapping in `Specializer::enqueue`.
-  - Delete the unroller's `FrameTables::dangling` and
-    `dangling_registers`, and `materialize_body`'s
-    `shed_dropped_operand_types` and reduced view.
   - Delete `MirFunction::callee_removed_args` with its text field (a MIR
     schema bump) and its `mojito.body` field, which `verify-parameters`
     reads the body by (`GeneratorVerifier::removals`).
@@ -14224,7 +14208,8 @@ follow-ups the landed producer stages filed come last.
   a zero-element array (`emitArgValues`, `UncheckedCallEmission.cpp`),
   which the list's constructor never dereferences. Mojito stores an
   empty `!pop.array` in a `__passed_varargs__` slot and passes the
-  slot's reference (`build_variadic_list`, `mir/variadics.rs`).
+  slot's reference (`Emitter::construct_list`,
+  `mojito-emit/src/collectors.rs`).
   - `inline_cost` prices the slot, its store, and the array constant as
     the one null constant (`empty_reference_array`, which
     `crates/mojito-dialect/src/transforms/inline_cost.rs` reads). That
@@ -15414,8 +15399,8 @@ follow-ups the landed producer stages filed come last.
     Deleting the gap ops deletes the cases.
   - Lever: `Deinitable.__deinit__`'s requirement
     (`TraitDeclaration::deinitializer`), its witness call
-    (`mir::destroy_witness_call`), and its fold
-    (`mir::fold_destroy_witnesses`) exist since R3118, so a `drop.reg`'s
+    (`lower_lit_ops::destroy_witness_call`), and its fold
+    (`lifecycle_calls::lower_destroy`) exist since R3118, so a `drop.reg`'s
     witness reuses them.
   - Found landing R3115 (2026-12-13).
   - Depends on R3087.
@@ -15428,14 +15413,14 @@ follow-ups the landed producer stages filed come last.
   `__copyinit__` and `Variant`'s through
   `_DefaultVariantStorage.__init__(copy=)`. MIR keeps an unnamed
   `value.copy` of the storage. The elaborator expands only a `Variant`
-  storage copy (`copy_storage_by_parts`), so a tuple storage copy of
+  storage copy (`transforms::storage_parts::copy_storage`), so a tuple storage copy of
   elements whose copy runs code reaches the VM as a bit copy.
   - Probe: 24 `value.copy`s in 20 fixtures' own bodies (3 of concrete
     tuple storage, 1 of concrete `Variant` storage, 19 of symbolic tuple
     storage, 1 of symbolic `Variant` storage), and 10 in the std
     package's bodies.
   - Lever: write a tuple storage copy as the element copies, as
-    `copy_storage_by_parts` writes a `Variant`'s, or call the storage's
+    `copy_storage` writes a `Variant`'s, or call the storage's
     copy initializer where the type has one.
   - Found landing R3115 (2026-12-13).
   - Depends on nothing.
@@ -15497,19 +15482,14 @@ follow-ups the landed producer stages filed come last.
   destructor insertion destroys**
 
   `lower-lit` no longer leaves a `pointer.destroy` in a lowered body
-  (R3118), but the emitter still emits one, and the elaborator still
-  makes one transiently inside each instance.
-  - Probe: `rg "PointerStorageDestroy" crates/mojito-emit/src crates/mojito-mir/src/mir/by_type_drops.rs`
-    finds the four producers: the discard of
-    `__get_address_as_owned_value`, an assignment through a handle, a
-    parametric slot's drop, and the elaborator's by-type expansion.
-  - Probe: `mir::fold_destroy_witnesses` folds the `Deinitable` witness
-    back into an unnamed `pointer.destroy` in each instance.
-  - Probe: both copies keep the fold's index constant dead
-    (`List$mono$TInt.__deinit__`): `mono`'s `fold_destroy_witnesses` and
-    the elaborator's `lifecycle_calls::fold_destroy_witness`, which
-    copies it. The second lever erases it from both, as upstream's
-    `concretizeCallee` folds the witness straight into the call.
+  (R3118), but the emitter still emits one.
+  - Probe: `rg "PointerDestroyOp::new" crates` finds the three producers: the
+    discard of `__get_address_as_owned_value`, an assignment through a
+    handle, and a parametric slot's drop.
+  - Probe: the elaborator mints an index constant before each destroy
+    witness call (`lifecycle_calls::fold_destroy_witness`), which nothing
+    reads (`List$mono$TInt.__deinit__`). The second lever erases it, as
+    upstream's `concretizeCallee` folds the witness straight into the call.
   - Probe: the dialects' `inline-parametric` mints the same dead index
     before each closed destroy witness call of an instance, and only its
     own sweep keeps the indexes that run minted, as MIR's destroy reads
@@ -15532,8 +15512,8 @@ follow-ups the landed producer stages filed come last.
   The elaborator folds `T()`, `Ts[i]()`, and `T(copy=x)` by the
   specializer's rules, which number the read of an addressed `copy=`
   source past the template's registers, so the fold runs before the walk.
-  - Probe: `Specializer::construct_initializer` (`mono/seam.rs`, over
-    `mir::construct_initializer`) is called from `elaborate/initializers.rs`
+  - Probe: `Specializer::initializer_construction` (`mono/seam.rs`, over
+    `mojito_ir::construction::initializer_construction`) is called from `elaborate/initializers.rs`
     (`fold_initializers`, `fold_clone_initializers`), at template time and
     per clone.
   - Probe: `CallParamOp::concretizeCallee` (`KGENOps.cpp:769`) makes the
@@ -15580,12 +15560,14 @@ follow-ups the landed producer stages filed come last.
   allocations other code makes after it carry no markers, or a start
   alone, where upstream's `CheckLifetimes` ends each temporary it
   declares.
-  - Probe: `rg -n "spill_to_allocation" crates/mojito-mir/src/mir/variadics.rs`
-    finds `bind_value`, whose spill of a `VariadicList` element starts
-    a lifetime and never ends it.
-  - Probe: `rg -n "spill_to_allocation" crates/mojito-native/src/native/mono/specializer.rs`
-    finds `spill_operand`, the elaborator's spill of a `deinit` receiver,
-    which starts a lifetime and never ends it.
+  - Probe: `DisplayWriter::spill`
+    (`crates/mojito-dialect/src/transforms/list_displays.rs`), the
+    elaborator's spill of a reflected name list's elements and of their
+    array, starts a lifetime and never ends it.
+  - Probe: `lifecycle_calls::spill_deinit_receiver`
+    (`crates/mojito-dialect/src/transforms/lifecycle_calls.rs`), the
+    elaborator's spill of a `deinit` receiver, starts a lifetime and never
+    ends it.
   - Probe: the callee half of the dialects' `lower-arg-conventions`
     (`EntryRebinding::Store` in
     `crates/mojito-dialect/src/transforms/lower_arg_conventions.rs`)

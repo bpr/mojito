@@ -17,8 +17,9 @@
 //! insertion's rules ([`destructor_rules`], [`pack_deaths`]), copy and move
 //! insertion's ([`lifecycle_rules`]), and a consuming load's lowering
 //! ([`consumes`]). The passes on both read here too what an initializer
-//! witness call constructs ([`construction`]) and which compile-time
-//! parameters a value or a type reads ([`parameter_reads`]).
+//! witness call constructs ([`construction`]), what destroys and copies
+//! storage whose type names no member ([`storage_parts`]), and which
+//! compile-time parameters a value or a type reads ([`parameter_reads`]).
 //!
 //! Nothing is declared here: the emitter (`mojito-emit`) builds a program's
 //! declarations, as upstream's does, and this crate only reads them.
@@ -60,6 +61,7 @@ pub mod register_loan_lattice;
 pub mod scalar_truth;
 pub mod slots;
 pub mod splice;
+pub mod storage_parts;
 pub mod struct_reads;
 pub mod symbol_table;
 pub mod type_facts;

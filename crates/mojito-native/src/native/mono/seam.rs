@@ -19,14 +19,22 @@
 
 use super::gather;
 use super::method_call::ResolvedMethod;
-use super::specializer::{
-    declared_operator_receiver, erase_dropped_argument_reads, parameter_argument_regs,
-};
+use super::specializer::declared_operator_receiver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
+use mojito_dialect::transforms::list_displays::ListDisplay;
 use mojito_mir::mir::MirWitness;
-use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
+use mojito_mir::mir::construction::{InitializerConstruction, initializer_construction};
+use mojito_mir::mir::storage_parts::{
+    CopyParts, Destruction, DropParts, destruction, payload_constructors,
+};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{
+    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, FieldIndex, LaneMask,
+    VariantIndex,
+};
 
 /// What a closing needs of the elaborator before it is closed again, as
 /// upstream's evaluator registers a blocker when a callee it would
@@ -87,21 +95,6 @@ pub(in crate::native) enum DirectBinding {
     Blocked(Blocker),
 }
 
-/// What the construction of a constant came to
-/// ([`Specializer::construct_constant`]).
-pub(in crate::native) enum Construction {
-    /// Its ops, the body of the lowered `fragment` defining the constant's
-    /// register, and the instance each call it makes names, in call order:
-    /// `None` for a callee with no body.
-    Built {
-        fragment: Box<MirFunction>,
-        callees: Vec<Option<String>>,
-    },
-    /// Binding one of its calls ran a compile-time application whose
-    /// fragment blocked.
-    Blocked(Blocker),
-}
-
 /// A function value named at the instances it names
 /// ([`Specializer::name_value`]).
 pub(in crate::native) struct NamedValue {
@@ -138,53 +131,27 @@ pub(in crate::native) struct CallFacts {
     pub(in crate::native) spelled: Option<Ty>,
 }
 
-/// One initializer witness call with no receiver (`T()`, `T(copy=x)`), as
-/// the elaborator holds it for its fold
-/// ([`Specializer::construct_initializer`]).
-pub(in crate::native) struct InitializerSite<'s> {
-    pub(in crate::native) witness: &'s MirWitness,
-    /// Its result's register and type, as the body holds them.
-    pub(in crate::native) dest: (Reg, Ty),
-    /// Each operand's register and type, as the body holds them.
-    pub(in crate::native) args: &'s [(Reg, Ty)],
-    /// The register the read of an addressed `copy=` source takes.
-    pub(in crate::native) first_register: u32,
+/// The display a constant is built as at run time
+/// ([`Specializer::constant_display`]).
+pub(in crate::native) struct ConstantDisplay<'a> {
+    element: Ty,
+    elements: Vec<Const>,
+    initializer: &'a str,
+    arguments: Vec<TyArg>,
+    owned: bool,
 }
 
-/// One destroy an instance leaves to destroy by its parts
-/// ([`mojito_mir::mir::DestroyLowering::Stays`]), as the elaborator holds
-/// it for [`Specializer::destroy_storage_by_parts`].
-pub(in crate::native) struct StorageDestroy {
-    /// The reference to the storage, its register and type as the body
-    /// holds them.
-    pub(in crate::native) pointer: (Reg, Ty),
-    /// The type of the storage it addresses.
-    pub(in crate::native) element: Ty,
-}
-
-/// The ops written in place of a site written by its parts: a
-/// [`StorageDestroy`]'s, each part's destroy lowered to its destructor's
-/// call, or a [`StorageCopy`]'s, each payload's `variant.copy` naming its
-/// copy constructor.
-pub(in crate::native) struct ByParts {
-    /// The ops, as a fragment whose register count is the instance's past
-    /// them.
-    pub(in crate::native) fragment: Box<MirFunction>,
-    /// The member instance each call or `variant.copy` of the fragment
-    /// names, in [`mojito_mir::mir::nested_instructions`]' order; each
-    /// names that instance's template, which a body's import signs.
-    pub(in crate::native) members: Vec<String>,
-}
-
-/// One copy of `Variant` storage naming no constructor whose copy runs
-/// code, written as the copies of its alternatives' payloads
-/// ([`mojito_mir::mir::copy_storage_by_parts`]), as the elaborator holds
-/// it for [`Specializer::copy_storage_by_parts`].
-pub(in crate::native) struct StorageCopy {
-    /// The register copied, and its type.
-    pub(in crate::native) source: (Reg, Ty),
-    /// The register the copy defines.
-    pub(in crate::native) dest: Reg,
+impl ConstantDisplay<'_> {
+    /// The display, as the dialects write it.
+    pub(in crate::native) fn view(&self) -> ListDisplay<'_> {
+        ListDisplay {
+            element: &self.element,
+            elements: &self.elements,
+            initializer: self.initializer,
+            arguments: &self.arguments,
+            owned: self.owned,
+        }
+    }
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
@@ -200,7 +167,7 @@ impl InstanceKey {
     }
 }
 
-impl Specializer<'_> {
+impl<'a> Specializer<'a> {
     /// Save the scratch state of the instance being built, whose closing
     /// blocked, while the elaborator builds another.
     pub(in crate::native) fn suspend(&mut self) -> Suspended {
@@ -288,7 +255,6 @@ impl Specializer<'_> {
         self.reference_frames.push(Vec::new());
         let body = self.body_bindings(key, bindings);
         self.enclosing.clone_from(&body);
-        self.constant_values.clear();
         self.callable_targets.clear();
         body
     }
@@ -981,184 +947,148 @@ impl Specializer<'_> {
         Ok(Closed::Value(lanes))
     }
 
-    /// The run-time construction built in place of the closed
-    /// constant `k` of `template`'s instance, read into `dest` at the type
-    /// `ty`: a reflected name list read at an `Array` is the list-literal
-    /// initializer over its names ([`array_display_construction`]).
-    /// `None` for a constant read as a constant.
+    /// The display the closed constant `k`, read at the type `ty`, is built
+    /// as at run time; `None` for a constant read as a constant.
     ///
-    /// The construction's registers count from `first_register`, past the
-    /// instance's own. Each call it makes is bound under `bindings` and its
-    /// instance demanded, as a direct call is ([`Self::bind_direct_call`]),
-    /// with the constants
-    /// the construction reads into its compile-time arguments; it keeps
-    /// its template's callee, which the elaborator renames once its ops
-    /// are imported, and the constants only those arguments read are
-    /// erased ([`erase_dropped_argument_reads`]).
+    /// A tuple of names read at an `Array`, as `reflect[T].field_names()`
+    /// answers, is the display of the names: a call of the array's
+    /// list-literal initializer, as the checker selects it for a collection
+    /// display. A display constant is the frozen `Array` its lifted
+    /// application built, read as any other constant.
     ///
     /// # Errors
     ///
-    /// A construction that fails, or a call that does not bind.
-    pub(in crate::native) fn construct_constant(
-        &mut self,
-        template: &str,
-        (k, ty): (&Const, &Ty),
-        bindings: &Bindings,
-        (dest, first_register): (Reg, u32),
-    ) -> Result<Option<Construction>, MonoError> {
-        let Some(value) = constructed_parameter_constant(k, ty) else {
+    /// Names an array of another length is read at, or that its element type
+    /// does not hold.
+    pub(in crate::native) fn constant_display(
+        &self,
+        k: &Const,
+        ty: &Ty,
+    ) -> Result<Option<ConstantDisplay<'a>>, MonoError> {
+        let (Const::Value(value @ CtValue::Tuple(names)), Some((element, length))) =
+            (k, array_instance_parts(ty))
+        else {
             return Ok(None);
         };
-        let bindings = self.instance_bindings(bindings);
-        let mut fragment = MirFunction {
-            n_regs: first_register,
-            reg_types: HashMap::from([(dest.0, ty.clone())]),
-            ..MirFunction::default()
-        };
-        let instrs = array_display_construction(
-            dest,
-            &value,
-            ty,
-            &mut FrameSlots {
-                n_regs: &mut fragment.n_regs,
-                reg_types: &mut fragment.reg_types,
-                n_vars: &mut fragment.n_vars,
-                var_names: &mut fragment.var_names,
-                var_tys: &mut fragment.var_tys,
-                // A generator holds lowered ops alone.
-                lowered: true,
-            },
-            (self.construction_decls(), &bindings),
-        )?;
-        fragment.body.instrs = instrs
-            .into_iter()
-            .map(|instr| MirOp { instr, loc: None })
-            .collect();
-        let arguments = parameter_argument_regs(&mut fragment.body);
-        let constants = std::mem::replace(
-            &mut self.constant_values,
-            function_constant_values(&fragment),
-        );
-        let bound = self.bind_construction_calls(template, fragment, &arguments);
-        self.constant_values = constants;
-        bound.map(Some)
+        if !names.iter().all(|name| matches!(name, CtValue::Str(_))) {
+            return Ok(None);
+        }
+        let array = LangItem::Array.linked();
+        let constructors = format!("{array}.__init__");
+        let display = self
+            .declarations
+            .prefixed(&constructors)
+            .filter(|symbol| {
+                mojito_symbol::symbol::lifecycle_constructor(symbol) == Some((array, "__init__"))
+            })
+            .filter_map(|symbol| Some((symbol, self.declarations.get(symbol)?)))
+            .find(|(_, declaration)| {
+                mojito_symbol::symbol::is_list_literal_constructor(
+                    &declaration.param_names,
+                    declaration.variadic.is_some(),
+                )
+            })
+            .filter(|_| usize::try_from(length).ok() == Some(names.len()))
+            .and_then(|(initializer, declaration)| {
+                let count = || TyArg::value(CtValue::Int(length));
+                Some(ConstantDisplay {
+                    element: element.clone(),
+                    elements: names
+                        .iter()
+                        .map(|name| Const::of_parameter_value(name, Some(element)))
+                        .collect::<Option<_>>()?,
+                    initializer,
+                    arguments: ParamDecl::apply_named(
+                        &declaration.param_decls,
+                        &[
+                            (ARRAY_ELEMENT_PARAM, TyArg::Ty(element.clone())),
+                            (ARRAY_LENGTH_PARAM, count()),
+                            (ARRAY_LITERAL_SIZE_PARAM, count()),
+                        ],
+                    ),
+                    owned: declaration.variadic_convention
+                        == Some(mojito_ast::ast::ArgConvention::Var),
+                })
+            });
+        display.map(Some).ok_or_else(|| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("constructing the parameter value `{value}` at `{ty}`"),
+        })
     }
 
-    /// The construction the initializer witness call `site`
-    /// of `template`'s instance into once `bindings` close its type
-    /// ([`mojito_mir::mir::construct_initializer`]), as a fragment whose
-    /// body defines the call's result: a scalar's zero, the member call
-    /// its conformance records, or a value copy, reading an addressed
-    /// source first. `None` inside while the call stays open.
-    ///
-    /// The register types are the body's, and a read takes
-    /// `site.first_register`.
+    /// The program's own declarations and its package's, which the
+    /// construction the elaborator writes names its callees by.
+    pub(in crate::native) const fn source_declarations(&self) -> &'a MirDeclarations {
+        self.source
+    }
+
+    /// What the call of the initializer `witness` in `template`'s instance,
+    /// passing `operands` operands, constructs once `bindings` close its
+    /// type ([`mojito_mir::mir::construction::initializer_construction`]): a
+    /// scalar's zero, a call of the member its conformance records, or a
+    /// value copy. `None` inside while the call stays open.
     ///
     /// # Errors
     ///
     /// A closed type that cannot be default-constructed.
-    pub(in crate::native) fn construct_initializer(
+    pub(in crate::native) fn initializer_construction(
         &mut self,
         template: &str,
-        site: &InitializerSite<'_>,
+        (witness, operands): (&MirWitness, usize),
         bindings: &Bindings,
-    ) -> Result<Closed<Option<Box<MirFunction>>>, MonoError> {
+    ) -> Result<Closed<Option<InitializerConstruction<'a>>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (dest, dest_ty) = &site.dest;
-        let args: Vec<Reg> = site.args.iter().map(|(reg, _)| *reg).collect();
         self.substituting(template, &bindings, |this| {
-            let mut fragment = MirFunction {
-                n_regs: site.first_register,
-                reg_types: site
-                    .args
-                    .iter()
-                    .map(|(reg, ty)| (reg.0, ty.clone()))
-                    .chain([(dest.0, dest_ty.clone())])
-                    .collect(),
-                ..MirFunction::default()
+            let Ok(ty) = substitute_ty(&witness.ty, &bindings) else {
+                return Ok(None);
             };
-            let built = mojito_mir::mir::construct_initializer(
-                *dest,
-                site.witness,
-                &args,
-                &bindings,
+            Ok(initializer_construction(
+                &ty,
+                &witness.requirement,
+                operands,
                 this.source,
-                &mut mojito_mir::mir::RegisterTable {
-                    n_regs: &mut fragment.n_regs,
-                    reg_types: &mut fragment.reg_types,
-                    lowered: true,
-                },
-            )?;
-            Ok(built.map(|instrs| {
-                fragment.body.instrs = instrs
-                    .into_iter()
-                    .map(|instr| MirOp { instr, loc: None })
-                    .collect();
-                Box::new(fragment)
-            }))
+            )?)
         })
     }
 
-    /// The ops written in place of each destroy of `sites`, in the MIR
-    /// order of an instance of `owner`, that destroys by its parts
-    /// ([`mojito_mir::mir::destroy_storage_by_parts`]), each part's
-    /// destructor demanded; `None` for a site one of whose parts names
-    /// nothing, which stays in place.
-    ///
-    /// The registers count from `first_register`: every site's expansion,
-    /// then every part's destroy lowered (`lower_instance_consumes`).
+    /// What destroying storage of the type `element` in an instance of
+    /// `owner` runs ([`mojito_mir::mir::storage_parts::destruction`]), each part's
+    /// destructor demanded; `None` when one of its parts names nothing.
     ///
     /// # Errors
     ///
     /// A destructor's binding failure.
-    pub(in crate::native) fn destroy_storage_by_parts(
+    pub(in crate::native) fn storage_destruction(
         &mut self,
         owner: &str,
-        sites: &[StorageDestroy],
-        first_register: u32,
-    ) -> Result<Closed<Vec<Option<ByParts>>>, MonoError> {
-        let fragments = match self
-            .closing(|this| this.expand_storage_destroys(owner, sites, first_register))?
-        {
-            Closed::Value(fragments) => fragments,
-            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
-        };
-        Ok(Closed::Value(
-            fragments
-                .into_iter()
-                .map(|fragment| fragment.map(|fragment| self.by_parts(fragment)))
-                .collect(),
-        ))
+        element: &Ty,
+    ) -> Result<Closed<Option<Destruction>>, MonoError> {
+        self.closing(|this| {
+            let mut parts = InstanceParts::new(this, owner);
+            let destruction = destruction(element, &mut parts);
+            parts.finish(destruction)
+        })
     }
 
-    /// The ops written in place of each copy of `sites`, in the MIR order
-    /// of an instance of `owner`
-    /// ([`mojito_mir::mir::copy_storage_by_parts`]), each alternative's
-    /// copy constructor demanded and named by its `variant.copy`; `None`
-    /// for a site one of whose alternatives names nothing, which stays in
-    /// place. Each fragment defines the site's `dest`, and its registers
-    /// count from `first_register`.
+    /// The copy constructor each alternative of the `Variant` storage `ty`
+    /// runs in an instance of `owner`
+    /// ([`mojito_mir::mir::storage_parts::payload_constructors`]), demanded;
+    /// `None` when one of them names nothing, whose copy stays.
     ///
     /// # Errors
     ///
     /// A copy constructor's binding failure.
-    pub(in crate::native) fn copy_storage_by_parts(
+    pub(in crate::native) fn payload_constructors(
         &mut self,
         owner: &str,
-        sites: &[StorageCopy],
-        first_register: u32,
-    ) -> Result<Closed<Vec<Option<ByParts>>>, MonoError> {
-        let fragments =
-            match self.closing(|this| this.expand_storage_copies(owner, sites, first_register))? {
-                Closed::Value(fragments) => fragments,
-                Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
-            };
-        Ok(Closed::Value(
-            fragments
-                .into_iter()
-                .map(|fragment| fragment.map(|fragment| self.by_parts(fragment)))
-                .collect(),
-        ))
+        ty: &Ty,
+    ) -> Result<Closed<Option<Vec<Option<SymbolRef>>>>, MonoError> {
+        self.closing(|this| {
+            let mut parts = InstanceParts::new(this, owner);
+            let constructors = payload_constructors(ty, &mut parts);
+            parts.finish(constructors)
+        })
     }
 
     /// The failure of an initializer witness call of `witness` that
@@ -1311,12 +1241,6 @@ impl Specializer<'_> {
     ) -> Result<Closed<()>, MonoError> {
         let iteration = self.instance_bindings(iteration);
         self.closing(|this| this.answer_element(template, element, &iteration))
-    }
-
-    /// Whether the closed constant `k`, read at the type `ty`, is built at
-    /// run time ([`Self::construct_constant`]).
-    pub(in crate::native) fn constructs_constant(k: &Const, ty: &Ty) -> bool {
-        constructed_parameter_constant(k, ty).is_some()
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
@@ -1584,104 +1508,81 @@ impl Specializer<'_> {
             })
         })
     }
+}
 
-    /// `fragment`, a destroy by its parts, with each call naming its
-    /// destructor instance's template, as a body's import signs it, and
-    /// the instances in walk order.
-    fn by_parts(&self, mut fragment: Box<MirFunction>) -> ByParts {
-        fn retarget(block: &mut MirBlock, this: &Specializer<'_>, members: &mut Vec<String>) {
-            for op in &mut block.instrs {
-                let member = match &mut op.instr {
-                    MirInstr::Call { func, .. } => Some(&mut func.0),
-                    MirInstr::VariantCopy {
-                        constructor: Some(constructor),
-                        ..
-                    } => Some(constructor),
-                    _ => None,
-                };
-                if let Some(member) = member {
-                    let template = this.instance_template(member.as_str()).to_string();
-                    members.push(std::mem::replace(member, SymbolRef::new(template)).to_string());
-                }
-                for region in mojito_mir::mir::instruction_regions_mut(&mut op.instr) {
-                    retarget(region, this, members);
-                }
-            }
+/// What the parts of a storage run in an instance of `owner`, as the
+/// specializer answers it: each member instance demanded, and the first
+/// error a demand raised kept.
+struct InstanceParts<'s, 'a> {
+    specializer: &'s mut Specializer<'a>,
+    owner: &'s str,
+    error: Option<MonoError>,
+}
+
+impl<'s, 'a> InstanceParts<'s, 'a> {
+    const fn new(specializer: &'s mut Specializer<'a>, owner: &'s str) -> Self {
+        Self {
+            specializer,
+            owner,
+            error: None,
         }
-        let mut members = Vec::new();
-        retarget(&mut fragment.body, self, &mut members);
-        ByParts { fragment, members }
     }
 
-    fn bind_construction_calls(
-        &mut self,
-        template: &str,
-        mut fragment: MirFunction,
-        arguments: &HashSet<u32>,
-    ) -> Result<Construction, MonoError> {
-        let mut body = std::mem::take(&mut fragment.body);
-        let mut callees = Vec::new();
-        let mut blocked = None;
-        for op in &mut body.instrs {
-            let MirInstr::Call {
-                dest,
-                func,
-                args,
-                param_arg_regs,
-                receiver: spelled,
-                instantiated_args,
-                result,
-                spread,
-                ..
-            } = &mut op.instr
-            else {
-                continue;
-            };
-            if !self.functions.contains_key(func.0.as_str()) {
-                callees.push(None);
-                continue;
-            }
-            let out = result.unwrap_or(*dest);
-            let receiver =
-                match self.direct_receiver(&func.0, fragment.reg_types.contains_key(&out.0)) {
-                    Some(DirectReceiver::Out) => Some(out),
-                    Some(DirectReceiver::FirstArgument) => args.first().copied(),
-                    None => None,
-                };
-            let facts = CallFacts {
-                receiver: CallReceiver::of(&fragment, receiver, out, template)?,
-                param_args: std::mem::take(param_arg_regs),
-                instantiated: std::mem::take(instantiated_args),
-                spelled: spelled.take(),
-            };
-            match self.bind_direct_call(template, &func.0, &facts)? {
-                DirectBinding::Bound {
-                    target,
-                    instance,
-                    reduced,
-                } => {
-                    if reduced {
-                        self.drop_removed_call_arguments(
-                            &target,
-                            mojito_mir::mir::CallOperands { args, spread },
-                        );
-                    }
-                    callees.push(Some(instance));
-                }
-                DirectBinding::Blocked(blocker) => {
-                    blocked = Some(blocker);
-                    break;
-                }
-            }
-        }
-        fragment.body = body;
-        if let Some(blocker) = blocked {
-            return Ok(Construction::Blocked(blocker));
-        }
-        erase_dropped_argument_reads(&mut fragment, arguments);
-        Ok(Construction::Built {
-            fragment: Box::new(fragment),
-            callees,
-        })
+    /// `answer`, or the first error a demand raised.
+    fn finish<T>(self, answer: T) -> Result<T, MonoError> {
+        self.error.map_or(Ok(answer), Err)
+    }
+
+    /// The one `member` instance of `ty`, demanded.
+    fn member(&mut self, ty: &Ty, member: &str) -> Option<SymbolRef> {
+        self.specializer
+            .lifecycle_instance(self.owner, ty, member)
+            .unwrap_or_else(|error| {
+                self.error.get_or_insert(error);
+                None
+            })
+            .map(SymbolRef::new)
+    }
+}
+
+impl DropParts for InstanceParts<'_, '_> {
+    fn trivially_deinitable(&mut self, ty: &Ty) -> bool {
+        self.specializer
+            .instance_struct(ty)
+            .is_some_and(|declaration| {
+                declaration.conformances.iter().any(|row| {
+                    row.trait_name == "IsTriviallyDeinitable"
+                        && row.conditions == [GenericConstraint::Bool(true)]
+                })
+            })
+    }
+
+    fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+        self.member(ty, "__deinit__")
+    }
+
+    fn fields(&mut self, ty: &Ty) -> Option<Vec<Ty>> {
+        let declaration = self.specializer.instance_struct(ty)?;
+        Some(
+            declaration
+                .fields
+                .iter()
+                .map(|(_, field)| field.clone())
+                .collect(),
+        )
+    }
+
+    fn passes_in_register(&mut self, ty: &Ty) -> bool {
+        self.specializer.register_passable(ty)
+    }
+}
+
+impl CopyParts for InstanceParts<'_, '_> {
+    fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
+        self.specializer.source.copy_runs_no_code(ty)
+    }
+
+    fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+        self.member(ty, "__copyinit__")
     }
 }

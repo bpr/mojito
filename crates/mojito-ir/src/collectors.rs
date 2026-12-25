@@ -1,5 +1,5 @@
 //! The collectors a call builds for its callee's `*args` and `**kwargs`,
-//! the rules MIR's argument fill and the emitter share.
+//! the rules the emitter and the elaborator's list displays share.
 //!
 //! Upstream's call emission gathers the operands a callee's `*args`
 //! collects past its regular parameters (`emitRemainingPosOperands`):
@@ -16,9 +16,8 @@
 //! callee ([`converted_pack_type`]), and the order the places it borrows
 //! are kept live after the call ([`kept_order`]) are decided here, as are
 //! the keyword operands a `**kwargs` collector takes
-//! ([`collected_keywords`]) and its type ([`keyword_collector_type`]); the
-//! fill (`mojito_mir`'s `call_defaults` and `variadics`) and the emitter
-//! each build the ops.
+//! ([`collected_keywords`]) and its type ([`keyword_collector_type`]).
+//! `mojito-emit` and `mojito-dialect`'s `list_displays` build the ops.
 
 use crate::call_defaults::{DefaultBindings, close_parameter_type};
 use crate::call_shape::CallShape;

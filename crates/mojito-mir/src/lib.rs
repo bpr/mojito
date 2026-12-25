@@ -1,4 +1,4 @@
-//! Register-typed MIR, which the emitted ops export to and the elaborator's
-//! constants are built in, and its verifier.
+//! Register-typed MIR, the instruction model and its verifier. No op is
+//! built from it.
 
 pub mod mir;

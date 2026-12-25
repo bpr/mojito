@@ -84,24 +84,14 @@ impl<'a> Specializer<'a> {
             table_keys: HashMap::new(),
             conformance_answers: RefCell::default(),
             layout_structs: Rc::default(),
-            constant_values: HashMap::new(),
             callable_targets: HashMap::new(),
             closure_captures: HashMap::new(),
             enclosing: Bindings::default(),
-            lowered_body: false,
             nested_generators: HashMap::new(),
             blocked: None,
             discoveries: HashMap::new(),
             unroll_spent: 0,
         })
-    }
-
-    /// The declarations a reflected field-name list's construction names.
-    pub(super) const fn construction_decls(&self) -> ConstructionDecls<'_, 'a> {
-        ConstructionDecls {
-            functions: &self.declarations,
-            structs: &self.structs,
-        }
     }
 
     /// Enqueue the instance of the entry `entry` and answer its name. An
@@ -1820,7 +1810,6 @@ impl<'a> Specializer<'a> {
 
     pub(super) fn take_frame(&mut self) -> FunctionFrame {
         FunctionFrame {
-            constant_values: std::mem::take(&mut self.constant_values),
             callable_targets: std::mem::take(&mut self.callable_targets),
             closure_captures: std::mem::take(&mut self.closure_captures),
             enclosing: std::mem::take(&mut self.enclosing),
@@ -1828,7 +1817,6 @@ impl<'a> Specializer<'a> {
     }
 
     pub(super) fn restore_frame(&mut self, frame: FunctionFrame) {
-        self.constant_values = frame.constant_values;
         self.callable_targets = frame.callable_targets;
         self.closure_captures = frame.closure_captures;
         self.enclosing = frame.enclosing;
@@ -3126,17 +3114,9 @@ impl<'a> Specializer<'a> {
             .unwrap_or(instance)
     }
 
-    /// Lower each consuming pointer load of the instance `function`
-    /// ([`mojito_mir::mir::lower_pointer_consumes`]), every destructor it
-    /// names available in the instance.
-    fn lower_instance_consumes(&self, function: &mut MirFunction) {
-        self.with_instance_consume_judge(|judge| {
-            mojito_mir::mir::lower_pointer_consumes(function, judge);
-        });
-    }
-
-    /// Run `f` with the judge an instance's consuming loads lower by
-    /// ([`Self::lower_instance_consumes`]).
+    /// Run `f` with the judge an instance's destroys lower by
+    /// ([`mojito_mir::mir::destroy_lowering`]), every destructor one names
+    /// available in the instance.
     pub(super) fn with_instance_consume_judge<R>(
         &self,
         f: impl FnOnce(&mojito_mir::mir::ConsumeJudge<'_>) -> R,
@@ -3149,7 +3129,6 @@ impl<'a> Specializer<'a> {
                 ty.kind().as_non_simd_struct().is_some() || self.source.drop_runs_no_code(ty)
             },
             instance: true,
-            lowered: self.lowered_body,
         })
     }
 
@@ -3175,94 +3154,11 @@ impl<'a> Specializer<'a> {
                 })
     }
 
-    /// The ops destroying each of `sites` by its parts in an instance of
-    /// `owner`, one fragment per site, each by the per-site step of
-    /// [`mojito_mir::mir::destroy_storage_by_parts`]: every site's expansion
-    /// first, then every fragment's destroys lowered
-    /// ([`Self::lower_instance_consumes`]), the registers counting from
-    /// `first_register` across them.
-    /// `None` for a site one of whose parts names nothing.
-    pub(super) fn expand_storage_destroys(
-        &mut self,
-        owner: &str,
-        sites: &[super::seam::StorageDestroy],
-        first_register: u32,
-    ) -> Result<Vec<Option<Box<MirFunction>>>, MonoError> {
-        let mut parts = InstanceDropParts {
-            specializer: self,
-            owner,
-            destructors: HashMap::new(),
-            error: None,
-        };
-        let mut next = first_register;
-        let mut fragments: Vec<Option<Box<MirFunction>>> = Vec::with_capacity(sites.len());
-        for site in sites {
-            let (pointer, pointer_ty) = &site.pointer;
-            let mut fragment = MirFunction {
-                n_regs: next,
-                reg_types: HashMap::from([(pointer.0, pointer_ty.clone())]),
-                ..MirFunction::default()
-            };
-            let expansion = mojito_mir::mir::destroy_storage_by_parts(
-                &mut fragment,
-                *pointer,
-                &site.element,
-                &mut parts,
-            );
-            next = fragment.n_regs;
-            fragments.push(expansion.map(|instrs| {
-                fragment.body.instrs = mojito_mir::mir::unlocated(instrs);
-                Box::new(fragment)
-            }));
-        }
-        if let Some(error) = parts.error {
-            return Err(error);
-        }
-        for fragment in fragments.iter_mut().flatten() {
-            fragment.n_regs = next;
-            self.lower_instance_consumes(fragment);
-            next = fragment.n_regs;
-        }
-        Ok(fragments)
-    }
-
-    /// The fragments [`Specializer::copy_storage_by_parts`] gives for
-    /// `sites` of an instance of `owner`, by the per-site step of
-    /// [`mojito_mir::mir::copy_storage_by_parts`].
-    pub(super) fn expand_storage_copies(
-        &mut self,
-        owner: &str,
-        sites: &[super::seam::StorageCopy],
-        first_register: u32,
-    ) -> Result<Vec<Option<Box<MirFunction>>>, MonoError> {
-        let mut parts = InstanceCopyParts {
-            specializer: self,
-            owner,
-            error: None,
-        };
-        let mut next = first_register;
-        let mut fragments = Vec::with_capacity(sites.len());
-        for site in sites {
-            let (source, ty) = &site.source;
-            let mut fragment = MirFunction {
-                n_regs: next,
-                reg_types: HashMap::from([(source.0, ty.clone()), (site.dest.0, ty.clone())]),
-                ..MirFunction::default()
-            };
-            let expansion = mojito_mir::mir::copy_storage_by_parts(
-                &mut fragment,
-                site.dest,
-                *source,
-                ty,
-                &mut parts,
-            );
-            next = fragment.n_regs;
-            fragments.push(expansion.map(|instrs| {
-                fragment.body.instrs = mojito_mir::mir::unlocated(instrs);
-                Box::new(fragment)
-            }));
-        }
-        parts.error.map_or(Ok(fragments), Err)
+    /// The laid-out declaration of the struct instance `ty`.
+    pub(super) fn instance_struct(&self, ty: &Ty) -> Option<&MirStructDeclaration> {
+        let (name, _) = ty.kind().as_non_simd_struct()?;
+        let position = *self.output_struct_positions.get(name.as_str())?;
+        Some(&self.output_structs[position])
     }
 
     /// The one `member` instance of the struct instance `ty`, `None` when it
@@ -3545,46 +3441,6 @@ pub(super) fn proposition_constraint(value: &ParamExpr) -> Option<GenericConstra
     }
 }
 
-/// Every register a compile-time argument slot in `block` holds, their
-/// regions included.
-pub(super) fn parameter_argument_regs(block: &mut MirBlock) -> HashSet<u32> {
-    let mut regs = HashSet::new();
-    for instruction in &mut block.instrs {
-        regs.extend(
-            mojito_mir::mir::instruction_param_args_mut(instruction)
-                .into_iter()
-                .filter_map(|argument| argument.value.map(|reg| reg.0)),
-        );
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            regs.extend(parameter_argument_regs(region));
-        }
-    }
-    regs
-}
-
-/// Erase the constant each of `arguments` was read into once no
-/// instruction reads it: the call it fed takes its compile-time argument
-/// as an attribute, as upstream's call carries a parameter, so the instance
-/// holds no register for it.
-pub(super) fn erase_dropped_argument_reads(function: &mut MirFunction, arguments: &HashSet<u32>) {
-    if arguments.is_empty() {
-        return;
-    }
-    let mut reads = vec![0; function.n_regs as usize];
-    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
-    let dead: HashSet<u32> = arguments
-        .iter()
-        .copied()
-        .filter(|reg| reads.get(*reg as usize) == Some(&0))
-        .collect();
-    let mut erased = HashSet::new();
-    erase_constants(&mut function.body, &dead, &mut erased);
-    for reg in erased {
-        function.reg_types.remove(&reg);
-        function.spans.0.remove(&reg);
-    }
-}
-
 /// The comparison operator whose dunder `method` is.
 pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::InfixOp> {
     use mojito_ast::ast::InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
@@ -3598,23 +3454,6 @@ pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::Infi
 fn arity_keyed_variadic(declaration: &MirFunctionDeclaration) -> bool {
     matches!(&declaration.variadic, Some(element)
         if !matches!(element.kind(), TyKind::RuntimePack(_) | TyKind::Tuple(_)))
-}
-
-/// Remove each `Const` in `blocks`, their regions included, that defines
-/// one of `dead`, recording its register in `erased`.
-fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
-    block.instrs.retain(|instruction| match &**instruction {
-        MirInstr::Const { dest, .. } if dead.contains(&dest.0) => {
-            erased.insert(dest.0);
-            false
-        }
-        _ => true,
-    });
-    for instruction in &mut block.instrs {
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            erase_constants(region, dead, erased);
-        }
-    }
 }
 
 /// Every expression operand of a constraint, in reading order.
@@ -3728,85 +3567,5 @@ fn bind_enclosing_type(decl: &ParamDecl, binder: &ParamRef, ty: Ty, bindings: &m
         _ => {
             bindings.types.insert(binder.clone(), ty);
         }
-    }
-}
-
-/// The struct facts an instance's drop expansion reads
-/// ([`mojito_mir::mir::DropParts`]): each struct's destructor instance,
-/// demanded once, and its laid-out fields.
-struct InstanceDropParts<'s, 'a> {
-    specializer: &'s mut Specializer<'a>,
-    owner: &'s str,
-    destructors: HashMap<Ty, Option<SymbolRef>>,
-    error: Option<MonoError>,
-}
-
-impl mojito_mir::mir::DropParts for InstanceDropParts<'_, '_> {
-    fn trivially_deinitable(&mut self, ty: &Ty) -> bool {
-        self.declaration(ty).is_some_and(|declaration| {
-            declaration.conformances.iter().any(|row| {
-                row.trait_name == "IsTriviallyDeinitable"
-                    && row.conditions == [GenericConstraint::Bool(true)]
-            })
-        })
-    }
-
-    fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
-        if let Some(named) = self.destructors.get(ty) {
-            return named.clone();
-        }
-        let named = match self
-            .specializer
-            .lifecycle_instance(self.owner, ty, "__deinit__")
-        {
-            Ok(instance) => instance.map(SymbolRef::new),
-            Err(error) => {
-                self.error.get_or_insert(error);
-                None
-            }
-        };
-        self.destructors.insert(ty.clone(), named.clone());
-        named
-    }
-
-    fn fields(&mut self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
-        self.declaration(ty)
-            .map(|declaration| declaration.fields.clone())
-    }
-}
-
-impl InstanceDropParts<'_, '_> {
-    /// The laid-out declaration of the struct instance `ty`.
-    fn declaration(&self, ty: &Ty) -> Option<&MirStructDeclaration> {
-        let (name, _) = ty.kind().as_non_simd_struct()?;
-        let position = *self
-            .specializer
-            .output_struct_positions
-            .get(name.as_str())?;
-        Some(&self.specializer.output_structs[position])
-    }
-}
-
-/// The elaborator's answers to [`mojito_mir::mir::copy_storage_by_parts`]
-/// for one instance of `owner`, keeping the first error a demand raised.
-struct InstanceCopyParts<'s, 'a> {
-    specializer: &'s mut Specializer<'a>,
-    owner: &'s str,
-    error: Option<MonoError>,
-}
-
-impl mojito_mir::mir::CopyParts for InstanceCopyParts<'_, '_> {
-    fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
-        self.specializer.source.copy_runs_no_code(ty)
-    }
-
-    fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
-        self.specializer
-            .lifecycle_instance(self.owner, ty, "__copyinit__")
-            .unwrap_or_else(|error| {
-                self.error.get_or_insert(error);
-                None
-            })
-            .map(SymbolRef::new)
     }
 }

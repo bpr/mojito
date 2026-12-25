@@ -5,11 +5,12 @@
 //! Upstream folds the witness wherever substitution closes it. Before
 //! elaboration that is `inlineGeneratorCall`'s instance, which
 //! `inline-parametric` builds ([`construct_initializers`]); the elaborator
-//! folds an instance's through its specializer, reading each call as
+//! folds an instance's under its own bindings, reading each call as
 //! [`fold_site`] does. The construction is
 //! [`mojito_ir::construction::initializer_construction`]'s: a scalar's
 //! zero, the `kgen.call` of the member the conformance records, or a value
-//! copy, reading an addressed source first, built in the call's place.
+//! copy, reading an addressed source first, which [`construct`] builds in
+//! the call's place.
 
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
@@ -107,12 +108,6 @@ pub fn fold_site(ctx: &Context, params: &ExportContext, call: CallParamOp) -> Re
     })
 }
 
-/// The operands `call` passes its initializer.
-pub fn call_arguments(ctx: &Context, call: CallParamOp) -> Vec<Value> {
-    call.call_operands(ctx)
-        .map_or_else(Vec::new, |operands| operands.arguments)
-}
-
 /// Fold each initializer witness call whose type is closed into that type's
 /// construction ([`initializer_construction`]).
 ///
@@ -172,14 +167,22 @@ pub fn construct_initializers(
 }
 
 /// Build `construction` in place of the initializer witness `call`, which
-/// `site` reads.
-fn construct(
+/// `site` reads, and erase the call.
+///
+/// Gives the op whose result stands for the call's: the constant, the
+/// member's call, or the value copy.
+///
+/// # Errors
+///
+/// When the member is declared by nothing, a copy has no source, or a type
+/// or constant does not import.
+pub fn construct(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     (call, site): (CallParamOp, &FoldSite),
     construction: InitializerConstruction<'_>,
     declarations: &Declarations,
-) -> Result<()> {
+) -> Result<Ptr<Operation>> {
     let op = call.get_operation();
     let ty = site.result.get_type(ctx);
     let mut operands = call_arguments(ctx, call);
@@ -224,5 +227,11 @@ fn construct(
     rewriter.replace_result(ctx, op, site.result, made);
     made.insert_before(ctx, op);
     Operation::erase(op, ctx);
-    Ok(())
+    Ok(made)
+}
+
+/// The operands `call` passes its initializer.
+fn call_arguments(ctx: &Context, call: CallParamOp) -> Vec<Value> {
+    call.call_operands(ctx)
+        .map_or_else(Vec::new, |operands| operands.arguments)
 }

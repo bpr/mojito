@@ -1,13 +1,12 @@
-//! MIR: a program's bodies as three-address code, the data model the
-//! emitted ops are exported to and the elaborator's fragments are built in.
+//! MIR: a program's bodies as three-address code, a data model no program
+//! is built in.
 //!
 //! Every subexpression is a `MirInstr` writing a fresh [`Reg`], and a write
 //! goes through a **place** ([`MirPlace`] = a root variable + [`Proj`]
 //! chain). A field is named by its name; a layout resolves it later.
 //!
 //! No source program is lowered here: the emitter (`mojito-emit`) builds a
-//! body's `kgen.generator` ops from the checked program, and MIR is what
-//! their export spells. This crate holds the model, the calling-convention
+//! body's `kgen.generator` ops from the checked program. This crate holds the model, the calling-convention
 //! and lifecycle rules read over it, and its verifier.
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -61,8 +60,9 @@ pub use mojito_ir::{
     unknown_source_location, witness_arguments,
 };
 pub use mojito_ir::{
-    aggregate_parts, destructor_rules, fold, inline_cost, interior_lattice, loan_lattice,
-    move_lattice, read_only_memory, register_loan_lattice, splice, value_set,
+    aggregate_parts, construction, destructor_rules, fold, inline_cost, interior_lattice,
+    loan_lattice, move_lattice, read_only_memory, register_loan_lattice, splice, storage_parts,
+    value_set,
 };
 pub mod verify;
 pub mod visit;
@@ -88,17 +88,11 @@ use call_operands::AddressedOperands;
 pub use call_operands::{OperandAddresses, call_operands, operand_addresses};
 pub use mojito_ir::lifecycle_rules::variant_payload_ty;
 pub use mojito_ir::lifecycle_rules::{Destroyed, StructFields, close_over_fields};
-mod by_type_copies;
-pub use by_type_copies::{CopyParts, copy_storage_by_parts};
-mod by_type_drops;
-pub use by_type_drops::{DropParts, destroy_storage_by_parts};
-mod pointer_consumes;
 pub use mojito_ir::memory_rules::{
     EntryRebinding, entry_rebinding, field_index, index_constant, projections_agree,
     spreads_open_pack,
 };
 pub use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
-pub use pointer_consumes::{destroy_witness_call, fold_destroy_witnesses, lower_pointer_consumes};
 mod method_calls;
 pub use method_calls::witness_calls_as_method_calls;
 mod mnemonics;
@@ -118,18 +112,12 @@ pub use mojito_ir::struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, t
 pub use signature::{BodySignature, body_slot_ty, signature_findings};
 mod symbols;
 pub use symbols::replace_symbol_uses;
-mod type_construction;
-pub use type_construction::{
-    ConstructionTypes, RegisterTable, TypeConstructionError, construct_initializer,
-    initializer_witness_call,
-};
 mod unused_args;
 pub use mojito_ir::parameter_rules::{
     argument_candidates, declaration_without_arguments, removed_argument_operands,
     removed_call_operands,
 };
 pub use unused_args::{CallOperands, direct_call_target};
-pub mod variadics;
 
 /// A whole program's bodies, keyed by name.
 ///

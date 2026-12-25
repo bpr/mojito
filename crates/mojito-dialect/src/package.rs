@@ -1145,7 +1145,7 @@ fn lone_module(
     (name, op): (&str, Ptr<Operation>),
     declarations: &Declarations,
 ) -> Result<ModuleOp> {
-    let mut module = GeneratorModule::declaring(ctx, declarations, &|_| None)?;
+    let mut module = GeneratorModule::declaring(ctx, declarations)?;
     module.define(ctx, name, op);
     Ok(module.module())
 }

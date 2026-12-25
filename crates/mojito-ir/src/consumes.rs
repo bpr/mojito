@@ -7,8 +7,8 @@
 //! untracked `!lit.ref` ([`untracked_reference_ty`]), a destroy then
 //! calling its destructor ([`destroy_lowering`]), or, where only an
 //! instance names one, `Deinitable.__deinit__`'s witness
-//! ([`destroy_witness`]). MIR's `lower_pointer_consumes` and the
-//! dialects' `lower-lit` both lower by these rules.
+//! ([`destroy_witness`]). `lower-lit`, `inline-parametric`, and the
+//! elaborator lower by these rules.
 
 use crate::value::MirWitness;
 use mojito_checked::declaration::TraitDeclaration;
@@ -16,8 +16,7 @@ use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-/// What MIR's `lower_pointer_consumes` judges a destroy's element and
-/// destructor by.
+/// What a destroy's element and destructor are judged by.
 pub struct ConsumeJudge<'p> {
     /// Whether a value of the type is passed in registers.
     pub register_passable: &'p dyn Fn(&Ty) -> bool,
@@ -27,10 +26,6 @@ pub struct ConsumeJudge<'p> {
     /// destroys a concrete element by its type rather than waiting to be
     /// named.
     pub instance: bool,
-    /// Whether the body is lowered MIR, an instance of a lowered body,
-    /// whose read through the reference is the `pop.load` `lower-memory`
-    /// makes of a `ref.read`.
-    pub lowered: bool,
 }
 
 /// What a destroy of an element naming a destructor, or none, lowers to
@@ -50,15 +45,15 @@ pub enum DestroyLowering {
     ReadAndDrop,
     /// An instance's element naming no destructor whose destroy runs code,
     /// left in place for the elaborator to destroy by its parts
-    /// (MIR's `destroy_storage_by_parts`).
+    /// ([`crate::storage_parts::destruction`]).
     Stays,
     /// The call of `Deinitable.__deinit__`'s witness, outside an instance
-    /// (MIR's `destroy_witness_call`).
+    /// ([`destroy_witness`]).
     WitnessCall,
 }
 
 /// What a destroy of `element` naming `destructor`, or none, lowers to
-/// under `judge`, as MIR's `lower_pointer_consumes` lowers it.
+/// under `judge`.
 pub fn destroy_lowering(
     judge: &ConsumeJudge<'_>,
     element: &Ty,
@@ -76,7 +71,7 @@ pub fn destroy_lowering(
 }
 
 /// `Deinitable.__deinit__`'s witness at `element`, the one a destroy
-/// calls (MIR's `destroy_witness_call`).
+/// calls.
 pub fn destroy_witness(element: Ty) -> MirWitness {
     MirWitness {
         ty: element,

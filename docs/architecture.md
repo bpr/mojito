@@ -70,11 +70,9 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
 (`Replacement`: a call's binding, or the move of a closure storage's
 binders), and the callees and lifecycle members a body runs from
-`transforms::callee_reads`. The dialects take from `mojito-mir` only the
-instructions the elaborator's constants are imported from and the names it
-re-exports, which R3501 to R3510 delete. The root,
-`mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
-required. `mojito-emit` sits directly above `mojito-dialect` and
+`transforms::callee_reads`. The crate does not depend on `mojito-mir`.
+`mojito-dialect` is a dependency of the root,
+`mojito-native`, `mojito-vm`, and `mojito-pliron`, each edge required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
 `mojito-ir`, `mojito-symbol`, `mojito-types`, `mojito-dialect`, and
 `pliron`, never on `mojito-mir`: it is the emitter, upstream's `IREmitter`,
@@ -1949,9 +1947,9 @@ symbol, `Checker::record_default_construction`, or `Copyable`'s
 `kgen.call_param` over `#kgen.get_witness<T, @Trait, "__init__">` with
 the result as the initializer's `out self`. The
 elaborator's `Instantiation::fold_initializers`
-(`native/elaborate/initializers.rs`, over `Specializer::construct_initializer`)
-runs `mir::construct_initializer` (`mojito-mir/src/mir/type_construction.rs`,
-which `mir::construct_type_parameters` also calls), which writes every initializer witness call whose type the bindings decide as that
+(`native/elaborate/initializers.rs`, by
+`mojito_ir::construction::initializer_construction`, over
+`mojito_dialect::transforms::initializers::construct`) writes every initializer witness call whose type the bindings decide as that
 type's own — a nullary one as its default construction, at a struct (a
 `SIMD` among them) the call of the `__init__` its `Defaultable` witness table records
 (`MirDeclarations::witness`), `T(copy=x)` as the value copy or
@@ -3131,7 +3129,7 @@ construction's source (`S(copy=x)`, `T(copy=x)`) is passed as the check
 bound it (`Emitter::copy_source`), and where
 `name_constructors` folds `S(copy=x)` to a value copy
 (`copy_source`), the copy reads the addressed source through a
-`ref.read` (`RegisterTable::read_through`), as `construct_type_parameters`
+`ref.read`, as the construction of an initializer's witness call
 does for a `T(copy=x)` witness call. A materialized conversion source is addressed in its
 slot where the converting constructor reads it by address
 (`ConversionMaterialization::by_address`). The read that lowered it
@@ -3435,9 +3433,9 @@ parameter's copy construction (`T(copy=x)`, a receiverless `call.param`
 over `Copyable`'s `__init__` witness) passes its
 source as its copy initializer's `read copy: Self` operand, a `ref.make`
 of the source's place when `T` is memory-only, as upstream's call of the
-`Copyable` initializer takes a `!lit.ref`; the elaborator's and
-`inline-parametric`'s `construct_type_parameters` read it through
-(`ref.read`, from the function's `RegisterTable`) where the bound type
+`Copyable` initializer takes a `!lit.ref`; the elaborator and
+`inline-parametric` read it through
+(`transforms::initializers::construct`) where the bound type
 copies by value, and pass it as it is to a struct's copy initializer
 call. A call through a function value
 (`call.indirect`) and a `def(...)` bound's `__call__` bind their operands
@@ -3457,9 +3455,9 @@ operands, an owned one's `tuple.make` of them, each typed by a bound type
 pack's elements under the call's bindings (a binder the call records no
 argument for is read off the operands), or a homogeneous collector's
 `VariadicList[T, is_owned]` over pointers to them, and `spread` names that
-operand's position (`mir/call_defaults.rs`'s private `collector`).
+operand's position (`Emitter::collector`, `mojito-emit/src/collectors.rs`).
 The `VariadicPack` is built as upstream's call builds it
-(`mir::variadics::reference_pack`): a reference per element, their
+(`Emitter::reference_pack`): a reference per element, their
 `!lit.ref.pack` (`lit.ref.pack.create`, `MirInstr::MakeRefPack`, which
 `lower-lit` makes the `struct.create` of the references, as `LowerLIT`
 makes it a `kgen.struct.create` of pointers), and the
@@ -3480,15 +3478,15 @@ Every place an element lies in is kept live past the call, latest-declared
 first, as at any one instruction. A call that
 already spreads the caller's pack (`print(*args)`) passes it as the
 collector and is filled like any other. The list is built as upstream's call and inlined constructor build it
-(`mir::variadics::build_variadic_list`, which the elaborator's
-display construction shares): a `ref.make` per element, their
+(`Emitter::construct_list`; the elaborator writes a reflected name list's
+display the same way, `transforms::list_displays::construct_display`): a `ref.make` per element, their
 `!pop.array` (`array.create`, MIR's `TyKind::PopArray`) stored in the
 caller's `__passed_varargs__` slot, as upstream's call stores its
 `pop.array.create`, and a `call` of `VariadicList`'s `@implicit`
 constructor (`LangMethod::VariadicListInit`) on the slot's `!lit.ref`,
 which `inline-always` splices as it splices any `@inline(.always)` callee.
 The list is over its element references' untracked origin
-(`mir::variadics::element_origin`, mutable for an owned list), which its
+(`mojito_ir::collectors::element_origin`, mutable for an owned list), which its
 register type and the constructor's `origin` argument both name, as
 upstream's constructor argument check fixes `Self.origin` to the array's
 `_EltPointerType._mlir_lit_ref` elements'; a heterogeneous call's
@@ -3505,7 +3503,7 @@ caller slot (`$list_element_r`). A borrowed list's slot is a temporary the
 caller destroys after the call, as a pack's is, so it is kept live past the
 call with the borrowed places; one whose value was read out of storage its
 owner keeps, and every slot of an owned list, which then owns it, is
-`ownership.mark_destroyed` once the list is built (`VariadicListConstruction::ended`),
+`ownership.mark_destroyed` once the list is built (`Emitter::mark_ended`),
 so neither the caller's normal nor its raise path destroys it, and the callee's
 `VariadicList.__deinit__` destroys the element through its pointer; the marks
 are lifetime-check inputs `lower-lit` erases, so a list the elaborator builds
@@ -3539,8 +3537,7 @@ A call that mixes plain arguments and unpacked packs in one collector
 `param_list.concat` of the segments' element lists, as upstream's
 `ParamInf::inferForCall` does, and builds the pack as upstream's
 `CallEmitter::emitConcatenatedPack` does
-(`mir::variadics::concatenated_pack`, from the private
-`concatenates`): a `!lit.ref.pack` per run of plain operands,
+(`Emitter::concatenated_pack`): a `!lit.ref.pack` per run of plain operands,
 each unpacked pack's `_value`, and their `lit.ref.pack.concat`
 (`MirInstr::ConcatRefPack`). The segments, each `_value`'s type, and the
 type an owned pack forwarded whole is rebuilt at are rules the emitter
@@ -3958,7 +3955,7 @@ frozen value rather than flattening it to its elements, and each read
 materializes it with no element initializer run. The one residual
 construction is a reflected field-name list read at an `Array`, built at
 each read by the list-literal initializer over its names
-(`array_display_construction`, R900). A local binding of an
+(`transforms::list_displays::construct_display`, R900). A local binding of an
 application is that application at each read, as a module constant is: it
 has no slot, and every read materializes a fresh value.
 
@@ -8326,21 +8323,19 @@ destructor; the verifier refuses a named `drop.reg`, `value.copy`,
 from text still holds before its memory lowering. A drop still naming no
 destructor once the elaborator has named an instance's is the drop of a
 value whose type has no `__deinit__` of its own, and the elaborator writes
-it as the named drops of its parts (`mir::destroy_storage_by_parts`,
-`mir/by_type_drops.rs`, over the `DropParts` the elaborator answers from
+it as its parts' destructor calls (`mojito_ir::storage_parts::destruction`,
+over the `DropParts` the elaborator answers from
 its laid-out instances), as upstream's synthesized `__del__` and
 `_DefaultVariantStorage.__deinit__` are: a struct's fields, tuple or pack
 storage's elements, and `Variant` storage's active payload, under a
-`variant.is` test of each alternative whose destroy runs code, by a named
-drop of the `Proj::Variant` payload place. A struct instance whose
+`variant.is` test of each alternative whose destroy runs code, through the
+payload's own address. A struct instance whose
 `IsTriviallyDeinitable` row holds calls nothing, as upstream calls no
 destructor whose `__unsafe_is_trivially_deinitable` witness holds, and a
-drop no part of which names a destructor is erased. An unnamed
-destroy of storage through a reference is expanded by the per-site step
-of the same pass (`mir::destroy_storage_by_parts`), which the elaborator
-over the dialects also calls on each destroy `mono` leaves in place
-(`DestroyLowering::Stays`), importing the ops in its place. The elaborator then
-writes the named parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
+destroy no part of which names a destructor is erased. The elaborator writes
+each destroy the consume lowering leaves in place
+(`DestroyLowering::Stays`) this way
+(`mojito_dialect::transforms::storage_parts::destroy_storage`), so concrete MIR holds no `drop.*` op: the concrete
 verifier refuses one, and neither backend runs a drop by type. A `drop.reg`
 is the death of an
 owned register (upstream's direct `ValueToDestroy`, MIR text 1.99): it
@@ -8395,21 +8390,19 @@ that retypes one). A storage destroy, `pointer.destroy`, and a
 untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
 destructor it names, on the value read for a register-passable element
 and through the reference for a memory-only one
-(`lower_lit_ops`, deciding by `mojito_ir::consumes::destroy_lowering`; the elaborator's
-`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`), and again
+(`lower_lit_ops`, deciding by `mojito_ir::consumes::destroy_lowering`, as the
+elaborator's `Instantiation::lower_destroy_site` does), and again
 over the destroys its memory lowering writes for a parametric slot's
 drop. A destroy of an element that runs no code reads nothing. One it
 cannot call, of an element whose type only an instance decides or of
 storage whose destroy names nothing, becomes the call of
 `Deinitable.__deinit__`'s witness on the reference
-(`mir::destroy_witness_call`), a `call.param` with a `deinit` receiver,
+(`mojito_ir::consumes::destroy_witness`), a `call.param` with a `deinit` receiver,
 as upstream's destructor insertion calls the bound's witness; the
 verifier refuses `pointer.take` and `pointer.destroy` in a lowered body.
-The elaborator folds each such witness call in an instance, and
-`inline-parametric` each one a splice closes, back into the unnamed
-destroy of its element (`mir::fold_destroy_witnesses`), which
-`lower_lifecycle` (or `spliced_lifecycles`) names and the consume
-lowering calls, as upstream's elaborator folds the `kgen.call_param` into
+The elaborator lowers each such witness call in an instance, and
+`inline-parametric` each one a splice closes, to the call of its
+element's destructor (`transforms::lifecycle_calls::lower_destroy`), as upstream's elaborator folds the `kgen.call_param` into
 the `kgen.call` of the witness's member. The
 pre-elaboration inliner binds a `deinit` receiver passed by such a
 reference as the parameter's handle, and `canonicalize` keeps a call's
@@ -11115,11 +11108,9 @@ another, as upstream's elaborator substitutes a generator body's types.
   such use: as upstream's `replaceAllSymbolUses` redirects a witness
   table, the pass points an entry naming a merged member at its survivor
   (R1006), so `Sparrow.fly` and `Sparrow.eat`, both `pass`, merge.
-  Upstream's call carries a compile-time argument as an attribute, so an instance holds no register for it; the elaborator
-  matches that by erasing, with each parameter argument slot it drops,
-  the constant the slot's register was read into once nothing else reads
-  it (`erase_dropped_argument_reads` in `native/mono/specializer.rs`,
-  R991), so callers apart only by that read merge with their callees.
+  A call carries a compile-time argument as an attribute, as upstream's
+  does, so an instance holds no register for it, and callers apart only
+  by an argument their callee does not take merge with their callees.
   A generic callee is the same: a generic function has no run-time value,
   and upstream's `kgen.call` names it, or the `#kgen.param.decl.ref` of
   the binder holding it, as an attribute, so once the call through its
@@ -11336,7 +11327,7 @@ the core `struct.extract` (upstream's `kgen.struct.extract`) and its
 construction `struct.create`, so `lit.ref.pack.create` and a storage
 `index.get` have no row.
 No drop has one either: the elaborator writes every drop as its parts'
-destructor calls (`mir::destroy_storage_by_parts`).
+destructor calls (`transforms::storage_parts::destroy_storage`).
 
 Pliron's lowering refuses an op no pass converted by
 its own name (`kgen_to_llvm/legality.rs`), and the VM loads
@@ -11353,7 +11344,7 @@ a copy is a bit copy unless it names its `__copyinit__`, as upstream's
 `IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`), so
 neither backend copies a value by its type. A copy of `Variant` storage
 whose copy runs code is the elaborator's tag switch
-(`mir::copy_storage_by_parts`, `mir/by_type_copies.rs`, over the
+(`transforms::storage_parts::copy_storage`, over the
 `CopyParts` the elaborator answers): as upstream's
 `_DefaultVariantStorage.__init__(copy=)`, a `variant.is` test per
 alternative whose arm is the `variant.copy` naming that alternative's

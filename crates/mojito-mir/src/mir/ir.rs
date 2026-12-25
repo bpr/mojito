@@ -3,18 +3,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
-/// A fresh register of `function`, of type `ty`, located at `span` when it
-/// has a location.
-pub fn fresh_register(function: &mut MirFunction, ty: Ty, span: Option<&SourceSpan>) -> Reg {
-    let reg = Reg(function.n_regs);
-    function.n_regs += 1;
-    function.reg_types.insert(reg.0, ty);
-    if let Some(span) = span {
-        function.spans.0.insert(reg.0, (span.clone(), None));
-    }
-    reg
-}
-
 /// Every region an instruction holds, each its one block.
 ///
 /// The order is fixed: an `if`'s then region, each elif's condition and
@@ -248,26 +236,6 @@ pub fn instruction_read_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             unskipped.map(|at| skipped[at] = true).is_none()
         })
         .collect()
-}
-
-/// Every compile-time argument slot an instruction carries, mutably.
-///
-/// They are a call's bracket arguments, a subscript call's, and a
-/// constructed element, and none of a `try` region's blocks, which the
-/// caller walks itself.
-pub fn instruction_param_args_mut(instruction: &mut MirInstr) -> Vec<&mut MirParamArg> {
-    match instruction {
-        MirInstr::Call { param_arg_regs, .. }
-        | MirInstr::CallIndirect { param_arg_regs, .. }
-        | MirInstr::MethodCall { param_arg_regs, .. }
-        | MirInstr::CallParam { param_arg_regs, .. } => param_arg_regs.iter_mut().collect(),
-        MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => call
-            .iter_mut()
-            .flat_map(|call| call.param_arg_regs.iter_mut())
-            .collect(),
-        MirInstr::MultiSet { call, .. } => call.param_arg_regs.iter_mut().collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// A subscript store's operands in its setter's layout.
@@ -1195,7 +1163,8 @@ pub enum MirInstr {
     ///
     /// An initializer's witness (`T()`, `T(copy=x)`) takes no receiver, as
     /// upstream's op has no receiver slot: its `out self` is `dest`, and
-    /// [`crate::mir::construct_initializer`] folds it.
+    /// [`crate::mir::construction::initializer_construction`] says what it
+    /// folds to.
     CallParam {
         dest: Reg,
         callee: Box<MirWitness>,
@@ -1568,7 +1537,8 @@ pub enum MirInstr {
     /// a copy naming none copies the payload's bits, which concrete MIR
     /// allows only for a payload whose copy runs no code. The elaborator
     /// writes a copy of storage whose copy runs code as a `variant.is`
-    /// switch over these ([`crate::mir::copy_storage_by_parts`]).
+    /// switch over these
+    /// ([`crate::mir::storage_parts::payload_constructors`]).
     VariantCopy {
         dest: Reg,
         variant: Reg,
@@ -2402,18 +2372,6 @@ impl MirOp {
             }
         }
         Self::new(instr, loc.cloned())
-    }
-
-    /// `instrs`, each at this op's location: the ops a rewrite builds in
-    /// place of this one.
-    pub fn replacing(
-        &self,
-        instrs: impl IntoIterator<Item = MirInstr>,
-    ) -> impl Iterator<Item = Self> {
-        let loc = self.loc.clone();
-        instrs
-            .into_iter()
-            .map(move |instr| Self::located(instr, loc.as_ref()))
     }
 
     /// The op holding `instr` at this op's location.

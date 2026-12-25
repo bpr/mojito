@@ -19,27 +19,6 @@ pub(in crate::native) struct CallReceiver {
     pub(in crate::native) result_slot: bool,
 }
 
-impl CallReceiver {
-    /// The receiver register `receiver` of a call in `caller` whose result
-    /// slot, or destination when it passes none, is `out`. A register
-    /// `caller` gives no type is refused by name, in `owner`.
-    pub(super) fn of(
-        caller: &MirFunction,
-        receiver: Option<Reg>,
-        out: Reg,
-        owner: &str,
-    ) -> Result<Option<Self>, MonoError> {
-        receiver
-            .map(|receiver| {
-                reg_ty(caller, receiver, owner).map(|ty| Self {
-                    ty: ty.clone(),
-                    result_slot: receiver == out,
-                })
-            })
-            .transpose()
-    }
-}
-
 /// What a receiver call demands of its callee besides the receiver.
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReceiverCall<'a> {
@@ -167,7 +146,6 @@ impl Specializer<'_> {
             &declaration.param_decls,
             &removed,
             param_args,
-            &self.constant_values,
             &mut bindings,
             target,
             &self.enclosing,

@@ -58,7 +58,7 @@ pub fn link_package(
     let params = ExportContext::default();
     let own = export_declarations(ctx, &params, module, &|_| None)?;
     if let Some(bodies) = bodies {
-        let mut generators = GeneratorModule::of_module(ctx, module, &own, &|_| None, None)?;
+        let mut generators = GeneratorModule::of_module(ctx, module, &own, None)?;
         for name in reached {
             generators.materialize(ctx, bodies, name)?;
         }
@@ -76,7 +76,7 @@ pub fn link_package(
             .iter()
             .filter_map(|name| own.imported.as_ref()?.function(name).cloned()),
     );
-    let mut generators = GeneratorModule::of_module(ctx, module, &linked, &|_| None, None)?;
+    let mut generators = GeneratorModule::of_module(ctx, module, &linked, None)?;
     generators.declare_missing_types(ctx)?;
     generators.declare_bodiless(ctx)?;
     order_items(ctx, module);

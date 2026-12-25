@@ -41,8 +41,8 @@ pub fn emit_program(
     input: &EmitInput<'_>,
 ) -> Result<EmittedProgram, Vec<String>> {
     let refused = |ctx: &Context, error: pliron::result::Error| vec![error.disp(ctx).to_string()];
-    let mut module = GeneratorModule::declaring(ctx, input.declarations, input.locate)
-        .map_err(|error| refused(ctx, error))?;
+    let mut module =
+        GeneratorModule::declaring(ctx, input.declarations).map_err(|error| refused(ctx, error))?;
     let mut defined = HashSet::new();
     let mut functions = Vec::new();
     let mut errors = Vec::new();

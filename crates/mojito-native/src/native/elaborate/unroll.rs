@@ -154,9 +154,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// answered first for the suite; names the values it defines from the
     /// instance's count; turns its exits into breaks of its loop and of
     /// the outer one (`makeCompletion`); and is walked under `iteration`,
-    /// with a type cache, initializer witnesses, and constructions of its
-    /// own, folded and then minted once the walk ends. The loop's results
-    /// are named last. `None` when the test is
+    /// with a type cache and initializer witnesses of its own, folded once
+    /// the walk ends. The loop's results are named last. `None` when the test is
     /// refused, the iteration left unfinished.
     fn unroll_iteration(
         &mut self,
@@ -201,16 +200,12 @@ impl Instantiation<'_, '_, '_, '_> {
         rename_error_slots(ctx, &ops, &renamed);
         retarget_comptime_exits(ctx, block);
         let types = std::mem::take(&mut self.types);
-        let pending = std::mem::take(&mut self.pending);
         let initializers = std::mem::take(&mut self.initializers);
         let walked = self.walk_block(block, iteration);
-        let constructions = std::mem::replace(&mut self.pending, pending);
         let folds = std::mem::replace(&mut self.initializers, initializers);
-        let minted = walked
-            .and_then(|()| self.fold_clone_initializers(folds))
-            .and_then(|()| self.mint_constructions(constructions));
+        let folded = walked.and_then(|()| self.fold_clone_initializers(folds));
         self.types = types;
-        minted?;
+        folded?;
         let ctx = &*self.ctx;
         let mut next = self.next_register.unwrap_or(0);
         let results: Vec<Value> = looped.deref(ctx).results().collect();
@@ -293,8 +288,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Erase each op after the iteration loop `looped` in the outer loop's
     /// body, the iterations its breakless body erases with the outer loop's
-    /// break, and forget what the walk recorded of them: their calls,
-    /// lifecycle sites, and constructions. The instances their calls
+    /// break, and forget what the walk recorded of them: their calls and
+    /// lifecycle sites. The instances their calls
     /// demanded stay on the shared worklist.
     fn erase_later_iterations(&mut self, looped: Ptr<Operation>) {
         let ctx = &*self.ctx;
@@ -308,10 +303,6 @@ impl Instantiation<'_, '_, '_, '_> {
         self.lifecycle.retain(|site| !erased.contains(site));
         self.postludes
             .retain(|postlude| !erased.contains(&postlude.call().get_operation()));
-        self.constructions
-            .retain(|built| !erased.contains(&built.constant.get_operation()));
-        self.pending
-            .retain(|pending| !erased.contains(&pending.constant.get_operation()));
         for op in later.into_iter().rev() {
             Operation::erase(op, self.ctx);
         }

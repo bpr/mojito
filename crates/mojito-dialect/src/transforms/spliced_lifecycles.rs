@@ -20,8 +20,7 @@
 //!    ([`lower_drop`]), as drop elaboration lowers it;
 //! 3. each destroy through `Deinitable.__deinit__`'s witness at a closed
 //!    type is its destructor's call, on the reference or on the element
-//!    read through it, or `none`, as `lower_pointer_consumes` lowers the
-//!    destroy the binding folds the call to ([`lower_destroy`], decided by
+//!    read through it, or `none` ([`lower_destroy`], decided by
 //!    [`destroy_lowering`] outside an instance);
 //! 4. each `mojito.value_copy` and `mojito.value_move` whose type names its
 //!    `__copyinit__` or `__moveinit__` is that constructor's call, the
@@ -231,8 +230,7 @@ fn lower_drops(
 }
 
 /// Lower each destroy through `Deinitable.__deinit__`'s witness at a closed
-/// type, as MIR's `lower_pointer_consumes` lowers the destroy its binding
-/// folds the call to, outside an instance: the destructor's call, the
+/// type as a destroy outside an instance lowers: the destructor's call, the
 /// element read through the reference when it is register-passable, or
 /// `none` when destroying it runs no code ([`destroy_lowering`]).
 ///
@@ -250,7 +248,6 @@ fn lower_destroys(
         register_passable: &|ty| declarations.register_passable(ty),
         runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
         instance: false,
-        lowered: true,
     };
     for op in mir_ordered_ops(ctx, function) {
         let Some(call) = destroy_witness(ctx, op) else {

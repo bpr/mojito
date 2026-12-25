@@ -456,9 +456,7 @@ fn materializes_on_demand(path: &str, roots: impl FnOnce(Vec<String>) -> Vec<Str
     let declarations = compiled.declarations();
     let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
     let own = module_ops::names(&ctx, module);
-    let locate = |span: &_| compiled.source_point(span);
-    let mut generators =
-        GeneratorModule::of_module(&ctx, module, declarations, &locate, None).unwrap();
+    let mut generators = GeneratorModule::of_module(&ctx, module, declarations, None).unwrap();
     let mut reached = Vec::new();
     let mut work = roots(own.clone());
     let mut seen = std::collections::HashSet::new();
@@ -522,9 +520,8 @@ fn a_package_body_materializes_once() {
         .unwrap();
     let bodies = &compiled.imported_package().unwrap().bodies;
     let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
-    let locate = |span: &_| compiled.source_point(span);
     let mut module =
-        GeneratorModule::of_module(&ctx, module, compiled.declarations(), &locate, None).unwrap();
+        GeneratorModule::of_module(&ctx, module, compiled.declarations(), None).unwrap();
     let main = module.function("main").expect("the program's own body");
     assert_eq!(
         module.materialize(&mut ctx, bodies, "main").unwrap(),
@@ -1198,8 +1195,7 @@ fn elaborates_a_reflected_name_list_read_whole() {
 }
 
 /// A reflected name list read whole in a lifted body with no slot, which
-/// is both forms, is built by lowered ops, the only form the elaborator
-/// imports, so the program elaborates whole.
+/// is both forms, is built by lowered ops, so the program elaborates whole.
 #[test]
 fn elaborates_a_name_list_construction_in_a_body_of_both_forms() {
     let path = "assets/ok/list_reflected_fields.mojo";

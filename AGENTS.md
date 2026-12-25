@@ -30,9 +30,9 @@ remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
 that every pass up to the elaborator runs on in place, and an imported
 package's bodies are such ops in the package's own context, cloned into a
-program that reaches them. MIR is no program's form: the elaborator builds
-a constant's construction in it, and `mojito-mir` keeps the names the
-dialects took over, until the `waist-w4c` tracks of the roadmap delete it. The
+program that reaches them. MIR is no program's form, and no op is built from
+it: `mojito-mir` keeps the names the dialects took over, until the
+`waist-w4c-retire` track of the roadmap deletes it. The
 serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
 elaborates as `run` does. Nothing prints MIR, and an artifact of the old
@@ -88,8 +88,8 @@ mojito-ir          the values an op holds, below MIR and the dialects
                    (registers, constants, places, locations, core rows),
                    and the ownership, call, inlining, and folding rules
                    both crates' passes read (declares nothing)
-mojito-mir         the MIR instructions the elaborator imports as ops, and
-                   their verifier (no lowering, no text)
+mojito-mir         the MIR instructions and their verifier, which no pass
+                   builds a program in (no lowering, no text)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)

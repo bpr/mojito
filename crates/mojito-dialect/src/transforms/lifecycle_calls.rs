@@ -55,6 +55,7 @@ use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::types::NoneType;
 use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
@@ -81,7 +82,7 @@ pub enum CopySource {
 }
 
 /// What a destroy through `Deinitable.__deinit__`'s witness lowers to
-/// ([`lower_destroy`]), as MIR's `lower_pointer_consumes` decides it.
+/// ([`lower_destroy`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destroy {
     /// The call of `destructor`, on the reference or, `reading`, on the
@@ -230,10 +231,9 @@ pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation
 /// The destroy `call` lowered as `destroy` says, in its place.
 ///
 /// `call` is a `kgen.call_param` of `Deinitable.__deinit__`'s witness on
-/// the reference to its element, lowered as MIR's `lower_pointer_consumes`
-/// lowers the destroy it folds to. A destructor's call takes the call's result. A read of the element
-/// through the reference is a `pop.load`, its register minted with the
-/// result's span. `none` stands for the result where no call is made, after
+/// the reference to its element. A destructor's call takes the call's
+/// result. A read of the element through the reference is a `pop.load`, its
+/// register minted with the result's span. `none` stands for the result where no call is made, after
 /// the read element's drop.
 ///
 /// # Errors
@@ -335,6 +335,16 @@ pub fn lower_move(
     call.get_operation().insert_before(ctx, site);
     Operation::erase(site, ctx);
     call
+}
+
+/// The callee attribute of a call of the member instance `instance`, which
+/// takes its instance's type once the elaborator rebuilds the module.
+pub fn member_symbol(ctx: &Context, instance: &str) -> FuncSymbolAttr {
+    FuncSymbolAttr {
+        symbol: instance.to_string(),
+        arguments: Vec::new(),
+        signature: NoneType::get(ctx).into(),
+    }
 }
 
 /// What a copy constructor's call passes for the value `op` copies.

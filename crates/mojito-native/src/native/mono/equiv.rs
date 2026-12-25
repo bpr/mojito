@@ -5,7 +5,6 @@
 use super::*;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
-use mojito_types::types::{simd_storage, storage_simd};
 
 /// Field-list equivalence for name-colliding struct instances: strict
 /// structural equality except that pointer types collapse (one opaque
@@ -58,24 +57,6 @@ pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
         ) => a_size == b_size && ty_equivalent(a, b),
         _ => a == b,
     }
-}
-
-pub(super) fn function_constant_values(function: &MirFunction) -> HashMap<u32, CtValue> {
-    let instructions = nested_instructions(&function.body);
-    let definitions = ConstantDefinitions::new(&instructions);
-    function
-        .reg_types
-        .keys()
-        .filter_map(|reg| {
-            register_constant(
-                &function.reg_types,
-                &definitions,
-                Reg(*reg),
-                &mut HashSet::new(),
-            )
-            .map(|value| (*reg, value))
-        })
-        .collect()
 }
 
 /// How many leading method `param_decls` restate the owner struct's own
@@ -340,128 +321,4 @@ pub(super) fn peel_refs(ty: &Ty) -> &Ty {
         ty = &reference.referent;
     }
     ty
-}
-
-pub(super) fn reg_ty<'a>(
-    function: &'a MirFunction,
-    reg: Reg,
-    owner: &str,
-) -> Result<&'a Ty, MonoError> {
-    function.reg_types.get(&reg.0).ok_or_else(|| MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: Some(owner.to_string()),
-        construct: format!("register r{} lacks a concrete type", reg.0),
-    })
-}
-
-/// The instructions of one body that may define a register's constant (a
-/// `const`, a literal materialization, or a one-field `struct.create`), in
-/// body order, by result register: a constant scan reads only a register's
-/// own definitions.
-struct ConstantDefinitions<'a> {
-    by_dest: HashMap<u32, Vec<&'a MirInstr>>,
-}
-
-impl<'a> ConstantDefinitions<'a> {
-    fn new(instructions: &[&'a MirInstr]) -> Self {
-        let mut by_dest: HashMap<u32, Vec<&'a MirInstr>> = HashMap::new();
-        for instruction in instructions {
-            let (MirInstr::Const { dest, .. }
-            | MirInstr::MaterializeLiteral { dest, .. }
-            | MirInstr::MakeStruct { dest, .. }) = instruction
-            else {
-                continue;
-            };
-            by_dest.entry(dest.0).or_default().push(instruction);
-        }
-        Self { by_dest }
-    }
-
-    /// The candidate definitions of `reg`, in body order.
-    fn of(&self, reg: Reg) -> impl Iterator<Item = &'a MirInstr> + '_ {
-        self.by_dest.get(&reg.0).into_iter().flatten().copied()
-    }
-}
-
-/// The compile-time value `reg` holds when `definitions` define it by a
-/// constant, directly, through a literal materialization, or as the
-/// `SIMD` created over a constant storage (`StructCreateOp::fold`).
-fn register_constant(
-    reg_types: &HashMap<u32, Ty>,
-    definitions: &ConstantDefinitions<'_>,
-    reg: Reg,
-    visiting: &mut HashSet<u32>,
-) -> Option<CtValue> {
-    if !visiting.insert(reg.0) {
-        return None;
-    }
-    definitions
-        .of(reg)
-        .find_map(|instr| match instr {
-            MirInstr::Const { dest, k } if *dest == reg => Some(match k {
-                Const::Int(value) => Some(CtValue::Int(*value)),
-                Const::IntLiteral(literal) => literal.to_i64().map(CtValue::Int),
-                Const::Float(value) => Some(CtValue::Float(value.to_bits())),
-                Const::Bool(value) => Some(CtValue::Bool(*value)),
-                Const::Dtype(value) => Some(CtValue::Dtype(*value)),
-                Const::Function(function) => Some(CtValue::FuncSymbol(
-                    mojito_types::ct::FuncSymbolRef::bare(function.as_str()),
-                )),
-                // A reified type argument names its struct as a string.
-                Const::Str(text) => Some(CtValue::Str(text.clone())),
-                Const::Value(value) if k.is_folded_scalar() => Some(value.clone()),
-                // A closed parameter attribute's register, at a call that
-                // carries no instantiated arguments, is its value.
-                Const::Value(value @ CtValue::Struct { .. })
-                    if value.is_folded_parameter_argument() =>
-                {
-                    Some(value.clone())
-                }
-                _ => None,
-            }),
-            // A literal takes the value of the type it materializes to (`4`
-            // bound to a `Float64`-typed binder is `4.0`).
-            MirInstr::MaterializeLiteral {
-                dest,
-                value,
-                target,
-            } if *dest == reg => Some(
-                literal_constant(definitions, *value)
-                    .and_then(|literal| {
-                        storage_simd(target).and_then(|t| literal.materialize_as(&t))
-                    })
-                    .or_else(|| register_constant(reg_types, definitions, *value, visiting)),
-            ),
-            MirInstr::MakeStruct { dest, fields }
-                if *dest == reg
-                    && fields.len() == 1
-                    && reg_types
-                        .get(&dest.0)
-                        .is_some_and(|ty| simd_storage(ty).is_some()) =>
-            {
-                Some(register_constant(
-                    reg_types,
-                    definitions,
-                    fields[0],
-                    visiting,
-                ))
-            }
-            _ => None,
-        })
-        .flatten()
-}
-
-/// The literal constant `reg` holds, unmaterialized.
-fn literal_constant(definitions: &ConstantDefinitions<'_>, reg: Reg) -> Option<CtValue> {
-    definitions.of(reg).find_map(|instr| match instr {
-        MirInstr::Const {
-            dest,
-            k: Const::IntLiteral(literal),
-        } if *dest == reg => Some(CtValue::IntLiteral(literal.clone())),
-        MirInstr::Const {
-            dest,
-            k: Const::FloatLiteral(literal),
-        } if *dest == reg => Some(CtValue::FloatLiteral(literal.clone())),
-        _ => None,
-    })
 }

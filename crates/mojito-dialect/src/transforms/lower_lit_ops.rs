@@ -254,8 +254,7 @@ fn lower_named_drops(
 }
 
 /// Lower each consuming load through a pointer of `function` at index 0
-/// as MIR's `lower_pointer_consumes` does outside an instance, its memory
-/// `lowered` or not: how many went.
+/// outside an instance, its memory `lowered` or not: how many went.
 ///
 /// A take is the read of its element through the untracked reference its
 /// pointer is ([`untracked_reference`]): a `lit.ref.load` before memory is
@@ -276,7 +275,6 @@ pub(crate) fn lower_consumes(
         register_passable: &|ty| declarations.register_passable(ty),
         runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
         instance: false,
-        lowered,
     };
     let read = |ctx: &mut Context, reference: Value, ty: TypeHandle| {
         if lowered {

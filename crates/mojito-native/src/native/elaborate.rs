@@ -83,7 +83,7 @@
 //! pin's words, and the types are judged equal as LLVM translation sees
 //! them (R514), by the shared judgment
 //! (`Specializer::rebind_types_agree`). It runs after the loops are
-//! unrolled and before the instance's own constructions are minted.
+//! unrolled.
 //!
 //! A call passes a pack whole, as upstream's call passes the
 //! `VariadicPack`; a witness or method call keeps its spread when it
@@ -96,10 +96,10 @@
 //!
 //! A parameter constant built at run time, a reflected name list read at
 //! an `Array`, is that construction instead
-//! ([`Specializer::construct_constant`]): the list-literal initializer's
-//! call over the names, over registers past the instance's own, each call
-//! it makes bound and its instance demanded. Its ops replace the constant
-//! once the walk ends (`GeneratorModule::import_ops`).
+//! ([`Specializer::constant_display`]): the ops of a display of the names,
+//! a call of the list-literal initializer among them, take the constant's
+//! place (`mojito_dialect::transforms::list_displays`), each processed where
+//! the walk met it as any op of the body is.
 //!
 //! A struct type an instance holds concretizes to the struct instance the
 //! module declares, as upstream's types name their instance: each accepted
@@ -128,16 +128,16 @@
 //! destructor's `kgen.call`, as upstream's `concretizeCallee`
 //! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on
 //! the element read through it, or `none`. One left to destroy by its
-//! parts, of `Variant` storage, is written by the shared code
-//! ([`Specializer::destroy_storage_by_parts`], [`by_parts`]): once every
+//! parts, of `Variant` storage, is written so
+//! ([`Specializer::storage_destruction`], [`by_parts`]): once every
 //! destroy is lowered and before the drops, its storage is read and each
 //! payload whose destroy runs code is destroyed under a `variant.is` test,
 //! through its destructor's call. Upstream makes those tests in library
 //! code (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
 //!
 //! A construction through an initializer's witness (`T()`, `Ts[i]()`,
-//! `T(copy=x)`) is folded by the shared code
-//! ([`Specializer::construct_initializer`], [`initializers`]): once before
+//! `T(copy=x)`) is folded by the rule `inline-parametric` folds it by
+//! ([`Specializer::initializer_construction`], [`initializers`]): once before
 //! the walk, over the whole body, for each one the instance's bindings
 //! close, and once per `comptime for` clone, after its walk, for those its
 //! iteration closes. It becomes a scalar's zero, the member's `kgen.call`,
@@ -197,7 +197,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::{mir_ordered_ops, value_register};
+use mojito_dialect::export::mir_ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
@@ -223,10 +223,9 @@ use mojito_dialect::kgen::ops::{
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::DeferredType;
-use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
-use mojito_dialect::location::{locate_imported, locate_unlocated};
-use mojito_dialect::lowering_detail::PlacementFor;
+use mojito_dialect::location::locate_unlocated;
+use mojito_dialect::lowering_detail::{Placement, PlacementFor};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
 use mojito_dialect::mojito::foreign::{
@@ -273,22 +272,23 @@ use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
 use mojito_dialect::transforms::lifecycle_calls::{
     Destroy, LoweredDestroy, copy_source, destroy_witness, fold_destroy_witness, forward,
-    lower_copy, lower_destroy, lower_drop, lower_move, spill_copied_value,
+    lower_copy, lower_destroy, lower_drop, lower_move, member_symbol, spill_copied_value,
 };
+use mojito_dialect::transforms::list_displays::construct_display;
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_mir::mir::{
-    Const, DestroyLowering, MirDeclarations, MirFunction, Reg, SourcePoint, is_destroy_requirement,
+    Const, DestroyLowering, MirDeclarations, SourcePoint, is_destroy_requirement,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_simd_message};
 
 use crate::native::mono::{
-    Bindings, Blocker, CallFacts, CallReceiver, Closed, Construction, DirectBinding,
+    Bindings, Blocker, CallFacts, CallReceiver, Closed, ConstantDisplay, DirectBinding,
     DirectReceiver, ElaborationCounts, InstanceKey, MonoError, MonoErrorKind, Specializer,
     calls_operator_method, on_elaborator_stack,
 };
@@ -536,8 +536,8 @@ pub fn elaborate_module(
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
-        let place = place.map(|(place, reader)| (place as _, reader));
-        let elaborated = GeneratorModule::of_module(ctx, module, declarations, locate, place)
+        let placement = place.map(|(place, reader)| Placement::of(reader, place, locate));
+        let elaborated = GeneratorModule::of_module(ctx, module, declarations, placement)
             .map_err(|error| MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: None,
@@ -704,8 +704,6 @@ fn build(
         lifecycle: Vec::new(),
         references: Vec::new(),
         next_register: None,
-        constructions: Vec::new(),
-        pending: Vec::new(),
         initializers: Vec::new(),
         postludes: Vec::new(),
         callables: HashMap::new(),
@@ -850,42 +848,16 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// The register the next construction counts from, once one is built
     /// or a `comptime if` spliced ([`Self::prime_registers`]).
     next_register: Option<u32>,
-    /// Each construction met, built once the walk ends.
-    constructions: Vec<Built>,
-    /// Each construction the walk of the body or clone it is in has met,
-    /// minted once that walk ends ([`Self::mint_constructions`]).
-    pending: Vec<Pending>,
     /// Each initializer witness call the walk of the clone it is in has
     /// met, folded once that walk ends ([`Self::fold_clone_initializers`]).
     initializers: Vec<PendingInitializer>,
-    /// Each postlude a call the walk bound needs, minted once the
-    /// constructions are ([`Self::mint_postludes`]): a result adapter's read
+    /// Each postlude a call the walk bound needs, minted once the walk ends
+    /// ([`Self::mint_postludes`]): a result adapter's read
     /// of the reference its member returns, and a `deinit` receiver's spill.
     postludes: Vec<method_calls::Postlude>,
     /// The body each function value the walk named stands for, which a call
     /// through it calls ([`Self::process_call_indirect`]).
     callables: HashMap<Value, String>,
-}
-
-/// A constant built at run time, met by the walk, whose construction
-/// waits for the walk of its body or clone to end: a body's after the
-/// loops it unrolls and a clone's after the loops nested in it.
-struct Pending {
-    constant: ParamConstantOp,
-    /// The constant's closed value and the type it is read at.
-    value: (Const, Ty),
-    bindings: Bindings,
-}
-
-/// The construction built in place of a constant
-/// ([`Specializer::construct_constant`]).
-struct Built {
-    constant: ParamConstantOp,
-    /// The register the constant's result is named after.
-    dest: u32,
-    fragment: Box<MirFunction>,
-    /// The instance each call of the fragment names.
-    callees: Vec<Option<String>>,
 }
 
 /// An instance the elaborator made.
@@ -910,7 +882,7 @@ impl Accepted {
     }
 }
 
-impl Instantiation<'_, '_, '_, '_> {
+impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// The instance of its template, demanded under `bindings`, as a
     /// detached `kgen.func`; `None` when it is refused, its refusals
     /// recorded.
@@ -993,11 +965,6 @@ impl Instantiation<'_, '_, '_, '_> {
         if self.refusals.is_empty() {
             self.discharge_rebinds(instance)?;
             self.check_lane_gathers(instance)?;
-        }
-        let pending = std::mem::take(&mut self.pending);
-        self.mint_constructions(pending)?;
-        if self.refusals.is_empty() {
-            self.build_constructions();
         }
         if self.refusals.is_empty() {
             self.mint_postludes(instance);
@@ -1103,8 +1070,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Lower each lifecycle op the walk met to the call of the member its type
     /// names in the instance, in turn: every destroy first, in MIR's order
-    /// (`lower_instance_consumes`), then each one destroyed by its parts
-    /// (`destroy_storage_by_parts`, [`Self::destroy_by_parts`]), then every drop
+    /// ([`Self::lower_destroy_site`]), then each one destroyed by its parts
+    /// ([`Self::destroy_by_parts`]), then every drop
     /// ([`Self::lower_drop_site`]), then every copy and move (`lower_move`,
     /// `lower_copy`),
     /// then each copy constructor's call taking a memory-only value in a
@@ -1168,7 +1135,7 @@ impl Instantiation<'_, '_, '_, '_> {
         self.destroy_by_parts(&mut rewriter, by_parts)?;
         // A copy of `Variant` storage naming no constructor whose copy runs
         // code copies its payload by the constructor each alternative
-        // names, in MIR's order (`copy_storage_by_parts`).
+        // names, in MIR's order ([`Self::copy_by_parts`]).
         let (mut copies, named): (Vec<_>, Vec<_>) =
             named.into_iter().partition(|(site, ty, member)| {
                 member.is_none()
@@ -1475,9 +1442,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Judge and erase every `kgen.rebind` of `instance` once its walk has
     /// closed every type, as upstream's `processRebindOp`
-    /// (`Elaborator.cpp:235`) does, after the loops are unrolled and before
-    /// the instance's own constructions are minted: the values the rewrite
-    /// mints take the registers past the instance's. A mismatch fails the
+    /// (`Elaborator.cpp:235`) does, after the loops are unrolled: the
+    /// values the rewrite mints take the registers past the instance's. A mismatch fails the
     /// run in the pin's words ([`Specializer::rebind_mismatch`]); a shape no
     /// program reaches is refused.
     fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
@@ -1565,79 +1531,79 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Walk the ops of `block`: close each block argument's and each result's
-    /// type under `bindings`, then process the op by its kind: close a
-    /// parameter constant, decide an assertion, bind a direct call, decide a
-    /// `comptime if` and splice its taken arm ([`Self::process_comptime_if`]),
-    /// and refuse each other construct. The walk ends where a taken arm leaves
-    /// the block. A refused op's regions are not walked, since they are
-    /// elaborated only once the op is decided (each iteration of a
-    /// `comptime for`), nor is what follows a refused compile-time op one of
-    /// whose regions may leave the block.
+    /// Walk the ops of `block`: close each block argument's type under
+    /// `bindings`, then process each op ([`Self::process`]). The walk ends
+    /// where a taken arm leaves the block. A refused op's regions are not
+    /// walked, since they are elaborated only once the op is decided (each
+    /// iteration of a `comptime for`), nor is what follows a refused
+    /// compile-time op one of whose regions may leave the block.
     fn walk_block(&mut self, block: Ptr<BasicBlock>, bindings: &Bindings) -> Result<(), MonoError> {
         let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
         for argument in arguments {
             self.close_value_type(argument, bindings)?;
         }
         let ops: Vec<_> = block.deref(self.ctx).iter(self.ctx).collect();
-        for inner in ops {
-            let results: Vec<Value> = inner.deref(self.ctx).results().collect();
-            for result in results {
-                self.close_value_type(result, bindings)?;
-            }
-            match classify(self.ctx, self.params, inner) {
-                Site::Generic => self.process_generic(inner, bindings)?,
-                Site::Call(call) => self.bind_call(call, bindings)?,
-                Site::CallIndirect(call) => self.process_call_indirect(call, bindings)?,
-                Site::MethodCall(op) => {
-                    if !self.process_method_call(op, bindings)? {
-                        self.process_generic(op, bindings)?;
-                    }
-                }
-                Site::Constant(constant) => {
-                    if self.process_constant(constant, bindings)? {
-                        self.process_attributes(inner, bindings)?;
-                    }
-                }
-                Site::GlobalConstant(global) => {
-                    self.process_global_constant(global, bindings)?;
-                }
-                Site::Closure(closure) => self.process_closure(closure, bindings)?,
-                Site::Assert(assert) => self.process_assert(assert, bindings)?,
-                Site::ComptimeIf(op) => {
-                    if self.process_comptime_if(op, bindings)? == Flow::Ends {
-                        break;
-                    }
-                }
-                Site::ComptimeFor(op) => {
-                    if self.process_comptime_for(op, bindings)? == Flow::Ends {
-                        break;
-                    }
-                }
-                Site::Shuffle(shuffle) => {
-                    if self.process_shuffle(shuffle, bindings)? {
-                        self.process_attributes(inner, bindings)?;
-                    }
-                }
-                Site::PointerConvert => {
-                    self.process_attributes(inner, bindings)?;
-                    repick_pointer_conversion(self.ctx, inner);
-                }
-                Site::FieldGet(field) => {
-                    self.check_field_get(field);
-                    self.process_attributes(inner, bindings)?;
-                }
-                Site::Lifecycle(site) => self.lifecycle.push(site),
-                Site::Destroy(call) => self.process_destroy(call, bindings)?,
-                Site::Initializer(call) => self.initializers.push(PendingInitializer {
-                    call,
-                    bindings: bindings.clone(),
-                    at: self.lifecycle.len(),
-                }),
-                Site::Refused(construct, detail) => self.refuse(construct, detail),
+        for op in ops {
+            if self.process(op, bindings)? == Flow::Ends {
+                break;
             }
         }
         Ok(())
+    }
+
+    /// Process `op` by its kind, as upstream's `processOp` does
+    /// (`Elaborator.cpp:1718`), each result's type closed under `bindings`
+    /// first: close a parameter constant, decide an assertion, bind a direct
+    /// call, decide a `comptime if` and splice its taken arm
+    /// ([`Self::process_comptime_if`]), and refuse each other construct.
+    /// Whether its block goes on past it.
+    fn process(&mut self, op: Ptr<Operation>, bindings: &Bindings) -> Result<Flow, MonoError> {
+        let results: Vec<Value> = op.deref(self.ctx).results().collect();
+        for result in results {
+            self.close_value_type(result, bindings)?;
+        }
+        match classify(self.ctx, self.params, op) {
+            Site::Generic => self.process_generic(op, bindings)?,
+            Site::Call(call) => self.bind_call(call, bindings)?,
+            Site::CallIndirect(call) => self.process_call_indirect(call, bindings)?,
+            Site::MethodCall(op) => {
+                if !self.process_method_call(op, bindings)? {
+                    self.process_generic(op, bindings)?;
+                }
+            }
+            Site::Constant(constant) => {
+                if self.process_constant(constant, bindings)? {
+                    self.process_attributes(op, bindings)?;
+                }
+            }
+            Site::GlobalConstant(global) => self.process_global_constant(global, bindings)?,
+            Site::Closure(closure) => self.process_closure(closure, bindings)?,
+            Site::Assert(assert) => self.process_assert(assert, bindings)?,
+            Site::ComptimeIf(op) => return self.process_comptime_if(op, bindings),
+            Site::ComptimeFor(op) => return self.process_comptime_for(op, bindings),
+            Site::Shuffle(shuffle) => {
+                if self.process_shuffle(shuffle, bindings)? {
+                    self.process_attributes(op, bindings)?;
+                }
+            }
+            Site::PointerConvert => {
+                self.process_attributes(op, bindings)?;
+                repick_pointer_conversion(self.ctx, op);
+            }
+            Site::FieldGet(field) => {
+                self.check_field_get(field);
+                self.process_attributes(op, bindings)?;
+            }
+            Site::Lifecycle(site) => self.lifecycle.push(site),
+            Site::Destroy(call) => self.process_destroy(call, bindings)?,
+            Site::Initializer(call) => self.initializers.push(PendingInitializer {
+                call,
+                bindings: bindings.clone(),
+                at: self.lifecycle.len(),
+            }),
+            Site::Refused(construct, detail) => self.refuse(construct, detail),
+        }
+        Ok(Flow::Continues)
     }
 
     /// Close the types and attributes of `op` and walk its regions, as
@@ -1809,7 +1775,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// applies run ([`Self::answered`]), or the refusal of one whose
     /// fragment reaches a refused instance, or of one the instance leaves
     /// open. A value built at run time is its construction instead
-    /// ([`Self::construct_constant`]). Whether it closed to a constant.
+    /// ([`Self::construct_display`]). Whether it closed to a constant.
     fn process_constant(
         &mut self,
         constant: ParamConstantOp,
@@ -1862,15 +1828,9 @@ impl Instantiation<'_, '_, '_, '_> {
             Ok(Some(k)) => k,
         };
         if let Some(ty) = &ty
-            && Specializer::constructs_constant(&k, ty)
-            && value_register(self.ctx, result).is_ok()
+            && let Some(display) = self.specializer.constant_display(&k, ty)?
         {
-            self.prime_registers(constant.get_operation());
-            self.pending.push(Pending {
-                constant,
-                value: (k, ty.clone()),
-                bindings: bindings.clone(),
-            });
+            self.construct_display(constant, &display, bindings)?;
             return Ok(false);
         }
         match import_constant(self.ctx, &k, result_type) {
@@ -1891,133 +1851,48 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Mint each of the constructions `pending` in turn, each a reflected
-    /// name list read at an `Array`
-    /// ([`Specializer::construct_constant`]), once the walk of the body or
-    /// clone that holds it ends: over registers past the instance's count,
-    /// each call it makes bound and its instance demanded. Its ops replace
-    /// the constant once the instance's walk ends
-    /// ([`Self::build_constructions`]).
-    fn mint_constructions(&mut self, pending: Vec<Pending>) -> Result<(), MonoError> {
-        for Pending {
-            constant,
-            value: (k, ty),
-            bindings,
-        } in pending
-        {
-            self.construct_constant(constant, (&k, &ty), &bindings)?;
-        }
-        Ok(())
-    }
-
-    /// Mint the construction of the closed `k` of `constant`, read at the
-    /// type `ty`. A construction whose call binds as no direct call the
-    /// elaborator makes is refused, as that call is.
-    fn construct_constant(
+    /// Build `display` in place of `constant`, over registers past the
+    /// instance's count, and process each op it makes under `bindings`, as
+    /// the walk does the ops of the body they join.
+    fn construct_display(
         &mut self,
         constant: ParamConstantOp,
-        (k, ty): (&Const, &Ty),
+        display: &ConstantDisplay<'_>,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        let ctx = &*self.ctx;
-        let result = constant.get_result(ctx);
-        let Ok(dest) = value_register(ctx, result) else {
-            return Ok(());
-        };
         self.prime_registers(constant.get_operation());
-        let first_register = self.next_register.unwrap_or(0);
-        let template = self.template.clone();
-        let construction = self.answered(|specializer| {
-            Ok(
-                match specializer.construct_constant(
-                    &template,
-                    (k, ty),
-                    bindings,
-                    (Reg(dest), first_register),
-                )? {
-                    Some(Construction::Blocked(blocker)) => Closed::Blocked(blocker),
-                    construction => Closed::Value(construction),
-                },
-            )
-        })?;
-        match construction {
-            Err((construct, detail)) => {
-                self.refuse(construct, format!("constructing `{ty}`: {detail}"));
+        let declarations = self.specializer.source_declarations();
+        let made = self.rewriting(|ctx, rewriter| {
+            construct_display(ctx, rewriter, constant, &display.view(), declarations)
+        });
+        match made {
+            Ok(ops) => {
+                for op in ops {
+                    self.process(op, bindings)?;
+                }
             }
-            Ok(None) => {}
-            Ok(Some(Construction::Built { fragment, callees })) => {
-                self.next_register = Some(fragment.n_regs);
-                self.constructions.push(Built {
-                    constant,
-                    dest,
-                    fragment,
-                    callees,
-                });
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
             }
-            Ok(Some(Construction::Blocked(_))) => {}
         }
         Ok(())
     }
 
-    /// Build each construction the walk met in place of its constant: its ops
-    /// imported before the constant, each at the constant's location and the
-    /// constant's register's span on the value defining it, each call naming
-    /// the instance it binds, and every use of the constant that value's.
-    fn build_constructions(&mut self) {
-        for built in std::mem::take(&mut self.constructions) {
-            let op = built.constant.get_operation();
-            let imported = match self.shared.generators.import_ops(
-                self.ctx,
-                &self.template,
-                &built.fragment,
-                op,
-                &HashMap::new(),
-            ) {
-                Ok(imported) => imported,
-                Err(error) => {
-                    let detail = error.disp(self.ctx).to_string();
-                    self.refuse(Construct::NotAGeneratorOp, detail);
-                    continue;
-                }
-            };
-            let ctx = &mut *self.ctx;
-            let result = built.constant.get_result(ctx);
-            let Some(&value) = imported.values.get(&built.dest) else {
-                self.refuse(
-                    Construct::NotAGeneratorOp,
-                    format!("a construction defines no `%r{}`", built.dest),
-                );
-                continue;
-            };
-            locate_imported(ctx, &imported.ops, op, Some((result, value)));
-            let calls = imported
-                .ops
-                .iter()
-                .filter_map(|&new| Operation::get_op::<CallOp>(new, ctx));
-            for (call, instance) in calls.zip(built.callees) {
-                let (Some(instance), Some(callee), Some(gap)) =
-                    (instance, call.callee(ctx), call.gap(ctx))
-                else {
-                    continue;
-                };
-                call.set_callee(
-                    ctx,
-                    FuncSymbolAttr {
-                        symbol: instance.clone(),
-                        arguments: Vec::new(),
-                        signature: callee.signature,
-                    },
-                    CallAttr {
-                        receiver: OptionalType::Absent,
-                        spread: gap.spread,
-                        param_args: Vec::new(),
-                    },
-                );
-                self.calls.push((call, instance));
-            }
-            result.replace_all_uses_with(ctx, &value);
-            Operation::erase(op, ctx);
-        }
+    /// Run `edit` with a rewriter naming the values it makes from the
+    /// instance's register count, which it advances.
+    fn rewriting<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Context, &mut PatternRewriter<'_>) -> T,
+    ) -> T {
+        let types = TrivialTypes::new(MirDeclarations::default());
+        let callees = Callees::default();
+        let constants = |_: &Context, _: Value| None;
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, self.next_register);
+        let made = edit(self.ctx, &mut rewriter);
+        self.next_register = rewriter.next_register();
+        made
     }
 
     /// Set the closed `k` back on `constant` at the closed `result_type`,
@@ -2683,7 +2558,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// of a use whose fragment reaches an instance that was refused.
     fn answered<T>(
         &mut self,
-        mut close: impl FnMut(&mut Specializer<'_>) -> Result<Closed<T>, MonoError>,
+        mut close: impl FnMut(&mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
         loop {
             match close(self.specializer)? {
@@ -3293,16 +3168,6 @@ fn applies(expr: &ParamExpr) -> bool {
     let mut applies = false;
     expr.visit(&mut |node| applies |= matches!(node.kind(), ParamKind::Apply { .. }));
     applies
-}
-
-/// The callee attribute of a call of the lifecycle member `instance`, which
-/// takes its instance's type once the module is rebuilt.
-fn member_symbol(ctx: &Context, instance: &str) -> FuncSymbolAttr {
-    FuncSymbolAttr {
-        symbol: instance.to_string(),
-        arguments: Vec::new(),
-        signature: NoneType::get(ctx).into(),
-    }
 }
 
 /// Whether the copy or move `site`'s operand has its result's type, as MIR

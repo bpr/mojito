@@ -136,14 +136,12 @@ pub(super) fn bind_explicit_value_arguments(
     decls: &[ParamDecl],
     removed: &[mojito_types::param_expr::ParamId],
     arguments: &[mojito_mir::mir::MirParamArg],
-    constant_values: &HashMap<u32, CtValue>,
     bindings: &mut Bindings,
     target: &str,
     enclosing: &Bindings,
 ) -> Result<(), MonoError> {
     let mut packs: Vec<(ParamRef, Vec<CtValue>)> = Vec::new();
-    for (declaration, value_reg, argument) in
-        mojito_mir::mir::matched_parameter_arguments(decls, arguments)
+    for (declaration, _, argument) in mojito_mir::mir::matched_parameter_arguments(decls, arguments)
     {
         match declaration {
             // A constant register is the value; an argument built from the
@@ -179,19 +177,16 @@ pub(super) fn bind_explicit_value_arguments(
                     function: Some(target.to_string()),
                     construct: format!("value parameter `{name}` is not compile-time constant"),
                 };
-                let value = match (residual, constant_values.get(&value_reg.0), &argument.expr) {
-                    (Some(residual), _, _) => residual,
-                    (None, Some(value), _) => {
-                        value_binding(value.clone()).ok_or_else(not_constant)?
-                    }
-                    (None, None, Some(expr)) if variadic => {
+                let value = match (residual, &argument.expr) {
+                    (Some(residual), _) => residual,
+                    (None, Some(expr)) if variadic => {
                         value_binding(eval_ct(expr, enclosing).map_err(|mut error| {
                             error.function.get_or_insert_with(|| target.to_string());
                             error
                         })?)
                         .ok_or_else(not_constant)?
                     }
-                    (None, None, Some(expr)) => {
+                    (None, Some(expr)) => {
                         closed_argument(expr, enclosing).map_err(|mut error| {
                             error.function.get_or_insert_with(|| target.to_string());
                             error
@@ -200,15 +195,15 @@ pub(super) fn bind_explicit_value_arguments(
                     // The checker's recorded solution for the call already
                     // bound the binder (a local `comptime` `DType` spelled in
                     // the brackets); the register is its runtime shadow.
-                    (None, None, None) if bindings.values.contains_key(&declaration.binder()) => {
+                    (None, None) if bindings.values.contains_key(&declaration.binder()) => {
                         continue;
                     }
                     // No instance of the callee reads a parameter it
                     // removed, so a runtime argument for it (a capturing
                     // callable the caller took as a runtime parameter)
                     // binds nothing.
-                    (None, None, None) if removed.contains(declaration.id()) => continue,
-                    (None, None, None) => return Err(not_constant()),
+                    (None, None) if removed.contains(declaration.id()) => continue,
+                    (None, None) => return Err(not_constant()),
                 };
                 let binder = declaration.binder();
                 if !variadic {

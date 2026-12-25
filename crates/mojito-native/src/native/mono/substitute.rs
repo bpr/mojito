@@ -1,90 +1,16 @@
 //! Binding substitution over declarations, signatures, types, and their
-//! arguments; the closing of an op's lane-mask, field-index, and
-//! variant-index attributes; and the run-time constructions a closed
-//! constant takes.
+//! arguments; and the closing of an op's lane-mask, field-index, and
+//! variant-index attributes.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::{LangItem, LangMethod};
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::AssociatedLookupError;
-use mojito_hir::hir::VarId;
-use mojito_mir::mir::variadics::FrameTables;
 use mojito_types::param_expr::ParamRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LaneMask;
 use mojito_types::types::TyKind;
 use mojito_types::types::{AddressSpaceSlot, ArraySize, FieldIndex, FuncTy, VariantIndex};
-
-/// The declarations a reflected field-name list's construction names: the
-/// list-literal initializer ([`array_display_construction`]), and the
-/// `VariadicList` it passes.
-#[derive(Clone, Copy)]
-pub(super) struct ConstructionDecls<'d, 'a> {
-    pub(super) functions: &'d Catalog<'a, MirFunctionDeclaration>,
-    pub(super) structs: &'d Catalog<'a, MirStructDeclaration>,
-}
-
-impl<'a> ConstructionDecls<'_, 'a> {
-    /// The list-literal initializer of the struct `template`, as the
-    /// checker selects it for a collection display.
-    fn list_literal_constructor(self, template: &str) -> Option<&'a str> {
-        let constructors = format!("{template}.__init__");
-        self.functions.prefixed(&constructors).find(|symbol| {
-            mojito_symbol::symbol::lifecycle_constructor(symbol) == Some((template, "__init__"))
-                && self.functions.get(symbol).is_some_and(|declaration| {
-                    mojito_symbol::symbol::is_list_literal_constructor(
-                        &declaration.param_names,
-                        declaration.variadic.is_some(),
-                    )
-                })
-        })
-    }
-
-    /// The declared lists the `VariadicList` a list-literal initializer
-    /// takes is built over.
-    fn list_decls(self) -> mojito_mir::mir::variadics::ListDecls<'a> {
-        mojito_mir::mir::variadics::ListDecls {
-            list: self
-                .structs
-                .get(LangItem::VariadicList.linked())
-                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
-            constructor: self
-                .functions
-                .get(LangMethod::VariadicListInit.symbol())
-                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
-        }
-    }
-}
-
-/// The register and slot tables of the function an instance's
-/// construction of a parameter value extends.
-pub(super) struct FrameSlots<'a> {
-    pub(super) n_regs: &'a mut u32,
-    pub(super) reg_types: &'a mut HashMap<u32, Ty>,
-    pub(super) n_vars: &'a mut usize,
-    pub(super) var_names: &'a mut Vec<String>,
-    pub(super) var_tys: &'a mut HashMap<VarId, Ty>,
-    /// Whether the function is lowered MIR ([`FrameTables::lowered`]).
-    pub(super) lowered: bool,
-}
-
-impl FrameTables for FrameSlots<'_> {
-    fn fresh_register(&mut self, ty: Ty) -> Reg {
-        fresh_register(ty, self.n_regs, self.reg_types)
-    }
-
-    fn fresh_slot(&mut self, name: String, ty: Ty) -> VarId {
-        let slot = VarId::try_from(*self.n_vars).expect("variable count fits a VarId");
-        *self.n_vars += 1;
-        self.var_names.push(name);
-        self.var_tys.insert(slot, ty);
-        slot
-    }
-
-    fn lowered(&self) -> bool {
-        self.lowered
-    }
-}
 
 /// What answers a `conforms_to` query at the instance a substitution
 /// builds: whether the subject conforms to the named trait, or `None` for a
@@ -928,52 +854,6 @@ fn erases_whole(arg: &TyArg, bindings: &Bindings) -> bool {
     }
 }
 
-/// The reflected field-name list a parameter constant `k` read at `ty` is
-/// constructed from rather than read as a constant: a tuple of names read
-/// at an `Array` ([`array_display_construction`]), as
-/// `reflect[T].field_names()` answers. A display constant is the frozen
-/// `Array` its lifted application built, read as any other constant.
-pub(super) fn constructed_parameter_constant(k: &Const, ty: &Ty) -> Option<CtValue> {
-    match k {
-        Const::Value(value @ CtValue::Tuple(names))
-            if array_instance_parts(ty).is_some()
-                && names.iter().all(|name| matches!(name, CtValue::Str(_))) =>
-        {
-            Some(value.clone())
-        }
-        _ => None,
-    }
-}
-
-/// The run-time construction of the parameter value `value`, of the concrete
-/// type `ty`, into `dest`: a reflected field-name list at an `Array` is the
-/// list-literal initializer over its names (the call a display `[a, b]`
-/// lowers to), and any other value its typed constant
-/// ([`Const::of_parameter_value`]). Each register and slot it mints is
-/// typed as the instance's `bindings` spell it, so the `VariadicList` the
-/// initializer takes is the instance the initializer's parameter names.
-pub(super) fn array_display_construction(
-    dest: Reg,
-    value: &CtValue,
-    ty: &Ty,
-    frame: &mut FrameSlots<'_>,
-    (decls, bindings): (ConstructionDecls, &Bindings),
-) -> Result<Vec<MirInstr>, MonoError> {
-    let (first_register, first_slot) = (*frame.n_regs, *frame.n_vars);
-    let instrs = parameter_value_construction(dest, value, ty, frame, decls)?;
-    for register in first_register..*frame.n_regs {
-        if let Some(minted) = frame.reg_types.get_mut(&register) {
-            *minted = substitute_ty(minted, bindings)?;
-        }
-    }
-    for slot in first_slot..*frame.n_vars {
-        let slot = VarId::try_from(slot).expect("variable count fits a VarId");
-        if let Some(minted) = frame.var_tys.get_mut(&slot) {
-            *minted = substitute_ty(minted, bindings)?;
-        }
-    }
-    Ok(instrs)
-}
 /// `ty` with each `conforms_to` query it holds answered by `conforms`, as
 /// a substitution answers them before it substitutes the type.
 pub(super) fn answer_type_conformances(
@@ -1004,17 +884,6 @@ pub(super) fn answer_arg_conformances(
         })
         .map(TyArg::expr)
         .map_err(|error| unsupported_param(&error))
-}
-
-/// The elaborator's bindings decide a construction as its instance's
-/// substitution does: a pack element's index evaluates under them, and a
-/// selected element closes through them.
-impl mojito_mir::mir::ConstructionTypes for Bindings {
-    type Error = MonoError;
-
-    fn close(&self, ty: &Ty) -> Result<Ty, MonoError> {
-        substitute_ty(ty, self)
-    }
 }
 
 /// The failure of an initializer witness call of `witness` an instance
@@ -1205,73 +1074,9 @@ fn declared_associated_type(
     substitute_ty(&template, &member_bindings).map(Some)
 }
 
-/// The construction [`array_display_construction`] makes, its minted
-/// types as the template declarations spell them.
-fn parameter_value_construction(
-    dest: Reg,
-    value: &CtValue,
-    ty: &Ty,
-    frame: &mut FrameSlots<'_>,
-    decls: ConstructionDecls,
-) -> Result<Vec<MirInstr>, MonoError> {
-    let unsupported = || MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: format!("constructing the parameter value `{value}` at `{ty}`"),
-    };
-    match value {
-        CtValue::Tuple(elements) if let Some((element, length)) = array_instance_parts(ty) => {
-            if usize::try_from(length).ok() != Some(elements.len()) {
-                return Err(unsupported());
-            }
-            let constructor = decls
-                .list_literal_constructor(LangItem::Array.linked())
-                .ok_or_else(unsupported)?;
-            let owned = decls.functions.get(constructor).is_some_and(|declaration| {
-                declaration.variadic_convention == Some(mojito_ast::ast::ArgConvention::Var)
-            });
-            let parts = elements.iter().map(|value| (value, element.clone()));
-            let (mut instrs, args) = constructed_parts(parts, frame, decls)?;
-            instrs.extend(array_literal_construction(
-                dest,
-                (constructor, owned),
-                decls.list_decls(),
-                element,
-                args,
-                length,
-                frame,
-            ));
-            Ok(instrs)
-        }
-        _ => {
-            let k = Const::of_parameter_value(value, Some(ty)).ok_or_else(unsupported)?;
-            Ok(vec![MirInstr::Const { dest, k }])
-        }
-    }
-}
-
-/// Construct each part of a parameter value at its type into a fresh
-/// register: the instructions, and the registers in order.
-fn constructed_parts<'v>(
-    parts: impl IntoIterator<Item = (&'v CtValue, Ty)>,
-    frame: &mut FrameSlots<'_>,
-    decls: ConstructionDecls,
-) -> Result<(Vec<MirInstr>, Vec<Reg>), MonoError> {
-    let mut instrs = Vec::new();
-    let mut args = Vec::new();
-    for (part, part_ty) in parts {
-        let arg = frame.fresh_register(part_ty.clone());
-        instrs.extend(parameter_value_construction(
-            arg, part, &part_ty, frame, decls,
-        )?);
-        args.push(arg);
-    }
-    Ok((instrs, args))
-}
-
 /// The element type and length of an `Array` instance, a mono-named one
 /// included.
-fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
+pub(super) fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
     let (name, arguments) = ty.kind().as_non_simd_struct()?;
     if nominal_template(name) != LangItem::Array.linked() {
         return None;
@@ -1282,100 +1087,6 @@ fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
         }
         _ => None,
     }
-}
-
-/// The list-literal initializer call over `elements` of type `element`, as
-/// MIR lowers a display: the call builds the `VariadicList` over the
-/// elements (`owned` for the initializer's `var` collector, each element
-/// then the list's), calling the list's `@implicit` constructor on their
-/// array, and passes it, `__list_literal__` (a `NoneType` built
-/// from `None`) selects the overload, and the length binds both the
-/// instance's `length` and the initializer's own `__literal_size__`.
-/// Concrete MIR holds no lifetime marker, so the slots an owned list's
-/// construction ends and what it keeps live past the call go unsaid.
-fn array_literal_construction(
-    dest: Reg,
-    (constructor, owned): (&str, bool),
-    list_decls: mojito_mir::mir::variadics::ListDecls<'_>,
-    element: &Ty,
-    elements: Vec<Reg>,
-    length: i64,
-    frame: &mut FrameSlots<'_>,
-) -> Vec<MirInstr> {
-    let built = mojito_mir::mir::variadics::build_variadic_list(
-        frame,
-        list_decls,
-        element,
-        owned,
-        elements
-            .into_iter()
-            .map(mojito_mir::mir::variadics::ListElement::Value)
-            .collect(),
-        &[],
-    );
-    let none = frame.fresh_register(Ty::none());
-    let marker = frame.fresh_register(Ty::none_type());
-    let length_reg = frame.fresh_register(Ty::int());
-    let unbound = |name: &str| mojito_mir::mir::MirParamArg {
-        name: Some(name.to_string()),
-        value: None,
-        expr: None,
-    };
-    let mut instrs = built.before;
-    instrs.extend([
-        MirInstr::Const {
-            dest: none,
-            k: Const::None,
-        },
-        MirInstr::Call {
-            dest: marker,
-            func: mojito_mir::mir::FuncRef::named(LangMethod::NoneFromNone.symbol()),
-            raises: None,
-            args: vec![none],
-            capture_accesses: Vec::new(),
-            param_arg_regs: Vec::new(),
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: None,
-            result: None,
-        },
-        MirInstr::Const {
-            dest: length_reg,
-            k: Const::Int(length),
-        },
-        MirInstr::Call {
-            dest,
-            func: mojito_mir::mir::FuncRef::named(constructor),
-            raises: None,
-            // The keyword-only `__list_literal__` marker binds its slot
-            // after the collector.
-            args: vec![built.list, marker],
-            capture_accesses: Vec::new(),
-            param_arg_regs: vec![
-                unbound(mojito_types::types::ARRAY_ELEMENT_PARAM),
-                mojito_mir::mir::MirParamArg {
-                    value: Some(length_reg),
-                    ..unbound(mojito_types::types::ARRAY_LENGTH_PARAM)
-                },
-                mojito_mir::mir::MirParamArg {
-                    value: Some(length_reg),
-                    ..unbound(mojito_types::types::ARRAY_LITERAL_SIZE_PARAM)
-                },
-            ],
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: Some(0),
-            result: None,
-        },
-    ]);
-    instrs
-}
-
-fn fresh_register(ty: Ty, n_regs: &mut u32, reg_types: &mut HashMap<u32, Ty>) -> Reg {
-    let reg = Reg(*n_regs);
-    *n_regs += 1;
-    reg_types.insert(reg.0, ty);
-    reg
 }
 
 /// A parameter expression error a substitution meets as the contextual

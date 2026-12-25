@@ -10,7 +10,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use mojito_mir::mir::{Destroyed, Relocated, nested_instructions};
+use mojito_mir::mir::{Destroyed, Relocated};
 use mojito_types::symbol_ref::SymbolRef;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -34,8 +34,8 @@ use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_mir::mir::{
-    Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirInstr, MirOp, MirStructDeclaration, Reg, Signature,
+    Const, MirClosureCapture, MirDeclarations, MirFunctionDeclaration, MirInstr,
+    MirStructDeclaration, Signature,
 };
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -50,8 +50,8 @@ use mojito_types::types::{
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use seam::{
-    Blocker, ByParts, CallFacts, Closed, Construction, DirectBinding, FragmentRequest,
-    InitializerSite, NamedValue, StorageCopy, StorageDestroy, calls_operator_method,
+    Blocker, CallFacts, Closed, ConstantDisplay, DirectBinding, FragmentRequest, NamedValue,
+    calls_operator_method,
 };
 
 /// What the elaboration multiplied: each generator it reached and the
@@ -212,8 +212,8 @@ impl std::fmt::Display for MonoError {
 
 impl std::error::Error for MonoError {}
 
-impl From<mojito_mir::mir::TypeConstructionError> for MonoError {
-    fn from(error: mojito_mir::mir::TypeConstructionError) -> Self {
+impl From<mojito_mir::mir::construction::TypeConstructionError> for MonoError {
+    fn from(error: mojito_mir::mir::construction::TypeConstructionError) -> Self {
         Self {
             kind: MonoErrorKind::Unsupported,
             function: None,
@@ -438,7 +438,6 @@ pub(in crate::native) struct Specializer<'a> {
     /// conformance under way: the answer depends on nothing else, so a
     /// nested type's conformance reads its level below's.
     conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
-    constant_values: HashMap<u32, CtValue>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
     /// The environment of each lifted body closed over in the instance being
     /// built.
@@ -448,11 +447,6 @@ pub(in crate::native) struct Specializer<'a> {
     /// (`hash[Self.H](key)`), or building a value argument from its own
     /// value binders (`successor[n, 1 + n]()`), resolves them here.
     enclosing: Bindings,
-    /// Whether the body being specialized is lowered MIR
-    /// ([`MirFunction::is_lowered_only`]): what the elaborator adds to it
-    /// is lowered ops, a value it spills lying in a `pop.stack_allocation`
-    /// of its own and a reference read a `pop.load`.
-    lowered_body: bool,
     /// Each generic nested body referenced as a value under an enclosing
     /// instance or an unrolled region copy, under its generator's name: the
     /// template and the enclosing bindings, which a call binding the body's
@@ -503,7 +497,6 @@ enum InstanceState {
 /// ([`Specializer::suspend`]).
 #[derive(Default)]
 struct FunctionFrame {
-    constant_values: HashMap<u32, CtValue>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
     closure_captures: HashMap<String, Vec<MirClosureCapture>>,
     enclosing: Bindings,
