@@ -21,11 +21,11 @@ use std::sync::Arc;
 
 /// Whether a struct gets the synthesized fieldwise `__init__`.
 ///
-/// It does when declared `@fieldwise_init` (`fieldwise_init`) and none of
-/// its `methods` is an `__init__` of its own
+/// It does when declared `@fieldwise_init` (`fieldwise_init`) and none of its
+/// `methods` is an `__init__` of its own
 /// ([`CheckedProgram::synthesizes_fieldwise_constructor`]). The check lists
-/// that constructor for a compile-time construction by the same rule MIR
-/// lowers it by.
+/// that constructor for a compile-time construction by the same rule the
+/// emitter lowers it by.
 pub fn synthesizes_fieldwise_constructor<'m>(
     fieldwise_init: bool,
     mut methods: impl Iterator<Item = &'m str>,

@@ -51,7 +51,7 @@ use mojito_ir::call_shape::ShapedCallee;
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
-use mojito_ir::{MirLoan, MirPlace, UseMode, place_holds_reference};
+use mojito_ir::{Place, PlaceLoan, UseMode, place_holds_reference};
 use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
@@ -281,7 +281,7 @@ impl Emitter<'_> {
         );
         self.constructor_shape(constructor.0)?;
         let raised = if conversion.by_address {
-            let place = MirPlace::root(slot, Some(ty.clone()));
+            let place = Place::root(slot, Some(ty.clone()));
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, (site, slot))?
         } else {
@@ -305,7 +305,7 @@ impl Emitter<'_> {
         &mut self,
         source: &HirExpr,
         mutable: bool,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         if !self.names_place(source) {
             return self.refuse("bind.conversion_borrow");
         }
@@ -447,12 +447,12 @@ impl Emitter<'_> {
         ctx: &mut Context,
         value: Value,
         ty: &Ty,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
-        Ok(MirPlace::root(slot, Some(ty.clone())))
+        Ok(Place::root(slot, Some(ty.clone())))
     }
 
     /// Whether `expression`, under the uses over it, names a place a view can
@@ -643,7 +643,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         conversion: &ImplicitConstruct,
         (value, reg): (Value, u32),
-        (loans, location): (Vec<MirLoan>, &SourceSpan),
+        (loans, location): (Vec<PlaceLoan>, &SourceSpan),
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let ty = conversion.ty.clone();
@@ -655,7 +655,7 @@ impl Emitter<'_> {
         self.establish_loans(ctx, slot, &loans, location)?;
         self.aggregate_loans.insert(slot, loans);
         if uses.addressed {
-            return self.lent_place(ctx, &MirPlace::root(slot, Some(ty)), location);
+            return self.lent_place(ctx, &Place::root(slot, Some(ty)), location);
         }
         if uses.owned && conversion.indirect_result {
             let value = self.slot_forward(ctx, slot, location)?;
@@ -713,7 +713,7 @@ impl Emitter<'_> {
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
             let ty = self.slot_tys.get(&slot).cloned();
-            let place = MirPlace::root(slot, ty);
+            let place = Place::root(slot, ty);
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
             return Ok(ReadSource::Reference(reference));
@@ -789,13 +789,13 @@ impl Emitter<'_> {
                 .get(&handle)
                 .into_iter()
                 .flatten()
-                .map(|loan| MirLoan {
+                .map(|loan| PlaceLoan {
                     setup: false,
                     ..loan.clone()
                 })
                 .collect()
         } else {
-            vec![MirLoan {
+            vec![PlaceLoan {
                 place,
                 mutable,
                 interior: None,
@@ -916,7 +916,7 @@ impl Emitter<'_> {
             }
             _ => temporary.mutable,
         };
-        let loans = vec![MirLoan {
+        let loans = vec![PlaceLoan {
             place,
             mutable,
             interior: None,
@@ -999,7 +999,7 @@ impl Emitter<'_> {
             return Ok(built);
         }
         let slot = self.call_result_slot(ctx, built, (reg, &ty))?;
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         if materialization.by_address {
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             return self.place_reference(ctx, &place, &handle_ty, (location, slot));

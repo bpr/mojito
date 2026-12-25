@@ -2,16 +2,15 @@
 //! re-homed as a payload uniqued in a Pliron context, as the parameter
 //! expression is ([`crate::kgen::param`]).
 //!
-//! Each [`OriginPayload`] variant names the upstream attribute class it
-//! stands for, and every child origin is a key, so equal sub-origins share
-//! one payload. Upstream types every origin attribute by `!lit.origin<m>`;
-//! MIR holds an origin's mutability only where its form does (a cast, an
+//! Each [`OriginPayload`] variant names the upstream attribute class it stands
+//! for, and every child origin is a key, so equal sub-origins share one
+//! payload. Upstream types every origin attribute by `!lit.origin<m>`; an
+//! [`Origin`] holds its mutability only where its form does (a cast, an
 //! untracked or unsafe-any origin), so those nodes hold their
-//! `!lit.origin<m>`, and a site that knows the rest gives the root its
-//! type: a reference's mutability is its origin's (`!lit.ref`), and an
-//! origin set's arguments are `!lit.origin.set`. MIR keeps no mutability
-//! for any other node, nor for an origin argument of a struct type
-//! (R3068).
+//! `!lit.origin<m>`, and a site that knows the rest gives the root its type: a
+//! reference's mutability is its origin's (`!lit.ref`), and an origin set's
+//! arguments are `!lit.origin.set`. Mojito keeps no mutability for any other
+//! node, nor for an origin argument of a struct type (R3068).
 //!
 //! Import refuses an origin whose shape export would not give back (a
 //! projection with no step, or over a place, a projection, or the static
@@ -39,19 +38,19 @@ use crate::types::ExportContext;
 /// one payload; a clone into another context re-interns.
 pub type OriginKey = Uniqued<OriginPayload>;
 
-/// The origin attributes, one variant per form MIR keeps apart, each
+/// The origin attributes, one variant per form Mojito keeps apart, each
 /// documented with the upstream class it stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum OriginPayload {
     /// `#kgen.param.decl.ref` to an origin binder (`Origin::Param`), by its
-    /// number: MIR names an origin binder by index, not by spelling.
+    /// number: an origin binder is named by index, not by spelling.
     Binder(u32),
     /// `#kgen.param.decl.ref<"self">` in an abstract signature with no
     /// bound receiver (`Origin::SelfParam`).
     SelfRef,
-    /// `#kgen.param.decl.ref` to a local value (an `OriginPlace`'s root),
-    /// by its binding owner, as MIR text spells it (`$v<n>`).
+    /// `#kgen.param.decl.ref` to a local value (an `OriginPlace`'s root), by
+    /// its binding owner, spelled `$v<n>`.
     Local(u32),
     /// No upstream attribute: `origin_of(o)` over the origin binder `o`
     /// (`Origin::Of`), which an abstract associated application compares
@@ -77,7 +76,7 @@ pub enum OriginPayload {
     /// No upstream attribute: an index projection whose value is not part
     /// of the origin's identity (`OriginSeg::AnyIndex`).
     AnyIndex(OriginKey),
-    /// `#lit.origin.union<…>` (`Origin::Union`), kept as MIR built it.
+    /// `#lit.origin.union<…>` (`Origin::Union`), kept as it was built.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Union(Vec<OriginKey>),
     /// `#lit.origin.union<> : !lit.origin<m>`, the empty union upstream's
@@ -300,7 +299,7 @@ pub fn export_origin(ctx: &Context, params: &ExportContext, key: OriginKey) -> R
         }),
         OriginPayload::StaticRoot => {
             return input_err_noloc!(
-                "`#lit.static.origin` is no MIR origin but as `StaticConstantOrigin`'s root"
+                "`#lit.static.origin` is no origin but as `StaticConstantOrigin`'s root"
             );
         }
         OriginPayload::Field { base, name } => {
@@ -309,7 +308,7 @@ pub fn export_origin(ctx: &Context, params: &ExportContext, key: OriginKey) -> R
                     return Ok(Origin::Static);
                 }
                 return input_err_noloc!(
-                    "the static origin's field `{name}` is no MIR origin: only `{STATIC_CONSTANTS}` is"
+                    "the static origin's field `{name}` is no origin: only `{STATIC_CONSTANTS}` is"
                 );
             }
             extend(origin(&base)?, OriginSeg::Field(name))
@@ -417,9 +416,7 @@ fn known_mutability(
     match export_origin_type(ctx, params, ty)? {
         LitOriginMut::Known(mutable) => Ok(mutable),
         LitOriginMut::Expr(expr) => {
-            input_err_noloc!(
-                "{what} at `!lit.origin<{expr}>` is no MIR origin: its `mut` is closed"
-            )
+            input_err_noloc!("{what} at `!lit.origin<{expr}>` is no origin: its `mut` is closed")
         }
     }
 }

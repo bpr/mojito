@@ -248,10 +248,10 @@ impl FloatLiteral {
         })
     }
 
-    /// Parse this type's own `Display` spellings exactly: `-0.0`, `{n}.0`,
-    /// or the reduced `{numer}/{denom}` rational. The textual MIR artifact
-    /// parser uses this to reproduce serialized literals bit-for-bit; a
-    /// non-reduced rational is accepted and reprints reduced.
+    /// Parse this type's own `Display` spellings exactly: `-0.0`, `{n}.0`, or
+    /// the reduced `{numer}/{denom}` rational. The artifact parser uses this
+    /// to reproduce serialized literals bit-for-bit; a non-reduced rational is
+    /// accepted and reprints reduced.
     pub fn parse_exact(text: &str) -> Option<Self> {
         if text == "-0.0" {
             return Some(Self {

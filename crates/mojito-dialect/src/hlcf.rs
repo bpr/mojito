@@ -4,9 +4,9 @@
 //! canonicalization patterns (`canonicalizers`), and the analyses the
 //! control-flow tree ([`control_flow_tree`]) and its edges ([`cfg`]).
 //!
-//! `hlcf.return` ends a generator's body; `hlcf.if`,
-//! `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, and `hlcf.comptime_for`
-//! hold MIR's structured regions, each ended by one of their terminators.
+//! `hlcf.return` ends a generator's body; `hlcf.if`, `hlcf.loop`,
+//! `hlcf.match`, `hlcf.comptime_if`, and `hlcf.comptime_for` hold structured
+//! regions, each ended by one of their terminators.
 
 pub(crate) mod canonicalizers;
 pub mod cfg;

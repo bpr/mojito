@@ -1,28 +1,26 @@
 //! Loading a `kgen.func`, as upstream's interpreter compiles a concrete
 //! function's region (`FunctionIRBytecode::compile`) before it runs it.
 //!
-//! A value is the register its name `r<N>` gives it, so a function the
-//! import made of MIR keeps MIR's register numbering; an unnamed value takes
-//! the next register past every named one. A value's type is the MIR type
-//! its dialect type stands for ([`export_type`]), and an op's attributes are
-//! read as the constants and indices MIR spells them by. Each op is decoded
-//! into its [`Op`], and the frame and parameter bindings come from the
-//! function's declaration read at its op as the lowering to LLVM reads it.
+//! A value is the register its name `r<N>` gives it; an unnamed value takes
+//! the next register past every named one. A value's type is the [`Ty`] its
+//! dialect type stands for ([`export_type`]), and an op's attributes are read
+//! as constants and indices. Each op is decoded into its [`Op`], and the frame
+//! and parameter bindings come from the function's declaration read at its op
+//! as the lowering to LLVM reads it.
 //!
-//! A region op the region cursor runs (`hlcf.if`, `hlcf.loop`,
-//! `hlcf.match`, `lit.try`) loads as [`Op::Region`], its regions laid out
-//! right after the block holding it in the order MIR lists its
-//! instruction's blocks, and each block's terminator is read as `export`
-//! reads it. Any op the engine does not run loads as [`Op::Unsupported`],
-//! which traps when control reaches it. [`super::VmBackend::run_module`]
-//! runs a finished module.
+//! A region op the region cursor runs (`hlcf.if`, `hlcf.loop`, `hlcf.match`,
+//! `lit.try`) loads as [`Op::Region`], its regions laid out right after the
+//! block holding it in source order, and each block's terminator is read as
+//! `export` reads it. Any op the engine does not run loads as
+//! [`Op::Unsupported`], which traps when control reaches it.
+//! [`super::VmBackend::run_module`] runs a finished module.
 
 use std::collections::{HashMap, HashSet};
 
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::{
     ScalarForm, binary_operator, export_function_declaration, export_type_declarations,
-    mir_ordered_ops, scalar_form, value_register,
+    ordered_ops, scalar_form, value_register,
 };
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeYieldOp, ContinueOp,
@@ -228,7 +226,7 @@ impl LoadedProgram {
 impl Loader<'_> {
     /// The function `func` holds, loaded.
     fn load_func(&self, ctx: &Context, params: &ExportContext, func: &FuncBody) -> LoadedFunction {
-        let nested = mir_ordered_ops(ctx, func.op);
+        let nested = ordered_ops(ctx, func.op);
         let sites: Vec<(Reg, Option<String>)> = nested
             .iter()
             .filter(|op| Operation::is_op::<StackAllocationOp>(**op, ctx))
@@ -949,7 +947,7 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// The MIR constant an attribute the op carries stands for.
+    /// The constant an attribute the op carries stands for.
     fn constant(
         &self,
         constant: Option<mojito_dialect::kgen::constant::Constant>,
@@ -982,12 +980,11 @@ fn functions(ctx: &Context, module: ModuleOp) -> Vec<Ptr<Operation>> {
         .collect()
 }
 
-/// The regions of `op` the region cursor runs, in the order MIR lists its
-/// instruction's blocks (`regions` in `machine/load.rs`): an `hlcf.if`'s
+/// The regions of `op` the region cursor runs, in source order: an `hlcf.if`'s
 /// `then`, its elifs' condition and `then` regions, then its `else`; an
-/// `hlcf.loop`'s body; an `hlcf.match`'s cases, then its `else`; a
-/// `lit.try`'s body, its handlers, then its `else` unless it is the stub
-/// standing for none. `None` when `op` is no region op the cursor runs.
+/// `hlcf.loop`'s body; an `hlcf.match`'s cases, then its `else`; a `lit.try`'s
+/// body, its handlers, then its `else` unless it is the stub standing for
+/// none. `None` when `op` is no region op the cursor runs.
 fn cursor_regions(ctx: &Context, op: Ptr<Operation>) -> Option<Vec<Ptr<Region>>> {
     let regions: Vec<Ptr<Region>> = op.deref(ctx).regions().collect();
     if Operation::is_op::<IfOp>(op, ctx) {

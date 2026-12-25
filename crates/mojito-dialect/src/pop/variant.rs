@@ -30,6 +30,7 @@ use crate::kgen::memory::{GepIndex, gep_index, is_parametric, set_gep_index};
 use crate::kgen::types::{PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, VariantType};
 use crate::pop::memory::accessible_as;
 use crate::types::read;
+use mojito_ir::effects::Effects;
 
 /// `pop.variant.bitcast`: the `!kgen.pointer` to alternative `index`'s
 /// payload of the `!kgen.variant` its operand addresses. It reads nothing
@@ -64,20 +65,20 @@ impl VariantBitcastOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantBitcastOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.variant.bitcast"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for VariantBitcastOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// V1 to V5, upstream's verifier over the types MIR keeps: a known index
+/// V1 to V5, upstream's verifier over the types Mojito keeps: a known index
 /// into a variant that is not parametric is in bounds and yields that
 /// alternative's pointer.
 impl Verify for VariantBitcastOp {
@@ -145,16 +146,16 @@ impl VariantDiscrGepOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantDiscrGepOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.variant.discr_gep"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for VariantDiscrGepOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 

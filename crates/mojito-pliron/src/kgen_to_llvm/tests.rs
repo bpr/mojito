@@ -471,7 +471,7 @@ fn a_direct_call_lowers_to_an_llvm_call() {
 fn a_call_leaving_a_default_is_refused_by_name() {
     assert_eq!(
         construct(lower(case!("call_leaving_a_default")).unwrap_err()),
-        "the call of `g`, which passes 1 of its 2 arguments, where MIR writes every omitted one into the call"
+        "the call of `g`, which passes 1 of its 2 arguments, where the emitter writes every omitted one into the call"
     );
 }
 
@@ -896,7 +896,7 @@ fn a_variant_get_checks_the_tag_its_create_stores() {
     );
 }
 
-/// `variant.take` reads the payload whatever the tag, and
+/// `mojito.variant_take` reads the payload whatever the tag, and
 /// `pop.variant.bitcast` is its address: neither compares or traps.
 #[test]
 fn a_variant_take_and_bitcast_read_no_tag() {

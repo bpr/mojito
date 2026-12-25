@@ -30,13 +30,13 @@ use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_ir::call_contract::calls_bound_callee;
 use mojito_ir::consumes::is_destroy_requirement;
 use mojito_ir::instantiation::witness_instantiation;
-use mojito_ir::{MirRefinedBound, witness_arguments};
+use mojito_ir::{RefinedBound, witness_arguments};
 use mojito_symbol::symbol::{
     inflated_callee, is_callable_contract_dispatch, is_trait_dispatch_symbol, requirement_method,
 };
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, callable_contract_ty};
 
-use crate::export::{binary_operator, mir_ordered_ops};
+use crate::export::{binary_operator, ordered_ops};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -80,14 +80,14 @@ pub fn record_selecting_bounds(
             .is_some()
             && let TyKind::Param { bounds, .. } = receiver_value_ty(&receiver).kind()
         {
-            let bound = MirRefinedBound::boxed(bounds.clone());
+            let bound = RefinedBound::boxed(bounds.clone());
             set_refined_bound(ctx, op, &OptionalBound::import(Some(&bound)));
         }
     }
     Ok(())
 }
 
-/// Fold each witness lookup the substitution closed in `instance`, in MIR's
+/// Fold each witness lookup the substitution closed in `instance`, in source
 /// order.
 ///
 /// A call through a bound whose receiver the substitution made a struct, a
@@ -115,7 +115,7 @@ pub fn fold_witnesses(
     params: &ExportContext,
     declarations: &Declarations,
 ) -> Result<()> {
-    for op in mir_ordered_ops(ctx, instance) {
+    for op in ordered_ops(ctx, instance) {
         if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
             fold_method_call(ctx, call, params, declarations)?;
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
@@ -209,7 +209,7 @@ fn edit<A: Attribute>(
     }
 }
 
-/// The MIR type of `op`'s operand `index`.
+/// The [`Ty`] of `op`'s operand `index`.
 fn operand_ty(
     ctx: &Context,
     params: &ExportContext,
@@ -452,9 +452,7 @@ fn fold_witness_call(
         param_decls: gap.param_decls,
         instantiated_args: gap.instantiated_args,
         spread: gap.spread,
-        refined_bound: OptionalBound::import(Some(&MirRefinedBound::boxed(vec![
-            callee.trait_symbol,
-        ]))),
+        refined_bound: OptionalBound::import(Some(&RefinedBound::boxed(vec![callee.trait_symbol]))),
         param_args: gap.param_args,
     };
     if let Some(folded) = member_call(ctx, params, &requirement, member)? {

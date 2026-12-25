@@ -1,22 +1,20 @@
 //! How a call binds its operands, read from its callee's declaration, a
 //! trait requirement, or a function type alone.
 //!
-//! Upstream's `lit.call` takes an argument its callee receives by address
-//! (a `mut` or `ref` parameter, or a `read` one of a memory-only type) as
-//! a `!lit.ref` of the caller's storage. These are the rules both MIR's
-//! instruction walkers (`mojito_mir::mir::call_addresses`) and the
+//! Upstream's `lit.call` takes an argument its callee receives by address (a
+//! `mut` or `ref` parameter, or a `read` one of a memory-only type) as a
+//! `!lit.ref` of the caller's storage. These are the rules the emitter and the
 //! dialects' passes read: which parameter each operand binds
-//! ([`call_operand_parameters`], [`signature_operand_parameters`]), which
-//! it receives by address ([`by_address_parameter`],
-//! [`by_address_receiver`]), how a function's parameters bind
-//! ([`parameter_bindings_of`]), and which operands upstream's
-//! `LowerArgConventions` loads or spills at a call
-//! ([`loaded_call_operands`], [`spilled_call_operands`]). A checked
-//! call's operands bind as its contract says ([`OperandBinding`]), its
-//! receiver read at the call's setup ([`reads_receiver_by_value`]) and
-//! passed by address ([`receiver_by_address`]) as the emitter passes it. A
-//! chained comparison's link binds its operands as its dunder's call does ([`chain_link_sides`]), and a middle operand
-//! takes the binding both of its links agree on
+//! ([`call_operand_parameters`], [`signature_operand_parameters`]), which it
+//! receives by address ([`by_address_parameter`], [`by_address_receiver`]),
+//! how a function's parameters bind ([`parameter_bindings_of`]), and which
+//! operands upstream's `LowerArgConventions` loads or spills at a call
+//! ([`loaded_call_operands`], [`spilled_call_operands`]). A checked call's
+//! operands bind as its contract says ([`OperandBinding`]), its receiver read
+//! at the call's setup ([`reads_receiver_by_value`]) and passed by address
+//! ([`receiver_by_address`]) as the emitter passes it. A chained comparison's
+//! link binds its operands as its dunder's call does ([`chain_link_sides`]),
+//! and a middle operand takes the binding both of its links agree on
 //! ([`chain_operand_binding`]).
 
 use crate::call_contract::callable_bound_requirement;
@@ -290,9 +288,9 @@ pub const fn lends_parameter_immutably(convention: Option<ArgConvention>) -> boo
     !ArgConvention::is_reference(convention) && !matches!(convention, Some(ArgConvention::Var))
 }
 
-/// Whether a `call` of `declaration` passes its receiver as operand 0.
+/// Whether a `kgen.call` of `declaration` passes its receiver as operand 0.
 ///
-/// A `call` of a function that declares a receiver, other than an
+/// A `kgen.call` of a function that declares a receiver, other than an
 /// initializer's `out self`, passes that receiver first, as upstream's
 /// `kgen.call` of a method passes `self` as its operand 0; its remaining
 /// operands follow in the callee's call layout, so operand *i* binds the
@@ -310,7 +308,7 @@ pub fn passes_receiver(declaration: &FunctionDeclaration) -> bool {
 }
 
 /// Whether a call of `declaration` in a lowered body passes the address of
-/// the storage its result initializes (a `call`'s `result`).
+/// the storage its result initializes (a `kgen.call`'s result).
 ///
 /// Upstream's signature makes an `out` result a trailing `byref_result`
 /// input, whose address the call passes, unless the result's type is
@@ -349,7 +347,7 @@ pub fn call_operand_parameters(
     method_operand_parameters(declaration, operands, spread)
 }
 
-/// The regular parameter each operand of a resolved `call.method` of
+/// The regular parameter each operand of a resolved `mojito.call_method` of
 /// `declaration` binds, its receiver excluded.
 ///
 /// One entry per operand, `None` for an operand a collector takes, the
@@ -381,14 +379,6 @@ pub fn signature_operand_parameters(
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
     operand_parameters(&Contract::Signature(signature).shape(), positional, spread)
-}
-
-/// One operand of a call as its callee's declaration binds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BoundOperand {
-    pub register: Reg,
-    /// The regular parameter it binds, `None` for a collector's.
-    pub parameter: Option<usize>,
 }
 
 /// How a callee receives its regular parameter `parameter` by address.
@@ -439,8 +429,8 @@ pub fn is_initializer(name: &str, declarations: &Declarations) -> bool {
             .is_none_or(|declaration| returns_out_self(name, declaration))
 }
 
-/// How a call binds each parameter slot of a function of `signature`
-/// whose slots `slot_tys` types, as MIR's `parameter_bindings` gives it.
+/// How a call binds each parameter slot of a function of `signature` whose
+/// slots `slot_tys` types.
 #[must_use]
 pub fn parameter_bindings_of(
     signature: Signature,
@@ -590,7 +580,7 @@ pub fn owned_in_memory(ty: &Ty, declarations: &Declarations) -> bool {
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half loads
-/// at a direct `call` in a lowered body, in its order.
+/// at a `kgen.call` in a lowered body, in its order.
 ///
 /// The call is of `declaration`, its operands of types `operand_tys`, its
 /// spread operand at `spread`. They are a `deinit` receiver an instance
@@ -598,7 +588,7 @@ pub fn owned_in_memory(ty: &Ty, declarations: &Declarations) -> bool {
 /// each operand passing a reference where the callee takes the parameter
 /// by value.
 ///
-/// It is that pass's rule at a `call`, for a reader of the call's operand
+/// It is that pass's rule at a `kgen.call`, for a reader of the call's operand
 /// types alone, as `LowerArgConventions` reads a `kgen.call`'s.
 #[must_use]
 pub fn loaded_call_operands(
@@ -613,16 +603,16 @@ pub fn loaded_call_operands(
     })
 }
 
-/// The positions of the operands `LowerArgConventions`' caller half loads
-/// at a `call.indirect` through a value of type `callee`, which
-/// spreads no pack, in its order.
+/// The positions of the operands `LowerArgConventions`' caller half loads at a
+/// `kgen.call_indirect` through a value of type `callee`, which spreads no
+/// pack, in its order.
 ///
 /// Its operands, the callee's value aside, are of types `operand_tys`.
 /// They are each operand passing a reference where the callee's function
 /// type takes the parameter by value (a `read x: T` at `T = Int`).
 ///
-/// It is that pass's rule at a `call.indirect`, for a reader of the call's
-/// operand types alone, as `LowerArgConventions` reads a
+/// It is that pass's rule at a `kgen.call_indirect`, for a reader of the
+/// call's operand types alone, as `LowerArgConventions` reads a
 /// `kgen.call_indirect`'s.
 #[must_use]
 pub fn loaded_indirect_call_operands(
@@ -639,7 +629,7 @@ pub fn loaded_indirect_call_operands(
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half
-/// stores into a temporary of their own at a direct `call`, in its order.
+/// stores into a temporary of their own at a `kgen.call`, in its order.
 ///
 /// The call is of `declaration`, its operands of types `operand_tys` once
 /// [`loaded_call_operands`] are loaded, its spread operand at `spread`.
@@ -658,9 +648,9 @@ pub fn spilled_call_operands(
     })
 }
 
-/// The positions of the operands `LowerArgConventions`' caller half
-/// stores into a temporary of their own at a `call.indirect` through a
-/// value of type `callee`, which spreads no pack, in its order.
+/// The positions of the operands `LowerArgConventions`' caller half stores
+/// into a temporary of their own at a `kgen.call_indirect` through a value of
+/// type `callee`, which spreads no pack, in its order.
 ///
 /// Its operands, the callee's value aside, are of types `operand_tys` once
 /// [`loaded_indirect_call_operands`] are loaded. They are each owned
@@ -795,9 +785,7 @@ pub fn addressed_operand<'t>(operand: &'t Ty, value: &Ty) -> Option<&'t RefTy> {
 
 /// The positions of the owned operands of a direct call of `declaration`.
 ///
-/// The call has `operands` operands, its spread operand at `spread`. They
-/// are those MIR's `owned_operands` gives, for a reader whose operands are
-/// no registers.
+/// The call has `operands` operands, its spread operand at `spread`.
 #[must_use]
 pub fn owned_operand_positions(
     declaration: &FunctionDeclaration,
@@ -810,9 +798,9 @@ pub fn owned_operand_positions(
     })
 }
 
-/// The positions among the `operands` operands of a call through a value
-/// of type `callee`, a function type through any reference, that
-/// MIR's `owned_operands` gives for a `call.indirect` without a spread.
+/// The positions among the `operands` operands of a call through a value of
+/// type `callee`, a function type through any reference, without a spread,
+/// that it owns.
 #[must_use]
 pub fn owned_signature_operand_positions(callee: &Ty, operands: usize) -> Vec<usize> {
     let positions = operand_positions(operands);
@@ -1094,8 +1082,8 @@ pub struct BoundCall<'i> {
 }
 
 impl BoundCall<'_> {
-    /// Each operand passed to an owned (`var`) parameter, receiver, or
-    /// keyword collector, the receiver first (MIR's `owned_operands`).
+    /// Each operand passed to an owned (`var`) parameter, receiver, or keyword
+    /// collector, the receiver first.
     pub fn owned_registers(&self) -> Vec<Reg> {
         self.receiver
             .filter(|_| self.contract.owned_receiver())
@@ -1160,8 +1148,8 @@ pub fn operand_parameters(
     )
 }
 
-/// A direct call of the function `declaration` declares, passing `args`,
-/// its spread operand at `spread`, bound as MIR's `bound_call` binds a `call`.
+/// A direct call of the function `declaration` declares, passing `args`, its
+/// spread operand at `spread`.
 pub fn declared_call<'i>(
     declaration: &'i FunctionDeclaration,
     args: &'i [Reg],
@@ -1180,8 +1168,7 @@ pub fn declared_call<'i>(
 }
 
 /// A resolved call of the method `callee` on the receiver `receiver`, so
-/// typed, passing `args`, bound as MIR's `bound_call` binds a
-/// `call.method` without a spread.
+/// typed, passing `args`, without a spread.
 ///
 /// A method of a trait bound (`__trait_dispatch.f$…`) binds the
 /// requirement the bound declares over the receiver's type parameter, or
@@ -1215,9 +1202,8 @@ pub fn method_call<'i>(
     })
 }
 
-/// A call through a witness of the trait `trait_name`'s `requirement`,
-/// passing `args`, bound as MIR's `bound_call` binds a `call.param`
-/// without a spread.
+/// A call through a witness of the trait `trait_name`'s `requirement`, passing
+/// `args`, without a spread.
 pub fn witness_call<'i>(
     declarations: &'i Declarations,
     (trait_name, requirement): (&str, &str),
@@ -1233,8 +1219,7 @@ pub fn witness_call<'i>(
     })
 }
 
-/// A call through a value of the function type `signature`, passing
-/// `args`, bound as MIR's `bound_call` binds a `call.indirect`.
+/// A call through a value of the function type `signature`, passing `args`.
 pub fn signature_call<'i>(signature: &'i FuncTy, args: &'i [Reg]) -> Option<BoundCall<'i>> {
     let contract = Contract::Signature(signature);
     let parameters = operand_parameters(&contract.shape(), args.len(), None)?;

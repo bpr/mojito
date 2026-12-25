@@ -60,7 +60,7 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::Declarations;
 use mojito_ir::parameter_rules::declaration_without_arguments;
-use mojito_ir::{Const, MirPlace, MirRefinedBound, Proj, Reg};
+use mojito_ir::{Const, Place, Proj, RefinedBound, Reg};
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_types::symbol_ref::SymbolRef;
@@ -471,8 +471,9 @@ pub fn register_name(reg: u32) -> Identifier {
     Identifier::new(spelling)
 }
 
-/// The op a `pointer.convert` of `value` to `ty` is: `lit.ref_to_pointer`
-/// from a reference to its own pointer, `mojito.pointer_convert` otherwise.
+/// The op a `mojito.pointer_convert` of `value` to `ty` is:
+/// `lit.ref_to_pointer` from a reference to its own pointer,
+/// `mojito.pointer_convert` otherwise.
 pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Ptr<Operation> {
     if is_reference_pointer(ctx, value.get_type(ctx), ty) {
         RefToPointerOp::new(ctx, value, ty).get_operation()
@@ -484,9 +485,9 @@ pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Pt
 /// Replace the `mojito.pointer_convert` `op` with the op [`pointer_conversion`]
 /// picks for its closed types, keeping its result's name and location.
 ///
-/// MIR has one `pointer.convert`, which the import picks the op of by its
-/// types, so a conversion a binding or an elaboration closed to a reference
-/// and its own pointer becomes `lit.ref_to_pointer`.
+/// [`pointer_convert`] picks the op of a conversion by its types, so one a
+/// binding or an elaboration closed to a reference and its own pointer becomes
+/// `lit.ref_to_pointer`.
 pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
     let (operand, result) = {
         let operation = op.deref(ctx);
@@ -523,7 +524,7 @@ pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
 pub fn place_reference(
     ctx: &mut Context,
     name: &str,
-    (root, place): (Value, &MirPlace),
+    (root, place): (Value, &Place),
     operand: &dyn Fn(Reg) -> Result<Value>,
     steps: &mut Vec<Ptr<Operation>>,
 ) -> Result<(Value, PlaceAttr)> {
@@ -591,7 +592,7 @@ pub fn binary_op(
     (op, body): (InfixOp, &str),
     (lhs, rhs): (Value, Value),
     result: TypeHandle,
-    (resolved, refined_bound): (Option<&SymbolRef>, Option<&MirRefinedBound>),
+    (resolved, refined_bound): (Option<&SymbolRef>, Option<&RefinedBound>),
     (over_index, flags): (bool, Option<crate::kgen::constant::Constant>),
 ) -> Result<Ptr<Operation>> {
     match (resolved, flags) {
@@ -796,7 +797,7 @@ pub fn atomic_op(
     Ok(operation)
 }
 
-/// The op a `builtin.cast` of `value` to `ty` is: `pop.cast_to_builtin`
+/// The op retyping `value` to `ty` across `!kgen.scalar<index>`'s storage: `pop.cast_to_builtin`
 /// when `to_builtin`, from a `!kgen.simd`, else `pop.cast_from_builtin`.
 pub fn builtin_cast(
     ctx: &mut Context,
@@ -896,8 +897,8 @@ pub(crate) fn import_pop_binary(
     Some(op)
 }
 
-/// The `index` op computing `op` over `lhs` and `rhs`; `None` for an
-/// operator MIR's admitted `index` ops do not lower to.
+/// The `index` op computing `op` over `lhs` and `rhs`; `None` for an operator
+/// no `index` op here computes.
 fn import_index_binary(
     ctx: &mut Context,
     op: InfixOp,

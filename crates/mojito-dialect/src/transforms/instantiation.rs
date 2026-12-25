@@ -11,21 +11,17 @@
 //! over the caller's binders kept symbolic:
 //!
 //! - **a value type**, each op result and block argument, is settled
-//!   (`settle_symbolic_cast_pointers`) and instantiated, as MIR's register
-//!   types are;
+//!   (`settle_symbolic_cast_pointers`) and instantiated;
 //! - **a type attribute**, a call's receiver, and a witness's type are
 //!   instantiated;
-//! - **a parameter expression** is replaced: a constant with its form gap
-//!   as MIR's constant is, a `kgen.param_constant`'s value retyped by its
-//!   replaced result, a variant op's index as MIR's variant index (an
-//!   index into a bound pack keeps the call), a `comptime for`'s binder as
-//!   MIR's parameter reference;
-//! - **a function symbol's and a call's compile-time arguments** are
-//!   replaced as MIR's type arguments and parameter arguments are;
-//! - a contract's own declarations, a callee's signature, a selecting
-//!   bound, and every attribute holding no type or parameter are left, as
-//!   MIR's walk leaves them. An attribute of any other kind fails the
-//!   instance by name.
+//! - **a parameter expression** is replaced: a constant with its form gap, a
+//!   `kgen.param_constant`'s value retyped by its replaced result, a variant
+//!   op's index (an index into a bound pack keeps the call), a `comptime
+//!   for`'s binder;
+//! - **a function symbol's and a call's compile-time arguments** are replaced;
+//! - a contract's own declarations, a callee's signature, a selecting bound,
+//!   and every attribute holding no type or parameter are left. An attribute
+//!   of any other kind fails the instance by name.
 //!
 //! The binding's reads then run over the instance's ops in this order,
 //! each the shared rule, as upstream's substitution folds what it closes:
@@ -47,9 +43,9 @@
 //! 6. the bounds the substituted receivers spell forgotten and a generic
 //!    callee's binders adopted ([`settle_contracts`]).
 //!
-//! Steps 2 and 3 name what they make after the registers MIR counts past
-//! the generator's, constructions first, and the instance's count grows
-//! by them ([`Instanced::Bound`]).
+//! Steps 2 and 3 name what they make after the registers counted past the
+//! generator's, constructions first, and the instance's count grows by them
+//! ([`Instanced::Bound`]).
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::VecAttr;
@@ -74,7 +70,7 @@ use mojito_types::types::is_symbolic;
 
 use crate::attr_type_replacer::replace_regions;
 use crate::attr_type_walker::constant_keys;
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
 use crate::import::repick_pointer_conversion;
@@ -96,10 +92,10 @@ use crate::types::{ExportContext, export_type};
 
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
-    /// The instance, a detached clone of the generator the caller erases
-    /// once spliced, beside its declaration, the clone's mapping of the
-    /// generator's values to the instance's, and MIR's count of its
-    /// registers, past those its folds name.
+    /// The instance, a detached clone of the generator the caller erases once
+    /// spliced, beside its declaration, the clone's mapping of the generator's
+    /// values to the instance's, and the count of its registers, past those
+    /// its folds name.
     Bound {
         op: Ptr<Operation>,
         declaration: Box<FunctionDeclaration>,
@@ -114,8 +110,7 @@ pub enum Instanced {
 /// The instance of the generator `callee` at `instantiation`
 /// ([the module docs](self)).
 ///
-/// MIR counts `registers` registers of `callee`, which is declared
-/// `declaration`.
+/// `callee` has `registers` registers counted, and is declared `declaration`.
 ///
 /// # Errors
 ///
@@ -155,9 +150,9 @@ pub fn instance(
     }
 }
 
-/// Bind the clone `op`, whose registers MIR counts `registers`, in the
-/// order [the module docs](self) list; the count past the registers its
-/// folds name, or `None` when the binding keeps the call.
+/// Bind the clone `op`, whose registers are counted `registers`, in the order
+/// [the module docs](self) list; the count past the registers its folds name,
+/// or `None` when the binding keeps the call.
 fn bind(
     ctx: &mut Context,
     (op, registers): (Ptr<Operation>, u32),
@@ -296,9 +291,9 @@ fn purge_closed_arm(
     Ok(())
 }
 
-/// Mint the index constant of each destroy through `Deinitable`'s witness
-/// at a closed type the instance `op` holds, in MIR's order, named from
-/// `next` on, the call standing for the unnamed destroy of its element
+/// Mint the index constant of each destroy through `Deinitable`'s witness at a
+/// closed type the instance `op` holds, in source order, named from `next` on,
+/// the call standing for the unnamed destroy of its element
 /// ([`fold_destroy_witness`]).
 fn fold_destroy_witnesses(
     ctx: &mut Context,
@@ -307,7 +302,7 @@ fn fold_destroy_witnesses(
     next: &mut u32,
 ) -> Result<()> {
     let mut calls = Vec::new();
-    for call in mir_ordered_ops(ctx, op)
+    for call in ordered_ops(ctx, op)
         .into_iter()
         .filter_map(|inner| destroy_witness(ctx, inner))
     {

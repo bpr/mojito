@@ -83,9 +83,9 @@ impl Checker {
                 }
                 self.infer_variant_construction(span, param_args, args, kwargs)
             }
-            // One the elaborator left is over a binder of a template
-            // body (`materialize[names[i]]()`): the runtime value of its
-            // compile-time operand, which MIR lowers in its place.
+            // One the elaborator left is over a binder of a template body
+            // (`materialize[names[i]]()`): the runtime value of its
+            // compile-time operand, which the emitter lowers in its place.
             "materialize" if args.is_empty() && kwargs.is_empty() => {
                 self.infer_template_materialize(&span, param_args)
             }

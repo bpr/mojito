@@ -1,8 +1,7 @@
-//! Constants and function values on the VM, decoded when a
-//! function loads: a `const` the lane encoder does not cover, through the
-//! shared materializer (`mojito_native_core::materialize`); the
-//! `!kgen.string` reads; `pop.global_constant`;
-//! and `closure.make`.
+//! Constants and function values on the VM, decoded when a function loads: a
+//! `kgen.param_constant` the lane encoder does not cover, through the shared materializer
+//! (`mojito_native_core::materialize`); the `!kgen.string` reads;
+//! `pop.global_constant`; and `mojito.closure_make`.
 //!
 //! A string literal's text is interned once into a read-only constant
 //! allocation with a trailing NUL, and a `!kgen.string` is the `MjStrDesc`
@@ -132,7 +131,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `closure.make`: the callable of `function` over the address each
+    /// `mojito.closure_make`: the callable of `function` over the address each
     /// `captured` register holds.
     pub(super) fn decode_make_closure(
         &self,

@@ -62,21 +62,20 @@
 //!   are numbered past every register the callee names.
 //! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
 //!   call the pass found binds nothing
-//!   (`mojito_ir::instantiation::binding_of`), or for a call binding
-//!   the callee's own parameters, from the instance the pass built
-//!   ([`Instance`]): the callee's declared parameters and the call's
-//!   compile-time registers bind nothing in the clone, and what computed
-//!   only those goes with the pass's sweep. An initializer's `out self`
-//!   the call passes no slot for binds a fresh allocation of the
-//!   caller's: the scope is bracketed by its lifetime, and the call's
-//!   value is a load of it past the scope, or past the call's error region
-//!   when that stays. The clones are numbered past MIR's count of the
-//!   callee's registers, which counts every one its own splices made, even
-//!   one they dropped. The splice records itself for the price of the
-//!   caller ([`InlinedScope::fresh`], `inline_cost::fresh_splice`),
-//!   holding each address the call binds to an address parameter at its
-//!   root among the caller's pointer conversions, and the callee's own
-//!   records read into the clones' values.
+//!   (`mojito_ir::instantiation::binding_of`), or for a call binding the
+//!   callee's own parameters, from the instance the pass built ([`Instance`]):
+//!   the callee's declared parameters and the call's compile-time registers
+//!   bind nothing in the clone, and what computed only those goes with the
+//!   pass's sweep. An initializer's `out self` the call passes no slot for
+//!   binds a fresh allocation of the caller's: the scope is bracketed by its
+//!   lifetime, and the call's value is a load of it past the scope, or past
+//!   the call's error region when that stays. The clones are numbered past the
+//!   count of the callee's registers, which counts every one its own splices
+//!   made, even one they dropped. The splice records itself for the price of
+//!   the caller ([`InlinedScope::fresh`], `inline_cost::fresh_splice`),
+//!   holding each address the call binds to an address parameter at its root
+//!   among the caller's pointer conversions, and the callee's own records read
+//!   into the clones' values.
 //!
 //! In either mode a callee that removed arguments keeps the call, and so do
 //! a raising callee called with no raise edge and one whose error type is
@@ -220,8 +219,8 @@ pub enum Splicing<'a> {
     /// `automatic-inline`'s, over a concrete callee.
     Elaborated,
     /// `inline-parametric`'s, over a generator the call binds nothing of,
-    /// whose registers MIR counts `callee_registers`, beside what its
-    /// record reads.
+    /// whose registers are counted `callee_registers`, beside what its record
+    /// reads.
     Generator {
         callee_registers: u32,
         fresh: FreshContext<'a>,
@@ -283,7 +282,7 @@ struct Splice<'a> {
     block: Ptr<BasicBlock>,
     returned: Returned,
     returns_reference: bool,
-    /// The call's value, and its MIR type.
+    /// The call's value, and its type.
     value: Option<(Value, Ty)>,
     /// How each argument of the callee's block binds, beside its type.
     bound: Vec<(Value, EntryBinding<Value>, Ty)>,
@@ -1654,9 +1653,9 @@ fn viewed_as(
     Ok(made)
 }
 
-/// Every MIR type the values of `callee` hold, its `entries`, each op's
-/// results, and each argument of a block of its regions, at any depth:
-/// every register type of the callee, which `caller_instances` reads.
+/// Every type the values of `callee` hold, its `entries`, each op's results,
+/// and each argument of a block of its regions, at any depth: every register
+/// type of the callee, which `caller_instances` reads.
 fn body_types(
     ctx: &Context,
     types: &TrivialTypes,

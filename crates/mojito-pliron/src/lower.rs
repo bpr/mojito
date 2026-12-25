@@ -35,7 +35,7 @@ use pliron_llvm::types::{ArrayType, FuncType, PointerType, VoidType};
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
-use mojito_ir::Const as MirConst;
+use mojito_ir::Const;
 use mojito_ir::call_bindings::ParameterBinding;
 use mojito_types::types::Ty;
 

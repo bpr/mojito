@@ -16,9 +16,8 @@
 //!
 //! The pure core ops' lanes are computed here once: [`binary_lane`],
 //! [`unary_lane`], [`cast_lane`], and [`splat_lane`] are the evaluators of
-//! `binary`, `unary`, `simd.cast`, and `simd.make`, which MIR's core table
-//! names, and which the folder and the VM both call, as upstream's folder
-//! is its interpreter's semantics.
+//! `binary`, `unary`, `simd.cast`, and `simd.make`, which the folder and the
+//! VM both call, as upstream's folder is its interpreter's semantics.
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 
@@ -306,7 +305,7 @@ impl MlirOp {
         })
     }
 
-    /// The MIR instruction that computes this op.
+    /// The op that computes this op.
     pub const fn lowering(self) -> MlirLowering {
         match self {
             Self::PopAdd | Self::IndexAdd => MlirLowering::Binary(InfixOp::Add),
@@ -390,14 +389,14 @@ pub fn storage_bits(dtype: Dtype, width: i64) -> i64 {
     i64::from(dtype.bit_width()) * width
 }
 
-/// The instruction an [`MlirOp`] lowers to.
+/// The op an [`MlirOp`] lowers to.
 ///
 /// That is the built-in operator whose lane semantics are the op's
 /// (`binary`/`unary`), a construction, cast, or bitcast carrying the
-/// `_type` attribute's slots, the `pop` instruction for an op no operator
-/// computes, the `select` of one of two register values, the
-/// `simd.select`, `simd.extract`, `simd.insert`, or
-/// `simd.reduce` lane instruction, or the `builtin.cast` that retypes an
+/// `_type` attribute's slots, the `pop` op no operator computes, the
+/// `pop.select` of one of two register values, the `pop.simd_select`,
+/// `pop.simd_extractelement`, `pop.simd_insertelement`, or
+/// `pop.simd_reduce_*` lane op, or the `pop.cast_to_builtin` that retypes an
 /// `index` as its `!kgen.scalar<index>` storage or back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MlirLowering {
@@ -425,8 +424,8 @@ pub enum SimdReduction {
 }
 
 impl SimdReduction {
-    /// The reduction's name after `pop.simd.reduce_`, its MIR text
-    /// spelling.
+    /// The reduction's name after `pop.simd.reduce_`, its spelling in an
+    /// artifact.
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::And => "and",
@@ -532,7 +531,7 @@ impl CmpPredicate {
     }
 }
 
-/// The operations the MIR `pop` instruction computes.
+/// The `pop` ops over lanes.
 ///
 /// These are the `pop` lane ops whose semantics no built-in operator has
 /// (`div` and `rem` truncate, `abs` wraps, the rounding ops, `fma`, and
@@ -633,7 +632,7 @@ impl PopOp {
         matches!(self, Self::DtypeToUi8 | Self::DtypeFromUi8)
     }
 
-    /// The op's name after `pop.`, its MIR text spelling.
+    /// The op's name after `pop.`, its spelling in an artifact.
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::Div => "div",
@@ -918,7 +917,7 @@ impl AtomicOp {
         }
     }
 
-    /// The MIR text mnemonic (`rmw.add`, `cmpxchg.weak`).
+    /// The mnemonic (`rmw.add`, `cmpxchg.weak`).
     pub fn mnemonic(self) -> String {
         match self {
             Self::Load => "load".to_string(),
@@ -930,7 +929,7 @@ impl AtomicOp {
         }
     }
 
-    /// The op the MIR text mnemonic `mnemonic` names.
+    /// The op the mnemonic `mnemonic` names.
     pub fn parse_mnemonic(mnemonic: &str) -> Option<Self> {
         Some(match mnemonic {
             "load" => Self::Load,

@@ -1,18 +1,16 @@
-//! The rules of a function's parameters that both MIR and the dialects
-//! read.
+//! The rules of a function's parameters that the dialects' passes read.
 //!
-//! MIR's unused-parameter pass and the dialects' `remove-unused-params`
-//! read whether a function has parameters to remove ([`has_parameters`]),
-//! which a recursive call forwards as themselves
-//! ([`RecursiveCall::forwarded_parameters`]), which a method's struct
-//! declares ([`method_owner_params`]), and whether a pointer cast is a
-//! view ([`is_view_cast`]); and, for the runtime arguments upstream's
+//! `remove-unused-params` reads whether a function has parameters to remove
+//! ([`has_parameters`]), which a recursive call forwards as themselves
+//! ([`RecursiveCall::forwarded_parameters`]), which a method's struct declares
+//! ([`method_owner_params`]), and whether a pointer cast is a view
+//! ([`is_view_cast`]); and, for the runtime arguments upstream's
 //! `RemoveUnusedParams` removes first, which a function may lose
 //! ([`argument_candidates`]), its declaration without them
-//! ([`declaration_without_arguments`]), and the operands a call of it
-//! drops ([`removed_call_operands`]).
+//! ([`declaration_without_arguments`]), and the operands a call of it drops
+//! ([`removed_call_operands`]).
 
-use crate::value::{MirParamArg, Reg};
+use crate::value::{CallParamArg, Reg};
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::SlotParameter;
@@ -76,7 +74,7 @@ pub struct ForwardedParameters {
 /// a resolved operator, or a subscript read of its accessor.
 pub struct RecursiveCall<'i> {
     decls: &'i [ParamDecl],
-    arguments: &'i [MirParamArg],
+    arguments: &'i [CallParamArg],
     instantiated: &'i [TyArg],
 }
 
@@ -86,7 +84,7 @@ impl<'i> RecursiveCall<'i> {
     #[must_use]
     pub const fn new(
         decls: &'i [ParamDecl],
-        arguments: &'i [MirParamArg],
+        arguments: &'i [CallParamArg],
         instantiated: &'i [TyArg],
     ) -> Self {
         Self {
@@ -194,14 +192,14 @@ pub fn method_struct<'a>(
 }
 
 /// Each supplied compile-time argument paired with the declaration of
-/// `decls` it names ([`MirParamArg::declaration_index`]).
+/// `decls` it names ([`CallParamArg::declaration_index`]).
 ///
 /// A closed value or type argument with no register, and an erased origin
 /// argument, is included; an argument naming no declaration is dropped.
 pub fn supplied_parameter_arguments<'a>(
     decls: &'a [ParamDecl],
-    arguments: &'a [MirParamArg],
-) -> Vec<(&'a ParamDecl, &'a MirParamArg)> {
+    arguments: &'a [CallParamArg],
+) -> Vec<(&'a ParamDecl, &'a CallParamArg)> {
     arguments
         .iter()
         .filter_map(|argument| Some((&decls[argument.declaration_index(decls)?], argument)))
@@ -212,8 +210,8 @@ pub fn supplied_parameter_arguments<'a>(
 /// with the declaration it names, and that register.
 pub fn matched_parameter_arguments<'a>(
     decls: &'a [ParamDecl],
-    arguments: &'a [MirParamArg],
-) -> Vec<(&'a ParamDecl, Reg, &'a MirParamArg)> {
+    arguments: &'a [CallParamArg],
+) -> Vec<(&'a ParamDecl, Reg, &'a CallParamArg)> {
     supplied_parameter_arguments(decls, arguments)
         .into_iter()
         .filter_map(|(declaration, argument)| {
@@ -224,7 +222,7 @@ pub fn matched_parameter_arguments<'a>(
         .collect()
 }
 
-/// Whether a `pointer.bitcast` from `from` to `to` is a view.
+/// Whether a `pop.pointer_bitcast` from `from` to `to` is a view.
 ///
 /// That is a cast between types `LowerLIT` makes one, or between addresses
 /// of one struct at other arguments, as `lower-memory` casts the address a
@@ -414,7 +412,7 @@ pub fn removed_argument_operands(
         .collect()
 }
 
-/// The operand indexes of a `call` of `declaration`'s function, passing
+/// The operand indexes of a `kgen.call` of `declaration`'s function, passing
 /// `operands` operands, that bind its `removed` slots.
 ///
 /// A call that passes its callee's receiver as operand 0

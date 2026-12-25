@@ -320,7 +320,7 @@ pub(super) struct Raise {
 }
 
 impl From<&Raises> for Raise {
-    /// The raise edge of a MIR instruction's `raises`.
+    /// The raise edge of an op's `raises`.
     fn from(raises: &Raises) -> Self {
         Self {
             flag: raises.flag,
@@ -400,16 +400,15 @@ pub(super) enum Op {
         align: u64,
         address: Cell<u64>,
     },
-    /// `closure.make`: the callable `{invoke, env}`, `invoke` the code of
-    /// `function` and `env` a record of one address per captured place,
-    /// stack storage of the creating frame (null when nothing is
-    /// captured).
+    /// `mojito.closure_make`: the callable `{invoke, env}`, `invoke` the code
+    /// of `function` and `env` a record of one address per captured place,
+    /// stack storage of the creating frame (null when nothing is captured).
     MakeClosure {
         dest: Slot,
         function: usize,
         captures: Vec<Slot>,
     },
-    /// `call.indirect` through the callable in `callee`: the function its
+    /// `kgen.call_indirect` through the callable in `callee`: the function its
     /// `invoke` names, bound its `out self` when it is an initializer, then
     /// each address its environment holds, then each operand.
     CallIndirect {
@@ -425,7 +424,7 @@ pub(super) enum Op {
         args: Vec<Slot>,
         dest: Option<Slot>,
     },
-    /// `binary` over lanes, by [`mojito_types::mlir::binary_lane`].
+    /// A binary operator over lanes, by [`mojito_types::mlir::binary_lane`].
     Binary {
         op: InfixOp,
         a: LaneSlot,
@@ -433,7 +432,7 @@ pub(super) enum Op {
         dest: LaneSlot,
         flag: Option<Slot>,
     },
-    /// `unary` over lanes, by [`mojito_types::mlir::unary_lane`].
+    /// A unary operator over lanes, by [`mojito_types::mlir::unary_lane`].
     Unary {
         op: PrefixOp,
         a: LaneSlot,
@@ -448,31 +447,32 @@ pub(super) enum Op {
     },
     /// An op whose result is its operand's bytes and init mask:
     /// `pop.dtype.to_ui8` and `pop.dtype.from_ui8`, the identity on the
-    /// one-byte code, an address retyped, and a `value.copy` naming no
+    /// one-byte code, an address retyped, and a `mojito.value_copy` naming no
     /// constructor, a copy bit for bit.
     Copy { src: Slot, dest: Slot },
-    /// A value built of parts: `struct.create`, `array.create`,
-    /// `array.repeat`, and a `variant.make` or `variant.copy` whose
-    /// payload is copied bit for bit. Each part is written at its offset
-    /// in `dest`, and every other byte (padding, the tail of a narrower
-    /// alternative) holds no value.
+    /// A value built of parts: `kgen.struct_create`, `pop.array_create`,
+    /// `pop.array_repeat`, and a `kgen.variant_create` or
+    /// `mojito.variant_copy` whose payload is copied bit for bit. Each part is
+    /// written at its offset in `dest`, and every other byte (padding, the
+    /// tail of a narrower alternative) holds no value.
     Assemble { dest: Slot, parts: Vec<Part> },
-    /// `array.replace`: `src`'s bytes with `value`'s at `offset`.
+    /// `pop.array_replace`: `src`'s bytes with `value`'s at `offset`.
     Replace {
         src: Slot,
         value: Slot,
         offset: usize,
         dest: Slot,
     },
-    /// A part of a value: `field.get` of a value, `struct.extract`,
-    /// `array.get`, and `variant.take`, `src` being the range of the
-    /// operand register the part is at. The part's bytes carry their init
-    /// mask, as an extraction of an undefined value is undefined, not a
-    /// trap: an op computing with it traps ([`Op::uses`]).
+    /// A part of a value: `mojito.field_get` of a value,
+    /// `kgen.struct_extract`, `pop.array_get`, and `mojito.variant_take`,
+    /// `src` being the range of the operand register the part is at. The
+    /// part's bytes carry their init mask, as an extraction of an undefined
+    /// value is undefined, not a trap: an op computing with it traps
+    /// ([`Op::uses`]).
     Extract { src: Slot, dest: Slot },
-    /// `variant.get`: the payload, `Extract`ed under a guard that the
-    /// `Variant` holds alternative `tag`. `names` are the alternatives'
-    /// types, which a mismatch names.
+    /// `kgen.variant_get`: the payload, `Extract`ed under a guard that the
+    /// `Variant` holds alternative `tag`. `names` are the alternatives' types,
+    /// which a mismatch names.
     VariantGet {
         variant: Slot,
         tag: u32,
@@ -480,9 +480,9 @@ pub(super) enum Op {
         dest: Slot,
         names: Box<[String]>,
     },
-    /// `variant.is`: whether the `Variant` holds alternative `tag`.
+    /// `kgen.variant_is`: whether the `Variant` holds alternative `tag`.
     VariantIs { variant: Slot, tag: u32, dest: Slot },
-    /// `variant.tag`: the alternative the `Variant` holds, as an `Int`.
+    /// `mojito.variant_tag`: the alternative the `Variant` holds, as an `Int`.
     VariantTag { variant: Slot, dest: Slot },
     /// `select`: one operand's bytes, by the `Bool` condition.
     Select {
@@ -491,11 +491,11 @@ pub(super) enum Op {
         on_false: Slot,
         dest: Slot,
     },
-    /// `call` of the function `callee`, each operand bound to its
-    /// parameter as the callee binds it. `variant` is the `Variant`
-    /// register whose payload `dest` is, when the call is the constructor
-    /// a `variant.make` or `variant.copy` names, and the alternative it
-    /// holds: its tag is written before the call.
+    /// `kgen.call` of the function `callee`, each operand bound to its parameter as
+    /// the callee binds it. `variant` is the `Variant` register whose payload
+    /// `dest` is, when the call is the constructor a `kgen.variant_create` or
+    /// `mojito.variant_copy` names, and the alternative it holds: its tag is
+    /// written before the call.
     Call {
         callee: usize,
         operands: Vec<Operand>,
@@ -506,7 +506,7 @@ pub(super) enum Op {
         /// ([`LoadedFunction::attributes`]).
         attribute: Option<Reg>,
     },
-    /// `pop.load`, and `field.get` through a reference: a load `offset`
+    /// `pop.load`, and `mojito.field_get` through a reference: a load `offset`
     /// bytes past the address `pointer` holds.
     Load {
         pointer: Slot,
@@ -539,16 +539,16 @@ pub(super) enum Op {
         offset: u64,
         dest: Slot,
     },
-    /// `store_to_mem`: the register's bytes stored into fresh compile-time
-    /// memory, whose address is the result. `held` is the type stored,
-    /// which a frozen address into the memory reads it at.
+    /// `mojito.store_to_mem`: the register's bytes stored into fresh
+    /// compile-time memory, whose address is the result. `held` is the type
+    /// stored, which a frozen address into the memory reads it at.
     StoreToMem {
         src: Slot,
         align: u64,
         dest: Slot,
         held: Option<Ty>,
     },
-    /// `pop.offset` and `array.gep`: an address advanced by `stride` bytes
+    /// `pop.offset` and `pop.array_gep`: an address advanced by `stride` bytes
     /// per element of the signed index `delta`.
     Offset {
         pointer: Slot,
@@ -581,25 +581,25 @@ pub(super) enum Op {
     /// `is_run_in_comptime_interpreter`: whether a compile-time evaluation
     /// runs the frame.
     InComptimeInterpreter { dest: Slot },
-    /// `simd.make`: each element's one lane by
+    /// `pop.simd_splat`: each element's one lane by
     /// [`mojito_types::mlir::splat_lane`], one element in every lane.
     Splat {
         elements: Vec<LaneSlot>,
         dest: LaneSlot,
     },
-    /// `simd.cast`: each lane by [`mojito_types::mlir::cast_lane`].
+    /// `pop.cast`: each lane by [`mojito_types::mlir::cast_lane`].
     Cast { a: LaneSlot, dest: LaneSlot },
-    /// `simd.bitcast`: the operand's first `bits` bits, which are all it
-    /// holds its lanes in, every other bit of `dest` clear.
+    /// `pop.bitcast`: the operand's first `bits` bits, which are all it holds
+    /// its lanes in, every other bit of `dest` clear.
     Bitcast { src: Slot, bits: usize, dest: Slot },
-    /// `simd.shuffle`: lane `i` is lane `mask[i]` of the sources' lanes
+    /// `pop.simd_shuffle`: lane `i` is lane `mask[i]` of the sources' lanes
     /// laid end to end.
     Shuffle {
         sources: Vec<LaneSlot>,
         mask: Box<[usize]>,
         dest: LaneSlot,
     },
-    /// `simd.select`: each lane `on_true`'s where the `bool` `mask`'s lane
+    /// `pop.simd_select`: each lane `on_true`'s where the `bool` `mask`'s lane
     /// is set, else `on_false`'s.
     LaneSelect {
         mask: LaneSlot,
@@ -607,30 +607,31 @@ pub(super) enum Op {
         on_false: LaneSlot,
         dest: LaneSlot,
     },
-    /// `simd.extract`: lane `index` of `value`, which must be one of its
-    /// lanes.
+    /// `pop.simd_extractelement`: lane `index` of `value`, which must be one
+    /// of its lanes.
     LaneExtract {
         value: LaneSlot,
         index: Slot,
         dest: LaneSlot,
     },
-    /// `simd.insert`: `value` with lane `index` the `element`'s one lane.
+    /// `pop.simd_insertelement`: `value` with lane `index` the `element`'s one
+    /// lane.
     LaneInsert {
         value: LaneSlot,
         element: LaneSlot,
         index: Slot,
         dest: LaneSlot,
     },
-    /// `simd.reduce`: the and or or of an integer or `bool` vector's
+    /// `pop.simd_reduce_*`: the and or or of an integer or `bool` vector's
     /// lanes.
     Reduce {
         op: SimdReduction,
         value: LaneSlot,
         dest: LaneSlot,
     },
-    /// `llvm.intrinsic`, by [`mojito_types::llvm_intrinsic::evaluate`]:
-    /// each result vector at its part of the result register, none for
-    /// `NoneType`.
+    /// `pop.call_llvm_intrinsic`, by
+    /// [`mojito_types::llvm_intrinsic::evaluate`]: each result vector at its
+    /// part of the result register, none for `NoneType`.
     Intrinsic {
         intrinsic: LlvmIntrinsic,
         operands: Vec<LaneSlot>,
@@ -1363,7 +1364,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `store_to_mem` of `src` into fresh compile-time memory.
+    /// `mojito.store_to_mem` of `src` into fresh compile-time memory.
     pub(super) fn decode_store_to_mem(
         &self,
         dest: Reg,
@@ -1383,7 +1384,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `array.gep`: the address of element `index` of the array `array`
+    /// `pop.array_gep`: the address of element `index` of the array `array`
     /// addresses.
     pub(super) fn decode_array_gep(
         &self,
@@ -1414,7 +1415,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `struct.create` into `dest` of one register per field.
+    /// `kgen.struct_create` into `dest` of one register per field.
     pub(super) fn decode_make_struct(
         &self,
         dest: Reg,
@@ -1428,7 +1429,7 @@ impl Loader<'_> {
         self.assemble(dest, &types, fields, loaded)
     }
 
-    /// `array.create` into `dest` of one register per element.
+    /// `pop.array_create` into `dest` of one register per element.
     pub(super) fn decode_make_array(
         &self,
         dest: Reg,
@@ -1442,7 +1443,7 @@ impl Loader<'_> {
         self.assemble(dest, &vec![element; size], elems, loaded)
     }
 
-    /// `array.repeat` into `dest` of `value` in every element.
+    /// `pop.array_repeat` into `dest` of `value` in every element.
     pub(super) fn decode_array_repeat(
         &self,
         dest: Reg,
@@ -1453,7 +1454,7 @@ impl Loader<'_> {
         self.assemble(dest, &vec![element; size], &vec![value; size], loaded)
     }
 
-    /// `struct.extract` of element `index` of the literal struct or pack
+    /// `kgen.struct_extract` of element `index` of the literal struct or pack
     /// `base`.
     pub(super) fn decode_struct_extract(
         &self,
@@ -1480,7 +1481,7 @@ impl Loader<'_> {
         self.extract(base, offsets[element], &types[element], dest, loaded)
     }
 
-    /// `array.get` of element `index` of the array `array`.
+    /// `pop.array_get` of element `index` of the array `array`.
     pub(super) fn decode_array_get(
         &self,
         dest: Reg,
@@ -1492,7 +1493,7 @@ impl Loader<'_> {
         self.extract(array, offset, &element, dest, loaded)
     }
 
-    /// `array.replace`: the array `array` with element `index` `value`.
+    /// `pop.array_replace`: the array `array` with element `index` `value`.
     pub(super) fn decode_array_replace(
         &self,
         dest: Reg,
@@ -1519,8 +1520,8 @@ impl Loader<'_> {
         })
     }
 
-    /// `value.copy` of `value`: through the constructor it names, or bit
-    /// for bit.
+    /// `mojito.value_copy` of `value`: through the constructor it names, or
+    /// bit for bit.
     pub(super) fn decode_copy_value(
         &self,
         dest: Reg,
@@ -1539,7 +1540,7 @@ impl Loader<'_> {
         }
     }
 
-    /// `variant.is`: whether `variant` holds alternative `index`.
+    /// `kgen.variant_is`: whether `variant` holds alternative `index`.
     pub(super) fn decode_variant_is(
         &self,
         dest: Reg,
@@ -1555,7 +1556,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `variant.tag`: the alternative `variant` holds, as an `Int`.
+    /// `mojito.variant_tag`: the alternative `variant` holds, as an `Int`.
     pub(super) fn decode_variant_tag(
         &self,
         dest: Reg,
@@ -1573,7 +1574,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `variant.get`: the payload of alternative `index`, under a guard
+    /// `kgen.variant_get`: the payload of alternative `index`, under a guard
     /// that `variant` holds it.
     pub(super) fn decode_variant_get(
         &self,
@@ -1601,7 +1602,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `variant.take`: the payload of alternative `index`, unguarded.
+    /// `mojito.variant_take`: the payload of alternative `index`, unguarded.
     pub(super) fn decode_variant_take(
         &self,
         dest: Reg,
@@ -1613,9 +1614,9 @@ impl Loader<'_> {
         self.extract(variant, payload_offset, &selected, dest, loaded)
     }
 
-    /// `variant.copy`: a `Variant` holding alternative `index` of
-    /// `variant`, its payload copied bit for bit or through the
-    /// constructor it names.
+    /// `mojito.variant_copy`: a `Variant` holding alternative `index` of
+    /// `variant`, its payload copied bit for bit or through the constructor it
+    /// names.
     pub(super) fn decode_variant_copy(
         &self,
         dest: Reg,
@@ -1632,8 +1633,8 @@ impl Loader<'_> {
         self.variant_with(dest, tag, payload_offset, source, constructor, loaded)
     }
 
-    /// `field.get`: of a value, the field's bytes at its loaded offset in
-    /// the base register; through a reference, a load at that offset past
+    /// `mojito.field_get`: of a value, the field's bytes at its loaded offset
+    /// in the base register; through a reference, a load at that offset past
     /// the address the reference holds.
     pub(super) fn decode_get_field(
         &self,
@@ -1665,8 +1666,8 @@ impl Loader<'_> {
         })
     }
 
-    /// `variant.make`: the tag, and the payload moved in bit for bit, or
-    /// through the `__moveinit__` the op names.
+    /// `kgen.variant_create`: the tag, and the payload moved in bit for bit,
+    /// or through the `__moveinit__` the op names.
     pub(super) fn decode_make_variant(
         &self,
         dest: Reg,

@@ -2,14 +2,13 @@
 //! goes.
 //!
 //! Upstream's call emission evaluates a call's written arguments in source
-//! order and passes one operand per declared parameter, in parameter
-//! order: a keyword argument goes to the parameter it names. The callee a
-//! call binds against is its declaration, a trait member's when the
-//! requirement a call through a bound selects has a body, or the
-//! requirement itself ([`ShapedCallee`], [`resolve_callee`]); its
-//! parameters, collectors, and operand layout are its [`CallShape`].
-//! [`place_operands`] places a call's operands in that layout, which both
-//! MIR's argument fill and the emitter read.
+//! order and passes one operand per declared parameter, in parameter order: a
+//! keyword argument goes to the parameter it names. The callee a call binds
+//! against is its declaration, a trait member's when the requirement a call
+//! through a bound selects has a body, or the requirement itself
+//! ([`ShapedCallee`], [`resolve_callee`]); its parameters, collectors, and
+//! operand layout are its [`CallShape`]. [`place_operands`] places a call's
+//! operands in that layout, which the emitter reads.
 
 use crate::call_bindings::{by_address_parameter, requirement_by_address_parameter};
 use mojito_ast::ast::ArgConvention;

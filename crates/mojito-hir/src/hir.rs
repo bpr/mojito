@@ -112,10 +112,11 @@ pub enum HirInstr {
         /// ([`CheckedStmtOp::Assign`]), applied after `expr` is evaluated.
         invalidations: Vec<mojito_checked::checked::InteriorInvalidation>,
     },
-    /// Bind a concrete borrowed collection place without invoking its value-copy
-    /// lifecycle. `origin` is the checker-proven interior generation retained by
-    /// the iterator. MIR lowers this to an explicit place load plus
-    /// `EstablishLoans`; it is not a VM type-name special case.
+    /// Bind a concrete borrowed collection place without invoking its
+    /// value-copy lifecycle. `origin` is the checker-proven interior
+    /// generation retained by the iterator. The emitter lowers this to an
+    /// explicit place load plus a `mojito.loans_establish`; it is not a VM
+    /// type-name special case.
     BorrowIter {
         dest: VarId,
         expr: HirExpr,
@@ -127,8 +128,8 @@ pub enum HirInstr {
     },
     /// A bare expression evaluated for its effect/value (`f(x)`).
     Eval(HirExpr),
-    /// Any other straight-line statement (assignment, member-write, declaration,
-    /// …), kept whole for Stage 4 and refined when Stage 5 flattens to MIR.
+    /// Any other straight-line statement (assignment, member-write,
+    /// declaration, …), kept whole for Stage 4 and refined by the emitter.
     Stmt(HirStmt),
     /// A liveness anchor: `var` is read for analysis but not at runtime. Emitted at
     /// a loop exit to keep a split iteration source live through the loop (its only
@@ -223,17 +224,16 @@ pub enum HirInstr {
     /// on its condition or has-next flag whose else arm holds the loop's
     /// `else` body and then breaks.
     Loop { label: u32, body: HirRegion },
-    /// `hlcf.comptime.for`: the iterable is a compile-time sequence MIR
-    /// lowers as parameter expressions, stepped by the iterator protocol
-    /// `iteration` the check recorded, the op's attributes (`None` where it
-    /// recorded none); the loop variable `var` is the
-    /// checked binding `binding`, an alias of the element over the loop's
-    /// iterator with no slot. `body` ends an iteration
-    /// with [`Terminator::ComptimeContinue`] and leaves the loop with
-    /// [`Terminator::ComptimeBreak`]. `orelse` is the arm taken when the
-    /// iterator's `has_next` fails, ended by [`Terminator::ComptimeBreak`]:
-    /// MIR opens the body with that test, as `LowerSemanticCF` leaves it.
-    /// The elaborator unrolls it.
+    /// `hlcf.comptime.for`: the iterable is a compile-time sequence the
+    /// emitter lowers as parameter expressions, stepped by the iterator
+    /// protocol `iteration` the check recorded, the op's attributes (`None`
+    /// where it recorded none); the loop variable `var` is the checked binding
+    /// `binding`, an alias of the element over the loop's iterator with no
+    /// slot. `body` ends an iteration with [`Terminator::ComptimeContinue`]
+    /// and leaves the loop with [`Terminator::ComptimeBreak`]. `orelse` is the
+    /// arm taken when the iterator's `has_next` fails, ended by
+    /// [`Terminator::ComptimeBreak`]: the emitter opens the body with that
+    /// test, as `LowerSemanticCF` leaves it. The elaborator unrolls it.
     ComptimeFor {
         iter: HirExpr,
         iteration: Option<Box<mojito_checked::checked::ComptimeIteration>>,
@@ -350,8 +350,8 @@ pub enum Terminator {
 #[derive(Debug, Default)]
 pub struct BasicBlock {
     pub instrs: Vec<HirInstr>,
-    /// The checked statement each of `instrs` lowers, at the same index,
-    /// whose location the ops MIR lowers it to take.
+    /// The checked statement each of `instrs` lowers, at the same index, whose
+    /// location the ops the emitter lowers it to take.
     pub statements: Vec<Option<CheckedStmtId>>,
     pub term: Option<Terminator>,
 }
@@ -371,9 +371,9 @@ pub struct Cfg {
     /// The body's region: its blocks, entry first. Region ops nest the rest.
     pub root: HirRegion,
     pub entry: BlockId,
-    /// The variable interner table: `vars[id as usize]` is the name that `id` was
-    /// assigned. Exposed so the Stage 5 MIR flattener can seed its own interner and
-    /// keep `VarId`s consistent across the two IRs.
+    /// The variable interner table: `vars[id as usize]` is the name that `id`
+    /// was assigned. Exposed so the emitter can seed its own interner and keep
+    /// `VarId`s consistent across the two IRs.
     pub vars: Vec<String>,
     /// The number of leading `vars` that are the function's **parameters**, in
     /// declaration order (so `vars[0..n_params]` are the params). The call ABI: a
@@ -398,7 +398,7 @@ pub struct Cfg {
     pub aliases: HashMap<OwnerId, VarId>,
     /// The statement nodes of the body this CFG lowers.
     pub body: Vec<CheckedStmtId>,
-    /// The next loop label free after this CFG's loops, from which MIR
+    /// The next loop label free after this CFG's loops, from which the emitter
     /// numbers the loops it adds.
     pub labels: u32,
 }
@@ -406,8 +406,8 @@ pub struct Cfg {
 impl Cfg {
     /// Lower a function body whose `params` (in declaration order) seed the
     /// variable interner **first**, so `VarId`s `0..params.len()` are the
-    /// parameters — the call ABI the MIR/VM rely on to bind arguments. The final
-    /// fall-through block gets an implicit `return None`.
+    /// parameters — the call ABI the emitter and the VM rely on to bind
+    /// arguments. The final fall-through block gets an implicit `return None`.
     pub fn build_checked_fn(
         checked: &CheckedProgram,
         params: &[String],
@@ -684,10 +684,10 @@ impl Lower {
                 place.ty = ty;
                 Some(place)
             }
-            // A `rebind` of a place denotes the place's storage; MIR
-            // retypes it to the rebind's target. A use of its operand's
-            // value where it lies (a borrow, a copy, an uncopied load, a
-            // temporary's slot) denotes the place its operand denotes.
+            // A `rebind` of a place denotes the place's storage; the emitter
+            // retypes it to the rebind's target. A use of its operand's value
+            // where it lies (a borrow, a copy, an uncopied load, a temporary's
+            // slot) denotes the place its operand denotes.
             CheckedOp::Implicit { op, operand }
                 if op.is_use()
                     || matches!(op, mojito_checked::checked::ImplicitOp::Rebind { .. }) =>
@@ -854,8 +854,8 @@ impl Lower {
             && self.scopes.iter().any(|scope| scope.contains_key(name))
         {
             // A binding HIR gives no slot (a nested `def`'s, a `comptime`
-            // one's) may shadow the spelling's slot in scope; MIR resolves it
-            // by its binding.
+            // one's) may shadow the spelling's slot in scope; the emitter
+            // resolves it by its binding.
             let slot = node
                 .binding
                 .and_then(|binding| self.bindings.get(&binding).copied())
@@ -947,7 +947,7 @@ impl Lower {
         }
     }
 
-    /// Append statement `id` as an opaque one, which MIR lowers whole.
+    /// Append statement `id` as an opaque one, which the emitter lowers whole.
     fn push_statement(&mut self, id: CheckedStmtId) {
         let expressions = self
             .checked
@@ -2201,7 +2201,7 @@ impl Lower {
     }
 
     /// `break` (`exits`) or `continue`: a terminator naming the innermost
-    /// enclosing loop; outside every loop, the statement MIR rejects.
+    /// enclosing loop; outside every loop, the statement the emitter rejects.
     fn leave(&mut self, id: CheckedStmtId, exits: bool) {
         let Some(frame) = self.loops.last() else {
             self.push_statement(id);
@@ -2279,7 +2279,7 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
 }
 
 /// The expression roots an opaque statement owns, in source order: the
-/// operands MIR lowers it against. A nested body's are its own CFG's.
+/// operands the emitter lowers it against. A nested body's are its own CFG's.
 fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
     match statement {
         CheckedStmtOp::VarDecl { value, .. }

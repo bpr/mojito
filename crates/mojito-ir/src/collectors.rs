@@ -21,7 +21,7 @@
 
 use crate::call_defaults::{DefaultBindings, close_parameter_type};
 use crate::call_shape::CallShape;
-use crate::place::MirPlace;
+use crate::place::Place;
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{ArgSlot, CallSlots};
 use mojito_ast::lang_items::LangItem;
@@ -426,8 +426,8 @@ pub fn converted_pack_type(pack: &Ty, element: &Ty, decls: CollectorDecls<'_>) -
 /// is kept alive (`None`), once per run of them; a part of one is
 /// referenced again (`Some`), so its other parts die where they are last
 /// used.
-pub fn kept_order(kept: Vec<MirPlace>, slots: Vec<VarId>) -> Vec<(VarId, Option<MirPlace>)> {
-    let mut lived: Vec<(VarId, Option<MirPlace>)> = kept
+pub fn kept_order(kept: Vec<Place>, slots: Vec<VarId>) -> Vec<(VarId, Option<Place>)> {
+    let mut lived: Vec<(VarId, Option<Place>)> = kept
         .into_iter()
         .map(|place| {
             let part = !place.proj.is_empty();
@@ -456,7 +456,7 @@ mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
     use crate::call_defaults::DefaultBindings;
     use crate::call_shape::CallShape;
-    use crate::place::{MirPlace, Proj};
+    use crate::place::{Place, Proj};
     use mojito_ast::call::CallLayout;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
     use mojito_types::types::{DependentType, ParamDecl, Ty, TyArg, TyKind};
@@ -608,14 +608,14 @@ mod tests {
     #[test]
     fn whole_slots_are_kept_latest_first_once_and_parts_each_time() {
         let part = |root| {
-            let mut place = MirPlace::root(root, Some(Ty::int()));
+            let mut place = Place::root(root, Some(Ty::int()));
             place.project(Proj::Field("x".into()), Ty::int());
             place
         };
         let kept = vec![
-            MirPlace::root(1, Some(Ty::int())),
+            Place::root(1, Some(Ty::int())),
             part(4),
-            MirPlace::root(4, Some(Ty::int())),
+            Place::root(4, Some(Ty::int())),
             part(4),
         ];
         let order: Vec<(u32, bool)> = kept_order(kept, vec![7, 1])

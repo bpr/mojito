@@ -129,8 +129,8 @@ fn parse_interpolation(src: &str) -> Result<Expr, ParseError> {
 }
 
 /// Append a literal component while coalescing neighboring text. Keeping the
-/// normalized t-string tree compact also gives MIR one constant per run rather
-/// than one per source token.
+/// normalized t-string tree compact also gives the emitter one constant per
+/// run rather than one per source token.
 fn push_tstring_literal(parts: &mut Vec<TStringPart>, text: String) {
     if text.is_empty() {
         return;

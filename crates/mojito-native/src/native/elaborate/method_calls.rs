@@ -18,7 +18,7 @@
 //! [`Specializer::resolve_method_call`]: crate::native::mono::Specializer::resolve_method_call
 
 use mojito_checked::declarations::Declarations;
-use mojito_dialect::export::{binary_operator, mir_ordered_ops, prefix_operator};
+use mojito_dialect::export::{binary_operator, ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
 use mojito_dialect::kgen::func::export_generator;
@@ -162,19 +162,19 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(true)
     }
 
-    /// Mint each postlude the walk left to `postludes`, in MIR's order of
-    /// their calls, over registers past the instance's and its
-    /// constructions': read and copy the reference a call returns
-    /// ([`read_reference_result`]), each copy a lifecycle site, and spill a
-    /// call's `deinit` receiver ([`spill_deinit_receiver`]). A result
-    /// adapter's postlude placed anywhere but after its call is refused.
+    /// Mint each postlude the walk left to `postludes`, in source order of
+    /// their calls, over registers past the instance's and its constructions':
+    /// read and copy the reference a call returns ([`read_reference_result`]),
+    /// each copy a lifecycle site, and spill a call's `deinit` receiver
+    /// ([`spill_deinit_receiver`]). A result adapter's postlude placed
+    /// anywhere but after its call is refused.
     pub(super) fn mint_postludes(&mut self, instance: Ptr<Operation>) {
         if self.postludes.is_empty() {
             return;
         }
         let mut pending = std::mem::take(&mut self.postludes);
         let order: std::collections::HashMap<Ptr<Operation>, usize> =
-            mir_ordered_ops(self.ctx, instance)
+            ordered_ops(self.ctx, instance)
                 .into_iter()
                 .enumerate()
                 .map(|(position, op)| (op, position))

@@ -1,5 +1,6 @@
-//! Upstream POP's types, each holding every field its MIR kind holds.
-//! [`crate::types`] maps them to and from `TyKind`.
+//! Upstream POP's types, each holding every field its
+//! [`TyKind`](mojito_types::types::TyKind) holds. [`crate::types`] maps them
+//! to and from `TyKind`.
 
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;

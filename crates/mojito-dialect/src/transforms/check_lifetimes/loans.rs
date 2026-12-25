@@ -1,24 +1,22 @@
-//! The check of loans of places: MIR's `analyze_loans` over the ops the
-//! parametric import makes, by the rules of
+//! The check of loans of places over the emitted ops, by the rules of
 //! [`mojito_ir::loan_lattice`].
 //!
 //! A reference slot holds the loan generations its `mojito.loans_establish`
-//! markers install. The check walks each body twice, as MIR's does:
-//! backward for the liveness of the reference slots ([`walk_backward`]),
-//! and forward for the generations reaching each op ([`walk_forward`]),
-//! checking each op's accesses ([`LoanFacts`]) against the loans of the
-//! references live before it. Both walks follow a `lit.try`'s control
-//! flow, but inside one only reads count: no op there kills a reference,
-//! installs or ends a generation, or is checked.
+//! markers install. The check walks each body twice: backward for the liveness
+//! of the reference slots ([`walk_backward`]), and forward for the generations
+//! reaching each op ([`walk_forward`]), checking each op's accesses
+//! ([`LoanFacts`]) against the loans of the references live before it. Both
+//! walks follow a `lit.try`'s control flow, but inside one only reads count:
+//! no op there kills a reference, installs or ends a generation, or is
+//! checked.
 //!
-//! Upstream has no persistent-loan check: a live reference keeps its
-//! origin alive inside `CheckLifetimes`, and argument exclusivity is
-//! checked at the call. The port keeps MIR's verdicts and words.
+//! Upstream has no persistent-loan check: a live reference keeps its origin
+//! alive inside `CheckLifetimes`, and argument exclusivity is checked at the
+//! call.
 //!
-//! Forms the import never makes before the check are not read: MIR's
-//! `ref.store` (no lowering builds it), a closure's captured places (the
-//! import refuses them), and the subscript forms the emitter rewrites
-//! into their accessors' calls before it verifies.
+//! Forms the emitter never makes before the check are not read: a closure's
+//! captured places and the subscript forms the emitter rewrites into their
+//! accessors' calls before it verifies.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -46,7 +44,7 @@ use mojito_types::types::Ty;
 
 use super::facts::{Body, Reader, Slots, VarId, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
-use crate::export::{mir_ordered_ops, value_register};
+use crate::export::{ordered_ops, value_register};
 use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
 };
@@ -87,8 +85,8 @@ pub(super) struct LoanFacts {
 /// What the check of loans reads of one op.
 #[derive(Default)]
 struct OpLoans {
-    /// The places it accesses, in MIR's order, each with its access and
-    /// the span MIR reports it at.
+    /// The places it accesses, in source order, each with its access and the
+    /// span it is reported at.
     accesses: Vec<PlaceAccess>,
     /// The generation it installs.
     establish: Option<Establish>,
@@ -100,7 +98,7 @@ struct OpLoans {
     defines: Option<VarId>,
 }
 
-/// A place an op accesses, its access, and the span MIR reports it at.
+/// A place an op accesses, its access, and the span it is reported at.
 type PlaceAccess = (LoanPlace, LoanAccess, SourceSpan);
 
 /// A call's accesses, and the storage its captures are reached through.
@@ -168,7 +166,7 @@ impl LoanFacts {
                 facts.mutable.insert(*slot);
             }
         }
-        for op in mir_ordered_ops(ctx, function) {
+        for op in ordered_ops(ctx, function) {
             let outside = outside_try(ctx, op, function);
             if outside {
                 facts.outside.insert(op);
@@ -188,8 +186,8 @@ impl LoanFacts {
 }
 
 impl LoanFacts {
-    /// Apply what `op` does to the generations reaching it, inside a
-    /// `lit.try` or not, as MIR's `transfer_loan_generation` does.
+    /// Apply what `op` does to the generations reaching it, inside a `lit.try`
+    /// or not.
     pub(super) fn apply(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
         let Some(transfer) = self.ops.get(&op).and_then(|op| op.transfer.as_ref()) else {
             return;
@@ -207,7 +205,7 @@ impl LoanFacts {
         }
     }
 
-    /// The slots `op` reads, MIR's `var_uses`.
+    /// The slots `op` reads.
     pub(super) fn uses(&self, op: Ptr<Operation>) -> &[VarId] {
         self.ops.get(&op).map_or(&[], |op| op.uses.as_slice())
     }
@@ -354,9 +352,7 @@ struct OpReader<'a> {
 }
 
 impl OpReader<'_> {
-    /// What `op` accesses, installs, uses, and defines, as MIR's
-    /// `loan_accesses`, `transfer_loan_generation`, and `instruction_uses`
-    /// read the instruction it stands for.
+    /// What `op` accesses, installs, uses, and defines.
     fn op(&self, op: Ptr<Operation>) -> Result<OpLoans> {
         let ctx = self.ctx;
         let body = self.body;
@@ -523,9 +519,8 @@ impl OpReader<'_> {
         Ok(())
     }
 
-    /// A call's accesses, as MIR's `loan_accesses` reads its call arms; the
-    /// slots its addressed operands and captured owners keep live; and the
-    /// end of a whole `deinit` receiver's generations.
+    /// A call's accesses; the slots its addressed operands and captured owners
+    /// keep live; and the end of a whole `deinit` receiver's generations.
     fn call(&self, op: Ptr<Operation>, call: &CallOperands, loans: &mut OpLoans) -> Result<()> {
         let ctx = self.ctx;
         let body = self.body;
@@ -764,7 +759,7 @@ impl OpReader<'_> {
         Ok((accesses, storage))
     }
 
-    /// A mark's or a drop's access of `place`, at MIR's register 0.
+    /// A mark's or a drop's access of `place`, at the span of `r0`.
     fn marked(&self, place: LoanPlace, access: LoanAccess, loans: &mut OpLoans) {
         loans.uses.extend(place_uses(&place));
         loans
@@ -819,7 +814,7 @@ impl OpReader<'_> {
         }
     }
 
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn type_of(&self, value: Value) -> Result<Ty> {
         self.body
             .reader

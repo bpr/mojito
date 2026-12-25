@@ -2,16 +2,15 @@
 //! move/init tree, and the rules that stale and check it.
 //!
 //! Upstream's `TrackedAndInteriorLiveness` carries, beside each tracked
-//! value's liveness, the invalidations of the interior origins its
-//! variables hold. Here a reference slot carries the generations its
-//! `loans.establish` markers installed ([`InteriorState`]), each naming
-//! the interior origins it designates ([`InteriorGeneration`]); a
-//! container mutation, a move of the origin's root, or its destruction
-//! stales the generations it reaches, and a use through a stale one is
-//! rejected. References are slot indices, generations are marker
-//! registers, and spans are source spans, with nothing of the IR they are
-//! read from. The dialects' check (`mojito-dialect`'s `check_lifetimes`)
-//! reads them.
+//! value's liveness, the invalidations of the interior origins its variables
+//! hold. Here a reference slot carries the generations its
+//! `mojito.loans_establish` markers installed ([`InteriorState`]), each naming
+//! the interior origins it designates ([`InteriorGeneration`]); a container
+//! mutation, a move of the origin's root, or its destruction stales the
+//! generations it reaches, and a use through a stale one is rejected.
+//! References are slot indices, generations are marker registers, and spans
+//! are source spans, with nothing of the IR they are read from. The dialects'
+//! check (`mojito-dialect`'s `check_lifetimes`) reads them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,24 +18,24 @@ use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
 use mojito_types::origin::OriginSeg;
 
-use crate::place::MirInteriorOrigin;
+use crate::place::InteriorOrigin;
 use crate::slots::{ARG_LOAN_SLOT, CALL_REF_SLOT, CALL_RESULT_SLOT};
 use mojito_hir::hir::VarId;
 
-/// One `loans.establish` generation holding a reference into
+/// One `mojito.loans_establish` generation holding a reference into
 /// container-owned storage.
 ///
 /// Its marker register is its stable identity; a reference slot can name
 /// several possible markers after a join.
 #[derive(Clone, Debug)]
 pub struct InteriorGeneration {
-    origins: Vec<MirInteriorOrigin>,
+    origins: Vec<InteriorOrigin>,
 }
 
 impl InteriorGeneration {
     /// The generation designating `origins`, sorted and deduplicated;
     /// `None` when there are none.
-    pub fn of(origins: impl IntoIterator<Item = MirInteriorOrigin>) -> Option<Self> {
+    pub fn of(origins: impl IntoIterator<Item = InteriorOrigin>) -> Option<Self> {
         let mut origins: Vec<_> = origins.into_iter().collect();
         origins.sort();
         origins.dedup();
@@ -128,7 +127,7 @@ impl InteriorState {
     /// anywhere below its base stales, its own included.
     pub fn invalidate(
         &mut self,
-        (base, include_base_generation): (&MirInteriorOrigin, bool),
+        (base, include_base_generation): (&InteriorOrigin, bool),
         except: Option<VarId>,
         at: &SourceSpan,
         generations: &InteriorGenerations,
@@ -245,8 +244,8 @@ impl InteriorState {
 /// it must share its root, and reach an interior segment of it below
 /// `base` (or `origin`'s own generation, with `include_base_generation`).
 pub fn interior_origin_invalidated_by(
-    origin: &MirInteriorOrigin,
-    base: &MirInteriorOrigin,
+    origin: &InteriorOrigin,
+    base: &InteriorOrigin,
     include_base_generation: bool,
 ) -> bool {
     if origin.root != base.root {
@@ -287,7 +286,7 @@ pub fn interior_origin_invalidated_by(
 /// names it: `origin` up to the first owned interior below `base`, which a
 /// reference further in (`xs["element"].name`) went stale with. A subtree
 /// is named whole.
-fn stale_interior(origin: &MirInteriorOrigin, base: &MirInteriorOrigin) -> MirInteriorOrigin {
+fn stale_interior(origin: &InteriorOrigin, base: &InteriorOrigin) -> InteriorOrigin {
     let subtree = matches!(origin.path.last(), Some(OriginSeg::Subtree));
     let interior = origin
         .path
@@ -296,7 +295,7 @@ fn stale_interior(origin: &MirInteriorOrigin, base: &MirInteriorOrigin) -> MirIn
         .position(|segment| matches!(segment, OriginSeg::Interior(_)))
         .filter(|_| !subtree)
         .map_or(origin.path.len(), |below| base.path.len() + below + 1);
-    MirInteriorOrigin {
+    InteriorOrigin {
         root: origin.root,
         path: origin.path[..interior].to_vec(),
     }
@@ -304,7 +303,7 @@ fn stale_interior(origin: &MirInteriorOrigin, base: &MirInteriorOrigin) -> MirIn
 
 /// An interior origin as a diagnostic names it, its root slot named
 /// `root`: `values["element"]`, `p.items[…]`, `origin_of(t).subtree`.
-pub fn interior_origin_display(root: &str, origin: &MirInteriorOrigin) -> String {
+pub fn interior_origin_display(root: &str, origin: &InteriorOrigin) -> String {
     let mut display = root.to_string();
     for segment in &origin.path {
         match segment {
@@ -343,7 +342,7 @@ pub fn first_use_per_reference<M>(uses: &mut Vec<(VarId, M)>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct InteriorInvalidation {
     at: SourceSpan,
-    origin: MirInteriorOrigin,
+    origin: InteriorOrigin,
     /// The origin's root was moved away or destroyed rather than mutated:
     /// a use through the reference is a use of the uninitialized root, as
     /// upstream reports it.
@@ -367,11 +366,11 @@ impl InteriorInvalidation {
 mod tests {
     use super::*;
 
-    fn origin(path: Vec<OriginSeg>) -> MirInteriorOrigin {
-        MirInteriorOrigin { root: 0, path }
+    fn origin(path: Vec<OriginSeg>) -> InteriorOrigin {
+        InteriorOrigin { root: 0, path }
     }
 
-    fn element_origin() -> MirInteriorOrigin {
+    fn element_origin() -> InteriorOrigin {
         origin(vec![OriginSeg::Interior("element".into())])
     }
 

@@ -103,7 +103,7 @@ the `pmir` track, staged in
   - Lever: let `sroa`, `mem-2-reg` (the `typed` test of `promotable` in
     `crates/mojito-dialect/src/transforms/mem_2_reg.rs`), and
     `canonicalize`'s round-trip fold take an erased instance and one it
-    agrees with (`mir::verify::erased_instance_of`) as one type.
+    agrees with (`type_facts::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -500,8 +500,8 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2434 A reference MIR forms over a place drops the place's address
-  space**
+- [ ] **R2434 A reference the emitter forms over a place drops the place's
+  address space**
 
   `ref.make` over a place reached through a pointer in
   `AddressSpace.shared` types its register as a generic `ref`, where
@@ -513,9 +513,8 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Native lowering builds that register's value as `ptr addrspace(3)`, so
     Pliron reads a lowered value's space rather than the register type
     (`emit.rs::require_generic_at_boundary`).
-  - Cause: `mir_place_handle_ty` (`mojito-mir/src/mir.rs`) and the other
-    MIR builders of a `RefTy` (`nested.rs`, `deinit_receivers.rs`,
-    `instruction.rs`, `calls.rs`) hardcode `AddressSpaceSlot::GENERIC`.
+  - Cause: `place_handle_ty` (`crates/mojito-ir/src/place.rs`) and the
+    emitter's other builders of a `RefTy` leave the space generic.
   - Lever: give a handle the space of the last pointer or reference its
     place goes through, as `Checker::place_address_space` does for the
     checker.
@@ -538,12 +537,12 @@ change that needs a new `MJRT_ABI_VERSION`.
     `bump[AddressSpace.shared](q[])` prints `4` at the pin. How the pin
     lowers that `mut` argument is not yet probed with `--emit llvm`.
   - Pinned by `pliron_backend_test::unsupported_constructs_produce_contextual_diagnostics`.
-  - Cause: `MirFunction::ref_params` is `Vec<bool>` and
-    `returns_reference` is `bool`, as are `FunctionDeclaration`'s two fields.
+  - Cause: `FunctionDeclaration::ref_params` is `Vec<bool>` and its
+    `returns_reference` is `bool`.
     Only a function type's `RefSig` carries a space.
   - Lever: carry each `ref` parameter's and the result's
-    `AddressSpaceSlot` from the checker into `FunctionDeclaration` and
-    `MirFunction`, with mono substitution.
+    `AddressSpaceSlot` from the checker into `FunctionDeclaration`, with
+    mono substitution.
     `module_env.rs::declare_function`, the call operands, closure thunks,
     and the `calls.rs` contract ABI then read it.
   - Depends on R2434 (a caller's register must carry the space it passes).
@@ -585,24 +584,6 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R2080 Concrete MIR reads a register in a region its definition
-  does not dominate, which only Pliron's verifier catches**
-
-  `assets/ok/pliron_float_pow.mojo` stops natively with "Use of v… not
-  dominated by definition", where the VM prints `1026.0000000000005` and
-  the parity manifest says `exe-differential`.
-  - The use is an `llvm.select` in the inlined `compute` body whose false
-    operand is an `llvm.maxnum.f64` defined in a sibling block.
-  - It fails at HEAD `5ede61ab8`, before R1256, so it likely came with
-    R1255's `pop.select` patterns or `select`'s folds.
-  - `mir::verify` does not check that a definition dominates its reads,
-    so the VM runs the program and only the native verifier objects.
-  - Lever: a dominance check in `mir::verify` names the pass that first
-    breaks it.
-  - Found while landing R1256 (2026-11-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1450 An `Int`-literal constant two inlined instances share
   fails native verification**
@@ -1189,7 +1170,7 @@ entry names its slice there.
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b-methods`,
   `waist-w4b-closures`, `waist-w4b-collectors`, `waist-w4b-operands`,
-  `waist-w4c`, `waist-w4c-tests`, `waist-w4c-retire`, and `waist-w4d` tracks,
+  `waist-w4c`, `waist-w4c-tests`, and `waist-w4d` tracks,
   and W5 the `waist-w5` track, so each loop run lands in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
@@ -1289,24 +1270,22 @@ R3465 (2026-12-23).
 
 Track: `waist-w4c`.
 
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
-the `waist-w4b` tracks. Since R3286 (2026-12-23) the emitter
-(`crates/mojito-emit`) builds every body `run` and the package hold, and the
-MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
-in the module the emitter built until they run, and since R3500
-(2026-12-24) a package's bodies are ops in the package's own context. Since
-R3504 (2026-12-24) an artifact is written and read as ops. Its last entry,
-the elaborator's constructions written as ops, landed as R3501 (2026-12-24),
-so no op is imported from a MIR instruction. The `waist-w4c-retire` track
-deletes what is left. The `waist` track's intro holds the stage's rules.
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after the
+`waist-w4b` tracks. Since R3286 (2026-12-23) the emitter (`crates/mojito-emit`)
+builds every body `run` and the package hold, and the lowering to MIR is
+deleted. Since R3499 (2026-12-23) a program's own bodies stay in the module the
+emitter built until they run, and since R3500 (2026-12-24) a package's bodies
+are ops in the package's own context. Since R3504 (2026-12-24) an artifact is
+written and read as ops. Its last entry, the elaborator's constructions written
+as ops, landed as R3501 (2026-12-24), and MIR's own crate was deleted with
+R3510 (2026-12-24). The `waist` track's intro holds the stage's rules.
 
 ### Move The Waist: The Front End's And The Backend's Tests Read Ops
 
 Track: `waist-w4c-tests`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, slice W4.11i: the tests that
-assert on MIR assert on ops, so that nothing holds `mojito-mir` in place but
-its own tests. A test of what the emitter builds is a case of
+asserted on MIR assert on ops. A test of what the emitter builds is a case of
 `tests/emission/`, in the shape of upstream's `Mojo/test/mojo-parser`: a Mojo
 program with the ops it expects written beside it
 (`tests/emission/README.md`). The 193 tests of `tests/mir_test.rs`, now
@@ -1328,40 +1307,6 @@ program defines or calls reads its module (`tests/module_ops/mod.rs`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-### Move The Waist: MIR Is Deleted
-
-Track: `waist-w4c-retire`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c` and `waist-w4c-tests`: the crate is deleted. The import of
-its instructions went with R3501 (2026-12-24). Nothing prints MIR since R3508
-(2026-12-24), which deleted its text, the round trips through the dialects,
-and the export of a body to it. What the emitter kept to match the MIR
-lowering's text went with R3505 (2026-12-23), and the declaration pass and the
-closure analysis are the emitter's since R3506 (2026-12-23). No crate but the
-facade depends on `mojito-mir` since R3509 (2026-12-24). The `waist` track's
-intro holds the stage's rules.
-
-- [ ] **R3510 `mojito-mir` has no user**
-
-  Slice W4.11l of `docs/pliron-backend-pivot-plan.md`, the last of W4.11.
-  - Delete the crate and the facade's `mojito::mir`. What
-    `mojito_dialect::export` holds is over ops alone since R3508, and what
-    `import` holds since R3501.
-  - Nothing outside the crate reads it since R3509 but the facade's
-    re-export.
-  - Probe: `rg "Mir[A-Z]" crates/mojito-ir/src` finds the values an op holds
-    still under MIR's names (`MirPlace`, `MirParamArg`, `MirWitness`), and
-    `CORE_OPS` (`effects.rs`) and `DIALECT_OPS`' `form` name ops by MIR's
-    mnemonics. Rename them with the crate gone.
-  - `lowering_detail::place_for_lowering` goes too, once each op is written
-    at its own location.
-  - Take MIR out of `docs/architecture.md`, `docs/symbol-map.md`, and the
-    crate list, pipeline, and invariants of `AGENTS.md`.
-  - Done when the crate is gone.
-  - Depends on every other entry in this track, R3499, R3500, R3501.
-  - Model: Opus, Not Planned.
-
 ### Move The Waist: Plan What Is Left Above `lit`
 
 Track: `waist-w4d`.
@@ -1375,7 +1320,7 @@ The `waist` track's intro holds the stage's rules.
   parser emits `lit` ops and its types and parameters are attributes**
 
   Slice W4.12 of `docs/pliron-backend-pivot-plan.md`.
-  - After R3510 (W4.11) the emitter still copies every `Ty` and
+  - The emitter copies every `Ty` and
     `ParamExpr` into a Pliron type or attribute.
     `docs/notes/param-expr-attributes.md`, "Re-homing into a parametric
     dialect", has the mapping.
@@ -1387,7 +1332,7 @@ The `waist` track's intro holds the stage's rules.
   - File each stage in a track of its own, at most eight entries to a
     track (`AGENTS.md`, "Size every track").
   - Done when the plan is written and its stages are filed.
-  - Depends on R3510 (W4.11).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### Move The Waist: Packages Hold A `lit.package`
@@ -1408,7 +1353,7 @@ intro holds the stage's rules.
     (`docs/pliron-future.md`, "Pliron-side work").
   - Done when the standard library round-trips through it.
   - Waits on a Pliron release with a bytecode.
-  - Depends on R3510 (W4.11).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3456 An artifact is read from text, which costs three times
@@ -2239,7 +2184,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     made immutable after its check (`make_reference_immutable`,
     `checker/patterns.rs`); the `ref self` `List.__getitem__` on
     `$match<id>.l` then counts as a write through it, since
-    `mir::loan_lattice::convention_access` treats every `ref` receiver as
+    `mojito_ir::loan_lattice::convention_access` treats every `ref` receiver as
     a write, and `access_conflict` rejects a write through an immutable
     reference. The loan check (`check_lifetimes/loans.rs`) reads that
     rule.
@@ -3059,7 +3004,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Lever: the scan of moves (`check_lifetimes/moves.rs`) reads, at each
     read of a reference, the owner places its whole-place loans name, as
     upstream's origin liveness does. The end-of-value branch of
-    `access_conflict` (`mir::loan_lattice`) then goes.
+    `access_conflict` (`mojito_ir::loan_lattice`) then goes.
   - Depends on R3275 (one copy of the check).
   - Model: Opus, Planned.
 
@@ -3392,7 +3337,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   right-hand side, where the pin calls it after the right-hand side, once
   for the load and again for the store.
   - Cause: MIR flattens a place once per statement, so the write-back
-    temporary `write_back_place` (`mir/write_back.rs`) makes
+    temporary `write_back_place` (`mojito-emit/src/write_backs.rs`) makes
     serves both the read and the write.
   - Upstream's `SubscriptDLValue` reloads its base at every access: the
     load of the augmented place and its store each call the getter.
@@ -3851,7 +3796,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     until then.
   - The synthesized `__init__` must be the member the struct's
     `Defaultable` witness table records, since `T()` at a struct names
-    that witness (`MirDeclarations::default_initializer`).
+    that witness (`Declarations::default_initializer`).
   - Probe: the bundled `DefaultHashBuilder` (`std/hash/hasher.mojo`)
     writes an empty `__init__` that upstream's leaves to `Defaultable`.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
@@ -3900,8 +3845,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `__trait_dispatch.__call__$ov$Int`, which no declaration declares". The pin
   prints `4` over `dbl`.
   - The default's body becomes a function of its own
-    (`mir::emit_defaults`), and its call of `f` keeps the dispatch symbol of
-    the callable contract, where a call of `f` in `fpar`'s own body resolves.
+    (`Emitter::emit_defaults`), and its call of `f` keeps the dispatch symbol
+    of the callable contract, where a call of `f` in `fpar`'s own body
+    resolves.
   - Probe: `k9.mojo` in `/home/bpr/claude/probes/r1084/fx`.
   - Found while landing R1084 (2026-12-23).
   - Depends on nothing.
@@ -4162,7 +4108,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Upstream marks `String`'s and `StringSlice`'s `__len__` and
     `Pointer.__bool__` this way.
   - Probe: a nested `@unavailable` `def` is accepted but still lowers its
-    `...` body inside its enclosing function (`mir::instruction`).
+    `...` body inside its enclosing function (`Emitter::instruction`).
   - Probe: a `pass` body is accepted, where the pin wants `...`
     ("unexpected function body in @unavailable function declaration, use
     '...'"): the parser reads `...` as `StmtKind::Pass`.
@@ -4439,7 +4385,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Then `infer_call_method` drops its `callable_bound: None` restriction,
     so the checker spells `f(x)` as `f.__call__(x)`, as upstream's
     `CallNode` does, and the emitter's `value_target`
-    (`mir/bound_calls.rs`) goes.
+    (`mojito-emit/src/callables.rs`) goes.
   - That moves `infer_call`'s call-through residue and effect recording
     (`record_call_through`, `apply_call_through_effects`,
     `record_call_environment_effects`) onto the method path; the
@@ -4522,7 +4468,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `def run(self, x: Int) -> Int: return self.f(x)`, and `var op =
     Op(dbl); var op2 = op; print(op2.run(21), op.run(4))` prints `42 8`
     on the pin.
-  - `MirDeclarations::copy_is_identity` already answers yes for such a
+  - `Declarations::copy_is_identity` already answers yes for such a
     struct, since a thin function value is register-passable trivial.
   - Found while landing R1468 (2026-12-09).
   - Depends on nothing.
@@ -5085,9 +5031,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The construction should bind its arguments to the bound trait's
     `__init__` requirement, and the elaborator respell it as the bound
     struct's constructor call, as `T(copy=x)` already is.
-  - MIR already carries a bound's construction as upstream does, a
-    receiverless `call.param` over the selected `__init__` witness, which
-    `mir::construct_type_parameters` folds to the struct's member (R3117).
+  - The ops already carry a bound's construction as upstream does, a
+    receiverless `kgen.call_param` over the selected `__init__` witness,
+    which `transforms::initializers` folds to the struct's member (R3117).
     What remains is the checker's resolution over the bound's `__init__`
     requirements.
   - Found while landing `T(copy=x)` (2026-10-04).
@@ -5602,7 +5548,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `mut ends: Counter(n=11) Counter(n=21)` and `mut pack: Counter(n=2)
     Counter(n=3)` at the pin.
   - The pack the call builds is already mutable for a `mut` collector
-    (`concatenates`, `mir/call_defaults.rs`).
+    (`concatenates`, `mojito-emit/src/defaults.rs`).
   - Found while landing R2897 (2026-12-07).
   - Depends on R1303.
   - Model: Opus, Not Planned.
@@ -5986,7 +5932,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   prints `init`, prints `init 3` at each `conv(1)`, where the pin prints it
   once while compiling and its binary only destroys the value (`del 3`).
   - `CheckedConst::Construct` records only the constructor and the literal,
-    so `mir::filled_defaults` can spell no compile-time application:
+    so `Emitter::filled_defaults` can spell no compile-time application:
     a constructor with its own parameters
     (`StringSpan.__init__$ov$StringLiteral$V$value$lit`, the `sep`/`end` of
     every `print`) needs them solved from the literal's type, which the
@@ -6017,7 +5963,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     as that `ParamExpr` in a reshaped `CheckedConst`, keeping the lifted
     function only for an expression that must lift; carry it through
     a requirement's declaration (`TraitRequirement::defaults`), the trait
-    wrapper default rewrite in `mir.rs`, and package serialization.
+    wrapper default rewrite in the emitter, and package serialization.
   - Probe: the two callees above print `init` once.
   - Depends on R2172.
   - Model: Opus, Not Planned.
@@ -6298,7 +6244,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - A literal dunder's application has no folded value (its body returns
     `{}` at an attribute-typed result), so the check lifts it
     (`Checker::lifted_application`, `checker/comptime_validation.rs`).
-  - MIR's `request_applications` (`mir.rs`) declares the thunk at the
+  - The emitter's `request_applications` (`comptime_thunks.rs`) declares
+    the thunk at the
     application's type, a materialized `Int`, but lowers the call's
     `IntLiteral[5]` result as the return value with no conversion.
   - Upstream keeps the binding at the literal's own type and
@@ -6350,9 +6297,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   materializes the list as a value of type `KGENParamList[Int]`.
   - `TyKind::ParamList` has no layout, no VM value, and no native
     representation; the checker rejects every runtime read
-    (`comptime_validation::raw_list_runtime_read`), and elaborated MIR
-    rejects a register, slot, or signature that holds one
-    (`verify/concrete.rs`).
+    (`comptime_validation::raw_list_runtime_read`), and `ensure-no-parameters`
+    rejects a value, slot, or signature that holds one.
   - Probes: a `comptime raw = vs.values` then `var x = raw`, and a runtime
     read of a `raw: _MLIR.KGENParamListType[t]` parameter.
   - Found while landing R807 (2026-10-19).
@@ -7668,10 +7614,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     takes `*` after a convention only for `var`. `mut`, `read`, and `ref`
     go through `parse_convention_and_name`, which wants a name.
     `docs/grammar.md` already spells `[convention] '*' NAME`.
-  - Past the parser, the call builds a `read` collector's element pointers
-    over the caller's places (`element_address`,
-    `mir/call_defaults.rs`). A `mut` collector needs the same pointers as
-    mutable loans, and its `VariadicList` instance at `elt_is_mutable=True`.
+  - Past the parser, the call builds a `read` collector's element pointers over
+    the caller's places (`element_address`, `mojito-emit/src/defaults.rs`). A
+    `mut` collector needs the same pointers as mutable loans, and its
+    `VariadicList` instance at `elt_is_mutable=True`.
   - Probe: the program above (pin: `2 3`).
   - Probe: a heterogeneous `mut *args: *Ts` parses the same way. Past the
     parser, `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
@@ -9320,7 +9266,7 @@ Track: `divergences`.
     `std/builtin/value.mojo` states the same).
   - The checker should reject them where it checks a struct's declared
     conformances.
-  - Once it does, `MirDeclarations::copy_is_identity` can trust the
+  - Once it does, `Declarations::copy_is_identity` can trust the
     declaration and drop its `__copyinit__`, `__del__`, and field walk.
   - Pinned by `conformance/probes/trivial_register_passable_custom_copy.mojo`,
     `trivial_register_passable_custom_del.mojo`, and
@@ -10013,7 +9959,7 @@ Track: `divergences`.
     alike.
   - A trivially register-passable struct of one field already agrees
     with that field's type in the elaborator
-    (`MirDeclarations::translated_type`). Since R3136 the closed
+    (`Declarations::translated_type`). Since R3136 the closed
     `rebind[Float32](…)` of a `!kgen.scalar<f32>` attribute,
     `rebind[Int](i._mlir_value)`, and `rebind[Bool](b._mlir_value)` print
     `inf`, `3`, and `True` on both backends, as at the pin. Both reject
@@ -10611,8 +10557,8 @@ Track: `divergences`.
   (`assets/type_error/simd_lane_dtype_unsupported.mojo`, a `divergence`
   row of `conformance/assets-mojo-errors.tsv`).
   - Cause: `Dtype::has_lane` (`mojito-ast`) admits no `bfloat16` lane, and
-    the elaborator's per-instance guard (`laneless_simd_lane`,
-    `mir/verify/concrete.rs`) refuses an instance holding one.
+    the elaborator's per-instance guard (`laneless_simd_dtype`,
+    `native/elaborate.rs`) refuses an instance holding one.
   - Follow `Float16`'s pattern: add the rounding to `Dtype::round_lane`
     and `Dtype::float_literal_lane`, Pliron's `BF16Type` arm, and an `rg`
     pass over the wildcard `Dtype::Float16` sites in the VM and the native
@@ -10981,9 +10927,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Whether this differs from upstream is unverified: a `deinit` method
   that passes its `self`, or a field of it, on to another consuming call
   makes an immutable `!lit.ref` of that storage.
-  - Cause: the emitter's `read_parameters` (`mir.rs`) excludes only
-    `var` parameters (`is_owned`, `mir/ir.rs`), and the emitter matches
-    it through `lends_parameter_immutably` (`mojito_ir::call_bindings`).
+  - Cause: the emitter takes every parameter but a `var` one for a read
+    one, through `lends_parameter_immutably` (`mojito_ir::call_bindings`).
   - Upstream treats a `deinit` argument as owned storage the body may
     consume. If the pin passes a mutable reference, retype both, through
     the one predicate.
@@ -11065,11 +11010,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   return` and `finally: pass` prints `True` for `print(o(True))` at the
   pin. Mojito stops with "vm: control reached `hlcf.unreachable`".
   - Cause: a named result Mojito does not pass in memory is a local slot
-    each exit returns. MIR rewrites the exits after lowering
-    (`materialize_named_result_exits`, `initialize_receiver_exits` in
-    `crates/mojito-mir/src/mir/nested.rs`) and skips `try` parts, since
-    a `finally` copied before the exit may still write the result, so a
-    `return` inside a part returns nothing.
+    each exit returns. The emitter skips `try` parts, since a `finally`
+    copied before the exit may still write the result, so a `return`
+    inside a part returns nothing.
   - Upstream passes an `out` result in memory, so its `return` needs no
     value. A raising initializer, whose `out self` Mojito passes in
     memory, runs.
@@ -11214,8 +11157,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     programs, all from `std.builtin.format.int._write_int$mono…` to the
     two `std.span._BoundsMessage.write$mono…` instances, which are
     `@always_inline("nodebug")`.
-  - The fix takes upstream's order of rules in the shared walk
-    (`mojito_mir::mir::call_graph`), and walks a component's always-inline
+  - The fix takes upstream's order of rules in the pass's walk
+    (`CallGraph`), and walks a component's always-inline
     members before the members that call them, as upstream's
     `doneInlining` waits order them.
   - `reachable` goes in beside it, its roots the functions no call names
@@ -11329,25 +11272,18 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1335 The MIR verifier does not reject an owned register no path
+- [ ] **R1335 `check-lifetimes` does not reject an owned value no path
   ends**
 
-  `verify/drops.rs` rejects an owned register ended twice, but not one
-  that reaches an exit unended, where upstream's `DestructorInserter`
-  leaves no owned SSA value undestroyed.
-  - The 2026-10-24 census found one shape: an owned `Error` read in a
-    `try` handler no raise reaches. Since R1326 that read is a
-    `place.load` of the handler's error slot, which `drop.var` ends, so
-    the handlers of `pliron_reference_write_back`,
-    `read_temporary_conditional_argument_drop`,
-    `try_finally_raise_skips_own_handler`, and
-    `try_region_shadowed_binding` hold no owned register (2026-10-26), and
-    no handler erasure is needed.
-  - The rule: report an owned register live at a function or region exit.
-  - Before landing it, re-run the census: the rule on, `run` over
-    `assets/ok` and `assets/ownership_ok`, with `MOJITO_PRE_ELABORATION=0`
-    too, since the rule runs after every pass in a debug build. File any
-    new shape's cause.
+  The lifetime scan (`transforms/check_lifetimes/moves.rs`) rejects an owned
+  value ended twice, but not one that reaches an exit unended, where
+  upstream's `DestructorInserter` leaves no owned SSA value undestroyed.
+  - The rule: report an owned value live at a function or region exit after
+    drop elaboration.
+  - Before landing it, take a census: the rule on, `run` over `assets/ok`
+    and `assets/ownership_ok`. File any new shape's cause. The one of
+    2026-10-24 found an owned `Error` read in a `try` handler no raise
+    reaches, which has been a load of the handler's error slot since R1326.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11367,7 +11303,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: a call whose callee is a compile-time attribute (a `ParamExpr`
     the elaborator closes to a symbol per instance), so no `GenericFunc`
     register exists.
-  - Size: every `CallIndirect { callee, .. }` reader in `mojito-mir`,
+  - Size: every `CallIndirect { callee, .. }` reader in `mojito-ir`,
     `mojito-dialect`, and `mojito-native` (about 30 files). Split it by
     reader group on planning if one session cannot land it.
   - Probe: `func(a, a)` in `apply_value`
@@ -11386,21 +11322,21 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3100 `MirParamArg` keeps a `value` register field that no site
+- [ ] **R3100 `CallParamArg` keeps a `value` register field that no site
   sets**
 
   Once a subscript's index is an attribute (R3099), no compile-time
   argument holds a run-time register, so the field and everything that
   carries it are dead weight beside upstream's attribute-only call.
-  - Delete `MirParamArg::value`.
-  - Delete `matched_parameter_arguments` (`mir/ir.rs`),
-    `bind_explicit_value_arguments` (`mono/unify.rs`), and the verifier's
-    register checks in `verify_param_arguments`.
+  - Delete `CallParamArg::value` (`crates/mojito-ir/src/value.rs`).
+  - Delete `matched_parameter_arguments`
+    (`crates/mojito-ir/src/parameter_rules.rs`) and
+    `bind_explicit_value_arguments` (`mono/unify.rs`).
   - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
     `verify_attribute_arguments`, and
     `RaiseEdgeInterface::trailing_registers`.
-  - Probe: `rg "\.value" crates/mojito-mir/src/mir/ir.rs` names no
-    `MirParamArg` field, and the corpus output is unchanged.
+  - Probe: every `CallParamArg` the emitter builds has `value: None`, and
+    the corpus output is unchanged.
   - Depends on R3099.
   - Model: Opus, Not Planned.
 
@@ -11554,21 +11490,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     frees `Display` to stay identity text, and R592.
   - Model: Opus, Not Planned.
 
-- [ ] **R1423 MIR wraps each subscript argument in a one-variant
-  `MirSubscriptArg`**
-
-  `MirSubscriptArg` is only `Index(Reg)` now that a slice literal is a
-  constructor call, where upstream's subscript is a call whose operands are
-  plain values.
-  - Collapse it to `Reg` in `MultiIndex`/`MultiSet` `args` and `kwargs`
-    argument, about 100 matches.
-  - Pliron's `SubscriptActual` has one variant too, and
-    `unused_params::Operand` keeps an `Option<Reg>` that no operand leaves
-    empty; both collapse with it.
-  - Found while landing R1158 (2026-10-25).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R561 A package body's types name the package check's binding
   owners**
 
@@ -11636,20 +11557,19 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     pack binder itself and returns `bound_variadic_pack_type`.
     `TyKind::VariadicPack` stays, as a value pack constant's type.
   - `pack_deaths`'s `owned_pack` parameter and reverse-order branch
-    (`pack_deaths.rs`) go, with `mir::owned_pack_slot` and
-    its callers in `analysis.rs`, `specializer.rs`, and the dialects'
+    (`pack_deaths.rs`) go, with `mojito_ir::slots::owned_pack_slot` and
+    its callers in `value_set.rs` and the dialects'
     `refine_packs` (`check_lifetimes/destructor_calls.rs`). The
     `RuntimePack` path stays.
   - The `check-lifetimes` golden `pack_drop_refined` spells an owned
     collector's tuple, so it is respelled or removed with that branch.
-  - `verify_pack_spread` (`verify/calls.rs`) drops its `VariadicPack(_)`
-    and `Tuple(_)` admissions.
+  - The calls' spread verifier (`kgen/call/verify.rs`) drops its
+    `VariadicPack(_)` and `Tuple(_)` admissions.
   - The `__RuntimeTuple(*args^)` spread arm (`mojito-emit/src/calls.rs`)
     and `Checker::infer_unbound_pack_construction` go.
-  - That arm is the last producer of `tuple.make`, which concrete MIR no
-    longer admits: with it gone, remove `MirInstr::MakeTuple`, its name in
-    each backend's verifier-bypass arm, and
-    rewrite the `tuple.make` lines of the `inline-parametric` and
+  - That arm is the last producer of `mojito.tuple_make`, which concrete ops no
+    longer admits: with it gone, remove `mojito::slot::TupleMakeAttr`, and
+    rewrite the `mojito.tuple_make` lines of the `inline-parametric` and
     `check-lifetimes` pass cases as `struct.create`.
   - Audit the remaining owned-collector cases of `TyKind::VariadicPack`
     (checker indexing and iteration, `mojito-emit/src/exprs.rs`'s `VariadicStorage`,
@@ -11946,7 +11866,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   Once both halves read the declared `Pointer`, these arms give the
   struct rule's answer and should go.
-  - `drop_runs_no_code_within` (`mir.rs`): `Pointer` declares no `__del__`.
+  - `drop_runs_no_code_within` (`declarations.rs`): `Pointer` declares no
+    `__del__`.
   - `carries_references` (`mojito_ir::type_facts`): the struct arm sees the
     `Origin` argument.
   - `member_parts` (`crates/mojito-ir/src/struct_reads.rs`).
@@ -11979,7 +11900,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `symbolic_cast_pointer`.
   - Callers: `generics.rs::substitute_assoc`,
     `mojito-types/src/param_expr.rs`, and
-    `mojito-mir/src/mir/instantiation.rs`, which the dialects'
+    `mojito-ir/src/instantiation.rs`, which the dialects'
     `inline-parametric` reaches.
   - The end state moves the checker's `OriginBindings` and its one pass
     down to `mojito-types`, which both then call.
@@ -12004,39 +11925,32 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1292 A MIR `try` may lack its `else` region, where upstream's
-  `lit.try` always holds one**
+- [ ] **R1292 A `try`/`finally` whose body raises nothing gets an
+  `hlcf.unreachable` handler, where upstream's gets the re-raising one**
 
-  `MirInstr::Try` keeps `orelse` optional, where `parseTryStmt` creates an
-  `else` region for every `try`.
-  - Upstream stubs an `else` holding a lone `lit.try.yield`.
-  - So the body's `try.yield` enters the `else` there, and only the
-    `else`'s and the handlers' define the results.
-  - Mojito's absent `else` makes the body's `try.yield` define the results
-    instead, a special case in the VM cursor, Pliron's `lower_try`,
-    `simplify-cf`'s `remove_trivial_try`, the verifier's `TryBody`, and
-    `mem-2-reg`.
-  - Fix: the emitter emits the stub, `orelse` stops being `Option`, and
-    those special cases go.
-  - Probe: a try/finally whose body raises nothing gets the `unreachable`
-    handler stub even in a raising context, where `parseTryStmt`
-    synthesizes the re-raising handler (`Emitter::try_region`'s `raises_to`
-    guard). Fix it with the `else` stub.
+  `parseTryStmt` synthesizes the re-raising handler for every `try` without
+  an `except` in a raising context, whether or not its body raises.
+  `Emitter::try_region` (`crates/mojito-emit/src/stmts.rs`) writes it only
+  when the body raises to the `try` (`raises_to`).
+  - Fix: decide by the context alone, and delete `raises_to` and
+    `raises_within`.
+  - Probe: every `lit.try` holds an `else` region, a lone `lit.try_yield`
+    where the source has none, as upstream's does. The VM's
+    `RegionOp::Try` still keeps `orelse` optional, for a `try` with none
+    (`crates/mojito-vm/src/machine/regions.rs`): the option and its case go.
   - Found while landing R1264 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R753 MIR still declares some bindings' slots itself**
+- [ ] **R753 The emitter declares a nested `def`'s closure slot itself**
 
-  HIR's `Cfg::bindings` lacks a nested `def`'s closure slot and a local
-  `comptime` binding's slot, which MIR declares through
-  `Flatten::declare_binding_var`.
-  - A parameter's binding is attached lazily too, by `binding_var`'s
-    spelling fallback.
-  - The lever: HIR declares every binding's slot into `Cfg::bindings`,
-    and `binding_var` becomes a lookup.
-  - Done when `declare_binding_var` is gone and the corpus MIR is
-    unchanged.
+  HIR's `Cfg::bindings` lacks the slot of a nested `def`'s closure, which
+  the emitter declares through `Emitter::declare_binding_slot`
+  (`crates/mojito-emit/src/closures.rs`).
+  - The lever: HIR declares every binding's slot into `Cfg::bindings`, and
+    the emitter looks each up.
+  - Done when no emitter code declares a slot for a checked binding and the
+    emitted ops are unchanged.
   - Found while landing R636 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12142,28 +12056,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2132 A parameter subscript's key rides its `Index` instruction
-  as a run-time operand**
-
-  `b[j]` on a `__getitem_param__[i: Int](self)` accessor lowers to
-  `MirInstr::Index` with the key's register as its `index`, and the
-  elaborator binds that register as one positional run-time argument
-  (`SubscriptOperands { positional: 1 }`, `mono/specializer.rs`), though
-  the accessor declares none.
-  - Upstream's `b.__getitem_param__[j]()` has no run-time operand: the
-    key is the op's parameter attribute alone.
-  - Probe: over `struct Box[*Ts: AnyType]` whose `__getitem_param__[i:
-    Int](self) -> Int` returns `i * 10`, reading no `self`, `comptime for
-    j in range(3): print(b[j])` fails "binding subscript call to
-    `Box.__getitem_param__` during argument removal: TooManyPositional {
-    expected: 0, got: 1 }" (`mono/infer.rs`); an accessor that reads a
-    field runs.
-  - The lever: lower a parameter subscript's key into `unnamed_param_args`
-    alone, with no run-time `index` operand.
-  - Found while landing R2121 (2026-11-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R759 A `comptime` declaration op holds no compile-time parameter
   list, where upstream's parametric alias declares one**
 
@@ -12265,7 +12157,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     spelling, its last erased-spelling exit.
   - Probe: `ParamDecl::instance_argument_view` filters origins out for
     it.
-  - Probe: `types_compatible` (`mir/verify/types.rs`) compares struct
+  - Probe: `types_compatible` (`mojito-ir/src/type_facts.rs`) compares struct
     arguments with origins set aside, so one side holding none passes.
   - Found while landing R2364 (2026-11-19).
   - Depends on nothing.
@@ -12328,33 +12220,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R586 A register's type is a hash-map entry, not a register-indexed slot**
+- [ ] **R3160 An op's location is fused from its results' spans, where
+  upstream's op has one location**
 
-  `MirFunction::reg_types` and `var_tys` (`crates/mojito-mir/src/mir/ir.rs`)
-  are hash maps keyed by register and variable number, while MLIR attaches
-  a value's type to the value itself.
-  - Decoding the bundled bodies' `reg_types` maps is 21% of the hot body
-    decode (1.6 of 7.7 ms, measured outside the repository by decoding
-    each field separately).
-  - A `Vec<Option<Ty>>` sized by `n_regs` is the value-attached shape.
-  - Every MIR consumer reads the maps, so the change is its own task.
-  - Found while landing R584 (2026-10-10).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3160 A register's span sits in a side table beside the op
-  that defines it**
-
-  `MirFunction::spans` (`crates/mojito-mir/src/mir/ir.rs`) keys a span and
-  origin variable by register, while every op now carries its own
-  location (`MirOp::loc`). MLIR reads a value's location from its
-  defining op, or from its block argument.
-  - Probe: a pass that renumbers or replaces a register keeps the table
-    in step by hand, and the dialect fuses each op's own location with its results' spans
-    (`crates/mojito-dialect/src/location.rs`, `op_location`).
+  The emitter gives each op its own location and each result a span of its
+  own, so the dialects fuse them into the op's location
+  (`crates/mojito-dialect/src/location.rs`: `op_location`, `fused_spans`).
+  MLIR reads a value's location from its defining op, or from its block
+  argument.
+  - So a pass that makes an op locates it and each result
+    (`locate_op`, `set_result_origin`), and a reader asks for a value's
+    (`value_location`).
+  - Probe: `lowering_detail::{place_for_lowering, place_for_interpreter,
+    Placement}` give the elaborator's ops the one location each reader
+    wants, before the lowering and before the VM. Both go once each op is
+    written at its own location (found landing R3510).
+  - Probe: the call sites `mojito_call_site` names, and the drops of
+    owned values, are placed there too.
   - Lever: read a result's span from its defining op, give entry and
-    region arguments their own locations, and delete the span half of
-    the table. The origin variable is R3152's.
+    region arguments their own locations, and drop the per-result half.
+    The origin variable is R3152's.
   - Found landing R3145 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12385,11 +12270,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3161 A MIR terminator has no location, nor do the drops placed
+- [ ] **R3161 A terminator has no location, nor do the drops placed
   before one**
 
-  `MirTerm` carries no location, where every MLIR op, a terminator
-  included, has one.
+  The emitter gives a terminator no location, where every MLIR op, a
+  terminator included, has one.
   - Probe: drop elaboration places a scope's or a function's final drops
     before its terminator unlocated
     (`crates/mojito-dialect/src/transforms/check_lifetimes/destructors/splice.rs`).
@@ -12678,7 +12563,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   two, where the pin evaluates a `comptime` alias once per instance and
   every read names that value.
   - A thunk begins with the statement of each local `comptime` binding it
-    reads that denotes no parameter expression (`thunk_prologue`, `mir.rs`):
+    reads that denotes no parameter expression (`mojito-emit/src/thunks.rs`):
     a display, and any value that is not arithmetic over the binders
     (`comptime b = n > 2`, `comptime t = (L[0], L[1])`).
   - `materialize[L]()`, and a value read off a display that is no `Int` or
@@ -12701,7 +12586,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     a function (`Checker::record_compiled_expression`,
     `checker/comptime_validation.rs`).
   - Arithmetic over binders, and a `comptime for` variable's read, are
-    rebuilt by `Flatten::value_binder_node` (`mir.rs`) through the same
+    rebuilt by the emitter through the same
     `ParamContext` builder, so the two agree today.
   - A call's bracket argument builds nothing since R2327: its
     instantiated argument is the check's expression. The rebuilt sites
@@ -13076,22 +12961,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R1957.
   - Model: Opus, Not Planned.
 
-- [ ] **R1958 The MIR verifier does not type `literal.materialize`'s
-  result at its target, where upstream's converted attribute is the
-  value's type**
-
-  `verify_value_instruction`'s `MaterializeLiteral` arm judges the target
-  and the source but never the `dest` register's type, so a storage
-  conversion into an `Int`-typed register verifies.
-  - Lowering and the reader's pre-1.170 upgrade both type the result at
-    the `!kgen.simd` target, so the rule should reject no emitted MIR.
-  - Probe: a hand-written `literal.materialize { dest: %r1, value: %r0,
-    target: kgen_simd { dtype: int, width: 1 } }` with `%r1` typed `Int`
-    passes `mojito opt`.
-  - Found while landing R1837 (2026-11-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1619 A local `comptime` bound to an `IsTrivially*` predicate is
   rejected**
 
@@ -13181,7 +13050,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe (from R2866): `pop.variant.discr_gep`'s result addresses a
     `!kgen.scalar<ui32>`, the layout's tag, where the pin's addresses the
     narrowest unsigned scalar that holds the case count
-    (`verify/instr.rs` `variant_discriminant_ty`).
+    (`pop::variant::VariantDiscrGepOp`).
   - Probe (from R3201): `get_discriminant()` lowers to MIR's
     `variant.tag`, which the dialects carry as the `mojito.variant_tag`
     gap (`docs/notes/hlcf-dialect.md` §Gaps), where the pin's reads its
@@ -13695,10 +13564,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     binds the method's implicit `ys_is_origin` and `ys_is_mut`.
   - Upstream's `emitStorageCallWitness` declares the method's own
     parameters and passes each argument as the method takes it.
-  - Both lowerings read that rule: MIR's `emit_call_witness`
-    (`crates/mojito-mir/src/mir/nested.rs`) and the emitter's
-    `Emitter::storage_call` (`crates/mojito-emit/src/storage_members.rs`).
-    The implicit binders' arguments are each lowering's own.
+  - The witness is built by `Emitter::storage_call`
+    (`crates/mojito-emit/src/storage_members.rs`).
   - Found while landing R3449 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13724,7 +13591,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1946 MIR still lowers a nested body without storage that
+- [ ] **R1946 The emitter still models a nested body without storage that
   captures, which no accepted program declares**
 
   Every capture-list `def` and capturing lambda is its storage struct, and
@@ -13733,15 +13600,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   program the pin accepts (R1945 removes the one invalid program that
   still reaches it).
   - Delete the leading reference parameters a body without storage takes
-    for its captures (`mir/nested.rs`: `capture_parameters`,
-    `capture_slots`' parameter branch, the `storage.is_none()` arms of the
-    lifted declaration's ownership and reference flags).
-  - Delete `nested_call`'s storage-less capture arm and
-    `nested_call`'s loaded-capture arguments
+    for its captures (`capture_parameters` in
+    `mojito-emit/src/closure_analysis.rs`, and the capture arguments of
+    `mojito-emit/src/declare/nested.rs`).
+  - Delete `nested_call`'s storage-less capture arm
     (`mojito-emit/src/callables.rs`), and the captured places
     `made_closure` puts on a `closure.make`.
-  - Make `mir::verify` reject a `closure.make` with captures, replacing
-    `capture_binds` (`mir/verify/instr.rs`).
+  - Make `mojito.closure_make`'s verifier reject captures
+    (`kgen::call::verify_closure`).
   - The emitter refuses the same shape as
     `closure.captures_without_storage` (`crates/mojito-emit/src/closures.rs`)
     and builds no capture of it: delete those refusals with the rest.
@@ -13757,10 +13623,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Once R1946 lands every `closure.make` has empty captures, as upstream's
   function value of a thin body carries no environment, but each consumer
   still models one.
-  - Drop `MirInstr::MakeClosure::captures` and `MirClosureCapture`
-    (`mir/ir.rs`) and the analyses that read it
-    (`loans`, `moves`, `interior`, `scan`, `register_ends`,
-    `verify/places.rs`).
+  - Drop `mojito.closure_make`'s captures and `ClosureCapture`
+    (`crates/mojito-ir/src/place.rs`) and the analyses that read it
+    (`loans`, `moves`, `interior`, `register_ends`).
   - Drop the captured-place splice of a devirtualized call
     (`Specializer::capture_arguments`) in `native/mono`.
   - Drop the VM's closure environment (`vm/exec.rs`) and Pliron's
@@ -13781,28 +13646,19 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `mem-2-reg/reference_closure_slot`).
   - Then build a function value of a lifted body as a `const` of its
     symbol, as upstream's `kgen.param_constant` is, and delete
-    `MirInstr::MakeClosure` with the `mojito.closure_make` gap (19 in 8
+    the `mojito.closure_make` gap (19 in 8
     fixtures on 2026-12-14, none in the std package).
   - The elaborator over the dialects names a closure's callee by building
-    the `MakeClosure` it stands for (`elaborate/function_values.rs`,
+    the closure it stands for (`elaborate/function_values.rs`,
     `Instantiation::process_closure`). A function value of a symbol
     constant goes through `set_function_value` instead.
   - Depends on R1946.
   - Model: Opus, Not Planned.
 
-- [ ] **R2677 `MirInstr::StoreRef` outlives its last producer**
-
-  Since R2668 no lowering emits `place.store_ref`, and upstream has no such op: its `lit.ref.store` of a reference into a `!lit.ref` field is a plain `place.store`.
-  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
-  - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, and `docs/notes/pliron-stage4.md`.
-  - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
-  - Depends on R2668.
-  - Model: Opus, Planned.
-
 - [ ] **R538 Storage paths for reference-valued elements outlive the last spelling of one**
 
-  Problem: the checker, MIR, VM, and native backend keep paths for an element whose type is itself `ref[o] T`, though `List[ref[o] T]` and `Tuple[ref[o] T]` are now rejected at parse, as at the pin.
-  - Sites: `infer_list_construction` and the `Tuple` arm of `infer_storage_value` in the checker, the element-slot comments in `mojito-emit/src/stmts.rs` and `mir/verify/instr.rs`, and `MirInstr`'s element-handle note in `mir.rs`.
+  Problem: the checker, the ops, the VM, and the native backend keep paths for an element whose type is itself `ref[o] T`, though `List[ref[o] T]` and `Tuple[ref[o] T]` are now rejected at parse, as at the pin.
+  - Sites: `infer_list_construction` and the `Tuple` arm of `infer_storage_value` in the checker, and the reference-element rules in `mojito-dialect/src/mojito/slot/verify.rs`.
   - Some of these served closure capture storage's `ref` fields until R2667. Delete only a branch whose sole trigger is a top-level reference element; the `ref`-field ones went with R2668.
   - A bare `List[ref Int]` is a parse error too since R2537, so no source spelling forms a `Ty::Ref` element type.
   - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
@@ -13834,31 +13690,6 @@ The entries below close that gap, staged in
 [`docs/structured-control-flow-plan.md`](structured-control-flow-plan.md):
 the CFG lowering point moves down one consumer at a time, and the
 follow-ups the landed producer stages filed come last.
-
-- [ ] **R1261 The MIR verifier never checks that a register's definition
-  dominates its reads, where MLIR's verifier rejects an operand that does
-  not dominate its use**
-
-  A structured body can read a register defined in a region it is not
-  inside, and the verifier accepts it.
-  - Upstream's region ops are SSA: a value defined in a region, a region
-    argument included, is visible only in that region and those nested
-    in it, and `mlir::verify` reports "operand does not dominate this use".
-  - Mojito's `mir::verify` checks types and region terminators, but no
-    definition-before-use rule, so the error surfaces at run time.
-  - Probe: a `match.next` carrying a register defined in an earlier `if`'s
-    elif condition region verifies; when the condition region does not
-    run, the VM reads `None` ("operator Add is not defined for None and
-    Int"), found while landing R1259 (2026-10-21).
-  - Probe: a read of an `if`'s, `loop`'s, or `match`'s region argument
-    after the op verifies.
-  - Probe: a `comptime.for` whose operand is defined after the op
-    verifies, and the VM reads `None` for it (found while landing R1260).
-  - The fix is a scoped walk over each structured body, each region
-    seeing the registers defined before it in the regions enclosing it
-    plus its own arguments.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1262 `sccp` solves one fixpoint over a whole body, where upstream's
   `SCCP` walks its regions once, so each folds values the other keeps**
@@ -13927,8 +13758,7 @@ follow-ups the landed producer stages filed come last.
   builds.
   - Lever: a `Vec<BasicBlock>` in `Lower` and `Cfg`, with `BlockId` an
     index, and `mojito-hir`'s `petgraph` dependency dropped.
-  - Callers: `mir::reassigned_names` walks `cfg.g.node_indices()`;
-    `tests/hir_test.rs` uses the counts.
+  - Callers: `tests/hir_test.rs` uses the counts.
   - Upstream has no HIR, so this only removes a shape upstream lacks.
   - Found while landing R873 (2026-10-14).
   - Depends on nothing.
@@ -13939,7 +13769,7 @@ follow-ups the landed producer stages filed come last.
 
   Upstream's `RemoveUnusedParams` rewrites the generator to drop the
   parameter and rewrites each caller, where Mojito records
-  `MirFunction::removed_params` and the elaborator keys instances without
+  `mojito.body`'s `removed_params` and the elaborator keys instances without
   it.
   - Every caller still binds the argument, and the instance binds a value
     its body never reads: `remove-unused-params` over `def f[n: Int](x:
@@ -13959,8 +13789,8 @@ follow-ups the landed producer stages filed come last.
   - The lever is now the clone `remove-unused-params` makes without the
     removed arguments (`f$REMOVED$ARG`): upstream's clone drops the unused
     parameters too, and its callers' `instantiated_args` with them.
-  - With it go `MirFunction::removed_params` and
-    `callee_removed_params`, and their `mojito.body` fields.
+  - With it go `mojito.body`'s `removed_params` and
+    `callee_removed_params`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13974,9 +13804,8 @@ follow-ups the landed producer stages filed come last.
     `Specializer::reduces`, `removes_receiver`,
     `drop_removed_arguments`, `drop_removed_call_arguments`, and the
     clone mapping in `Specializer::enqueue`.
-  - Delete `MirFunction::callee_removed_args` with its text field (a MIR
-    schema bump) and its `mojito.body` field, which `verify-parameters`
-    reads the body by (`GeneratorVerifier::removals`).
+  - Delete `mojito.body`'s `callee_removed_args`, which
+    `verify-parameters` reads the body by (`GeneratorVerifier::removals`).
   - Delete `mono/tests.rs`' tests of a reduced instance with the reduction.
   - Probe: `rg "dangling|callee_removed_args|reduced:"
     crates/mojito-native` finds no removal-related hit, and the R1263 run
@@ -14056,17 +13885,17 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R1496 A call through a refined bound records the bound beside its
   receiver instead of in the receiver's type**
 
-  `call.method`, `binary`, and `subscript_call` carry `refined_bound` (MIR
-  schema 1.114) so `mir::Callee::resolve` finds a requirement only a
+  `mojito.call_method` and `mojito.operator_call` carry `refined_bound` so
+  `mojito_ir::call_contract::Callee::resolve` finds a requirement only a
   `where` refinement or a projection's declaring trait states. Upstream
   reads it off the receiver's `downcast` type.
-  - The lever: lower R1495's refined type into MIR register and place
+  - The lever: lower R1495's refined type into the ops' value and place
     types, so `Callee::resolve` reads the receiver type alone, and the
-    `refined_bound` fields, `MirRefinedBound`, and
+    `refined_bound` fields, `RefinedBound`, and
     `CheckedCallContract::refined_bound` go.
   - A projection receiver (`TyKind::Assoc`) resolves through its declaring
     trait's bound the same way.
-  - `MirDeclarations::copy_is_identity` then sees a refined
+  - `Declarations::copy_is_identity` then sees a refined
     `TrivialRegisterPassable` too.
   - The pack-element assumption scan in `comptime_validation.rs` folds
     into the refined type.
@@ -14107,12 +13936,11 @@ follow-ups the landed producer stages filed come last.
   rebinds each segment to the callee's element origin
   (`emitRebindOpIfNeeded` in `emitUnpackedPackSegment`).
   - MIR's `Rebind` is a generator's `kgen.rebind` only, so
-    `unpacked_pack_value` (`mir/call_defaults.rs`) types the load at the
+    `unpacked_pack_value` (`mojito-emit/src/defaults.rs`) types the load at the
     pack's own origin (`mojito_ir::collectors::pack_value_type`), and so
     does the emitter's `Emitter::unpacked_operand` (`calls.rs`).
-  - The `lit.ref.pack.concat` verifier (`verify_ref_pack_concat`,
-    `mir/verify/instr.rs`) therefore compares its operands' mutability
-    and elements but not their origins.
+  - The `lit.ref_pack_concat` verifier (`lit/pack.rs`) therefore compares its
+    operands' mutability and elements but not their origins.
   - The lever: a value-level origin rebind of a `!lit.ref.pack` (upstream's
     `lit.ref.rebind` family), after which the verifier also requires every
     operand's origin to be the result's.
@@ -14165,7 +13993,7 @@ follow-ups the landed producer stages filed come last.
   temporary of its own. Mojito's call takes the parameter slot's own
   address, so every later read of the parameter in the body is a load.
   - Collector elements already materialize it
-    (`reads_value_parameter`, `mir/call_defaults.rs`).
+    (`reads_value_parameter`, `mojito-emit/src/defaults.rs`).
   - Probe: a plain `@always_inline` `f[k](x)` holding `comptime assert
     k < 3`, `var s = x`, `s += h(x)` over a `@no_inline` `h(ref x: Int)
     -> Int` returning `x`, and m padding `s += x`: the pin inlines it up
@@ -14216,8 +14044,8 @@ follow-ups the landed producer stages filed come last.
     `call { func: S }` over the one `copy=` operand.
   - `call_defaults.rs:is_struct_named_copy` exempts that call from
     keyword placement, and `constructor_calls.rs:copy_source`
-    rewrites it to the struct's copy before `mir::verify` runs, which
-    rejects any call naming a struct.
+    rewrites it to the struct's copy before the symbol uses are
+    checked, which rejects any call naming a struct.
   - Lever: declare the synthesized copy initializer as the struct's
     `__init__` overload, select it in the check, and delete both
     struct-named paths.
@@ -14358,7 +14186,7 @@ follow-ups the landed producer stages filed come last.
   `#lit.implicit.origin.ref<0, k>` (`Signatures.cpp:2408-2421`,
   `makeImplicitRefTypeForArg`). MIR types it by its value and decides
   by-address passing from its convention and the `ref_params` mask
-  (`by_address`, `crates/mojito-mir/src/mir/call_addresses.rs`).
+  (`by_address`, `crates/mojito-ir/src/call_bindings.rs`).
   - Lever: add `Origin::Implicit { depth, index }` (printed
     `*[depth,index]`) to the types and the `lit` dialect; type
     the `read` (by address today) and `mut` arguments and receivers over
@@ -14382,8 +14210,8 @@ follow-ups the landed producer stages filed come last.
 
   `FunctionDeclaration` keeps `returns_reference` and a bare `ret_ty`, so
   the result's origin exists only at each call site: the destination's
-  `!lit.ref`, and `MethodCall`'s and `CallParam`'s `reference_result`
-  (`crates/mojito-mir/src/mir/ir.rs`). Upstream types the result
+  `!lit.ref`, and `mojito.call_method`'s and `kgen.call_param`'s
+  `reference_result`. Upstream types the result
   `!lit.ref<T, o>` under the `refresult` effect (`Signatures.cpp:2584-2600`).
   - Lever: the check records the result's `!lit.ref` in
     `DeclarationEffect` as it records the `ref` arguments' types
@@ -14407,7 +14235,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: `MethodCall`'s and `CallParam`'s `receiver_convention`, the
     `receiver_convention` gap of `mojito.call_param` and
     `mojito.call_method`, restates the callee's or the requirement's
-    receiver convention (`MirDeclarations::witness_requirement`).
+    receiver convention (`Declarations::witness_requirement`).
   - Depends on R3169, R3085.
   - Model: Opus, Not Planned.
 - [ ] **R3171 MIR's function type keeps `ref` contracts beside bare
@@ -14457,7 +14285,7 @@ follow-ups the landed producer stages filed come last.
   - Lever: a convention type in `mojito-types` that is upstream's
     `ArgConvention`. The check resolves it where it builds a declaration
     and a function type, judging `RegisterPassableTrivial` as
-    `MirDeclarations::copy_is_identity` does.
+    `Declarations::copy_is_identity` does.
   - Lever: `kgen.func` carries it as it is, and its text spells it
     (`imm`, `imm_mem`, …).
   - Keep `by_address`'s verdicts in this slice: R3175 makes it read the
@@ -14467,7 +14295,7 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3175 A non-trivial register-passable `read` argument passes by
   value before elaboration, where upstream passes it `imm_mem`**
 
-  `by_address` (`crates/mojito-mir/src/mir/call_addresses.rs`) passes a
+  `by_address` (`crates/mojito-ir/src/call_bindings.rs`) passes a
   `read` argument by value for any register-passable type. Upstream
   passes it `imm_mem` unless the type is `RegisterPassableTrivial`, and
   `LowerArgConventions` moves it to a register only after elaboration, for
@@ -14484,7 +14312,7 @@ follow-ups the landed producer stages filed come last.
     memory, as `owned_in_memory` already models for an owned argument.
   - Lever: `by_address` reads R3174's resolved convention.
   - Lever: after `native::mono`, a promotion beside
-    `lower-arg-conventions`' caller half (`mir::spilled_call_operands`)
+    `lower-arg-conventions`' caller half (`spilled_call_operands`)
     passes an `imm_mem` argument of a
     register-passable type within the limit as its value, at the callee's
     parameter and at each call.
@@ -14496,9 +14324,9 @@ follow-ups the landed producer stages filed come last.
   Upstream's caller materializes every owned (`var`, `deinit`) argument in
   a temporary and passes its address. `LowerArgConventions` moves it into a
   register only after elaboration, for a register-passable type within
-  `mem-to-reg-size-limit` (`mir::owned_in_memory`'s doc).
+  `mem-to-reg-size-limit` (`owned_in_memory`'s doc).
   - Mojito's caller passes the value until `lower-arg-conventions`' caller
-    half spills it (`mir::spilled_call_operands`). So before the pass a
+    half spills it (`spilled_call_operands`). So before the pass a
     caller and an instance still in its generator's form disagree.
   - The VM absorbs it by copying the value into the callee's storage
     (`VmBackend::enter`, R3333), and `inline-parametric` by
@@ -14508,7 +14336,7 @@ follow-ups the landed producer stages filed come last.
     `assets/ok` fixture with `runtime_error` and `ownership_ok`).
   - Lever: pass an owned operand as an `owned_in_mem` temporary at every
     call, MIR and dialects alike, beside `lower-arg-conventions`' caller
-    half (`mir::spilled_call_operands`).
+    half (`spilled_call_operands`).
     The caller half then loads it back for a register-passable type within
     the limit, as upstream's `applyValueTransform` does at a call.
   - Depends on R3174 (the resolved conventions).
@@ -14681,16 +14509,15 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3081 MIR's `error_return` carries no raise flag**
+- [ ] **R3081 `lit.error_return` carries no raise flag**
 
   Upstream's `emitRaise` builds `lit.error_return %true`, and `LowerLIT`
-  makes it `hlcf.return %true`. MIR leaves the flag implicit, so the
-  dialect's `lit.error_return` takes no operand.
+  makes it `hlcf.return %true`. Mojito leaves the flag implicit, so its
+  `lit.error_return` takes no operand.
   - Probe: 657 `error_return`s in 210 fixtures, all in raising bodies
     (`dialect_census --regions`).
-  - Lever: give `MirTerm::ErrorReturn` the flag's register, as a call's
-    raise edge carries its flag result, then give the op upstream's
-    operand.
+  - Lever: give the op upstream's operand, as a call's raise edge
+    carries its flag result.
   - Probe: the splice (`inlining_utils::inline_region`) places a call's
     error region at each raise of the inlined body, and later lifts each
     such raise out of every nested `inlined_cf_scope`
@@ -14760,8 +14587,8 @@ follow-ups the landed producer stages filed come last.
     `crates/mojito-pliron/src/kgen_to_llvm/lower_kgen_to_llvm/calls.rs`).
   - Probe: compile-time evaluation refuses an argument bound to a
     `byref_result` (`crates/mojito-vm/src/machine/comptime.rs`).
-  - Lever: give `call.param` and `call.indirect` the `result` operand,
-    and pass it from `mir::pass_result_slots` as a direct call's.
+  - Lever: give `call.param` and `call.indirect` the `result` operand, and pass
+    it from `lower_arg_conventions::pass_result_slot` as a direct call's.
   - Found landing R3084 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -15031,9 +14858,9 @@ follow-ups the landed producer stages filed come last.
     `__call__`, and the std package's bodies 42.
   - Lever: lower a `binary` resolving to a requirement its operand's
     bound declares as the `call.param` of its witness, the reflected
-    operand order kept (`mir::method_call_witness`).
-  - Lever: give a `MirWitness` the callable bound's contract as its
-    requirement (`mir::bound_call_contract`), emit the bound call as
+    operand order kept (`transforms::method_calls::method_call_witness`).
+  - Lever: give a `GetWitness` the callable bound's contract as its requirement
+    (`call_contract::called_bound_requirement`), emit the bound call as
     `call.param`, and bind it in `verify_call_method` and the dialects'
     `instantiation::fold_witnesses` from that form.
   - Then delete `mojito.operator_call` and its attribute. What
@@ -15310,7 +15137,7 @@ follow-ups the landed producer stages filed come last.
   `__bool__` and inlines its body on the spot, so ownership and `LowerLIT`
   see only that body. The emitter emits `scalar.cast` to `Bool`
   (`Emitter::scalar_truth`), `lower-lit` writes the body
-  (`lower_lit_ops::lower_truth_tests`, by `mir::truth_lowering`), and the
+  (`lower_lit_ops::lower_truth_tests`, by `truth_lowering`), and the
   dialects carry it as the
   `mojito.scalar_truth` gap.
   - Probe: `assets/ok/numeric_truthiness_condition.mojo`'s `main`,
@@ -15409,56 +15236,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3125 Lowering builds a subscript as an instruction the argument
-  fill rewrites, and MIR still declares it, where upstream's call binding
-  emits the accessor's call**
-
-  Upstream binds a subscript's arguments as a call's: `s[byte=i]` is
-  `s.__getitem__(i)` after sema, and no stage has a subscript
-  instruction. Lowering builds `index.get`, `index.multi`, and
-  `index.multi_set`, the fill places their keyword operands and a store's
-  value, and only then does `mir::call_subscript_accessors` make each the
-  call of its accessor.
-  - Lever: emit the `call.method` of the accessor directly, with a
-    `LoweredCall` record whose `keywords` name the keyword operands and a
-    store's value parameter, so the fill places them through the method
-    call path.
-  - Subscript-only fill code to retire: `widen_index`,
-    `place_stored_value`, `name_by_position`,
-    `call_operands_into`, the `MultiSet` record in `fill_blocks`,
-    and the `subscript` flag in `fill_call` (`mir/call_defaults.rs`).
-  - Builders to move: `index_expr` and `multi_index_expr`
-    (`mojito-emit/src/subscripts.rs`), `lower_augmented_index`,
-    `lower_augmented_multi_index`, `set_element`,
-    `lower_subscript_reference_set`, `multi_index_reference_handle`, and
-    `lower_destructure_elements` (`instruction.rs`), `emit_write_back` and
-    `write_back_place` (`write_back.rs`), and `widen_index`.
-  - Then delete `MirInstr::Index` with a call, `MultiIndex`, and
-    `MultiSet`, with `MirSubscriptCall`, `MirSubscriptArg` (R1423's
-    subject, which this lands), and `MirIntrinsicSubscript`, and every
-    reader arm the compiler then names (about 90 in 30 files).
-  - Among them: the elaborator's `rewrite_subscript_call`,
-    `subscript_read_as_call`, and `shed_subscript_read`;
-    `RemoveUnusedParams`' `shed_subscript_operands` and
-    `shed_subscript_contract`; the
-    inliner's subscript arms in `direct_call`; the analyses' subscript
-    accesses; `verify/subscripts.rs`; and the dialect inventory's
-    subscript rows.
-  - Find what reaches `index_expr` with no contract
-    (`intrinsic_index_dispatch`). If no program spells it, reject it in
-    the checker and record it in `docs/non-goals.md`.
-  - Probe: `rg "MirInstr::(Index|MultiIndex|MultiSet)" crates/` finds
-    nothing, and `call_subscript_accessors` is gone. Delete R1423 with
-    this entry.
-  - Probe: a `__getitem_param__` subscript evaluates no index.
-    `subscript_expr_fwd` (`Grid(7)[n + 1]`,
-    `assets/ok/forwarded_parameter_instances.mojo`) still lowers a dead
-    `SIMD.__add__` call on `n`, which upstream never emits, since its
-    index is the parameter expression `n + 1`.
-  - Found landing R3116 (2026-12-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3142 MIR fuses a consuming load and its destroy into
   `pointer.destroy`, where upstream's discard of
   `__get_address_as_owned_value(k)` is a `lit.load.consume` whose value
@@ -15483,7 +15260,7 @@ follow-ups the landed producer stages filed come last.
     register, which drop elaboration ends with a `drop.reg`.
   - Lever: write the other producers as the destructor's call or the
     `Deinitable` witness directly, fold the witness to the member's call,
-    and delete `MirInstr::PointerStorageDestroy` and its reader arms.
+    and delete `mojito.pointer_destroy` and its reader arms.
   - Found landing R3118 (2026-12-14).
   - Depends on R3123.
   - Model: Opus, Not Planned.
@@ -15519,8 +15296,8 @@ follow-ups the landed producer stages filed come last.
   `kgen.struct_load_indirect`, and a spread `pop.call_llvm_intrinsic` as
   each instance is built, before its rebinds.
   - Probe: `elaborate/spreads.rs`'s `Instantiation::expand_pack_spreads`
-    runs from `instantiate`, by `mir::spread_expansion` and
-    `mir::concat_operand_elements`.
+    runs from `instantiate`, by `pack_spreads::spread_expansion` and
+    `pack_spreads::concat_operand_elements`.
   - Probe: upstream expands the first two in `LowerCallingConventions`
     (`LowerCallingConventions.cpp:247-272`), a post-elaboration pass
     (`Pipeline.cpp:184`), and the third in `LowerPOPToLLVM`
@@ -15584,7 +15361,7 @@ follow-ups the landed producer stages filed come last.
     half R3148 owns.
   - Done when an artifact prints with its given names erased and runs
     alike.
-  - Depends on R3510, R3148.
+  - Depends on R3148.
   - Model: Opus, Planned.
 
 - [ ] **R3148 A raising MIR body allocates its own error slot, where
@@ -15647,15 +15424,15 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3149 A generator keeps the arguments its `_REMOVED_ARG` clone
   dropped**
 
-  `MirFunction::removed_args`, and `mojito.body`'s field for it, record on
-  the full generator the arguments `remove-unused-params` dropped from its
-  clone, where upstream's clone simply has fewer arguments and nothing is
-  recorded on the original (`RemoveUnusedParams.cpp`, `replaceCall`).
+  `mojito.body`'s `removed_args` records on the full generator the arguments
+  `remove-unused-params` dropped from its clone, where upstream's clone simply
+  has fewer arguments and nothing is recorded on the original
+  (`RemoveUnusedParams.cpp`, `replaceCall`).
   - Readers once R3103 and R3105 land:
     `transforms/remove_unused_params.rs` (`mojito-dialect`),
     `transforms/verify_parameters.rs`, `native/mono/infer.rs`, and
     `unroll.rs`. Each is to be shown not to need the field.
-  - Lever: delete `MirFunction::removed_args` and `BodyAttr::removed_args`.
+  - Lever: delete `BodyAttr::removed_args`.
   - Found landing R3121 (2026-12-14).
   - Depends on R3103, R3105.
   - Model: Opus, Not Planned.
@@ -15773,9 +15550,9 @@ follow-ups the landed producer stages filed come last.
     `assets/ok/capturing_lambda_storage.mojo` (`(lambda [N: Int](x: Int)
     {var k} -> Int: x + N + k)[5](3)`), the corpus's only `call.method`s
     to an undeclared symbol (`dialect_census --calls`).
-  - Lever: resolve the call to the storage's declared member, as a call
-    without bracket arguments is, so `mir::call_resolved_methods` makes
-    it a `call`.
+  - Lever: resolve the call to the storage's declared member, as a call without
+    bracket arguments is, so `call_resolved_methods` (`inline_parametric.rs`)
+    makes it a `call`.
   - Then nothing builds `mojito.call_method`. Delete it with
     `MethodCallAttr`.
   - Depends on R3140: the bound calls leave `mojito.call_method` first.
@@ -15787,7 +15564,7 @@ follow-ups the landed producer stages filed come last.
 
   Mojo lets `Iterator.__next__ -> Element` be implemented as `__next__ ->
   ref[o] Element` when `Element: Copyable`. MIR's method call carries a
-  `MirResultAdapter` that copies the concrete reference result at each
+  `ResultAdapter` that copies the concrete reference result at each
   call through the bound, which the dialect carries as the
   `result_adapter` field of `mojito.call_param` and `mojito.method_call`
   (`docs/notes/hlcf-dialect.md` §Gaps).
@@ -15969,7 +15746,7 @@ follow-ups the landed producer stages filed come last.
   (`crates/mojito-dialect/src/mojito/loan.rs`), and both copies of the
   loan check read it.
   - The write-through-an-immutable-reference branch of `access_conflict`
-    (`mir::loan_lattice`) is upstream's checker error `cannot write
+    (`mojito_ir::loan_lattice`) is upstream's checker error `cannot write
     through an immutable reference`, where R1240 sits.
   - Drop elaboration's register-loan facts and the check of interior
     origins read the same markers.
@@ -15981,7 +15758,7 @@ follow-ups the landed producer stages filed come last.
     (`TrackedAndInteriorLiveness::invalidations`, `Invalidation { op,
     interiorID }`), derived by `InteriorOriginTracker` from the origins its
     type names. Both copies of the interior check
-    (`mojito_mir::mir::interior_lattice`) instead hold generation sets
+    (`mojito_ir::interior_lattice`) instead hold generation sets
     keyed by `mojito.loans_establish` markers and stale them at
     `mojito.interiors_invalidate`.
   - Depends on R3373 (the end-of-value branch goes first).
@@ -17248,9 +17025,9 @@ lines. The rest needs semantic extraction, not line moves.
   Split these further only along a cohesive seam, while touching them:
   - `checker/traits.rs` (2,629), `mojito-emit/src/stmts.rs` (2,595),
     `checker/inference.rs` (2,520), `checker/statements.rs` (2,471),
-    `ast.rs` (2,464), `mir.rs` (2,426), `checker/type_resolution.rs`
+    `ast.rs` (2,464), `checker/type_resolution.rs`
     (2,395), `checker.rs` (2,232), `vm/machine/load.rs` (2,146),
-    `checker/declarations.rs` (2,118), `mir/text/write.rs` (2,116).
+    `checker/declarations.rs` (2,118).
   - Depends on nothing. Split one of these only while touching it for
     another task.
 
@@ -17259,8 +17036,8 @@ lines. The rest needs semantic extraction, not line moves.
 
   Problem: no checked fact sets `InteriorInvalidation::include_base_generation`
   since R685 stopped a `Dict` lookup from replacing its `value` generation,
-  yet the flag still rides through `mojito-checked`, MIR's
-  `InvalidateInteriors`, the text format, and the interior analysis.
+  yet the flag still rides through `mojito-checked`,
+  `mojito.interiors_invalidate`, the text format, and the interior analysis.
   - Delete the flag end to end, with the package format bump that removing a
     required field needs.
   - Found while landing R685 (2026-10-13).

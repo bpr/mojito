@@ -129,9 +129,9 @@ use type_converter::TypeConverter;
 /// ops at one location each ([`place_for_lowering`]), to the `llvm`
 /// dialect for `target`.
 ///
-/// The lowering then checks that nothing else remains and verifies the
-/// module. `exported` names the MIR symbols the compile exports, which keep
-/// external linkage.
+/// The lowering then checks that nothing else remains and verifies the module.
+/// `exported` names the symbols the compile exports, which keep external
+/// linkage.
 ///
 /// # Errors
 ///
@@ -207,8 +207,8 @@ pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
     NestedOpsPass::new(OpPass::<FuncOp, _>::new(OpGuard::default(), pass))
 }
 
-/// Run the rest of the pipeline of `staged` over its `kgen.func` ops, as
-/// the driver runs it over the concrete MIR after the elaborator.
+/// Run the rest of the pipeline of `staged` over its `kgen.func` ops, as the
+/// driver runs it over the concrete ops after the elaborator.
 ///
 /// First each op is given the one location the lowering reads
 /// ([`place_for_lowering`]), placed by `locate`, a `kgen.source_loc`'s

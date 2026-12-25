@@ -1,5 +1,5 @@
-//! Gaps of the call ops: what MIR's calls keep beyond upstream's slots,
-//! and `mojito.call_method`, the method call upstream has no op for.
+//! Gaps of the call ops: what Mojito's calls keep beyond upstream's slots, and
+//! `mojito.call_method`, the method call upstream has no op for.
 //!
 //! [`CallAttr`] rides on a `kgen.call`, [`CallIndirectAttr`] on a
 //! `kgen.call_indirect`, [`CallParamAttr`] on a `kgen.call_param`, and
@@ -7,18 +7,16 @@
 //! lays out their operands). Each holds the call's compile-time arguments
 //! as [`PayloadParamArg`]s, none holding a run-time register.
 //!
-//! Upstream calls a declared method by its symbol (`kgen.call`, the
-//! receiver first) and a requirement through a trait bound with
-//! `kgen.call_param` over `#kgen.get_witness`, as MIR's `call` and
-//! `call.param` do. What MIR keeps as `call.method` (a `def(...)` bound's
-//! `__call__`, and a call of a dispatch symbol no bound declares) the
-//! dialect carries as `mojito.call_method`.
+//! Upstream calls a declared method by its symbol (`kgen.call`, the receiver
+//! first) and a requirement through a trait bound with `kgen.call_param` over
+//! `#kgen.get_witness`. What the emitter leaves a method call (a `def(...)`
+//! bound's `__call__`, and a call of a dispatch symbol no bound declares) is a
+//! `mojito.call_method`.
 //!
 //! [`CapturesAttr`] rides on any of the four when the call records the
-//! accesses a closure it calls makes to the owners it captures, which
-//! MIR's loan analysis checks and upstream's `CheckLifetimes` reads from
-//! the closure's `captureOrigins`; each access's root slot trails the
-//! call's operands.
+//! accesses a closure it calls makes to the owners it captures, which the loan
+//! check reads and upstream's `CheckLifetimes` reads from the closure's
+//! `captureOrigins`; each access's root slot trails the call's operands.
 
 use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;
@@ -35,7 +33,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::checked::CheckedResultAdapter;
-use mojito_ir::{MirParamArg, MirRefinedBound, MirResultAdapter, Reg};
+use mojito_ir::{CallParamArg, RefinedBound, Reg, ResultAdapter};
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;
@@ -94,8 +92,8 @@ pub struct CapturesAttr {
     pub accesses: Vec<PayloadCaptureAccess>,
 }
 
-/// One captured-owner access (MIR's `MirCaptureAccess`): its origin path
-/// below its root slot, and whether it writes.
+/// One captured-owner access: its origin path below its root slot, and whether
+/// it writes.
 #[format("`<[` vec($path, CharSpace(`,`)) `], ` $write `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadCaptureAccess {
@@ -198,14 +196,12 @@ pub struct CallParamAttr {
     pub param_args: Vec<PayloadParamArg>,
 }
 
-/// `mojito.method_call<…>`: every field of a MIR method call but its
-/// registers.
+/// `mojito.method_call<…>`: every field of a method call but its registers.
 ///
 /// - `method` and `resolved`: the method's name and the symbol the
 ///   checker selected, a declared method or a trait-dispatch symbol.
 /// - `refresult`: the call returns a reference, its value result typed
-///   `!lit.ref` (MIR's `reference_result`, which export reads off that
-///   type).
+///   `!lit.ref`.
 /// - `result_adapter`: the copy out of a concrete `__next__`'s reference.
 /// - `recv_writes` and `receiver_convention`: whether the call may write
 ///   through its receiver, and the callee's receiver convention.
@@ -235,7 +231,7 @@ pub struct MethodCallAttr {
     pub param_args: Vec<PayloadParamArg>,
 }
 
-/// One compile-time argument ([`MirParamArg`]): the declaration it binds,
+/// One compile-time argument ([`CallParamArg`]): the declaration it binds,
 /// whether it holds a run-time register (the call's next trailing
 /// operand), and its expression over the caller's binders.
 #[format("`<` $name `, ` $value `, ` $expr `>`")]
@@ -254,7 +250,7 @@ pub enum OptionalParam {
     Some(ParamKey),
 }
 
-/// A method call's result adapter ([`MirResultAdapter`]), with the
+/// A method call's result adapter ([`ResultAdapter`]), with the
 /// constructor its copy runs.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -265,7 +261,7 @@ pub enum PayloadResultAdapter {
 
 impl PayloadResultAdapter {
     /// The payload of `adapter`.
-    pub fn import(adapter: Option<&MirResultAdapter>) -> Self {
+    pub fn import(adapter: Option<&ResultAdapter>) -> Self {
         adapter.map_or(Self::Absent, |adapter| match adapter.kind {
             CheckedResultAdapter::CopyIteratorReference => {
                 Self::CopyIteratorReference(optional_name(adapter.constructor.as_deref()))
@@ -274,10 +270,10 @@ impl PayloadResultAdapter {
     }
 
     /// The adapter the payload stands for.
-    pub fn export(&self) -> Option<Box<MirResultAdapter>> {
+    pub fn export(&self) -> Option<Box<ResultAdapter>> {
         match self {
             Self::Absent => None,
-            Self::CopyIteratorReference(constructor) => Some(Box::new(MirResultAdapter {
+            Self::CopyIteratorReference(constructor) => Some(Box::new(ResultAdapter {
                 kind: CheckedResultAdapter::CopyIteratorReference,
                 constructor: name_of(constructor).map(SymbolRef::new),
             })),
@@ -321,7 +317,7 @@ pub enum OptionalBound {
 
 impl OptionalBound {
     /// The payload of `bound`.
-    pub fn import(bound: Option<&MirRefinedBound>) -> Self {
+    pub fn import(bound: Option<&RefinedBound>) -> Self {
         bound.map_or(Self::Absent, |bound| {
             Self::Some(PayloadBound {
                 traits: bound.traits.clone(),
@@ -330,24 +326,23 @@ impl OptionalBound {
     }
 
     /// The bound the payload stands for.
-    pub fn export(&self) -> Option<Box<MirRefinedBound>> {
+    pub fn export(&self) -> Option<Box<RefinedBound>> {
         match self {
             Self::Absent => None,
-            Self::Some(bound) => Some(MirRefinedBound::boxed(bound.traits.clone())),
+            Self::Some(bound) => Some(RefinedBound::boxed(bound.traits.clone())),
         }
     }
 }
 
-/// The traits of a refined bound ([`MirRefinedBound`]).
+/// The traits of a refined bound ([`RefinedBound`]).
 #[format("`[` vec($traits, CharSpace(`,`)) `]`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadBound {
     pub traits: Vec<String>,
 }
 
-/// `mojito.call_method`: call `method` on the receiver, operand 0, as MIR's
-/// `call.method` does. Its gap attribute is `mojito_method_call`
-/// ([`MethodCallAttr`]).
+/// `mojito.call_method`: call `method` on the receiver, operand 0. Its gap
+/// attribute is `mojito_method_call` ([`MethodCallAttr`]).
 #[pliron_op(name = "mojito.call_method", format, interfaces = [NRegionsInterface<0>])]
 pub struct CallMethodOp;
 
@@ -471,7 +466,7 @@ pub fn import_spread(position: Option<usize>) -> Result<OptionalNumber> {
 /// order.
 pub fn import_param_args(
     ctx: &Context,
-    arguments: &[MirParamArg],
+    arguments: &[CallParamArg],
 ) -> Result<(Vec<PayloadParamArg>, Vec<Reg>)> {
     let mut registers = Vec::new();
     let payloads = arguments
@@ -498,7 +493,7 @@ pub fn export_param_args(
     params: &ExportContext,
     payloads: &[PayloadParamArg],
     registers: &[Reg],
-) -> Result<Vec<MirParamArg>> {
+) -> Result<Vec<CallParamArg>> {
     if registers_held(payloads) != registers.len() {
         return pliron::input_err_noloc!(
             "a call holds one compile-time register per argument whose `value` is set"
@@ -508,7 +503,7 @@ pub fn export_param_args(
     payloads
         .iter()
         .map(|payload| {
-            Ok(MirParamArg {
+            Ok(CallParamArg {
                 name: name_of(&payload.name),
                 value: if payload.value {
                     registers.next()

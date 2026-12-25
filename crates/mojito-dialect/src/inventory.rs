@@ -1,18 +1,15 @@
-//! The op registry: each op the dialects register, with the form it stands
-//! for and the tests that refuse its malformed shapes.
+//! The op registry: each op the dialects register, with the tests that
+//! refuse its malformed shapes.
 
-/// Every op the dialects register, with its dialect, the form it
-/// stands for, and the entry that added it.
+/// Every op the dialects register, with the entry that added it.
 pub const DIALECT_OPS: &[DialectOp] = &[
     DialectOp {
         name: "builtin.module",
-        form: "a program",
         entry: "R3048",
         malformed_tests: &[],
     },
     DialectOp {
         name: "kgen.generator",
-        form: "a function body and its declaration",
         entry: "R3048",
         malformed_tests: &[
             "kgen::ops::tests::a_generator_block_disagreeing_with_its_function_type_is_refused",
@@ -24,7 +21,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.func",
-        form: "a concrete function body",
         entry: "R3184",
         malformed_tests: &[
             "kgen::ops::tests::a_func_block_disagreeing_with_its_signature_is_refused",
@@ -36,19 +32,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.extern_generator",
-        form: "a function declaration without a body",
         entry: "R3048",
         malformed_tests: &["kgen::ops::tests::an_extern_generator_takes_its_signature_values"],
     },
     DialectOp {
         name: "hlcf.return",
-        form: "`return`",
         entry: "R3048",
         malformed_tests: &["kgen::ops::tests::returns_are_checked"],
     },
     DialectOp {
         name: "lit.trait_decl",
-        form: "a trait declaration",
         entry: "R3078",
         malformed_tests: &[
             "tests/dialect_verifier/lit/trait_decl_holds_another_op",
@@ -60,7 +53,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.fn",
-        form: "a trait declaration's requirement",
         entry: "R3078",
         malformed_tests: &[
             "tests/dialect_verifier/lit/fn_argument_missing",
@@ -74,7 +66,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.struct_decl",
-        form: "a struct declaration",
         entry: "R3077",
         malformed_tests: &[
             "tests/dialect_verifier/lit/struct_decl_canonical_trait_missing",
@@ -90,7 +81,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.struct_field",
-        form: "a struct declaration's field",
         entry: "R3077",
         malformed_tests: &[
             "tests/dialect_verifier/lit/struct_field_name_missing",
@@ -100,7 +90,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.alias_decl",
-        form: "a struct declaration's associated type or value",
         entry: "R3077",
         malformed_tests: &[
             "tests/dialect_verifier/lit/alias_decl_outside_a_struct",
@@ -111,7 +100,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.conformance",
-        form: "a struct's synthesized conformance answer and witness table for one trait",
         entry: "R3077",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/conformance_holds_another_op",
@@ -121,7 +109,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.witness",
-        form: "one witness table entry",
         entry: "R3077",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/witness_member_missing",
@@ -131,7 +118,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.if",
-        form: "`if`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/if_condition_missing",
@@ -143,7 +129,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.if_elifcond_yield",
-        form: "`if.elifcond.yield`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/if_elifcond_yield_condition_missing",
@@ -152,7 +137,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.yield",
-        form: "`yield`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/yield_operand_missing",
@@ -162,13 +146,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.loop",
-        form: "`loop`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/loop_operand_type"],
     },
     DialectOp {
         name: "hlcf.break",
-        form: "`break`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/break_label_unknown",
@@ -177,31 +159,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.continue",
-        form: "`continue`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/continue_outside_a_loop"],
     },
     DialectOp {
         name: "hlcf.match",
-        form: "`match`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/match_case_missing"],
     },
     DialectOp {
         name: "hlcf.match_next",
-        form: "`match.next`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/match_next_outside_a_case"],
     },
     DialectOp {
         name: "hlcf.match_complete",
-        form: "`match.complete`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/match_complete_operand_extra"],
     },
     DialectOp {
         name: "hlcf.comptime_if",
-        form: "`comptime.if`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/comptime_if_condition_is_no_expression",
@@ -212,13 +189,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.comptime_yield",
-        form: "`comptime.yield`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/comptime_yield_operand_extra"],
     },
     DialectOp {
         name: "hlcf.comptime_for",
-        form: "`comptime.for`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/comptime_for_else_breaks",
@@ -232,13 +207,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.comptime_for_break",
-        form: "`comptime.for.break`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/comptime_for_break_outside_a_comptime_for"],
     },
     DialectOp {
         name: "hlcf.comptime_for_continue",
-        form: "`comptime.for.continue`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/hlcf/comptime_for_continue_outside_a_comptime_for",
@@ -246,13 +219,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "hlcf.unreachable",
-        form: "`unreachable`",
         entry: "R3049",
         malformed_tests: &["tests/dialect_verifier/hlcf/unreachable_outside_a_function"],
     },
     DialectOp {
         name: "lit.try",
-        form: "`try`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/lit/try_error_slot_missing",
@@ -264,7 +235,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.try_yield",
-        form: "`try.yield`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/lit/try_yield_in_an_if",
@@ -273,7 +243,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.try_raise",
-        form: "`try.raise`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/lit/try_raise_handler_out_of_range",
@@ -283,7 +252,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.error_return",
-        form: "`error_return`",
         entry: "R3049",
         malformed_tests: &[
             "tests/dialect_verifier/lit/error_return_in_a_function_that_does_not_raise",
@@ -292,7 +260,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.call",
-        form: "`call`",
         entry: "R3052",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/call_callee_is_no_symbol",
@@ -315,7 +282,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.call_indirect",
-        form: "`call.indirect`",
         entry: "R3052",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/call_indirect_of_a_struct",
@@ -325,7 +291,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.call_param",
-        form: "`call.param`",
         entry: "R3087",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/call_param_callee_is_no_witness",
@@ -338,7 +303,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.call_method",
-        form: "`call.method`",
         entry: "R3052",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/call_method_reference_result_by_value",
@@ -351,7 +315,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.param_constant",
-        form: "`const`",
         entry: "R3053",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/param_constant_value_is_no_expression",
@@ -364,7 +327,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.literal_materialize",
-        form: "`literal.materialize`",
         entry: "R3053",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/literal_materialize_to_a_struct",
@@ -373,7 +335,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.store_to_mem",
-        form: "`store_to_mem`",
         entry: "R3053",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/store_to_mem_into_no_reference",
@@ -382,7 +343,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.is_run_in_comptime_interpreter",
-        form: "`is_run_in_comptime_interpreter`",
         entry: "R3053",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/is_run_in_comptime_interpreter_result_type",
@@ -390,7 +350,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.source_loc",
-        form: "`kgen.source_loc`",
         entry: "R3053",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/source_loc_inline_count_missing",
@@ -403,7 +362,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.stack_allocation",
-        form: "`pop.stack_allocation`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/pop/stack_allocation_count",
@@ -413,7 +371,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.stack_alloc_lifetime_start",
-        form: "`pop.stack_alloc.lifetime.start`",
         entry: "R3119",
         malformed_tests: &[
             "tests/dialect_verifier/pop/stack_alloc_lifetime_start_of_no_allocation",
@@ -422,7 +379,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.stack_alloc_lifetime_end",
-        form: "`pop.stack_alloc.lifetime.end`",
         entry: "R3119",
         malformed_tests: &[
             "tests/dialect_verifier/pop/stack_alloc_lifetime_end_names_an_allocation_twice",
@@ -430,7 +386,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.load",
-        form: "`pop.load`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/pop/load_through_no_address",
@@ -441,7 +396,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.store",
-        form: "`pop.store`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/pop/store_operand_type",
@@ -452,7 +406,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_gep",
-        form: "`kgen.struct.gep`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/struct_gep_through_no_pointer",
@@ -465,7 +418,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.array_gep",
-        form: "`array.gep`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/pop/array_gep_into_no_array",
@@ -475,7 +427,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.pointer_bitcast",
-        form: "`pointer.bitcast`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/pop/pointer_bitcast_between_kinds",
@@ -484,7 +435,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.global_constant",
-        form: "`pop.global_constant`",
         entry: "R3200",
         malformed_tests: &[
             "tests/dialect_verifier/pop/global_constant_value_missing",
@@ -494,7 +444,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.variant_bitcast",
-        form: "`pop.variant.bitcast`",
         entry: "R3201",
         malformed_tests: &[
             "tests/dialect_verifier/pop/variant_bitcast_of_no_variant",
@@ -506,7 +455,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.variant_discr_gep",
-        form: "`pop.variant.discr_gep`",
         entry: "R3201",
         malformed_tests: &[
             "tests/dialect_verifier/pop/variant_discr_gep_of_no_variant",
@@ -516,7 +464,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.variant_tag",
-        form: "`variant.tag`",
         entry: "R3201",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/variant_tag_of_no_variant",
@@ -525,7 +472,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.variant_create",
-        form: "`variant.make`",
         entry: "R3202",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/variant_create_of_no_variant",
@@ -536,7 +482,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.variant_is",
-        form: "`variant.is`",
         entry: "R3202",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/variant_is_of_no_variant",
@@ -547,7 +492,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.variant_get",
-        form: "`variant.get`",
         entry: "R3202",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/variant_get_of_no_variant",
@@ -558,7 +502,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.variant_take",
-        form: "`variant.take`",
         entry: "R3202",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/variant_take_of_no_variant",
@@ -569,7 +512,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.variant_copy",
-        form: "`variant.copy`",
         entry: "R3202",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/variant_copy_of_no_variant",
@@ -580,7 +522,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_to_pointer",
-        form: "`pointer.convert` from a reference to its pointer",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_to_pointer_of_no_reference",
@@ -589,7 +530,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.pointer_convert",
-        form: "any other `pointer.convert`",
         entry: "R3054",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/pointer_convert_of_no_address",
@@ -598,7 +538,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_create",
-        form: "`struct.create`, and `tuple.make` with its `mojito.tuple_make`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/struct_create_of_no_struct",
@@ -612,7 +551,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_extract",
-        form: "`struct.extract`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/struct_extract_of_no_struct",
@@ -624,7 +562,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_concat",
-        form: "`kgen.struct.concat`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/struct_concat_of_nothing",
@@ -635,7 +572,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_load_indirect",
-        form: "`kgen.struct.load_indirect`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/struct_load_indirect_of_no_struct",
@@ -645,7 +581,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.field_get",
-        form: "`field.get`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/field_get_name_missing",
@@ -654,7 +589,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.closure_make",
-        form: "`closure.make`",
         entry: "R3055",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/closure_make_callee_missing",
@@ -665,7 +599,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.add",
-        form: "`binary +` over lanes",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/add_of_no_lanes",
@@ -674,25 +607,21 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.sub",
-        form: "`binary -` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/sub_of_no_lanes"],
     },
     DialectOp {
         name: "pop.mul",
-        form: "`binary *` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/mul_of_no_lanes"],
     },
     DialectOp {
         name: "pop.div",
-        form: "`binary /` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/div_of_no_lanes"],
     },
     DialectOp {
         name: "pop.floordiv",
-        form: "`binary //` over lanes",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/floordiv_of_no_lanes",
@@ -701,7 +630,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.shl",
-        form: "`binary <<` over lanes",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/shl_of_no_lanes",
@@ -710,31 +638,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.shr",
-        form: "`binary >>` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/shr_of_no_lanes"],
     },
     DialectOp {
         name: "pop.simd_and",
-        form: "`binary &` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/simd_and_of_no_lanes"],
     },
     DialectOp {
         name: "pop.simd_or",
-        form: "`binary |` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/simd_or_of_no_lanes"],
     },
     DialectOp {
         name: "pop.simd_xor",
-        form: "`binary ^` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/simd_xor_of_no_lanes"],
     },
     DialectOp {
         name: "pop.cmp",
-        form: "a compare `binary` over lanes",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/cmp_predicate_missing",
@@ -744,67 +667,56 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.neg",
-        form: "`unary -` over lanes",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/neg_of_no_lanes"],
     },
     DialectOp {
         name: "pop.rem",
-        form: "`pop rem`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/rem_of_no_lanes"],
     },
     DialectOp {
         name: "pop.abs",
-        form: "`pop abs`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/abs_of_no_lanes"],
     },
     DialectOp {
         name: "pop.round",
-        form: "`pop round`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/round_of_no_lanes"],
     },
     DialectOp {
         name: "pop.floor",
-        form: "`pop floor`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/floor_of_no_lanes"],
     },
     DialectOp {
         name: "pop.ceil",
-        form: "`pop ceil`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/ceil_of_no_lanes"],
     },
     DialectOp {
         name: "pop.trunc",
-        form: "`pop trunc`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/trunc_of_no_lanes"],
     },
     DialectOp {
         name: "pop.fma",
-        form: "`pop fma`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/fma_of_no_lanes"],
     },
     DialectOp {
         name: "pop.max",
-        form: "`pop max`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/max_of_no_lanes"],
     },
     DialectOp {
         name: "pop.min",
-        form: "`pop min`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/min_of_no_lanes"],
     },
     DialectOp {
         name: "pop.string_size",
-        form: "`pop string.size`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/string_size_result_type",
@@ -813,7 +725,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.string_address",
-        form: "`pop string.address`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/string_address_result_type",
@@ -822,7 +733,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.dtype_to_ui8",
-        form: "`pop dtype.to_ui8`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/dtype_to_ui8_operand_type",
@@ -831,7 +741,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.dtype_from_ui8",
-        form: "`pop dtype.from_ui8`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/dtype_from_ui8_result_type",
@@ -840,7 +749,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.pointer_to_index",
-        form: "`pop pointer_to_index`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/pointer_to_index_operand_type",
@@ -849,7 +757,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.offset",
-        form: "`pop offset`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/offset_of_no_pointer",
@@ -859,19 +766,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.cast_to_builtin",
-        form: "`builtin.cast` to a builtin type",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/cast_to_builtin_result_type"],
     },
     DialectOp {
         name: "pop.cast_from_builtin",
-        form: "`builtin.cast` from a builtin type",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/pop/cast_from_builtin_operand_type"],
     },
     DialectOp {
         name: "pop.select",
-        form: "`select`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/pop/select_condition_type",
@@ -880,43 +784,36 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "index.add",
-        form: "`binary +` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/add_of_no_index"],
     },
     DialectOp {
         name: "index.sub",
-        form: "`binary -` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/sub_of_no_index"],
     },
     DialectOp {
         name: "index.mul",
-        form: "`binary *` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/mul_of_no_index"],
     },
     DialectOp {
         name: "index.divs",
-        form: "`binary /` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/divs_of_no_index"],
     },
     DialectOp {
         name: "index.and",
-        form: "`binary &` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/and_of_no_index"],
     },
     DialectOp {
         name: "index.shrs",
-        form: "`binary >>` over `index`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/shrs_of_no_index"],
     },
     DialectOp {
         name: "index.cmp",
-        form: "a compare `binary` over `index`, or an unsigned `pop` compare",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/index/cmp_predicate_missing",
@@ -926,13 +823,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.not",
-        form: "`unary not`",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/mojito/not_of_no_condition"],
     },
     DialectOp {
         name: "mojito.operator_call",
-        form: "a resolved `binary`",
         entry: "R3056",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/operator_call_operator_missing",
@@ -941,13 +836,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.scalar_truth",
-        form: "`scalar.cast` to `Bool`",
         entry: "R3365",
         malformed_tests: &["tests/dialect_verifier/mojito/scalar_truth_result_type"],
     },
     DialectOp {
         name: "mojito.value_copy",
-        form: "`value.copy`",
         entry: "R3057",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/value_copy_member_in_a_lowered_body",
@@ -956,7 +849,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.value_move",
-        form: "`value.move`",
         entry: "R3057",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/value_move_member_in_a_lowered_body",
@@ -965,13 +857,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.drop_reg",
-        form: "`drop.reg`",
         entry: "R3057",
         malformed_tests: &["tests/dialect_verifier/mojito/drop_reg_member_in_a_lowered_body"],
     },
     DialectOp {
         name: "pop.array_create",
-        form: "`array.create`",
         entry: "R3059",
         malformed_tests: &[
             "tests/dialect_verifier/pop/array_create_into_no_array",
@@ -982,7 +872,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.array_repeat",
-        form: "`array.repeat`",
         entry: "R3059",
         malformed_tests: &[
             "tests/dialect_verifier/pop/array_repeat_into_no_array",
@@ -992,7 +881,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.array_get",
-        form: "`array.get`",
         entry: "R3059",
         malformed_tests: &[
             "tests/dialect_verifier/pop/array_get_of_no_array",
@@ -1005,7 +893,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.array_replace",
-        form: "`array.replace`",
         entry: "R3059",
         malformed_tests: &[
             "tests/dialect_verifier/pop/array_replace_of_no_array",
@@ -1017,13 +904,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.rebind",
-        form: "`value.rebind`",
         entry: "R3060",
         malformed_tests: &["tests/dialect_verifier/kgen/rebind_operand_extra"],
     },
     DialectOp {
         name: "kgen.param_assert",
-        form: "`comptime.assert`",
         entry: "R3060",
         malformed_tests: &[
             "tests/dialect_verifier/kgen/param_assert_cond_is_no_expression",
@@ -1034,7 +919,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_splat",
-        form: "`simd.make` of one element",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/simd_splat_size",
@@ -1043,7 +927,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.cast",
-        form: "`simd.cast`",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/cast_into_no_vector",
@@ -1053,7 +936,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.bitcast",
-        form: "`simd.bitcast`",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/bitcast_into_addresses",
@@ -1062,7 +944,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_shuffle",
-        form: "`simd.shuffle` of two operands",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/simd_shuffle_of_two_types",
@@ -1075,7 +956,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_select",
-        form: "`simd.select`",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/simd_select_of_two_types",
@@ -1084,7 +964,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_extractelement",
-        form: "`simd.extract`",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/simd_extractelement_of_no_vector",
@@ -1094,7 +973,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_insertelement",
-        form: "`simd.insert`",
         entry: "R3061",
         malformed_tests: &[
             "tests/dialect_verifier/pop/simd_insertelement_result_type",
@@ -1104,19 +982,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.simd_reduce_and",
-        form: "`simd.reduce and`",
         entry: "R3061",
         malformed_tests: &["tests/dialect_verifier/pop/simd_reduce_and_of_floats"],
     },
     DialectOp {
         name: "pop.simd_reduce_or",
-        form: "`simd.reduce or`",
         entry: "R3061",
         malformed_tests: &["tests/dialect_verifier/pop/simd_reduce_or_result_type"],
     },
     DialectOp {
         name: "pop.atomic_rmw",
-        form: "`atomic rmw.*`",
         entry: "R3062",
         malformed_tests: &[
             "tests/dialect_verifier/pop/atomic_rmw_bin_op_missing",
@@ -1128,7 +1003,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.atomic_cmpxchg",
-        form: "`atomic cmpxchg` and `atomic cmpxchg.weak`",
         entry: "R3062",
         malformed_tests: &[
             "tests/dialect_verifier/pop/atomic_cmpxchg_failure_ordering_missing",
@@ -1141,7 +1015,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.fence",
-        form: "`atomic fence`",
         entry: "R3062",
         malformed_tests: &[
             "tests/dialect_verifier/pop/fence_ordering_missing",
@@ -1152,7 +1025,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.external_call",
-        form: "`external_call`",
         entry: "R3062",
         malformed_tests: &[
             "tests/dialect_verifier/pop/external_call_callee_missing",
@@ -1167,7 +1039,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "pop.call_llvm_intrinsic",
-        form: "`llvm.intrinsic`",
         entry: "R3062",
         malformed_tests: &[
             "tests/dialect_verifier/pop/call_llvm_intrinsic_name_missing",
@@ -1179,13 +1050,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.unrealized_conversion_cast",
-        form: "no MIR form: a value one lowering pass converted, read by an op a later pass converts",
         entry: "R3186",
         malformed_tests: &["reconcile_unrealized_casts::tests::a_cast_of_no_result_is_refused"],
     },
     DialectOp {
         name: "mojito.trap_if",
-        form: "no MIR form: a run-time check a lowering pass writes, whose trap block `lower-control-flow` shares",
         entry: "R3219",
         malformed_tests: &[
             "mojito::trap::tests::a_trap_on_another_condition_is_refused",
@@ -1194,7 +1063,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.var_decl",
-        form: "a variable slot that is no parameter, which a body keeps until `lower-memory`",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/lit/var_decl_var_missing",
@@ -1204,13 +1072,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.var_declare",
-        form: "`var.declare`",
         entry: "R3264",
         malformed_tests: &["tests/dialect_verifier/mojito/var_declare_of_no_slot"],
     },
     DialectOp {
         name: "lit.ref_load",
-        form: "`var.use` that copies or borrows, `place.load`, and `ref.read`",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_load_through_no_reference",
@@ -1221,7 +1087,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.load_consume",
-        form: "`var.use` that moves or forwards, and `place.move`",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/lit/load_consume_through_no_reference",
@@ -1231,7 +1096,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_store",
-        form: "`var.store`, `place.store`, and `ref.write`",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_store_through_no_reference",
@@ -1242,7 +1106,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_struct_ger",
-        form: "a place's field, tuple element, or parameter-indexed field step",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_struct_ger_of_two_elements",
@@ -1251,7 +1114,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.ref_project",
-        form: "a place's subscript, variant payload, or rebind step",
         entry: "R3264",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/ref_project_step_missing",
@@ -1261,13 +1123,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.storage_get",
-        form: "`index.get` of compiler-private storage",
         entry: "R3264",
         malformed_tests: &["tests/dialect_verifier/mojito/storage_get_intrinsic_missing"],
     },
     DialectOp {
         name: "mojito.ref_make",
-        form: "`ref.make`",
         entry: "R3265",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/ref_make_place_missing",
@@ -1277,13 +1137,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ownership_use",
-        form: "`lifetime.keep_alive`",
         entry: "R3265",
         malformed_tests: &["tests/dialect_verifier/lit/ownership_use_of_no_slot"],
     },
     DialectOp {
         name: "lit.ref_pack_create",
-        form: "`lit.ref.pack.create`",
         entry: "R3265",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_pack_create_operand_type",
@@ -1292,7 +1150,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_pack_concat",
-        form: "`lit.ref.pack.concat`",
         entry: "R3265",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ref_pack_concat_of_nothing",
@@ -1302,7 +1159,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ownership_mark_initialized",
-        form: "`ownership.mark_initialized`",
         entry: "R3266",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ownership_mark_initialized_place_missing",
@@ -1311,7 +1167,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ownership_mark_destroyed",
-        form: "`ownership.mark_destroyed`, and `consume.var`",
         entry: "R3266",
         malformed_tests: &[
             "tests/dialect_verifier/lit/ownership_mark_destroyed_of_no_place",
@@ -1320,7 +1175,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.destroy",
-        form: "`drop.var` and `drop.place`",
         entry: "R3266",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/destroy_of_no_place",
@@ -1329,7 +1183,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.pointer_take",
-        form: "`pointer.take`",
         entry: "R3266",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/pointer_take_element_missing",
@@ -1338,7 +1191,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.pointer_destroy",
-        form: "`pointer.destroy`",
         entry: "R3266",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/pointer_destroy_element_missing",
@@ -1347,7 +1199,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.loans_establish",
-        form: "`loans.establish`",
         entry: "R3265",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/loans_establish_loans_missing",
@@ -1359,7 +1210,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "mojito.interiors_invalidate",
-        form: "`interiors.invalidate`",
         entry: "R3265",
         malformed_tests: &[
             "tests/dialect_verifier/mojito/interiors_invalidate_origin_missing",
@@ -1374,8 +1224,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
 pub struct DialectOp {
     /// The op's name, `dialect.mnemonic`.
     pub name: &'static str,
-    /// The form it stands for.
-    pub form: &'static str,
     /// The roadmap entry that added it.
     pub entry: &'static str,
     /// The tests that refuse its malformed shapes, each a case with an

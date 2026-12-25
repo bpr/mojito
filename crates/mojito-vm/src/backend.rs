@@ -1,11 +1,10 @@
-//! Execution-backend contract below the verified-MIR waist.
+//! Execution-backend contract below the verified waist.
 //!
 //! The register VM is the executable semantic oracle. The prioritized native
 //! backend is Pliron (a Rust-native, MLIR-inspired IR framework whose LLVM
 //! dialect emits LLVM IR), then Cranelift; direct LLVM or MLIR lowering and
-//! eBPF are not prioritized.
-//! Every implementation consumes the same checked program/MIR facts instead of
-//! reconstructing language semantics from source declarations.
+//! eBPF are not prioritized. Every implementation consumes the same elaborated
+//! ops instead of reconstructing language semantics from source declarations.
 //!
 //! Dispatch is a static enum, not a trait object: each implemented backend is
 //! one [`Backend`] variant, so adding a backend extends the enum and every
@@ -106,11 +105,11 @@ impl Backend {
 
 /// Which backend to execute with (`--backend=…`).
 ///
-/// The register VM is the sole executor today. The other names are
-/// recognized seams for future backends behind the verified-MIR waist and
-/// refuse construction until implemented. Pliron is the prioritized native
-/// target, then Cranelift; the `Llvm`, `Mlir`, and `Ebpf` seams are
-/// recognized names rather than planned work.
+/// The register VM is the sole executor today. The other names are recognized
+/// seams for future backends behind the verified waist and refuse construction
+/// until implemented. Pliron is the prioritized native target, then Cranelift;
+/// the `Llvm`, `Mlir`, and `Ebpf` seams are recognized names rather than
+/// planned work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Vm,

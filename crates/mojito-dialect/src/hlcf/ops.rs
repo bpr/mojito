@@ -1,15 +1,14 @@
-//! Upstream HLCF's ops (`HLCFOps.td`), for the region forms MIR spells:
+//! Upstream HLCF's ops (`HLCFOps.td`), for the region forms Mojito has:
 //! `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, and
 //! `hlcf.comptime_for`, and the terminators that end their regions.
 //!
 //! Every region op is a [`ControlFlowNode`] with single-block regions
 //! (upstream's `SizedRegion<1>`), and every terminator a
 //! [`ControlFlowTerminator`]; [`crate::hlcf::interfaces`] checks the edges
-//! between them. Pliron's op names are identifiers after the dialect, so
-//! an upstream mnemonic's inner `.` is spelled `_` (`hlcf.if.elifcond.yield`
-//! is `hlcf.if_elifcond_yield`). Upstream's `hlcf.for`, `hlcf.for.yield`,
-//! `hlcf.switch`, and `hlcf.comptime.for.goto.else` have no MIR form and no
-//! op here.
+//! between them. Pliron's op names are identifiers after the dialect, so an
+//! upstream mnemonic's inner `.` is spelled `_` (`hlcf.if.elifcond.yield` is
+//! `hlcf.if_elifcond_yield`). Upstream's `hlcf.for`, `hlcf.for.yield`,
+//! `hlcf.switch`, and `hlcf.comptime.for.goto.else` have no op here.
 
 use pliron::attribute::AttrObj;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
@@ -115,10 +114,7 @@ pub fn loop_label(name: &str) -> Result<LoopLabel> {
         .filter(|label| {
             *label != LoopLabel::INLINED_CF_SCOPE && *label != LoopLabel::PARAM_FOR_OUTER
         });
-    number.map_or_else(
-        || input_err_noloc!("`{name}` is not a loop label MIR spells"),
-        Ok,
-    )
+    number.map_or_else(|| input_err_noloc!("`{name}` is not a loop's label"), Ok)
 }
 
 /// The label `op` carries, if any.
@@ -146,9 +142,9 @@ pub fn is_bool_scalar(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
-/// Whether `ty` types a condition: upstream's `!kgen.scalar<bool>`, or, as
-/// a gap, the `Bool` struct or the `i1` an inlined `-> Bool` body returns,
-/// which MIR's conditions are.
+/// Whether `ty` types a condition: upstream's `!kgen.scalar<bool>`, or, as a
+/// gap, the `Bool` struct or the `i1` an inlined `-> Bool` body returns, which
+/// Mojito's conditions are.
 pub fn is_condition(ctx: &Context, ty: TypeHandle) -> bool {
     is_bool_scalar(ctx, ty)
         || import_type(ctx, &Ty::bool()).is_ok_and(|bool| bool == ty)
@@ -930,9 +926,9 @@ impl Verify for ReturnOp {
     }
 }
 
-/// `hlcf.unreachable`: control never reaches here. It may end any region,
-/// a generator's included. Upstream's `isAfterUnreachableCall` and
-/// `fallthroughError` keep their defaults, which MIR does not set.
+/// `hlcf.unreachable`: control never reaches here. It may end any region, a
+/// generator's included. Upstream's `isAfterUnreachableCall` and
+/// `fallthroughError` keep their defaults.
 #[pliron_op(
     name = "hlcf.unreachable",
     format,

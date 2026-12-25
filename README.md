@@ -9,7 +9,7 @@ language compiler. Mojo was
 chosen as a target because it is a rich language, with value semantics,
 ownership/borrowing, ASAP destruction, generics, overloading, and compile-time
 execution — interesting features associated with C++, Rust, and Zig. Those
-semantics are enforced as explicit compiler analyses over a small MIR, with a
+semantics are enforced as explicit compiler analyses over a small IR, with a
 register VM as the executable semantic oracle, and the goal is honest subset
 semantics: features are usually parsed before they are fully supported, and
 unsupported semantics fail cleanly instead of producing a wrong answer.
@@ -47,10 +47,10 @@ source
   -> comptime elaboration
   -> check
   -> HIR region tree
-  -> MIR
+  -> kgen.generator ops (Pliron dialects)
   -> ownership / borrow / liveness analysis
   -> drop elaboration
-  -> kgen.generator ops (Pliron dialects)
+  -> pre-elaboration passes
   -> elaboration to kgen.func ops (native::elaborate)
   -> register VM / native backend
 ```
@@ -160,8 +160,8 @@ Rust library API.
 - [`docs/symbol-map.md`](docs/symbol-map.md) — symbol-level ownership and
   navigation map
 - [`docs/grammar.md`](docs/grammar.md) — accepted surface syntax
-- [`docs/vm-instruction-set.md`](docs/vm-instruction-set.md) — VM transition
-  and instruction model
+- [`docs/vm-instruction-set.md`](docs/vm-instruction-set.md) — the ops the
+  VM runs
 - [`docs/artifact-format.md`](docs/artifact-format.md) — artifact format
 - [`docs/roadmap.md`](docs/roadmap.md) — current direction and pending work
 - [`docs/non-goals.md`](docs/non-goals.md) — deliberate limits and deferred options

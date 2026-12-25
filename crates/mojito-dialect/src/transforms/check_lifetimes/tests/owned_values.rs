@@ -13,7 +13,7 @@ use pliron::value::Value;
 use super::super::register_ends::{RegisterEnds, terminator};
 use super::super::values::DropValues;
 use super::{X, Y, case};
-use crate::export::{mir_ordered_ops, value_register};
+use crate::export::{ordered_ops, value_register};
 use crate::rewriter::named_values;
 
 /// The answer for a body: its owned registers in order, then one line
@@ -39,7 +39,7 @@ fn answer(ctx: &Context, generator: Ptr<Operation>, ends: &RegisterEnds) -> Answ
             .collect()
     };
     let mut lines = Vec::new();
-    for op in mir_ordered_ops(ctx, generator) {
+    for op in ordered_ops(ctx, generator) {
         if terminator(ctx, op) {
             if !ends.consumed_by(op).is_empty() {
                 lines.push(format!("t{:?}", numbers(ends.consumed_by(op))));
@@ -107,7 +107,7 @@ fn a_whole_write_through_a_mut_parameters_own_reference_rewrites_it() {
         .unwrap();
     assert!(values.is_write_handle(handle));
     assert!(
-        mir_ordered_ops(&ctx, generator)
+        ordered_ops(&ctx, generator)
             .into_iter()
             .any(|op| values.rewrite(&ctx, op).is_some())
     );

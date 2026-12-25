@@ -1,12 +1,12 @@
 //! Reflection under the checker, the one answerer above `native::mono`: a
-//! `reflect[T]` query is answered from the struct table when its subject is
-//! a registered struct whose fields have resolved, and as a
-//! `ParamKind::Reflect` node when the subject is still a parameter or is a
-//! struct whose own member reads it while its fields resolve, so a body
-//! reading a reflection handle validates with its parameters symbolic. MIR
-//! carries a node as the parameter constant `record_reflection_value`
-//! records, which `native::mono` answers per instance. No reflection is
-//! evaluated above the check. See `docs/symbol-map.md`.
+//! `reflect[T]` query is answered from the struct table when its subject is a
+//! registered struct whose fields have resolved, and as a `ParamKind::Reflect`
+//! node when the subject is still a parameter or is a struct whose own member
+//! reads it while its fields resolve, so a body reading a reflection handle
+//! validates with its parameters symbolic. The emitter carries a node as the
+//! parameter constant `record_reflection_value` records, which `native::mono`
+//! answers per instance. No reflection is evaluated above the check. See
+//! `docs/symbol-map.md`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -158,10 +158,10 @@ impl Checker {
 
     /// `materialize[names]()` of a field-name list in the executable check:
     /// the list is over a type parameter (the crossing pass folds a closed
-    /// one), so the call is the parameter value MIR carries and the
+    /// one), so the call is the parameter value the emitter carries and the
     /// elaborator constructs per instance as the `Array` it types as. A
-    /// field-type list is no runtime value here. `None` when `operand` is
-    /// no reflected list.
+    /// field-type list is no runtime value here. `None` when `operand` is no
+    /// reflected list.
     pub(super) fn materialized_reflection_list(
         &self,
         span: &SourceSpan,
@@ -393,7 +393,7 @@ impl Checker {
 
     /// `FT()` over a reflected field type, the construction at `span`: the
     /// type must be proved `Defaultable`, as the pin requires. The
-    /// construction is recorded for MIR, which constructs the type the
+    /// construction is recorded for the emitter, which constructs the type the
     /// expression denotes.
     pub(super) fn construct_dependent(&self, span: SourceSpan, ty: Ty) -> Result<Ty, TypeError> {
         if !self.default_constructs(&ty) {
@@ -800,9 +800,9 @@ impl Checker {
     }
 
     /// Record the answer to a query read as a runtime value at `expr`, as the
-    /// constant MIR carries: the elaborator answers one over a subject that
-    /// is still a parameter per instance. A closed answer reaches here where
-    /// its subject was not (`reflect[Self].field_count()` in a generic
+    /// constant the emitter carries: the elaborator answers one over a subject
+    /// that is still a parameter per instance. A closed answer reaches here
+    /// where its subject was not (`reflect[Self].field_count()` in a generic
     /// struct's method), so the crossing pass could not fold it.
     fn record_reflection_value(&self, expr: &Expr, value: &ParamExpr) {
         self.record_param_value(expr.source_span(), value);

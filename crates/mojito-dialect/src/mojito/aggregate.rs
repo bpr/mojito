@@ -1,17 +1,15 @@
 //! Gaps of the aggregate ops.
 //!
-//! - `mojito.field_get` ([`FieldGetOp`]) reads a struct's field by name,
-//!   MIR's `field.get`. Upstream's `kgen.struct.extract` takes the field's
-//!   index into the struct `LowerLIT` lowers, and a read through a
-//!   reference is a `pop.load` of a `kgen.struct.gep`; MIR names the field
-//!   alone.
-//! - `mojito.closure_make` ([`ClosureMakeOp`]) builds a non-escaping
-//!   closure from a lifted function and the addresses of its captured
-//!   places, MIR's `closure.make`. Upstream builds the closure's context
-//!   with a `kgen.struct.create` of those addresses beside the function's
-//!   symbol.
-//! - `mojito_index_form` is a `kgen.struct_extract` index's MIR constant
-//!   form, where its value alone reads as another
+//! - `mojito.field_get` ([`FieldGetOp`]) reads a struct's field by name.
+//!   Upstream's `kgen.struct.extract` takes the field's index into the struct
+//!   `LowerLIT` lowers, and a read through a reference is a `pop.load` of a
+//!   `kgen.struct.gep`; the op names the field alone.
+//! - `mojito.closure_make` ([`ClosureMakeOp`]) builds a non-escaping closure
+//!   from a lifted function and the addresses of its captured places. Upstream
+//!   builds the closure's context with a `kgen.struct.create` of those
+//!   addresses beside the function's symbol.
+//! - `mojito_index_form` is a `kgen.struct_extract` index's constant form,
+//!   where its value alone reads as another
 //!   ([`crate::mojito::constant::ConstFormAttr`]).
 
 use pliron::builtin::attributes::StringAttr;
@@ -90,11 +88,12 @@ impl FieldGetOp {
             .get::<StringAttr>(&ATTR_KEY_FIELD)
             .map(|field| String::from(field.clone()))
     }
+}
 
-    /// What the read may do, by MIR's `field.get` core row
-    /// (`EffectRule::FieldRead`): nothing of a value, and a read through a
-    /// reference.
-    pub fn effects(&self, ctx: &Context) -> Effects {
+/// The read is pure of a value, and reads through a reference.
+#[op_interface_impl]
+impl MemoryEffectsInterface for FieldGetOp {
+    fn effects(&self, ctx: &Context) -> Effects {
         if read::<RefType>(ctx, self.get_operand(ctx).get_type(ctx)).is_some() {
             Effects::READS
         } else {
@@ -210,21 +209,21 @@ impl ClosureMakeOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ClosureMakeOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "closure.make"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::READS
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ClosureMakeOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// MIR's `closure.make` rule, over the types: the op names its function,
-/// yields a callable, and captures addresses, which its function's signature
-/// takes ([`verify_closure`]). Whether the function is the module's is [`crate::kgen::call::verify_symbol_uses`]'s.
+/// The op names its function, yields a callable, and captures addresses, which
+/// its function's signature takes ([`verify_closure`]). Whether the function
+/// is the module's is [`crate::kgen::call::verify_symbol_uses`]'s.
 impl Verify for ClosureMakeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let Some(callee) = self.callee(ctx) else {

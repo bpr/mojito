@@ -50,7 +50,7 @@ use crate::lower::{
 };
 
 impl Site<'_, '_> {
-    /// MIR's `binary` of `operator` over `scalar` lanes, under `fastmath`.
+    /// `operator` over `scalar` lanes, under `fastmath`.
     pub(super) fn binary(
         &mut self,
         ctx: &mut Context,
@@ -120,9 +120,9 @@ impl Site<'_, '_> {
         Ok(self.icmp(ctx, integer_predicate, lhs, rhs))
     }
 
-    /// MIR's `pop` of `op` over `scalar` lanes, under `fastmath`: a float
-    /// lane by its intrinsic, a `bool` lane's `max` and `min` as `or` and
-    /// `and`, and an integer lane as [`Self::int_pop`] computes it.
+    /// `op` over `scalar` lanes, under `fastmath`: a float lane by its
+    /// intrinsic, a `bool` lane's `max` and `min` as `or` and `and`, and an
+    /// integer lane as [`Self::int_pop`] computes it.
     pub(super) fn pop(
         &mut self,
         ctx: &mut Context,
@@ -156,8 +156,8 @@ impl Site<'_, '_> {
         }
     }
 
-    /// MIR's `unary -` of a `scalar` lane: `0 - x` on a signed integer,
-    /// which wraps, and `fneg` on a float.
+    /// The negation of a `scalar` lane: `0 - x` on a signed integer, which
+    /// wraps, and `fneg` on a float.
     pub(super) fn neg(
         &mut self,
         ctx: &mut Context,
@@ -332,7 +332,7 @@ impl Site<'_, '_> {
         resized(ctx, self.rewriter, &self.loc, value, from, (to, ty))
     }
 
-    /// `binary` on an integer lane: wrapping arithmetic, bitwise ops, a
+    /// `op` on an integer lane: wrapping arithmetic, bitwise ops, a
     /// shift by its count masked to the lane width (arithmetic right on a
     /// signed lane), and the divisions.
     fn int_binary(
@@ -528,7 +528,7 @@ impl Site<'_, '_> {
         self.bitwise(ctx, InfixOp::BitAnd, lhs_min, rhs_minus_one)
     }
 
-    /// `binary` on `f64` lanes, `scalar`'s own or widened ones: `+`, `-`,
+    /// `op` on `f64` lanes, `scalar`'s own or widened ones: `+`, `-`,
     /// and `*` under `fastmath`, `/`, and `//` as the floor of the
     /// quotient.
     fn float_binary(
@@ -565,7 +565,7 @@ impl Site<'_, '_> {
         Ok(self.push(ctx, op))
     }
 
-    /// `binary` on a narrow float lane, its operands widened to `f64`:
+    /// `op` on a narrow float lane, its operands widened to `f64`:
     /// `//` floors the quotient rounded to the lane, as the VM does.
     fn narrow_float_binary(
         &mut self,

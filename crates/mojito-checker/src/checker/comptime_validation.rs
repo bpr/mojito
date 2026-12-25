@@ -23,8 +23,8 @@ pub(in crate::checker) struct BoundDisplay {
     /// The display's own type, which a runtime read would materialize.
     ty: Ty,
     /// What the binding denotes in a type or a parameter argument: the
-    /// application of the function MIR lifts for the display to the binders
-    /// in scope, a list of the display's elements.
+    /// application of the function the emitter lifts for the display to the
+    /// binders in scope, a list of the display's elements.
     sequence: ParamExpr,
     /// Whether a subscript reads an element by position, as a list
     /// display's does.
@@ -121,9 +121,9 @@ impl ComptimeTest {
 }
 
 /// A compile-time test as the checker compiled it: the constraint the
-/// conformance and residual assumptions read, and the `Bool` parameter
-/// value recorded for the MIR branch, which is also upstream's branch
-/// assumption ([`Checker::assume_arm`]).
+/// conformance and residual assumptions read, and the `Bool` parameter value
+/// recorded for the branch, which is also upstream's branch assumption
+/// ([`Checker::assume_arm`]).
 #[derive(Clone)]
 pub(super) struct CompiledCondition {
     pub(super) constraint: GenericConstraint,
@@ -157,11 +157,11 @@ pub(in crate::checker) struct BuiltOperandKey {
 /// struct, a struct's `__init__`, or a method taking `self` by value or by
 /// `ref`. A call applies it as its call check bound it
 /// ([`Checker::contract_selection`]): its signature is the one its
-/// registration emitted, and this record keeps only what an application
-/// reads beside the contract: where its binders and slots are owned, the
-/// symbol MIR names it by, the defaults a call omitting an argument
-/// applies, and its folded builtin body. A package callable's entry is
-/// built from its lowered declaration and its packaged fold
+/// registration emitted, and this record keeps only what an application reads
+/// beside the contract: where its binders and slots are owned, the symbol the
+/// emitter names it by, the defaults a call omitting an argument applies, and
+/// its folded builtin body. A package callable's entry is built from its
+/// lowered declaration and its packaged fold
 /// ([`ApplicableFunction::imported`]), as upstream reads an imported
 /// function's signature off its declaration.
 #[derive(Debug, Clone)]
@@ -178,10 +178,10 @@ pub(in crate::checker) struct ApplicableFunction {
     /// its module, so a package callable's entry, whose declaration no
     /// later check registers, has none.
     site: Option<mojito_checked::checked::GenericSite>,
-    /// The MIR declaration it names: its plain name, or, when its name is
+    /// The declaration it names: its plain name, or, when its name is
     /// overloaded, the symbol its registered signature spells, which its
-    /// registration publishes ([`Checker::publish_def_symbol`]); `None`
-    /// until it registers.
+    /// registration publishes ([`Checker::publish_def_symbol`]); `None` until
+    /// it registers.
     symbol: Option<String>,
     /// The enclosing binders a nested `def`'s generator is applied to
     /// before its own arguments, in the elaborator's order
@@ -274,7 +274,7 @@ pub(in crate::checker) enum FoldedBody {
 }
 
 impl ApplicableFunction {
-    /// The MIR declaration the elaborator runs ([`Self::symbol`]).
+    /// The declaration the elaborator runs ([`Self::symbol`]).
     pub(in crate::checker) fn symbol(&self) -> Option<&str> {
         self.symbol.as_deref()
     }
@@ -902,12 +902,12 @@ impl Checker {
         result
     }
 
-    /// List the nested `def` `stmt`, just bound in the body being checked,
-    /// as a callable a compile-time call applies by name: the generator the
-    /// elaborator runs under the symbol MIR gives it, applied to the
+    /// List the nested `def` `stmt`, just bound in the body being checked, as
+    /// a callable a compile-time call applies by name: the generator the
+    /// elaborator runs under the symbol the emitter gives it, applied to the
     /// binders in scope where it is declared before its own arguments
-    /// ([`ApplicableFunction::enclosing`]). Whether a call captures nothing
-    /// is the call's question ([`Self::compile_time_callee`]).
+    /// ([`ApplicableFunction::enclosing`]). Whether a call captures nothing is
+    /// the call's question ([`Self::compile_time_callee`]).
     pub(super) fn list_nested_application(&mut self, stmt: &Stmt) {
         let StmtKind::Def { name, captures, .. } = &stmt.kind else {
             return;
@@ -1590,11 +1590,12 @@ impl Checker {
         Ok(())
     }
 
-    /// The application of the function MIR lifts for a message `message`
-    /// of type `ty` no other route compiles (`StaticString(_get_kgen_string
-    /// ["a", "b"]())`): the message is a compile-time value whatever it
-    /// constructs, as a local `comptime` binding's initializer is
-    /// ([`Self::requested_binding`]). `None` when it reads a run-time value.
+    /// The application of the function the emitter lifts for a message
+    /// `message` of type `ty` no other route compiles
+    /// (`StaticString(_get_kgen_string ["a", "b"]())`): the message is a
+    /// compile-time value whatever it constructs, as a local `comptime`
+    /// binding's initializer is ([`Self::requested_binding`]). `None` when it
+    /// reads a run-time value.
     fn requested_message(&self, message: &Expr, ty: Ty) -> Option<ParamExpr> {
         if !self.reads_compile_time_alone(message) {
             return None;
@@ -1778,11 +1779,11 @@ impl Checker {
                     ));
                 };
                 let trait_names = trait_names?;
-                // A closed type's conformance is a fact decided here. An
-                // open one's (a symbolic struct, a reflected field type at a
-                // loop index) is, where unknown, the conjunction of its
-                // conformance propositions, which the elaborator below MIR
-                // decides once the type is closed.
+                // A closed type's conformance is a fact decided here. An open
+                // one's (a symbolic struct, a reflected field type at a loop
+                // index) is, where unknown, the conjunction of its conformance
+                // propositions, which the elaborator decides once the type is
+                // closed.
                 let mut refuted = mojito_types::conformance::reflects_no_conformance(&operand);
                 let mut propositions = Vec::new();
                 let mut values = Vec::new();
@@ -1948,8 +1949,8 @@ impl Checker {
         })
     }
 
-    /// The application of the function lifted for the `Bool(x)` conversion
-    /// of the condition leaf `cond`, which MIR lowers as the leaf's
+    /// The application of the function lifted for the `Bool(x)` conversion of
+    /// the condition leaf `cond`, which the emitter lowers as the leaf's
     /// truthiness (`comptime if y >= 1.5:` over a `Float32`, `comptime if
     /// alias:` over an `Optional`).
     fn converted_condition(&self, cond: &Expr) -> Option<ParamExpr> {
@@ -2314,16 +2315,15 @@ impl Checker {
     /// `n > 2`, `min(L[0], L[1])`, `half(n)`, `pick(n) + "!"`), written in a
     /// type or a parameter argument or bound by a local `comptime`.
     ///
-    /// A call of a module function is the application of that function to
-    /// what its arguments denote ([`Self::called_application`]), wherever
-    /// it is spelled: a signature, a field type, or a body. A call of a
-    /// builtin function is its body's expression instead. Any other
-    /// expression of a body is the application of the function MIR lifts
-    /// for it, named here, to the binders it reads
-    /// (`NodeFacts::lifted_application`, [`Self::binders_read`]).
-    /// Such an expression reads compile-time bindings alone. Source
-    /// validation lifts one that names a binder or a local binding, and
-    /// leaves a closed one to the elaborator.
+    /// A call of a module function is the application of that function to what
+    /// its arguments denote ([`Self::called_application`]), wherever it is
+    /// spelled: a signature, a field type, or a body. A call of a builtin
+    /// function is its body's expression instead. Any other expression of a
+    /// body is the application of the function the emitter lifts for it, named
+    /// here, to the binders it reads (`NodeFacts::lifted_application`,
+    /// [`Self::binders_read`]). Such an expression reads compile-time bindings
+    /// alone. Source validation lifts one that names a binder or a local
+    /// binding, and leaves a closed one to the elaborator.
     ///
     /// Two occurrences of one lifted expression over the same bindings
     /// denote one application, as the pin identifies them by structure, and
@@ -2359,12 +2359,12 @@ impl Checker {
             kind if kind.is_bool() => Ty::bool(),
             kind if kind.is_float64() || kind.is_float_literal() => Ty::float64(),
             // A struct-, sized-scalar-, or attribute-valued call is an
-            // application the elaborator below MIR runs and materializes
-            // (an attribute only where an op's attribute takes it), and so
-            // is any `String` expression, which it freezes to a
-            // compile-time string, and any `!kgen.string` expression; no
-            // other struct expression lifts. A `None`-valued call is an
-            // application too (`_constrain[dtype]()`).
+            // application the elaborator runs and materializes (an attribute
+            // only where an op's attribute takes it), and so is any `String`
+            // expression, which it freezes to a compile-time string, and any
+            // `!kgen.string` expression; no other struct expression lifts. A
+            // `None`-valued call is an application too
+            // (`_constrain[dtype]()`).
             kind if kind.is_simd()
                 || matches!(
                     kind,
@@ -2402,15 +2402,15 @@ impl Checker {
     }
 
     /// Record on `expr`, a compile-time `Int` or `Bool` expression of a body,
-    /// the parameter expression the check compiled it to when that applies
-    /// a function (`add(list_length(L), 1)` for `len(L) + 1`, `lt(4, h(n))`
-    /// for `h(n) > 4`): MIR reads it wherever the expression's value is needed, as
-    /// upstream reads sema's `kgen.param.constant`, and lifts nothing of its
-    /// own. Arithmetic over binders alone (`n + 1`, a `comptime for`
-    /// variable's `paramfor_next_value` among them) MIR builds from the
-    /// expression's node. A lifted function's application is recorded only
-    /// where the function is lifted ([`Self::lifted_application`]): MIR
-    /// lifts it from the node that carries it.
+    /// the parameter expression the check compiled it to when that applies a
+    /// function (`add(list_length(L), 1)` for `len(L) + 1`, `lt(4, h(n))` for
+    /// `h(n) > 4`): the emitter reads it wherever the expression's value is
+    /// needed, as upstream reads sema's `kgen.param.constant`, and lifts
+    /// nothing of its own. Arithmetic over binders alone (`n + 1`, a `comptime
+    /// for` variable's `paramfor_next_value` among them) the emitter builds
+    /// from the expression's node. A lifted function's application is recorded
+    /// only where the function is lifted ([`Self::lifted_application`]): the
+    /// emitter lifts it from the node that carries it.
     pub(super) fn record_compiled_expression(&self, expr: &Expr, expression: &ParamExpr) {
         if let mojito_types::param_expr::ParamKind::Apply { function, .. } = expression.kind()
             && mojito_symbol::symbol::lifted_owner(function).is_some()
@@ -4097,8 +4097,8 @@ impl Checker {
         .flatten()
     }
 
-    /// The application of the function MIR lifts for `expr`, an expression
-    /// of a body of type `ty` that reads `names`: one function per
+    /// The application of the function the emitter lifts for `expr`, an
+    /// expression of a body of type `ty` that reads `names`: one function per
     /// expression over the same binders and bindings.
     pub(super) fn named_application(
         &self,
@@ -4454,15 +4454,14 @@ impl Checker {
     /// body being checked, which the elaborator keeps (`comptime m = N + 1`):
     /// a type-valued one is a scoped type alias, and a value-valued one names
     /// its parameter expression wherever the body reads a compile-time value
-    /// (a type argument, a `comptime if` condition), as upstream's
-    /// `comptime` alias does. A type alias records no statement binding, so
-    /// MIR gives it no runtime form. Returns `false` when the binding is not
+    /// (a type argument, a `comptime if` condition), as upstream's `comptime`
+    /// alias does. A type alias records no statement binding, so the emitter
+    /// gives it no runtime form. Returns `false` when the binding is not
     /// symbolic, or when the ordinary binding path still types its runtime
-    /// reads.
-    /// The rejection of a `comptime` declaration whose annotation names a
-    /// value type and whose initializer is a type (`comptime x: Int = T`),
-    /// as [`Self::type_value_mismatch`] reports it. `None` when the
-    /// annotation admits a type or the initializer is not one.
+    /// reads. The rejection of a `comptime` declaration whose annotation names
+    /// a value type and whose initializer is a type (`comptime x: Int = T`),
+    /// as [`Self::type_value_mismatch`] reports it. `None` when the annotation
+    /// admits a type or the initializer is not one.
     pub(super) fn type_initializer_mismatch(
         &self,
         annotation: &Expr,
@@ -4710,8 +4709,8 @@ impl Checker {
             return Ok(true);
         }
         if let Some((target, display)) = self.aliased_display(value) {
-            // An alias of a display binding (`comptime A = L`) is another
-            // name of that binding: it denotes the same sequence, and MIR
+            // An alias of a display binding (`comptime A = L`) is another name
+            // of that binding: it denotes the same sequence, and the emitter
             // sees a read of it, and the statement, as the display's.
             self.declare_alias(name, target)?;
             self.record_statement_binding(stmt, name);
@@ -4815,11 +4814,11 @@ impl Checker {
         if self.bind_compile_time_only_value(name, annotation, value)? {
             return Ok(true);
         }
-        // A closed binding is the application it requests, else the
-        // constant it builds to (`comptime s = "Lo"`). An annotation that
-        // holds it as a constant of its own type (`comptime n: Int = 1`)
-        // binds that constant, which MIR reads off the initializer; any
-        // other annotation converts it.
+        // A closed binding is the application it requests, else the constant
+        // it builds to (`comptime s = "Lo"`). An annotation that holds it as a
+        // constant of its own type (`comptime n: Int = 1`) binds that
+        // constant, which the emitter reads off the initializer; any other
+        // annotation converts it.
         let expression = match denoted {
             Some(_) => None,
             None => match self.requested_binding(value, ConstantScope::Local)? {
@@ -4977,14 +4976,14 @@ impl Checker {
             || self.reads_raw_list(value)
     }
 
-    /// The application a local `comptime` binding of a body denotes when
-    /// its initializer applies a callable at a type no parameter expression
-    /// spells (`comptime s = label(3)`, a `String`): the function MIR lifts
-    /// for it, at the initializer's own type, which the elaborator below MIR
-    /// demands and runs once per instance. A module constant is one when
-    /// its typing lifts it ([`Self::lifts_module_constant`]), and a local
-    /// dictionary or set constructor call is one too
-    /// ([`super::lifts_comptime_value`]). `None` for any other initializer.
+    /// The application a local `comptime` binding of a body denotes when its
+    /// initializer applies a callable at a type no parameter expression spells
+    /// (`comptime s = label(3)`, a `String`): the function the emitter lifts
+    /// for it, at the initializer's own type, which the elaborator demands and
+    /// runs once per instance. A module constant is one when its typing lifts
+    /// it ([`Self::lifts_module_constant`]), and a local dictionary or set
+    /// constructor call is one too ([`super::lifts_comptime_value`]). `None`
+    /// for any other initializer.
     fn requested_binding(
         &self,
         value: &Expr,
@@ -5161,12 +5160,13 @@ impl Checker {
 
     /// `application`, the function lifted for the module constant `name`'s
     /// initializer `value`, renamed by the constant: a body's facts carried
-    /// from an earlier pass name it, and MIR lifts it from the toplevel
-    /// under that name. A function-local binding keeps its declaration's
-    /// name. The application keeps its initializer's type: a display
-    /// constant is its literal constructor's `Array`, or the collection its
-    /// annotation names, as the pin's alias is that value, and a subscript,
-    /// `len`, or a loop header reads it through that type's methods.
+    /// from an earlier pass name it, and the emitter lifts it from the
+    /// toplevel under that name. A function-local binding keeps its
+    /// declaration's name. The application keeps its initializer's type: a
+    /// display constant is its literal constructor's `Array`, or the
+    /// collection its annotation names, as the pin's alias is that value, and
+    /// a subscript, `len`, or a loop header reads it through that type's
+    /// methods.
     fn module_lifted_application(
         &self,
         name: &str,
@@ -5302,18 +5302,17 @@ impl Checker {
     }
 
     /// Record the display the declared local `comptime` binding `name` of
-    /// statement `stmt` holds for MIR to lift, as the alias op's attribute
-    /// (`CheckedStmtOp::Comptime`'s `display`). It is a
-    /// compile-time value with no runtime form: a type or a parameter
-    /// argument reads an element or the length as a parameter expression
-    /// over its sequence, any other compile-time expression (a `comptime
-    /// for`'s `L.__iter__()` among them) reads it in a function the
-    /// elaborator runs, and
+    /// statement `stmt` holds for the emitter to lift, as the alias op's
+    /// attribute (`CheckedStmtOp::Comptime`'s `display`). It is a compile-time
+    /// value with no runtime form: a type or a parameter argument reads an
+    /// element or the length as a parameter expression over its sequence, any
+    /// other compile-time expression (a `comptime for`'s `L.__iter__()` among
+    /// them) reads it in a function the elaborator runs, and
     /// `materialize[L]()` builds it where it is written.
     ///
-    /// The sequence is the application of the function MIR lifts for the
-    /// display, named here by the binding, to every binder in scope: the pin
-    /// keeps a read of the binding symbolic the same way, so `L[0]` is not
+    /// The sequence is the application of the function the emitter lifts for
+    /// the display, named here by the binding, to every binder in scope: the
+    /// pin keeps a read of the binding symbolic the same way, so `L[0]` is not
     /// the element the display spells.
     fn record_display_binding(
         &self,
@@ -5703,8 +5702,8 @@ impl Checker {
             ));
         }
         // An operand that applies a callable and compiles to no parameter
-        // expression is the application MIR lifts, which the elaborator
-        // below MIR evaluates.
+        // expression is the application the emitter lifts, which the
+        // elaborator evaluates.
         if !self.record_crossing_operand(operand)
             && self.applies_callable(operand)
             && self.lifted_application(operand).is_none()
@@ -6119,7 +6118,8 @@ impl Checker {
     }
 
     /// Record a query of a pack that is still a parameter, read as a runtime
-    /// value at `span`: the constant MIR carries and the elaborator folds.
+    /// value at `span`: the constant the emitter carries and the elaborator
+    /// folds.
     pub(super) fn record_pack_query_value(
         &self,
         span: SourceSpan,
@@ -7090,9 +7090,9 @@ enum SelfSlot {
     /// An `__init__`'s `out self`, the synthesized fieldwise one's
     /// included: its result, the instance a call constructs.
     Constructed,
-    /// A method's `self`, which a call binds to its receiver, after its
-    /// own compile-time parameters and before its runtime ones, as its MIR
-    /// declaration orders them.
+    /// A method's `self`, which a call binds to its receiver, after its own
+    /// compile-time parameters and before its runtime ones, as its declaration
+    /// orders them.
     Receiver {
         /// Whether it is a `ref self`, whose receiver the application
         /// passes stored in compile-time memory, as the pin's `a.method()`

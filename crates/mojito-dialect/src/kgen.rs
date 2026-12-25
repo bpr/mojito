@@ -2,24 +2,23 @@
 //!
 //! The parameter expression ([`param`]) is upstream's family of
 //! `KGEN_ExprAttr` classes (`#kgen.param.expr`, `#kgen.param.decl.ref`,
-//! `#kgen.param_list`, …), carried as one uniqued attribute over one
-//! payload; a compile-time test's MIR constant is one ([`constant`]). The
-//! types ([`types`]) are `KGENTypes.td`'s; a callable type is a
-//! `!kgen.func` or a `!kgen.generator` ([`func`]), over the argument and
-//! parameter lists ([`pog`]). A function body is a `kgen.generator`, a
-//! concrete one a `kgen.func`, and a bodiless declaration a
-//! `kgen.extern.generator` ([`ops`]), whose
-//! signatures [`decl`] builds from MIR's declarations; a program's module
-//! names its imported package ([`module`]). A struct's conformance tables
-//! are `kgen.conformance` and `kgen.witness` ([`conformance`]). A struct
-//! field's address is `kgen.struct_gep` ([`memory`]), and a literal
-//! struct's values are built and read by `kgen.struct_create`,
-//! `kgen.struct_extract`, `kgen.struct_concat`, and
-//! `kgen.struct_load_indirect` ([`aggregate`]). A variant's values are
-//! built, tested, and read by `kgen.variant_create`, `kgen.variant_is`, and
-//! `kgen.variant_get` ([`variant`]). A value is rebound to
-//! another type by `kgen.rebind`, and a compile-time assertion is
-//! `kgen.param_assert` ([`comptime`]).
+//! `#kgen.param_list`, …), carried as one uniqued attribute over one payload;
+//! a compile-time test's constant is one ([`constant`]). The types ([`types`])
+//! are `KGENTypes.td`'s; a callable type is a `!kgen.func` or a
+//! `!kgen.generator` ([`func`]), over the argument and parameter lists
+//! ([`pog`]). A function body is a `kgen.generator`, a concrete one a
+//! `kgen.func`, and a bodiless declaration a `kgen.extern.generator`
+//! ([`ops`]), whose signatures [`decl`] builds from the program's
+//! declarations; a program's module names its imported package ([`module`]). A
+//! struct's conformance tables are `kgen.conformance` and `kgen.witness`
+//! ([`conformance`]). A struct field's address is `kgen.struct_gep`
+//! ([`memory`]), and a literal struct's values are built and read by
+//! `kgen.struct_create`, `kgen.struct_extract`, `kgen.struct_concat`, and
+//! `kgen.struct_load_indirect` ([`aggregate`]). A variant's values are built,
+//! tested, and read by `kgen.variant_create`, `kgen.variant_is`, and
+//! `kgen.variant_get` ([`variant`]). A value is rebound to another type by
+//! `kgen.rebind`, and a compile-time assertion is `kgen.param_assert`
+//! ([`comptime`]).
 
 pub mod aggregate;
 pub mod call;

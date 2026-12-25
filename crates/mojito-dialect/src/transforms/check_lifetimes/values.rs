@@ -1,9 +1,8 @@
 //! The values drop elaboration tracks, read off a body's ops.
 //!
 //! They are the layout of its slots and owned values
-//! ([`mojito_ir::value_set`], upstream's `ValueSet`), keyed by the
-//! values and ops of one generator of the parametric import, as MIR's
-//! `DropValues` keys it by registers and instructions.
+//! ([`mojito_ir::value_set`], upstream's `ValueSet`), keyed by the values and
+//! ops of one generator.
 //!
 //! A slot is split along the owned parts the body stores a value needing
 //! destruction into (`lit.ref.store` of a place), and a `deinit` parameter
@@ -30,7 +29,7 @@ use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
 use super::register_ends::{RegisterEnds, region_arguments};
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, RefStoreOp};
 use crate::mojito::slot::{PlaceAttr, RefMakeOp, VarDeclareOp, referent};
@@ -73,9 +72,9 @@ impl DropValues {
             .collect()
     }
 
-    /// The part the place `reference` reaches ([`ValueSet::reach`]) along
-    /// its leading field and element steps, as MIR's `DropValues::access`
-    /// reads its place. A `through` reference is the caller's to add.
+    /// The part the place `reference` reaches ([`ValueSet::reach`]) along its
+    /// leading field and element steps. A `through` reference is the caller's
+    /// to add.
     pub(super) fn access(&self, body: &Body<'_>, reference: Value) -> Result<ValueRef> {
         let (root, steps) = body.leading_steps(reference)?;
         Ok(self.set.reach(root, steps.into_iter()))
@@ -189,7 +188,7 @@ impl DropValues {
                 parts.fielded(var, ty, declarations);
             }
         }
-        let ordered = mir_ordered_ops(ctx, function);
+        let ordered = ordered_ops(ctx, function);
         let owned: HashMap<Value, usize> = ends
             .owned_values()
             .iter()

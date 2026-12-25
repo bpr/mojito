@@ -39,7 +39,7 @@ use mojito_ir::call_defaults::{
 };
 use mojito_ir::call_shape::{CallShape, ShapedCallee, Unplaced, place_operands};
 use mojito_ir::collectors::{Bound, CollectedOperands, collected_keywords};
-use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
+use mojito_ir::{Const, Place, UseMode, place_handle_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
 
@@ -552,7 +552,7 @@ impl Emitter<'_> {
             return self.filled_slot_reference(ctx, slot, (ty, Mutability::Immutable), location);
         }
         let result = self.reserve_filled(location);
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), handle).get_operation();
@@ -614,10 +614,9 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let result = self.reserve_filled(location);
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
-        let handle_ty =
-            mir_place_handle_ty(&place, false, Some(mutability)).unwrap_or_else(Ty::error);
+        let handle_ty = place_handle_ty(&place, false, Some(mutability)).unwrap_or_else(Ty::error);
         let reference = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, reference).get_operation();
         self.define_filled(ctx, op, &[result]);

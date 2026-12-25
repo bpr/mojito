@@ -1,20 +1,18 @@
 //! Upstream KGEN's compile-time ops (`KGENOps.td`): `kgen.rebind` and
 //! `kgen.param.assert`.
 //!
-//! - `kgen.rebind` ([`RebindOp`]) is MIR's `value.rebind`: its operand
-//!   read at its result's type. Upstream declares it `Pure` and verifies
-//!   nothing of the two types; elaboration fails an instance where they
-//!   differ.
-//! - `kgen.param_assert` ([`ParamAssertOp`]) is MIR's `comptime.assert`,
-//!   upstream's `kgen.param.assert` (Pliron's op names are identifiers).
-//!   Its `cond` is an `hlcf.comptime_if` condition's attribute
-//!   ([`import_const`]), and its `message` a constant typed `!kgen.string`
-//!   ([`import_constant`]). Three gaps ride on it: an absent `message`,
-//!   which upstream's op requires and MIR leaves out when the source
-//!   spells none; a message parameter typed `StaticString` or `String`,
-//!   where upstream takes its `!kgen.string`; and `mojito_spliced`, whether
-//!   a call graph pass spliced the assertion in with its callee's body,
-//!   which decides whether a `comptime if` arm judges it.
+//! - `kgen.rebind` ([`RebindOp`]) is its operand read at its result's type.
+//!   Upstream declares it `Pure` and verifies nothing of the two types;
+//!   elaboration fails an instance where they differ.
+//! - `kgen.param_assert` ([`ParamAssertOp`]) is upstream's `kgen.param.assert`
+//!   (Pliron's op names are identifiers). Its `cond` is an `hlcf.comptime_if`
+//!   condition's attribute ([`import_const`]), and its `message` a constant
+//!   typed `!kgen.string` ([`import_constant`]). Three gaps ride on it: an
+//!   absent `message`, which upstream's op requires and the emitter leaves out
+//!   when the source spells none; a message parameter typed `StaticString` or
+//!   `String`, where upstream takes its `!kgen.string`; and `mojito_spliced`,
+//!   whether a call graph pass spliced the assertion in with its callee's
+//!   body, which decides whether a `comptime if` arm judges it.
 
 use pliron::builtin::attributes::UnitAttr;
 use pliron::builtin::op_interfaces::{
@@ -187,8 +185,8 @@ impl Canonicalize for ParamAssertOp {
     }
 }
 
-/// PA1 to PA3: upstream's `AttrOfType<BoolScalar>` condition (or MIR's
-/// `Bool`, as an `hlcf.comptime_if`'s is), and its
+/// PA1 to PA3: upstream's `AttrOfType<BoolScalar>` condition (or the `Bool`
+/// struct, as an `hlcf.comptime_if`'s is), and its
 /// `AttrOfType<KGEN_StringType>` message, when present ([`is_message`]).
 impl Verify for ParamAssertOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
@@ -249,8 +247,8 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
-/// The condition and message attributes of MIR's `comptime.assert` of
-/// `value` with `message`.
+/// The condition and message attributes of an assertion of `value` with
+/// `message`.
 pub fn import_assertion(
     ctx: &Context,
     value: &mojito_ir::Const,

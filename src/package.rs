@@ -330,9 +330,9 @@ fn import(
 
 /// Build the package of the library under `root`: compile a program that
 /// imports every one of its modules, keep each module's link record, its
-/// checked effect summaries, the MIR declarations of its declarations, and
-/// each emission unit as the check left it, and write them, every file
-/// named relative to `root`.
+/// checked effect summaries, the declarations of its declarations, and each
+/// emission unit as the check left it, and write them, every file named
+/// relative to `root`.
 ///
 /// The build refuses a package that names `root` itself anywhere, so that
 /// it reads the same wherever it is installed.
@@ -592,13 +592,13 @@ fn equal_generators(ctx: &mut Context, unit: Ptr<Operation>, library: GeneratorO
 /// A lifted function's name ([`crate::symbol::lifted_owner`]) says whose it
 /// is: a module constant's (`$comptime$<constant>$module`), a parameter
 /// default's (`$default$<owner>$<parameter>`), or a function's, numbered
-/// within its body by MIR (`$comptime$<function>$<k>`) or by the check
+/// within its body by the emitter (`$comptime$<function>$<k>`) or by the check
 /// (`$comptime$<function>$c<k>`). A numbered one is the package's own only
 /// while its owner is a function the package holds, never the module
-/// initializer. A body nested in a lifted function (a lambda in a
-/// `comptime` initializer, `$comptime$<function>$c<k>$$lambda$<n>`) is as
-/// stable as the packaged function enclosing it. `packaged` answers whether
-/// the package holds a function.
+/// initializer. A body nested in a lifted function (a lambda in a `comptime`
+/// initializer, `$comptime$<function>$c<k>$$lambda$<n>`) is as stable as the
+/// packaged function enclosing it. `packaged` answers whether the package
+/// holds a function.
 fn lifted_name_is_stable(name: &str, packaged: &dyn Fn(&str) -> bool) -> bool {
     use crate::symbol::LiftedOwner;
     match crate::symbol::lifted_owner(name) {
@@ -681,7 +681,7 @@ mod tests {
     use super::*;
     use crate::checked_package::{DeclarationRecords, PACKAGE_FORMAT, Package};
     use crate::declarations::Declarations;
-    use crate::dialect::export::{export_declarations, mir_ordered_ops};
+    use crate::dialect::export::{export_declarations, ordered_ops};
     use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
     use crate::dialect::kgen::constant::SourceLocOp;
@@ -943,7 +943,7 @@ mod tests {
     #[test]
     fn a_package_body_reads_at_its_first_inline_parametric_run_as_that_run_left_it() {
         fn reads_a_made_struct(ctx: &Context, body: Ptr<Operation>) -> bool {
-            mir_ordered_ops(ctx, body).into_iter().any(|op| {
+            ordered_ops(ctx, body).into_iter().any(|op| {
                 Operation::is_op::<FieldGetOp>(op, ctx)
                     && op
                         .deref(ctx)
@@ -976,7 +976,7 @@ mod tests {
     #[test]
     fn a_package_body_keeps_a_source_location_no_inlining_reached() {
         fn locates(ctx: &Context, body: Ptr<Operation>) -> bool {
-            mir_ordered_ops(ctx, body)
+            ordered_ops(ctx, body)
                 .into_iter()
                 .any(|op| Operation::is_op::<SourceLocOp>(op, ctx))
         }

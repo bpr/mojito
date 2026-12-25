@@ -5,19 +5,18 @@
 //! `kgen.variant_get`, as Pliron's op names are identifiers.
 //!
 //! Each reads or builds a `!kgen.variant` register value, selecting an
-//! alternative by its `index`: an integer, or a `kgen.param_expr` a
-//! template's instantiation closes, as a `pop.variant.bitcast`'s is
-//! ([`crate::kgen::memory::set_gep_index`]). MIR's `variant.make`,
-//! `variant.is`, and `variant.get` are these ops.
+//! alternative by its `index`: an integer, or a `kgen.param_expr` a template's
+//! instantiation closes, as a `pop.variant.bitcast`'s is
+//! ([`crate::kgen::memory::set_gep_index`]).
 //!
-//! - A `variant.make` naming the `__moveinit__` that moves its payload in
-//!   carries it as the `mojito_constructor` gap
-//!   ([`crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR`]): upstream
-//!   moves a payload that runs code into the storage's memory
-//!   (`init_pointee_move` through `pop.variant.bitcast`), and its
-//!   `kgen.variant.create` moves by bits.
-//! - MIR's `variant.get` traps on a wrong tag, where upstream's
-//!   `kgen.variant.get` is poison; the trap is its core row's effect.
+//! - A `kgen.variant_create` naming the `__moveinit__` that moves its payload
+//!   in carries it as the `mojito_constructor` gap
+//!   ([`crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR`]): upstream moves
+//!   a payload that runs code into the storage's memory (`init_pointee_move`
+//!   through `pop.variant.bitcast`), and its `kgen.variant.create` moves by
+//!   bits.
+//! - Mojito's `kgen.variant.get` traps on a wrong tag, where upstream's is
+//!   poison.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -60,8 +59,8 @@ use crate::types::read;
 pub struct VariantCreateOp;
 
 impl VariantCreateOp {
-    /// The variant typed `result` holding `payload` as alternative
-    /// `index`, moved in by `moved_by`, the `__moveinit__` MIR names.
+    /// The variant typed `result` holding `payload` as alternative `index`,
+    /// moved in by `moved_by`, the `__moveinit__` it names.
     pub fn new(
         ctx: &mut Context,
         payload: Value,
@@ -80,15 +79,17 @@ impl VariantCreateOp {
         gep_index(ctx, self.get_operation())
     }
 
-    /// The `__moveinit__` that moves the payload in, when MIR names one.
+    /// The `__moveinit__` that moves the payload in, when the op names one.
     pub fn constructor(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
         constructor(ctx, self.get_operation())
     }
+}
 
-    /// What the construction may do, by MIR's `variant.make` core row: it
-    /// is pure, and calls the constructor it names.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        constructor_effects(ctx, self.get_operation(), "variant.make")
+/// The construction is pure, and calls the constructor it names.
+#[op_interface_impl]
+impl MemoryEffectsInterface for VariantCreateOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        constructor_effects(ctx, self.get_operation(), Effects::PURE)
     }
 }
 
@@ -100,9 +101,9 @@ impl SideEffects for VariantCreateOp {
     }
 }
 
-/// VC1 to VC4, upstream's verifier over the types MIR keeps: the result
-/// is a `!kgen.variant`, and a known index is in bounds and selects the
-/// operand's type.
+/// VC1 to VC4, upstream's verifier over the types Mojito keeps: the result is
+/// a `!kgen.variant`, and a known index is in bounds and selects the operand's
+/// type.
 impl Verify for VariantCreateOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let result = self.result_type(ctx);
@@ -142,22 +143,22 @@ impl VariantIsOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantIsOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "variant.is"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for VariantIsOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// VI1 to VI3, upstream's verifier: the operand is a `!kgen.variant`, a
-/// known index is in bounds, and the result a condition, upstream's
-/// `BoolScalar` or the `Bool` MIR's tests yield (R3079).
+/// VI1 to VI3, upstream's verifier: the operand is a `!kgen.variant`, a known
+/// index is in bounds, and the result a condition, upstream's `BoolScalar` or
+/// the `Bool` a test here yields (R3079).
 impl Verify for VariantIsOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let variant = self.get_operand(ctx).get_type(ctx);
@@ -175,7 +176,7 @@ impl Verify for VariantIsOp {
 }
 
 /// `kgen.variant.get`: alternative `index`'s payload of its `!kgen.variant`
-/// operand, which MIR's `variant.get` checks the tag of.
+/// operand, whose tag it checks.
 #[pliron_op(
     name = "kgen.variant_get",
     format,
@@ -205,23 +206,23 @@ impl VariantGetOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantGetOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "variant.get"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::MAY_TRAP
     }
 }
 
-/// Upstream's op is `Pure`; MIR's traps on a wrong tag, which writes
+/// Upstream's op is `Pure`; this one traps on a wrong tag, which writes
 /// nothing.
 #[op_interface_impl]
 impl SideEffects for VariantGetOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// VG1 to VG4, upstream's verifier over the types MIR keeps: the operand
-/// is a `!kgen.variant`, and a known index is in bounds and selects the
-/// result's type.
+/// VG1 to VG4, upstream's verifier over the types Mojito keeps: the operand is
+/// a `!kgen.variant`, and a known index is in bounds and selects the result's
+/// type.
 impl Verify for VariantGetOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let variant = self.get_operand(ctx).get_type(ctx);

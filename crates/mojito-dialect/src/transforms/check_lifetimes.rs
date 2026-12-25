@@ -8,23 +8,22 @@
 //! them. [`check_module`] and [`elaborate_drops`] are the halves alone.
 //!
 //! The check reads the `kgen.generator` module the emitter built, and drop
-//! elaboration rewrites it before `lower-lit`.
-//! The check walks each body forward through its regions ([`region_walk`]),
-//! carrying each slot's move/init place tree
-//! ([`mojito_ir::move_lattice`]) and the interior-origin generations
-//! its references carry ([`mojito_ir::interior_lattice`]) in one
-//! walk, as upstream's `TrackedAndInteriorLiveness` carries both. It
-//! reports the first use of a moved place or through a stale interior
-//! reference, the first hole a whole destruction or an exit would
-//! destroy, and the first reference parameter left moved on a way out,
-//! with MIR's words at MIR's span ([`moves`], [`interior`]). The
-//! language's rules stay in the scan, never in an op's verifier.
+//! elaboration rewrites it before `lower-lit`. The check walks each body
+//! forward through its regions ([`region_walk`]), carrying each slot's
+//! move/init place tree ([`mojito_ir::move_lattice`]) and the interior-origin
+//! generations its references carry ([`mojito_ir::interior_lattice`]) in one
+//! walk, as upstream's `TrackedAndInteriorLiveness` carries both. It reports
+//! the first use of a moved place or through a stale interior reference, the
+//! first hole a whole destruction or an exit would destroy, and the first
+//! reference parameter left moved on a way out, at the span of the value it
+//! reads ([`moves`], [`interior`]). The language's rules stay in the scan,
+//! never in an op's verifier.
 //!
-//! The check of loans of places ([`loans`]) walks the same bodies backward
-//! for the liveness of their reference slots ([`region_walk::walk_backward`])
-//! and forward for the loan generations reaching each op, and reports the
-//! first access a live reference's loans exclude, with MIR's words at
-//! MIR's span ([`mojito_ir::loan_lattice`]).
+//! The check of loans of places ([`loans`]) walks the same bodies backward for
+//! the liveness of their reference slots ([`region_walk::walk_backward`]) and
+//! forward for the loan generations reaching each op, and reports the first
+//! access a live reference's loans exclude, at the span of the value it reads
+//! ([`mojito_ir::loan_lattice`]).
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -307,9 +306,8 @@ impl LifetimeCheck {
     /// it. Its calls' places are classified by `callees`. The module
     /// initializer's values live to the program's end, so it has none.
     ///
-    /// Upstream decides it at each op inside `emitDestructors`, before
-    /// that op's deaths go in; this runs after the whole insertion, as
-    /// MIR's does.
+    /// Upstream decides it at each op inside `emitDestructors`, before that
+    /// op's deaths go in; this runs after the whole insertion.
     ///
     /// # Errors
     ///
@@ -350,16 +348,14 @@ impl LifetimeCheck {
     /// death naming its destructor and lowered to that destructor's call.
     /// The module initializer gets the naming and the calls alone.
     ///
-    /// Each value made is named after a register from `next`, MIR's count
-    /// of the body's registers before copy elision erased any, as MIR
-    /// numbers its fresh registers past the ones it erased; `None` reads
-    /// the body's own count, zero for a body naming no register yet, since
-    /// a body keeping its slots names each value after its register. On
-    /// return `next` is past the last register made.
+    /// Each value made is named after a register from `next`, the count of the
+    /// body's registers before copy elision erased any; `None` reads the
+    /// body's own count, zero for a body naming no register yet, since a body
+    /// keeping its slots names each value after its register. On return `next`
+    /// is past the last register made.
     ///
     /// Upstream emits each death's call inside `emitDestructors`, at the
-    /// death; this runs after the whole insertion and copy elision, as
-    /// MIR's does.
+    /// death; this runs after the whole insertion and copy elision.
     ///
     /// # Errors
     ///
@@ -393,9 +389,8 @@ impl LifetimeCheck {
     /// alone.
     ///
     /// Each value made is named after a register from `next`, which
-    /// [`Self::emit_destructor_calls`] left, as MIR numbers on from its
-    /// count; `None` reads the body's own count. On return `next` is past
-    /// the last register made.
+    /// [`Self::emit_destructor_calls`] left; `None` reads the body's own
+    /// count. On return `next` is past the last register made.
     ///
     /// # Errors
     ///

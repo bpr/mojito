@@ -1178,18 +1178,6 @@ impl CtValue {
         self.is_closed_leaf() || self.is_closed_aggregate_value()
     }
 
-    /// Whether this value is one a backend materializes as a typed constant
-    /// at its read: a [closed parameter value](Self::is_closed_parameter_value)
-    /// or a struct or tuple that [owns a string
-    /// buffer](Self::is_constructed_parameter_value), whose every
-    /// materialization writes the frozen fields into fresh storage, or a
-    /// pointer into frozen memory (a literal's bytes), which does the same.
-    pub fn is_materialized_constant(&self) -> bool {
-        self.is_closed_parameter_value()
-            || self.is_constructed_parameter_value()
-            || (matches!(self, Self::Pointer { .. }) && self.is_closed_leaf())
-    }
-
     /// Whether this value is a struct or tuple that owns a string buffer:
     /// every leaf is a closed parameter leaf or a string, and at least one
     /// is a string. A constant of it is materialized into fresh storage at
@@ -2258,7 +2246,6 @@ mod tests {
         };
         let strings = array(&string_storage);
         assert!(strings.is_constructed_parameter_value());
-        assert!(strings.is_materialized_constant());
         // Only a struct or tuple is materialized through fresh storage; a
         // bare `#pop.array` of strings is not.
         assert!(!string_storage.is_constructed_parameter_value());

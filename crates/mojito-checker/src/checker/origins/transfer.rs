@@ -48,7 +48,7 @@ impl Checker {
     /// the store-outward rule across the boundary, merge the transferred
     /// origins into the destination binding's bookkeeping, derive the
     /// enclosing callable's transitive effect, and record the substituted
-    /// transfer for MIR loan installation.
+    /// transfer for the emitter's loans.
     pub(in crate::checker) fn apply_transfer_effects(
         &self,
         callee: &str,

@@ -1,16 +1,16 @@
 //! Destructuring assignment: `a, b = t`, `var a, b = t`,
 //! `(var a, (ref b, _)) = pair`, `var [a, b] = values`, nested places.
 //!
-//! A tuple target reads the value once and distributes its tuple elements
-//! to the target's leaves through one extraction plan
-//! ([`CheckedTupleUnpackElement`]), which MIR lowers. A tuple display is
-//! typed against the leaves' types, and a nominal subscript leaf with a
+//! A tuple target reads the value once and distributes its tuple elements to
+//! the target's leaves through one extraction plan
+//! ([`CheckedTupleUnpackElement`]), which the emitter lowers. A tuple display
+//! is typed against the leaves' types, and a nominal subscript leaf with a
 //! setter is upstream's `SubscriptDLValue`: its element is passed to
-//! `__setitem__` after the value, its receiver and indices evaluated with
-//! the other destinations before it. An owned rvalue tuple gives its
-//! elements up, as upstream's `TupleDLValue::emitStore` steals them, at
-//! each level whose target binds no reference: each element is taken
-//! into its target, a `_` destroys its own, and nothing is copied.
+//! `__setitem__` after the value, its receiver and indices evaluated with the
+//! other destinations before it. An owned rvalue tuple gives its elements up,
+//! as upstream's `TupleDLValue::emitStore` steals them, at each level whose
+//! target binds no reference: each element is taken into its target, a `_`
+//! destroys its own, and nothing is copied.
 //!
 //! A sequence target is upstream's list-pattern store, a straight line of
 //! ordinary calls and stores, so it is a checked desugar (`desugar.rs`)
@@ -33,13 +33,13 @@
 //!
 //! A `for` statement's or comprehension clause's destructuring target is
 //! upstream's `Bind` pattern: the loop binds each element to a hidden,
-//! immutable `$for<id>` (a reference to a yielded reference, never a copy)
-//! and destructures it first thing in each iteration, through the
-//! statement `target = $for<id>` (`p.x = $for<id>` for a place). A bare
-//! name in the target is an immutable leaf: a reference to its piece when
-//! the piece is read through one, else an immutable owned binding. A
-//! comprehension clause lowers in MIR as an expression, so it takes only a
-//! tuple target, whose extraction plan MIR lowers itself.
+//! immutable `$for<id>` (a reference to a yielded reference, never a copy) and
+//! destructures it first thing in each iteration, through the statement
+//! `target = $for<id>` (`p.x = $for<id>` for a place). A bare name in the
+//! target is an immutable leaf: a reference to its piece when the piece is
+//! read through one, else an immutable owned binding. A comprehension clause
+//! is emitted as an expression, so it takes only a tuple target, whose
+//! extraction plan the emitter lowers itself.
 
 use super::desugar::{StatementDesugar, Synth};
 use super::indexing::SubscriptLValue;
@@ -658,7 +658,7 @@ impl Checker {
     }
 
     /// A declared leaf's binding and storage type, which the checked target
-    /// carries for MIR.
+    /// carries for the emitter.
     fn declared_leaf(&self, name: &str) -> DeclaredLeaf {
         DeclaredLeaf {
             binding: self.lookup_owner(name),
@@ -712,9 +712,9 @@ impl Checker {
 
     /// Write element `elem` through the setter of the nominal subscript
     /// `place`, as upstream's `SubscriptDLValue::emitStore` stores a
-    /// destructured element: the element, of the getter's `element` type,
-    /// is passed to `__setitem__` under `value_name`. The synthetic value
-    /// stands for the element MIR extracts, which it binds to the setter.
+    /// destructured element: the element, of the getter's `element` type, is
+    /// passed to `__setitem__` under `value_name`. The synthetic value stands
+    /// for the element the emitter extracts, which it binds to the setter.
     fn destructure_into_subscript(
         &self,
         place: &Expr,
@@ -774,9 +774,9 @@ impl Checker {
         if let Some(owner) = self.lookup_owner(name) {
             self.record_at(place.source_span()).binding = Some(owner);
             // A name target is binder/place syntax, not an ordinary inferred
-            // expression, so its complete slot metadata is retained
-            // explicitly for checked MIR verification and for a nested
-            // closure that captures the introduction.
+            // expression, so its complete slot metadata is retained explicitly
+            // for the emitter and for a nested closure that captures the
+            // introduction.
             let value_ty =
                 reference.map_or_else(|| existing.clone(), |reference| reference.referent);
             self.record_at(place.source_span()).ty = Some(value_ty);

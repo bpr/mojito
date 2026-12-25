@@ -2,15 +2,15 @@
 //! statement (`with_stmt.rs`), a sequence destructuring assignment
 //! (`destructure.rs`), and a destructuring loop target (`destructure.rs`).
 //! Each desugar is checked in place, recorded by its statement (a loop
-//! target's by the target), and the seal splices its statements' nodes in
-//! the desugared statement's place, so HIR, MIR, and the backends see only
+//! target's by the target), and the seal splices its statements' nodes in the
+//! desugared statement's place, so the HIR, the ops, and the backends see only
 //! the ordinary statements; [`splice_desugars`] splices the syntax the same
-//! way for `explicit_destroy`'s walk. A loop
-//! target's desugar names the hidden binder the loop binds instead: a `for`
-//! statement starts its body with the target's statements, and a
-//! comprehension clause keeps its one tuple `Destructure` as the clause's
-//! `unpack`, which MIR lowers. [`Synth`] builds the synthesized nodes, for
-//! these desugars and for `match`'s commands.
+//! way for `explicit_destroy`'s walk. A loop target's desugar names the hidden
+//! binder the loop binds instead: a `for` statement starts its body with the
+//! target's statements, and a comprehension clause keeps its one tuple
+//! `Destructure` as the clause's `unpack`, which the emitter lowers. [`Synth`]
+//! builds the synthesized nodes, for these desugars and for `match`'s
+//! commands.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

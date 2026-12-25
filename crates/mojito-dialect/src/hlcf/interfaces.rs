@@ -232,12 +232,11 @@ pub fn is_branch_input(ctx: &Context, op: Ptr<Operation>, value: Value) -> bool 
 /// Whether a value of type `found` may flow along a control-flow edge into
 /// a value of type `expected` (`verifyTypesAlongEdge`).
 ///
-/// Upstream compares the types `LowerLIT` leaves by identity, and those
-/// hold no origins. The dialects' types are MIR's, which keep their
-/// origins (R3096), so the edge compares them with their origins erased.
-/// It does not compare them as `LowerLIT` lowers them in full: MIR's edge
-/// check still tells a reference's mutability apart, and a reference from
-/// a pointer.
+/// Upstream compares the types `LowerLIT` leaves by identity, and those hold
+/// no origins. The dialects' types keep their origins (R3096), so the edge
+/// compares them with their origins erased. It does not compare them as
+/// `LowerLIT` lowers them in full: the check still tells a reference's
+/// mutability apart, and a reference from a pointer.
 pub fn alike_along_edge(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
     found == expected
         || export_pair(ctx, found, expected)

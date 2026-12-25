@@ -48,7 +48,8 @@ macro_rules! lang_item_table {
                 self.row().name
             }
 
-            /// The linked identity, which checked types, symbols, and MIR spell.
+            /// The linked identity, which checked types, symbols, and ops
+            /// spell.
             pub const fn linked(self) -> &'static str {
                 self.row().linked
             }

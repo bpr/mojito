@@ -1337,9 +1337,9 @@ impl Checker {
                 // interior (for example `dict[key].field`) carries the full
                 // projected generation, even though only the nested index
                 // expression originally introduced the interior fact. Retain
-                // that canonical origin on the binding expression so MIR can
-                // establish the projected generation rather than degrading it
-                // to an untracked ordinary place loan.
+                // that canonical origin on the binding expression so the
+                // emitter can establish the projected generation rather than
+                // degrading it to an untracked ordinary place loan.
                 if let mojito_types::origin::Origin::Place(origin) = &reference.origin
                     && origin.path.iter().any(|segment| {
                         matches!(
@@ -2329,10 +2329,10 @@ impl Checker {
             // A `comptime if` is checked with every arm open and the
             // declaration's parameters symbolic, under source validation and
             // in a template body the executable check keeps: the condition is
-            // recorded for the MIR branch, and the elaborator selects. A
-            // `comptime for` is checked once with its index symbolic the same
-            // way: a kept `range` loop records its bounds for the MIR loop
-            // header, and the elaborator unrolls.
+            // recorded for the branch, and the elaborator selects. A `comptime
+            // for` is checked once with its index symbolic the same way: a
+            // kept `range` loop records its bounds for the
+            // `hlcf.comptime_for`, and the elaborator unrolls.
             StmtKind::ComptimeIf { branches, orelse } => {
                 self.check_conditional(branches, orelse.as_deref(), ret, in_loop, true)
             }

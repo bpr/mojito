@@ -222,12 +222,12 @@ pub fn exits_cost(raises: bool, returns_value: bool, error_returns: usize, exits
     }
 }
 
-/// One splice of a callee into a body since the body's last `mem-2-reg`
-/// (a MIR function's `fresh_splices`), beside what its uncleaned operations
-/// cost at the pin beyond the instructions it left.
+/// One splice of a callee into a body since the body's last `mem-2-reg` (a
+/// function's `fresh_splices`), beside what its uncleaned operations cost at
+/// the pin beyond the instructions it left.
 ///
-/// `R` names a value of the body: a MIR register, or the dialects' value,
-/// whose `inline-parametric` keeps the same record pass-local.
+/// `R` names a value of the body: a register, or the dialects' value, whose
+/// `inline-parametric` keeps the same record pass-local.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreshSplice<R = Reg> {
     /// The operations the splice holds upstream beyond its instructions

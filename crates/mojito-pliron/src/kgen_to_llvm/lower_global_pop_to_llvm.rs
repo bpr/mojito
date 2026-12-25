@@ -18,9 +18,8 @@
 //! [`materialized`]) and lowers by the native ABI's layout of the value it
 //! stands for, its result cast back for the ops that read it:
 //!
-//! - `pop.global_constant`, MIR's `global_constant`, is the address of a
-//!   read-only global holding its value's image at the pointer's element
-//!   type.
+//! - `pop.global_constant`, is the address of a read-only global holding its
+//!   value's image at the pointer's element type.
 //! - A `kgen.param_constant` of a type the native ABI holds as its
 //!   storage's address (a struct, a `!kgen.string` descriptor, a vector, a
 //!   callable) is fresh entry-block storage its image is copied into from

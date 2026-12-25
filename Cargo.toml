@@ -56,7 +56,7 @@ missing_errors_doc = "allow"
 literal_string_with_formatting_args = "allow"
 
 # Index, span, register, and lane arithmetic converts between `usize` and the
-# fixed widths the MIR/native ABI pins. The ranges are structural invariants,
+# fixed widths the native ABI pins. The ranges are structural invariants,
 # not values a cast lint can see.
 cast_lossless = "allow"
 cast_possible_truncation = "allow"
@@ -72,7 +72,7 @@ similar_names = "allow"
 # noise rather than signal.
 must_use_candidate = "allow"
 
-# Arms in the checker/MIR dispatch matches coincide incidentally, not
+# Arms in the checker's and the emitter's dispatch matches coincide incidentally, not
 # semantically. Merging them writes a claim that two independently maintained
 # cases are one case, which the next divergence has to undo.
 match_same_arms = "allow"
@@ -133,7 +133,6 @@ mojito-emit = { path = "crates/mojito-emit" }
 mojito-hir = { path = "crates/mojito-hir" }
 mojito-ir = { path = "crates/mojito-ir" }
 mojito-lexer = { path = "crates/mojito-lexer" }
-mojito-mir = { path = "crates/mojito-mir" }
 mojito-module = { path = "crates/mojito-module" }
 mojito-native = { path = "crates/mojito-native" }
 mojito-native-core = { path = "crates/mojito-native-core" }

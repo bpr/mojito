@@ -4,7 +4,7 @@
 //! Two steps:
 //!
 //! - every copy and move site names the `__copyinit__` or `__moveinit__`
-//!   its type records, or none ([`name`]): a slot's `var.use` copy or move
+//!   its type records, or none ([`name`]): a slot's copy or move
 //!   (a `lit.ref_load` or `lit.load_consume` carrying its use), a
 //!   `mojito.value_copy` or `mojito.value_move` by its result's type, and a
 //!   `kgen.variant_create`'s payload and a `mojito.call_method`'s result
@@ -20,19 +20,17 @@
 //!   its end sat between. Any other copy passes its register. The read of
 //!   a variadic collector a call spreads stays a use.
 //!
-//! Every site is decided against the body as the naming left it, before
-//! the first edit, as MIR judges each instruction it was given: a block's
-//! ops other than a place's steps, a slot's `lit.var_decl`, and its
-//! terminator, regions first, each read or load forgotten after an op that
-//! may write ([`crate::effects::op_effects`]). Each value made is named
-//! after a fresh register in MIR's order, a slot's reference or forward
-//! with the use's span originating in the slot, any other with the copy's
-//! span. The module initializer gets the lowering alone.
+//! Every site is decided against the body as the naming left it, before the
+//! first edit: a block's ops other than a place's steps, a slot's
+//! `lit.var_decl`, and its terminator, regions first, each read or load
+//! forgotten after an op that may write ([`crate::effects::op_effects`]). Each
+//! value made is named after a fresh register in source order, a slot's
+//! reference or forward with the use's span originating in the slot, any other
+//! with the copy's span. The module initializer gets the lowering alone.
 //!
-//! Upstream emits a copy as its `__copyinit__` call where it lowers the
-//! copy to `lit`, and copy elision retargets that call to the
-//! `__moveinit__`; this names and lowers them at drop elaboration's end,
-//! as MIR's does.
+//! Upstream emits a copy as its `__copyinit__` call where it lowers the copy
+//! to `lit`, and copy elision retargets that call to the `__moveinit__`; this
+//! names and lowers them at drop elaboration's end.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,10 +46,10 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ir::call_bindings::addressed_operand;
-use mojito_ir::{MirPlace, Reg, UseMode};
+use mojito_ir::{Place, Reg, UseMode};
 use mojito_ir::{
     lifecycle_rules::{constructor_call_arguments, use_constructor_member},
-    place::{mir_place_handle_ty, place_holds_reference, place_value_ty},
+    place::{place_handle_ty, place_holds_reference, place_value_ty},
 };
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, lit_lowered_type};
@@ -59,7 +57,7 @@ use mojito_types::types::{Ty, TyKind, lit_lowered_type};
 use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId, place_step};
 use crate::effects::op_effects;
-use crate::export::{chain_place, mir_ordered_ops};
+use crate::export::{chain_place, ordered_ops};
 use crate::import::place_reference;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
@@ -129,10 +127,9 @@ fn slot_use(
 }
 
 /// Name the constructor of every copy and move of `function`, regions
-/// included, as MIR's `name_constructors` does: a slot's copy or move by
-/// its slot's type, a value's copy or move by its result's, a variant's
-/// payload and a method call's copied result as a splice names them. A
-/// site whose type names none names none.
+/// included: a slot's copy or move by its slot's type, a value's copy or move
+/// by its result's, a variant's payload and a method call's copied result as a
+/// splice names them. A site whose type names none names none.
 fn name(
     ctx: &Context,
     function: Ptr<Operation>,
@@ -141,7 +138,7 @@ fn name(
     rewriter: &PatternRewriter<'_>,
 ) -> Result<()> {
     let declarations = types.declarations();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         if let Some((slot, _, mut attr)) = slot_use(ctx, slots, op) {
             let member = use_constructor_member(attr.mode.export());
             let named = match member {
@@ -212,7 +209,7 @@ enum Site {
         op: ValueCopyOp,
         callee: FuncSymbolAttr,
         load: Ptr<Operation>,
-        place: MirPlace,
+        place: Place,
         handle: Ty,
         stored: bool,
     },
@@ -231,10 +228,10 @@ enum Source {
 /// load.
 struct Loaded {
     load: Ptr<Operation>,
-    place: MirPlace,
+    place: Place,
 }
 
-/// The sites of the body `slots` describes, in MIR's order.
+/// The sites of the body `slots` describes, in source order.
 ///
 /// # Errors
 ///
@@ -284,7 +281,7 @@ fn apply(
                 handle,
                 callee,
             } => {
-                let place = MirPlace::root(var, Some(ty));
+                let place = Place::root(var, Some(ty));
                 let mut steps = Vec::new();
                 let unindexed = |_: Reg| input_err_noloc!("a slot's root place indexes nothing");
                 let (reference, attr) = place_reference(
@@ -376,10 +373,9 @@ fn apply(
 }
 
 /// The call of `callee` initializing the result of the copy or move `site`
-/// from the value `source` makes, in place of `site`, as MIR's
-/// `constructor_call` takes the use's register: `source`, linked before
-/// the call, is named after a fresh register with the site's span,
-/// originating in the slot `origin` it reads, if any.
+/// from the value `source` makes, in place of `site`: `source`, linked before
+/// the call, is named after a fresh register with the site's span, originating
+/// in the slot `origin` it reads, if any.
 fn call_constructor(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -409,9 +405,9 @@ fn call_constructor(
     call
 }
 
-/// The ends of the slot `root` between the load `load` and the copy `site`
-/// of what it loaded, in order: MIR's `end_after_call`, whose slot the
-/// copy's reference now uses last, so it ends after the call instead.
+/// The ends of the slot `root` between the load `load` and the copy `site` of
+/// what it loaded, in order: the slot the copy's reference now uses last,
+/// which ends after the call instead.
 fn ends_between(
     ctx: &Context,
     load: Ptr<Operation>,
@@ -443,8 +439,7 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// Decide the sites of `block` and of its ops' regions, in MIR's order,
-    /// as MIR's `lower_blocks` walks a block.
+    /// Decide the sites of `block` and of its ops' regions, in source order.
     fn block(&mut self, block: Ptr<BasicBlock>) -> Result<()> {
         let ctx = self.ctx;
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
@@ -472,8 +467,7 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Record what `op` reads or loads, or forget what it may overwrite, as
-    /// MIR's walk keeps its two maps.
+    /// Record what `op` reads or loads, or forget what it may overwrite.
     fn read(
         &self,
         op: Ptr<Operation>,
@@ -538,8 +532,7 @@ impl Planner<'_> {
     }
 
     /// Decide the site `op` is, if any, against what was read and loaded
-    /// before it, as MIR's `call_of` does; a read `spread` passes whole
-    /// stays a use.
+    /// before it; a read `spread` passes whole stays a use.
     fn site(
         &mut self,
         op: Ptr<Operation>,
@@ -570,8 +563,8 @@ impl Planner<'_> {
                 self.sites.push(Site::UseMove { op, var, callee });
                 return Ok(());
             }
-            let Some(handle) = mir_place_handle_ty(
-                &MirPlace::root(var, Some(ty.clone())),
+            let Some(handle) = place_handle_ty(
+                &Place::root(var, Some(ty.clone())),
                 self.binds_reference(var),
                 Some(Mutability::Immutable),
             ) else {
@@ -623,7 +616,7 @@ impl Planner<'_> {
                     storage
                 } else {
                     let Some(handle) =
-                        mir_place_handle_ty(place, binds_root, Some(Mutability::Immutable))
+                        place_handle_ty(place, binds_root, Some(Mutability::Immutable))
                     else {
                         return Ok(());
                     };
@@ -666,9 +659,8 @@ impl Planner<'_> {
     }
 }
 
-/// The argument a call `op` passes whole to its callee's positional
-/// collector (`show(*args)`), as MIR's walk reads a direct, method, or
-/// witness call's `spread`; `None` for any other op.
+/// The argument a call `op` passes whole to its callee's positional collector
+/// (`show(*args)`), its spread; `None` for any other op.
 fn spread_operand(ctx: &Context, op: Ptr<Operation>) -> Option<Value> {
     let spread = if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
         call.gap(ctx)?.spread

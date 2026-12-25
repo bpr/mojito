@@ -1,11 +1,11 @@
 //! Whether a conditional member belongs to an instance.
 //!
-//! A member's `where` clauses reach MIR on its declaration, and each struct
-//! carries its declared conformances and its synthesized lifecycle rows.
-//! The elaborator decides a clause under an instance's bindings from those
-//! and the trait declarations' parents when the clause asks it, as upstream
-//! decides a conformance from a type's declared conformances and the trait
-//! refinement graph: it selects nothing and ranks nothing.
+//! A member's `where` clauses reach the elaborator on its declaration, and
+//! each struct carries its declared conformances and its synthesized lifecycle
+//! rows. The elaborator decides a clause under an instance's bindings from
+//! those and the trait declarations' parents when the clause asks it, as
+//! upstream decides a conformance from a type's declared conformances and the
+//! trait refinement graph: it selects nothing and ranks nothing.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -110,8 +110,8 @@ impl Specializer<'_> {
                 TyArg::Ty(ty) => self.type_conforms(&ty, trait_name, visiting),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
-            // A predicate alias's body is the checker's; it does not reach
-            // MIR.
+            // A predicate alias's body is the checker's; it does not reach the
+            // elaborator.
             PackPredicate {
                 operand,
                 predicate: PackPredicateRef::Trivial(kind),

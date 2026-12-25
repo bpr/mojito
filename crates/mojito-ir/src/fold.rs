@@ -6,8 +6,7 @@
 //! (`mojito_dialect::fold`) ask.
 //!
 //! A fold is a constant, or the operand the result always equals. Constant
-//! lanes fold by the evaluator the core table names for an operator, which
-//! the VM runs too ([`mojito_types::mlir::binary_lane`],
+//! lanes fold by the evaluator of their operator, which the VM runs too ([`mojito_types::mlir::binary_lane`],
 //! [`mojito_types::mlir::unary_lane`], [`mojito_types::mlir::cast_lane`],
 //! [`mojito_types::mlir::splat_lane`]), so where the evaluator computes no
 //! lane nothing folds and the run-time operation stays.
@@ -622,7 +621,7 @@ fn aggregate_value(value: &CtValue, kind: &TyKind) -> bool {
     }
 }
 
-/// The `binary` op `op` over two constants of one lane type, by its
+/// The operator `op` over two constants of one lane type, by its
 /// evaluator ([`mojito_types::mlir::binary_lane`]); `None` where the
 /// evaluator computes no lane.
 fn binary_constant(op: InfixOp, left: &CtValue, right: &CtValue) -> Option<CtValue> {
@@ -639,7 +638,7 @@ fn binary_constant(op: InfixOp, left: &CtValue, right: &CtValue) -> Option<CtVal
     lanes_constant(left, dtype, lanes)
 }
 
-/// The `unary` op `op` over a constant of a lane type, by its evaluator
+/// The operator `op` over a constant of a lane type, by its evaluator
 /// ([`mojito_types::mlir::unary_lane`]); `None` where the evaluator
 /// computes no lane.
 fn unary_constant(op: PrefixOp, value: &CtValue) -> Option<CtValue> {

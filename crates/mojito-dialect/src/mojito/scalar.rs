@@ -1,22 +1,21 @@
 //! Gaps of the scalar ops.
 //!
-//! - `mojito.not` ([`NotOp`]) negates a condition, MIR's `unary not`.
-//!   Upstream's `not x` calls `x.__bool__().__invert__()`, whose builtin
-//!   body is `pop.simd.xor` of the condition and `#kgen.simd<true>`.
+//! - `mojito.not` ([`NotOp`]) negates a condition. Upstream's `not x` calls
+//!   `x.__bool__().__invert__()`, whose builtin body is `pop.simd.xor` of the
+//!   condition and `#kgen.simd<true>`.
 //! - `mojito.scalar_truth` ([`ScalarTruthOp`]) tests a numeric scalar, a
-//!   numeric literal, or a `Bool`, MIR's `scalar.cast` to `Bool`. Upstream's
-//!   IR generation calls the operand's `@always_inline("builtin")`
-//!   `__bool__` and inlines its body on the spot, and that body depends on
-//!   the operand's type (`SIMD.__bool__`'s `pop.cmp ne` against zero, a
-//!   literal's folded constant, a `Bool` itself), which `lower-lit` writes
-//!   (`mojito_ir::scalar_truth::truth_lowering`).
+//!   numeric literal, or a `Bool`. Upstream's IR generation calls the
+//!   operand's `@always_inline("builtin")` `__bool__` and inlines its body on
+//!   the spot, and that body depends on the operand's type (`SIMD.__bool__`'s
+//!   `pop.cmp ne` against zero, a literal's folded constant, a `Bool` itself),
+//!   which `lower-lit` writes (`mojito_ir::scalar_truth::truth_lowering`).
 //! - `mojito.operator_call` ([`OperatorCallOp`]) applies an operator
-//!   through the method the checker resolved it to, a `binary` carrying
+//!   through the method the checker resolved it to, an operator carrying
 //!   `resolved`. Every one the corpus spells resolves to a
 //!   `__trait_dispatch` symbol, where upstream calls the bound's witness
 //!   through `kgen.call_param`.
-//! - `mojito_fastmath_form` is a `fastmathFlags` constant's MIR form, where
-//!   its value alone reads as another
+//! - `mojito_fastmath_form` is a `fastmathFlags` constant's form, where its
+//!   value alone reads as another
 //!   ([`crate::mojito::constant::ConstFormAttr`]).
 
 use pliron::builtin::op_interfaces::{
@@ -42,9 +41,10 @@ use mojito_ir::type_facts::contains_type_param;
 use mojito_types::types::Ty;
 
 use super::call::OptionalBound;
+use crate::effects::MemoryEffectsInterface;
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
-use crate::pop::scalar::{ScalarEffects, operator_folds};
+use crate::pop::scalar::operator_folds;
 use crate::types::{ExportContext, export_type, import_type};
 
 pliron::dict_key!(
@@ -106,8 +106,8 @@ impl NotOp {
 operator_folds!(NotOp);
 
 #[op_interface_impl]
-impl ScalarEffects for NotOp {
-    fn effects(&self) -> Effects {
+impl MemoryEffectsInterface for NotOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
         Effects::PURE
     }
 }
@@ -158,8 +158,7 @@ impl ScalarTruthOp {
 }
 
 /// It declares no effects, so `crate::effects::op_effects` reads it as any,
-/// as MIR's `scalar.cast` has no core row; it is dead when nothing reads
-/// it, as MIR's `would_be_trivially_dead` says.
+/// yet it is dead when nothing reads it.
 #[op_interface_impl]
 impl SideEffects for ScalarTruthOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
@@ -223,11 +222,10 @@ impl OperatorCallOp {
     }
 }
 
-/// A call of a method: it may do anything, as MIR's `binary` row says of
-/// an operator method.
+/// A call of a method: it may do anything.
 #[op_interface_impl]
-impl ScalarEffects for OperatorCallOp {
-    fn effects(&self) -> Effects {
+impl MemoryEffectsInterface for OperatorCallOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
         Effects::ANY
     }
 }

@@ -3,9 +3,7 @@ use super::*;
 use mojito::CompiledProgram;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
-use mojito_dialect::export::{
-    binary_operator, body_removals, export_declarations, mir_ordered_ops,
-};
+use mojito_dialect::export::{binary_operator, body_removals, export_declarations, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
@@ -196,7 +194,7 @@ impl Program {
 
     /// Each op of type `T` in the function `name`, at any depth.
     fn ops<T: Op>(&self, name: &str) -> Vec<T> {
-        mir_ordered_ops(&self.ctx, self.function(name))
+        ordered_ops(&self.ctx, self.function(name))
             .into_iter()
             .filter_map(|op| Operation::get_op::<T>(op, &self.ctx))
             .collect()
@@ -247,7 +245,7 @@ impl Program {
     /// How many ops of the function `name` apply `+`, or call the
     /// `__iadd__` a `+=` is.
     fn additions(&self, name: &str) -> usize {
-        let added = mir_ordered_ops(&self.ctx, self.function(name))
+        let added = ordered_ops(&self.ctx, self.function(name))
             .into_iter()
             .filter(|op| binary_operator(&self.ctx, *op).is_some())
             .count();
@@ -278,7 +276,7 @@ impl Program {
 
     /// The type of each value the ops of the function `name` make.
     fn value_tys(&self, name: &str) -> Vec<Ty> {
-        mir_ordered_ops(&self.ctx, self.function(name))
+        ordered_ops(&self.ctx, self.function(name))
             .into_iter()
             .flat_map(|op| op.deref(&self.ctx).results().collect::<Vec<_>>())
             .map(|value| self.ty(value))
@@ -1371,7 +1369,7 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
 
 #[test]
 fn comptime_for_unrolls_one_copy_per_iteration() {
-    // The template carries the loop as a `comptime.for` op; each instance
+    // The template carries the loop as a `hlcf.comptime_for` op; each instance
     // replaces it with one copy of the body per index value, the reads of the
     // index folded, and keeps no loop over the index.
     let source = "def total[n: Int]() -> Int:\n\
@@ -1404,7 +1402,7 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
 
 #[test]
 fn comptime_for_steps_an_iterator_one_copy_per_element() {
-    // A loop over a user iterator keeps its `comptime.for` op in the
+    // A loop over a user iterator keeps its `hlcf.comptime_for` op in the
     // template; each instance steps the iterator through the `paramfor_*`
     // stubs and copies the body once per element.
     let source = "@fieldwise_init\n\
@@ -1502,9 +1500,9 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
 
 #[test]
 fn comptime_branch_selection_keeps_the_taken_arm() {
-    // The template carries the region as a `comptime.if` op; each instance
-    // keeps the taken arm alone, with the destroy drop elaboration placed in
-    // it, and the untaken arm is gone.
+    // The template carries the region as a `hlcf.comptime_if` op; each
+    // instance keeps the taken arm alone, with the destroy drop elaboration
+    // placed in it, and the untaken arm is gone.
     let source = "struct Thing(Movable):\n\
          \x20   var s: String\n\
          \x20   def __init__(out self, var s: String):\n\

@@ -2,7 +2,7 @@
 //!
 //! This is the walk upstream's inliners take over `CallGraphBase` with
 //! `llvm::scc_iterator`, which the dialects' `automatic-inline` and
-//! `remove-unused-params` and MIR's call-graph passes take.
+//! `remove-unused-params` take.
 //!
 //! A node is a function by its row, and `edges[row]` lists the rows it
 //! names: by a call, or by a function value it makes, as upstream's

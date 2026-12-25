@@ -213,7 +213,7 @@ fn import_refuses_a_non_canonical_projection() {
 }
 
 /// The static root alone, or any field of it but `__constants__`, is no
-/// MIR origin.
+/// origin.
 #[test]
 fn export_refuses_a_bare_static_root() {
     let ctx = context();

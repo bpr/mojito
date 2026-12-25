@@ -9,7 +9,7 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedSubscriptLValue, CheckedSubscriptWriteBack,
 };
 use mojito_hir::hir::HirExpr;
-use mojito_ir::MirPlace;
+use mojito_ir::Place;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::stores::SubscriptDLValue;
@@ -22,7 +22,7 @@ pub struct PendingWriteBack<'a> {
     node: &'a CheckedExpr,
     plan: &'a CheckedSubscriptWriteBack,
     lvalue: SubscriptDLValue,
-    element: MirPlace,
+    element: Place,
 }
 
 /// The accessors subscript `node` is written back through, when the check
@@ -44,7 +44,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         target: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let tables = self.tables;
         let Some((node, plan)) = tables
             .expression(target.node)

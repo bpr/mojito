@@ -1,22 +1,21 @@
-//! MIR spans as Pliron locations.
+//! Source spans as Pliron locations.
 //!
-//! A register's span is the location of what defines its value. One span
-//! is `fused<#mojito.span<start, end, origin>>["path": line L, column C]`:
-//! the source position is upstream's `FileLineColLoc`, the file as MIR
-//! spells it (`<in-memory>` for none) at the line and byte column the
-//! caller's `locate` places the span's start at (`0:0`, the pin's unplaced
-//! site, when nothing places it), and the metadata ([`SpanAttr`]) keeps
-//! what upstream's location does not: the byte offsets and the variable the
-//! span originates in. Export reads the offsets, the origin, and the file;
-//! never the line and column.
+//! A register's span is the location of what defines its value. One span is
+//! `fused<#mojito.span<start, end, origin>>["path": line L, column C]`: the
+//! source position is upstream's `FileLineColLoc`, the file by its path
+//! (`<in-memory>` for none) at the line and byte column the caller's `locate`
+//! places the span's start at (`0:0`, the pin's unplaced site, when nothing
+//! places it), and the metadata ([`SpanAttr`]) keeps what upstream's location
+//! does not: the byte offsets and the variable the span originates in. Export
+//! reads the offsets, the origin, and the file; never the line and column.
 //!
 //! Pliron gives a block one location where MLIR gives each argument its
 //! own, so a block's location fuses one location per argument, without
 //! metadata, `?` for an argument without a span.
 //!
-//! An op's location is the op's own location, as every MLIR op carries
-//! one, fused, without metadata, ahead of one location per result: the
-//! register spans MIR keeps beside the op's. An op with neither is `?`.
+//! An op's location is the op's own location, as every MLIR op carries one,
+//! fused, without metadata, ahead of one location per result: the results'
+//! spans, which upstream's locations do not keep. An op with neither is `?`.
 //! The op's own location is its span, or, for code inlined at a call,
 //! upstream's `callsite(callee at caller)`: the inner span named by the
 //! inlined function (`"callee"(span)`, a `NameLoc`) at the call's own
@@ -42,7 +41,7 @@ use pliron::utils::table::HMap;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
-use mojito_ir::{InlinedAt, MirLoc, SourcePoint};
+use mojito_ir::{InlinedAt, OpLoc, SourcePoint};
 
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::{SpanAttr, UniquedLocAttr};
@@ -51,8 +50,7 @@ use crate::mojito::{SpanAttr, UniquedLocAttr};
 /// no text holds it.
 pub type Locate<'a> = &'a dyn Fn(&SourceSpan) -> Option<SourcePoint>;
 
-/// A MIR span and the variable it originates in, as a register's
-/// `SpanTable` entry holds them.
+/// A span and the variable it originates in.
 pub type RegSpan = (SourceSpan, Option<u32>);
 
 /// The location of one register's span.
@@ -95,7 +93,7 @@ impl<'a> LocationUniquer<'a> {
 
     /// The location of code at `loc`, its caller's one the context holds
     /// too.
-    pub fn own(&self, ctx: &Context, loc: &MirLoc) -> Location {
+    pub fn own(&self, ctx: &Context, loc: &OpLoc) -> Location {
         let offsets: Vec<Span> = loc.spans().map(|span| span.span).collect();
         if let Some((_, built)) = self
             .built
@@ -222,7 +220,7 @@ pub fn arguments_location(
 pub fn op_location(
     ctx: &Context,
     locate: Locate<'_>,
-    loc: Option<&MirLoc>,
+    loc: Option<&OpLoc>,
     spans: &[Option<&RegSpan>],
 ) -> Location {
     if loc.is_none() && spans.is_empty() {
@@ -241,7 +239,7 @@ pub fn op_location(
 
 /// Put `op`'s own location `loc` ahead of its results' spans, as
 /// [`op_location`] spells it, inside a named allocation's `NameLoc`.
-pub fn locate_op(ctx: &Context, locate: Locate<'_>, op: Ptr<Operation>, loc: Option<&MirLoc>) {
+pub fn locate_op(ctx: &Context, locate: Locate<'_>, op: Ptr<Operation>, loc: Option<&OpLoc>) {
     let own = |results: Location| match results {
         Location::Fused {
             metadata: None,
@@ -268,7 +266,7 @@ pub fn locate_op(ctx: &Context, locate: Locate<'_>, op: Ptr<Operation>, loc: Opt
 
 /// An op's own location: its span, or `callsite("callee"(span) at
 /// caller)` for code inlined at a call.
-pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &MirLoc) -> Location {
+pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &OpLoc) -> Location {
     let span = span_location(ctx, locate, &(loc.span.clone(), None));
     let Some(frame) = &loc.inlined_at else {
         return span;
@@ -286,7 +284,7 @@ pub fn op_spans(
     ctx: &Context,
     location: &Location,
     count: usize,
-) -> Result<(Option<MirLoc>, Vec<Option<RegSpan>>)> {
+) -> Result<(Option<OpLoc>, Vec<Option<RegSpan>>)> {
     if is_placed(location) {
         return Ok((own_loc(ctx, location)?, vec![None; count]));
     }
@@ -315,7 +313,7 @@ pub fn op_spans(
 pub fn fused_spans(
     ctx: &Context,
     location: &Location,
-) -> Result<(Option<MirLoc>, Vec<Option<RegSpan>>)> {
+) -> Result<(Option<OpLoc>, Vec<Option<RegSpan>>)> {
     match location {
         Location::Unknown => Ok((None, Vec::new())),
         Location::Fused {
@@ -468,9 +466,9 @@ pub fn value_location(ctx: &Context, value: Value) -> Location {
 /// Give each op the regions of `op` hold that has no location of its own
 /// its nearest located enclosing op's.
 ///
-/// Those `op`'s regions hold take `own`, as an op built at a location
-/// locates the ops it nests (`MirOp::located`) and as every MLIR op has
-/// one. A named allocation's `NameLoc` keeps wrapping its location.
+/// Those `op`'s regions hold take `own`, as an op built at a location locates
+/// the ops it nests and as every MLIR op has one. A named allocation's
+/// `NameLoc` keeps wrapping its location.
 pub fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
     let regions: Vec<_> = op.deref(ctx).regions().collect();
     for region in regions {
@@ -521,7 +519,7 @@ pub fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location
 /// call.
 ///
 /// `own` is the op's own location and `call` the call's, and
-/// [`MirLoc::inlined`] stacks the call onto the outermost frame alike: `callsite("callee"(own) at call)`, or
+/// [`OpLoc::inlined`] stacks the call onto the outermost frame alike: `callsite("callee"(own) at call)`, or
 /// for code already inlined into `callee`, its chain with the call stacked
 /// onto its outermost caller. A [`uniqued`] location stays one.
 pub fn inlined_location(ctx: &Context, own: &Location, callee: &str, call: &Location) -> Location {
@@ -577,9 +575,8 @@ pub fn with_origin(location: Location, origin: OptionalNumber) -> Location {
     }
 }
 
-/// Make the span of `op`'s result `index` originate in the variable
-/// `origin`, as MIR sets its register's `SpanTable` origin; a result
-/// without a span keeps none.
+/// Make the span of `op`'s result `index` originate in the variable `origin`;
+/// a result without a span keeps none.
 pub fn set_result_origin(ctx: &Context, op: Ptr<Operation>, index: usize, origin: OptionalNumber) {
     let Location::Fused {
         metadata: None,
@@ -603,7 +600,7 @@ pub fn set_result_origin(ctx: &Context, op: Ptr<Operation>, index: usize, origin
 
 /// Each location a [`LocationUniquer`] built, by the offsets of its frames'
 /// spans: most ops share theirs with another.
-type BuiltLocations = HMap<Vec<Span>, Vec<(MirLoc, Location)>>;
+type BuiltLocations = HMap<Vec<Span>, Vec<(OpLoc, Location)>>;
 
 /// `callsite("callee"(span) at call)`: code at `span` in the function
 /// `frame` names, inlined at a call located at `call`.
@@ -619,12 +616,12 @@ fn inlined_at(frame: &InlinedAt, span: Location, call: Location) -> Location {
 
 /// The op's own location [`own_location`] spells, itself or the copy of it
 /// `ctx` holds, `None` for `?`.
-fn own_loc(ctx: &Context, location: &Location) -> Result<Option<MirLoc>> {
+fn own_loc(ctx: &Context, location: &Location) -> Result<Option<OpLoc>> {
     if let Some(copy) = uniqued_copy(location) {
         return own_loc(ctx, copy.get(ctx));
     }
     let Location::CallSite { callee, caller } = location else {
-        return Ok(location_span(ctx, location)?.map(|(span, _)| MirLoc::from(span)));
+        return Ok(location_span(ctx, location)?.map(|(span, _)| OpLoc::from(span)));
     };
     let Location::Named { name, child_loc } = callee.as_ref() else {
         return input_err_noloc!("an inlined op's location names the function it was inlined from");
@@ -633,7 +630,7 @@ fn own_loc(ctx: &Context, location: &Location) -> Result<Option<MirLoc>> {
     else {
         return input_err_noloc!("an inlined op's location and its call's are spans");
     };
-    Ok(Some(MirLoc {
+    Ok(Some(OpLoc {
         span,
         inlined_at: Some(std::sync::Arc::new(InlinedAt {
             callee: name.clone(),
@@ -729,20 +726,20 @@ mod tests {
         let mut ctx = Context::new();
         crate::register(&mut ctx).unwrap();
         let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
-        let call = MirLoc::from(span(10, 12));
+        let call = OpLoc::from(span(10, 12));
         let uniquer = LocationUniquer::new(&PLACED);
         let copy = |location: &Location| uniqued_copy(location).expect("one copy");
 
-        let plain = uniquer.own(&ctx, &MirLoc::from(span(1, 2)));
+        let plain = uniquer.own(&ctx, &OpLoc::from(span(1, 2)));
         assert_eq!(
             location_span(&ctx, &plain).unwrap(),
             Some((span(1, 2), None))
         );
         assert_eq!(copy(&plain), copy(&uniquer.span(&ctx, &(span(1, 2), None))));
 
-        let first = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("inner", &call));
-        let again = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("inner", &call));
-        let other = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("outer", &call));
+        let first = uniquer.own(&ctx, &OpLoc::from(span(1, 2)).inlined("inner", &call));
+        let again = uniquer.own(&ctx, &OpLoc::from(span(1, 2)).inlined("inner", &call));
+        let other = uniquer.own(&ctx, &OpLoc::from(span(1, 2)).inlined("outer", &call));
         assert_eq!(copy(&first), copy(&again));
         assert_ne!(
             copy(&first),
@@ -762,7 +759,7 @@ mod tests {
         let mut ctx = Context::new();
         crate::register(&mut ctx).unwrap();
         let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
-        let loc = MirLoc::from(span(1, 2)).inlined("inner", &MirLoc::from(span(10, 12)));
+        let loc = OpLoc::from(span(1, 2)).inlined("inner", &OpLoc::from(span(10, 12)));
         let placed = LocationUniquer::new(&PLACED).own(&ctx, &loc);
         assert!(is_placed(&placed));
         let (own, spans) = op_spans(&ctx, &placed, 2).unwrap();
@@ -800,9 +797,9 @@ mod tests {
         let mut ctx = Context::new();
         crate::register(&mut ctx).unwrap();
         let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
-        let loc = MirLoc::from(span(1, 2))
-            .inlined("inner", &MirLoc::from(span(10, 12)))
-            .inlined("outer", &MirLoc::from(span(20, 22)));
+        let loc = OpLoc::from(span(1, 2))
+            .inlined("inner", &OpLoc::from(span(10, 12)))
+            .inlined("outer", &OpLoc::from(span(20, 22)));
         let location = op_location(&ctx, &PLACED, Some(&loc), &[]);
         let Location::Fused { locations, .. } = &location else {
             panic!("an op's location is fused");

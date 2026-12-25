@@ -1,20 +1,18 @@
 //! Drop elaboration's destructor insertion over one generator, upstream's
 //! `DestructorInsertion`.
 //!
-//! One backward walk ([`walk_backward`]) of drop liveness
-//! ([`DropLiveness`]) over the bits of the body's slots and owned values
-//! ([`DropValues`]) finds where each value dies, reading the forward facts
-//! of its register loans ([`DropFacts`]); the splice ([`splice`]) then
-//! places a death at each: a `mojito.destroy` of a slot or of an owned
-//! part of one, a `mojito.drop_reg` of an owned value, after the op
-//! last using it, at the entry of a region leaving it out, or before a
-//! terminator yielding its last use. The deaths name no destructor, as
-//! MIR's core leaves them; naming them and lowering them to calls are
-//! later steps.
+//! One backward walk ([`walk_backward`]) of drop liveness ([`DropLiveness`])
+//! over the bits of the body's slots and owned values ([`DropValues`]) finds
+//! where each value dies, reading the forward facts of its register loans
+//! ([`DropFacts`]); the splice ([`splice`]) then places a death at each: a
+//! `mojito.destroy` of a slot or of an owned part of one, a `mojito.drop_reg`
+//! of an owned value, after the op last using it, at the entry of a region
+//! leaving it out, or before a terminator yielding its last use. The deaths
+//! name no destructor; naming them and lowering them to calls are later steps.
 //!
-//! An op is read where it stands for a MIR instruction: a place's steps
-//! and a slot's declaration take no step, and a death placed after an op
-//! goes after the op itself, one placed before it before its first step.
+//! A place's steps and a slot's declaration take no step, and a death placed
+//! after an op goes after the op itself, one placed before it before its first
+//! step.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -141,16 +139,15 @@ impl BackwardRecorder<DenseSet> for DropPlan<'_> {
     }
 }
 
-/// Backward drop liveness over the bits of [`DropValues`], MIR's
-/// `DropLiveness`: a value is live from a use to its definition, a part
-/// laid out in a split root from a use to the store defining it. A use is
-/// a direct read, a pending teardown, or a root an op consumes through its
-/// operand values ([`DropFacts::uses`]), counted at its exact consuming
-/// point. Loan-generation owners are not folded in; the splice adds them
-/// per point, and a `lit.try` part's live-in as the `try` sees it. A
-/// return reads an initializer's receiver, the value it returns, and every
-/// exit a split or rewritten `mut` parameter and a split `deinit`
-/// parameter's whole-object bit.
+/// Backward drop liveness over the bits of [`DropValues`]: a value is live
+/// from a use to its definition, a part laid out in a split root from a use to
+/// the store defining it. A use is a direct read, a pending teardown, or a
+/// root an op consumes through its operand values ([`DropFacts::uses`]),
+/// counted at its exact consuming point. Loan-generation owners are not folded
+/// in; the splice adds them per point, and a `lit.try` part's live-in as the
+/// `try` sees it. A return reads an initializer's receiver, the value it
+/// returns, and every exit a split or rewritten `mut` parameter and a split
+/// `deinit` parameter's whole-object bit.
 struct DropLiveness<'a> {
     ctx: &'a Context,
     body: &'a Body<'a>,
@@ -254,12 +251,11 @@ impl Exit {
     }
 }
 
-/// The values a function's exits read, MIR's `ExitDemands`: an
-/// initializer's receiver, which a return returns, the error slot, which a
-/// raise out of the function hands out, the `mut` and `ref` parameters
-/// split in parts or rewritten whole, which every exit hands back whole,
-/// and the whole-object bit of each split `deinit` parameter, which every
-/// exit marks destroyed.
+/// The values a function's exits read: an initializer's receiver, which a
+/// return returns, the error slot, which a raise out of the function hands
+/// out, the `mut` and `ref` parameters split in parts or rewritten whole,
+/// which every exit hands back whole, and the whole-object bit of each split
+/// `deinit` parameter, which every exit marks destroyed.
 struct ExitDemands {
     receiver: Option<VarId>,
     error: Option<VarId>,

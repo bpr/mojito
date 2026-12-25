@@ -20,8 +20,8 @@ use crate::rewriter::nested_ops;
 use crate::transforms::translation_check::atomic_ordering;
 use crate::types::ExportContext;
 
-/// Each atomic op declares MIR's `atomic` row's effects, which an atomic
-/// load and store share, so none is dead when nothing reads it.
+/// Each atomic op reads and writes, as an atomic load and store do, so none is
+/// dead when nothing reads it.
 #[test]
 fn each_op_declares_its_effects() {
     let atomic = Effects::READS.with(Effects::WRITES);
@@ -84,7 +84,7 @@ fn translation_refuses_an_ordering_llvm_does() {
     );
 }
 
-/// `ordering` as MIR's constant spells it.
+/// `ordering` as a constant spells it.
 fn order(ordering: AtomicOrdering) -> Const {
     Const::Value(CtValue::MlirAttr(format!(
         "#pop.atomic_ordering<{}>",

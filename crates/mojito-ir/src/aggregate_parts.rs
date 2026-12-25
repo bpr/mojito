@@ -52,9 +52,9 @@ pub struct Part {
 /// How a part is extracted from a whole value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Extract {
-    /// `field.get` of a declared struct's field.
+    /// `mojito.field_get` of a declared struct's field.
     Field(String),
-    /// `struct.extract` of a literal struct's element, or `pop.array.get`
+    /// `kgen.struct_extract` of a literal struct's element, or `pop.array.get`
     /// of an array's.
     Element(i64),
 }

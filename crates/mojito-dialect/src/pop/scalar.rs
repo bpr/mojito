@@ -20,14 +20,14 @@
 //! An inner `.` of an upstream mnemonic is `_`, as Pliron's op names are
 //! identifiers: `pop.simd_and`, `pop.string_size`. Every op is `Pure` or
 //! `NoMemoryEffect` upstream, so none is kept when nothing reads it; a
-//! division or remainder may trap ([`ScalarEffects`]).
+//! division or remainder may trap ([`MemoryEffectsInterface`]).
 //!
-//! As gaps (`docs/notes/hlcf-dialect.md` §Scalars), a compare also reads
-//! and yields the `Bool` struct where upstream's lanes are
-//! `!kgen.scalar<bool>` (R3079), `pop.string_address` yields a `Pointer`
-//! of `ui8` where upstream's is a `!kgen.pointer` of `si8` (R3095), and a
-//! `fastmathFlags` is a `kgen.param_expr` over the `#pop.fmf` text MIR's
-//! constant holds, with its form gap.
+//! As gaps (`docs/notes/hlcf-dialect.md` §Scalars), a compare also reads and
+//! yields the `Bool` struct where upstream's lanes are `!kgen.scalar<bool>`
+//! (R3079), `pop.string_address` yields a `Pointer` of `ui8` where upstream's
+//! is a `!kgen.pointer` of `si8` (R3095), and a `fastmathFlags` is a
+//! `kgen.param_expr` over the `#pop.fmf` text the constant holds, with its
+//! form gap.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -35,12 +35,13 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 
+use crate::effects::MemoryEffectsInterface;
 use crate::mojito::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface,
-    op_interface_impl, pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
+    pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -132,22 +133,6 @@ impl PayloadCmpPred {
     }
 }
 
-/// What a scalar op may do besides computing its result, as MIR's core
-/// rows say: nothing, or, for a division or remainder, trap. Upstream
-/// declares those `NoMemoryEffect` and the rest `Pure`.
-#[op_interface]
-pub trait ScalarEffects {
-    /// The op's effects.
-    fn effects(&self) -> Effects;
-
-    fn verify(_op: &dyn Op, _ctx: &Context) -> Result<()>
-    where
-        Self: Sized,
-    {
-        Ok(())
-    }
-}
-
 /// The fast-math flags `op` carries, and their form gap.
 pub fn fastmath(ctx: &Context, op: Ptr<Operation>) -> Option<Constant> {
     constant_of(ctx, op, &ATTR_KEY_FASTMATH, &ATTR_KEY_MOJITO_FASTMATH_FORM)
@@ -185,9 +170,8 @@ pub fn simd_lanes(ctx: &Context, ty: TypeHandle) -> Option<(SimdWidthSlot, Lanes
     })
 }
 
-/// The MLIR builtin type a width-one `!kgen.simd` of `dtype` is, as
-/// MIR's `builtin.cast` pairs them: `index` for an `Int`'s storage, `i1`
-/// for a `Bool`'s, and `ui8` for a `UInt8`'s.
+/// The MLIR builtin type a width-one `!kgen.simd` of `dtype` is: `index` for
+/// an `Int`'s storage, `i1` for a `Bool`'s, and `ui8` for a `UInt8`'s.
 pub fn builtin_of(ctx: &Context, dtype: Dtype) -> Option<TypeHandle> {
     Some(match dtype {
         Dtype::Int => IndexType::get(ctx).into(),
@@ -288,8 +272,8 @@ macro_rules! lane_op {
         }
 
         #[op_interface_impl]
-        impl ScalarEffects for $op {
-            fn effects(&self) -> Effects {
+        impl MemoryEffectsInterface for $op {
+            fn effects(&self, _ctx: &Context) -> Effects {
                 $effects
             }
         }
@@ -331,8 +315,8 @@ macro_rules! scalar_op {
         }
 
         #[op_interface_impl]
-        impl ScalarEffects for $op {
-            fn effects(&self) -> Effects {
+        impl MemoryEffectsInterface for $op {
+            fn effects(&self, _ctx: &Context) -> Effects {
                 Effects::PURE
             }
         }

@@ -2,8 +2,8 @@
 //! `DestructorInserter::emitDestructorCall` (`CheckLifetimes.cpp:4102`),
 //! over the body copy elision left.
 //!
-//! Three steps, each a walk of the body in MIR's instruction order
-//! ([`mir_ordered_ops`]):
+//! Three steps, each a walk of the body in instruction order
+//! ([`ordered_ops`]):
 //!
 //! - each death of a pack aggregate that names no destructor becomes its
 //!   elements' deaths and its slot's end ([`pack_deaths`]), as
@@ -20,10 +20,10 @@
 //!   storage. Each storage destroy (`mojito.pointer_destroy`) names its
 //!   element's destructor.
 //!
-//! A value a call takes is named after a fresh register, in MIR's order,
-//! with the span of the latest register originating in the dying slot,
-//! and the call's result with the same span. The module initializer's values live to the
-//! program's end, so it gets the last step alone.
+//! A value a call takes is named after a fresh register, in source order, with
+//! the span of the latest register originating in the dying slot, and the
+//! call's result with the same span. The module initializer's values live to
+//! the program's end, so it gets the last step alone.
 
 use std::collections::HashMap;
 
@@ -39,7 +39,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::{MirPlace, Reg, UseMode};
+use mojito_ir::{Place, Reg, UseMode};
 use mojito_ir::{
     pack_deaths::{PackDeath, pack_deaths},
     place::consumed_place_handle,
@@ -49,7 +49,7 @@ use mojito_types::types::Ty;
 
 use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId};
-use crate::export::{chain_place, mir_ordered_ops, value_register};
+use crate::export::{chain_place, ordered_ops, value_register};
 use crate::import::place_reference;
 use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -101,7 +101,7 @@ fn dying_place(
     types: &TrivialTypes,
     slots: &Slots,
     destroy: DestroyOp,
-) -> Result<MirPlace> {
+) -> Result<Place> {
     let reference = destroy.get_operand(ctx);
     let Some(place) = destroy.place(ctx) else {
         let slot = slots.values.get(&reference).copied().map_or_else(
@@ -111,7 +111,7 @@ fn dying_place(
         let ty = referent(ctx, reference.get_type(ctx))
             .map(|ty| types.export(ctx, ty))
             .transpose()?;
-        return Ok(MirPlace::root(slot, ty));
+        return Ok(Place::root(slot, ty));
     };
     chain_place(
         ctx,
@@ -160,7 +160,7 @@ fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialType
         .and_then(owned_pack_slot);
     let runs_no_code = |ty: &Ty| declarations.drop_runs_no_code(ty);
     let mut refined = Vec::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) else {
             continue;
         };
@@ -226,11 +226,10 @@ fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialType
     Ok(())
 }
 
-/// End each dying value of a memory-only type through storage, as MIR's
-/// `drop_registers_through_storage` does: its `mojito.drop_reg` becomes a
-/// fresh slot's definition by the value and that slot's
-/// `mojito.destroy`, both at the death's location, the slot declared last
-/// among the body's.
+/// End each dying value of a memory-only type through storage: its
+/// `mojito.drop_reg` becomes a fresh slot's definition by the value and that
+/// slot's `mojito.destroy`, both at the death's location, the slot declared
+/// last among the body's.
 fn spill_register_deaths(
     ctx: &mut Context,
     function: Ptr<Operation>,
@@ -239,7 +238,7 @@ fn spill_register_deaths(
     let declarations = types.declarations();
     let slots = Slots::of(ctx, function)?;
     let mut spilled = Vec::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let Some(drop) = Operation::get_op::<DropRegOp>(op, ctx) else {
             continue;
         };
@@ -321,7 +320,7 @@ fn call_destructors(
 ) -> Result<()> {
     let slots = Slots::of(ctx, function)?;
     let spans = death_spans(ctx, function)?;
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
             let place = dying_place(ctx, types, &slots, destroy)?;
             let Some(member) = name_destructor(ctx, types, op, place.ty.as_ref())? else {
@@ -356,7 +355,7 @@ fn receiver(
     types: &TrivialTypes,
     slots: &Slots,
     destroy: DestroyOp,
-    place: &MirPlace,
+    place: &Place,
 ) -> Result<Ptr<Operation>> {
     let Some(ty) = place.ty.clone() else {
         return input_err_noloc!("`{}` destroys a place of no type", slots.symbol);
@@ -387,8 +386,8 @@ fn receiver(
     Ok(RefMakeOp::new(ctx, reference, carried, made).get_operation())
 }
 
-/// Where each slot of `function` dies, as MIR's `death_span` reads it: the
-/// span of the highest register originating in it, without the origin.
+/// Where each slot of `function` dies: the span of the highest register
+/// originating in it, without the origin.
 fn death_spans(ctx: &Context, function: Ptr<Operation>) -> Result<HashMap<VarId, Location>> {
     let mut latest: HashMap<VarId, (u32, Location)> = HashMap::new();
     for (register, value) in named_values(ctx, function) {

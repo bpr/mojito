@@ -14,12 +14,12 @@
 //!   ([`ReducedBody::unread_parameters`]), each with the removals of the
 //!   callees it reads through at hand, and the callees whose removals it
 //!   relied on.
-//! - **Each generator that removed an argument** gains its clone without
-//!   them (`_REMOVED_ARG`, MIR's `$REMOVED$ARG`), and every direct call of
-//!   it, its own included, calls the clone and passes no operand for them,
-//!   what only computed one erased ([`retarget_calls`]). The generator
-//!   stays, every argument included, for a function value or any other use,
-//!   until `eliminate-dead-symbols` finds nothing names it.
+//! - **Each generator that removed an argument** gains its clone without them
+//!   (`_REMOVED_ARG`, here `$REMOVED$ARG`), and every direct call of it, its
+//!   own included, calls the clone and passes no operand for them, what only
+//!   computed one erased ([`retarget_calls`]). The generator stays, every
+//!   argument included, for a function value or any other use, until
+//!   `eliminate-dead-symbols` finds nothing names it.
 //!
 //! The driver's census closures read a callee's parameter removals only for the
 //! callees the body calls or whose lifecycle member it runs, and a nested or
@@ -417,8 +417,8 @@ impl<'a> Walk<'a> {
 
     /// The compile-time parameters the function op `op`, which `name` names,
     /// never reads once the arguments `removed_args` are gone, beside the
-    /// callees whose removals that relied on; nothing for a function MIR
-    /// does not declare. The callees it reads that were not prepared
+    /// callees whose removals that relied on; nothing for an undeclared
+    /// function. The callees it reads that were not prepared
     /// ([`Self::prepare`]), if any, are the inner error.
     fn census<'r>(
         &self,

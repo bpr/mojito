@@ -548,16 +548,16 @@ impl Checker {
         Ok(result)
     }
 
-    /// Type ``__mlir_op.`lit.mojo.version.major`()`` (or `.minor`,
-    /// `.patch`), which upstream's `MojoVersion` spells: no attributes or
-    /// operands, and an `index` result the op folds to, the component of
-    /// [`mojito_types::mlir::MOJO_VERSION`]. It records that constant as
-    /// the parameter value MIR lowers.
-    /// Type ``__mlir_op.`pop.global_constant`[value=v]()``: the static,
-    /// read-only address of the compile-time value `v`, a `!kgen.pointer`
-    /// to `v`'s type, as upstream's op infers it. `v` is built as a
-    /// dependent expression, so a template's instance closes it. The op's
-    /// optional `alignment` attribute is outside the subset.
+    /// Type ``__mlir_op.`lit.mojo.version.major`()`` (or `.minor`, `.patch`),
+    /// which upstream's `MojoVersion` spells: no attributes or operands, and
+    /// an `index` result the op folds to, the component of
+    /// [`mojito_types::mlir::MOJO_VERSION`]. It records that constant as the
+    /// parameter value the emitter lowers. Type
+    /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static, read-only
+    /// address of the compile-time value `v`, a `!kgen.pointer` to `v`'s type,
+    /// as upstream's op infers it. `v` is built as a dependent expression, so
+    /// a template's instance closes it. The op's optional `alignment`
+    /// attribute is outside the subset.
     fn infer_global_constant_op(
         &self,
         span: &SourceSpan,

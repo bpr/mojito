@@ -1,10 +1,10 @@
 //! What an initializer's witness call constructs once its type closes.
 //!
-//! Upstream folds the `#kgen.get_witness` of a `T()`, `Ts[i]()`, `FT()`,
-//! or `T(copy=x)` wherever substitution closes its type. MIR's elaboration
-//! seam and the dialects' `inline-parametric` both fold it by
-//! [`initializer_construction`]: a scalar's zero, a call of the member the
-//! struct's conformance records, or a copy of the source's value.
+//! Upstream folds the `#kgen.get_witness` of a `T()`, `Ts[i]()`, `FT()`, or
+//! `T(copy=x)` wherever substitution closes its type. The elaborator and
+//! `inline-parametric` both fold it by [`initializer_construction`]: a
+//! scalar's zero, a call of the member the struct's conformance records, or a
+//! copy of the source's value.
 
 use crate::lifecycle_rules::initializer_arguments;
 use crate::value::Const;

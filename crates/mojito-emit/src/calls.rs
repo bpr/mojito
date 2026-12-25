@@ -108,9 +108,9 @@ use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
-use mojito_ir::value::MirWitness;
+use mojito_ir::value::GetWitness;
 use mojito_ir::{
-    Const, MirPlace, Proj, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
+    Const, Place, Proj, StoredHandle, UseMode, place_handle_ty, place_holds_reference,
     place_value_ty, stored_handle,
 };
 use mojito_symbol::symbol::OverloadLookup;
@@ -771,7 +771,7 @@ impl Emitter<'_> {
             _ => return self.refuse("call.keywords"),
         };
         let ty = initializer.ty.clone();
-        let witness = MirWitness {
+        let witness = GetWitness {
             ty: ty.clone(),
             trait_name: initializer.trait_name.clone(),
             requirement: initializer.requirement.clone(),
@@ -816,12 +816,12 @@ impl Emitter<'_> {
     }
 
     /// The `kgen.call_param` callee of `witness`, carrying `gap`: its
-    /// `#kgen.get_witness`, with the signature of the requirement it
-    /// names, as the import builds it of a `call.param`.
+    /// `#kgen.get_witness`, with the signature of the requirement it names, as
+    /// the import builds it of a `kgen.call_param`.
     pub fn witness_call_target(
         &self,
         ctx: &Context,
-        witness: &MirWitness,
+        witness: &GetWitness,
         gap: CallParamAttr,
     ) -> Result<CallTarget, EmitError> {
         let Some(signature) = witness_signature(ctx, self.declarations, witness)
@@ -1172,7 +1172,7 @@ impl Emitter<'_> {
     /// allow: a `read` parameter's storage, or a place reached through an
     /// immutable `ref` binding, lends an immutable one, and a place rooted at
     /// the frame's own `ref` parameter lends its origin binder's mutability.
-    pub fn place_handle_ty(&self, place: &MirPlace, wanted: Mutability) -> Result<Ty, EmitError> {
+    pub fn place_handle_ty(&self, place: &Place, wanted: Mutability) -> Result<Ty, EmitError> {
         let binds_root = self.ref_bindings.contains(&place.root);
         let immutable_root = binds_root
             && matches!(
@@ -1190,7 +1190,7 @@ impl Emitter<'_> {
                 .cloned()
                 .unwrap_or(wanted)
         };
-        match mir_place_handle_ty(place, binds_root, Some(mutability)) {
+        match place_handle_ty(place, binds_root, Some(mutability)) {
             Some(ty) => Ok(ty),
             None => self.refuse("arg.untyped_place"),
         }
@@ -1270,15 +1270,15 @@ impl Emitter<'_> {
             && node.op.result() == Some(ResultConvention::Slot)
     }
 
-    /// The reference `ref` binding `place`'s slot holds, passed at
-    /// `location` to a parameter that wants it as mutable as `wanted`: the
-    /// stored handle's `ref.make` ([`mojito_ir::stored_handle`]). It has no
-    /// recorded place, since it is the slot's value rather than an address
-    /// of the slot.
+    /// The reference `ref` binding `place`'s slot holds, passed at `location`
+    /// to a parameter that wants it as mutable as `wanted`: the stored
+    /// handle's `mojito.ref_make` ([`mojito_ir::stored_handle`]). It has no
+    /// recorded place, since it is the slot's value rather than an address of
+    /// the slot.
     pub fn stored_handle_operand(
         &mut self,
         ctx: &mut Context,
-        (place, wanted): (&MirPlace, Mutability),
+        (place, wanted): (&Place, Mutability),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let Some(StoredHandle {
@@ -1300,7 +1300,7 @@ impl Emitter<'_> {
 
     /// Whether `place` is the whole of one of the frame's reference
     /// parameters, reached through nothing.
-    pub fn whole_reference_parameter(&self, place: &MirPlace) -> bool {
+    pub fn whole_reference_parameter(&self, place: &Place) -> bool {
         (place.root as usize) < self.n_params
             && place.is_whole_root()
             && place.through.is_none()
@@ -1523,7 +1523,7 @@ impl Emitter<'_> {
     pub fn addressed_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let origin = (location, place.root);
@@ -2055,7 +2055,7 @@ impl Emitter<'_> {
     pub fn addressed_read(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         if place_holds_reference(place, self.ref_bindings.contains(&place.root)) {
@@ -2093,7 +2093,7 @@ impl Emitter<'_> {
     /// Whether a reference reaches `place`: a `ref` binding it is reached
     /// through, or a root that is a `ref` binding or a reference
     /// parameter.
-    fn reference_reaches(&self, place: &MirPlace) -> bool {
+    fn reference_reaches(&self, place: &Place) -> bool {
         place.through.is_some()
             || self.aliases.contains_key(&place.root)
             || self.runtime_aliases.contains(&place.root)
@@ -2328,7 +2328,7 @@ impl Emitter<'_> {
             slot
         };
         let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let taken = if !reads {
             if by_address {
                 return self.refuse("arg.materialized");
@@ -2471,7 +2471,7 @@ impl Emitter<'_> {
         let slot = self.hidden_slot(ctx, value, (&format!("{ARG_LOAN_SLOT}{reg}"), &ty))?;
         self.establish_loans(ctx, slot, &loans, &location)?;
         self.aggregate_loans.insert(slot, loans);
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let read = if addressed {
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, (&location, slot))?
@@ -2537,7 +2537,7 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         let op = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
         self.in_region(ctx, (op, 0), |this, ctx| {
-            let place = MirPlace::root(slot, Some(ty.clone()));
+            let place = Place::root(slot, Some(ty.clone()));
             let (reference, attr, steps) = this.place_operand(ctx, &place)?;
             let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
             this.define_after_steps(ctx, steps, marked, &[]);

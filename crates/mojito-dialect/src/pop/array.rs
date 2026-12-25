@@ -3,13 +3,12 @@
 //! They are `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and
 //! `pop.array.replace`, spelled `pop.array_create`, `pop.array_repeat`,
 //! `pop.array_get`, and `pop.array_replace` as Pliron's op names are
-//! identifiers. Upstream declares each `Pure`; each declares its MIR core
-//! row's effects ([`MemoryEffectsInterface`]), the read and the replace
-//! `MAY_TRAP` as MIR's rows keep a bound check. An element's type is
-//! upstream's `ArrayElementType`, read as MIR's verifier reads one
-//! ([`accessible_as`]). A get's or a replace's index is upstream's
-//! `index`-typed attribute, as a `kgen.struct_extract`'s is, its MIR
-//! constant form the `mojito_index_form` gap.
+//! identifiers. Upstream declares each `Pure`; here the read and the replace
+//! may trap ([`MemoryEffectsInterface`]), on an index out of bounds. An
+//! element's type is upstream's `ArrayElementType`, compared by
+//! [`accessible_as`]. A get's or a replace's index is upstream's `index`-typed
+//! attribute, as a `kgen.struct_extract`'s is, its constant form the
+//! `mojito_index_form` gap.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -25,6 +24,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_types::types::TyKind;
 
@@ -58,15 +58,15 @@ impl ArrayCreateOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ArrayCreateOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "array.create"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ArrayCreateOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -110,8 +110,8 @@ impl Verify for ArrayCreateOp {
     }
 }
 
-/// `pop.array.repeat`: an array holding its operands, repeated in order
-/// until it is full. MIR's `array.repeat` repeats one value.
+/// `pop.array.repeat`: an array holding its operands, repeated in order until
+/// it is full. The op here repeats one value.
 #[pliron_op(
     name = "pop.array_repeat",
     format,
@@ -128,15 +128,15 @@ impl ArrayRepeatOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ArrayRepeatOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "array.repeat"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ArrayRepeatOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -158,8 +158,8 @@ impl Verify for ArrayRepeatOp {
     }
 }
 
-/// `pop.array.get`: element `index` of its array operand. MIR's
-/// `array.get` result is the element's owned value.
+/// `pop.array.get`: element `index` of its array operand. The result here is
+/// the element's owned value.
 #[pliron_op(
     name = "pop.array_get",
     format,
@@ -195,15 +195,15 @@ impl ArrayGetOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ArrayGetOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "array.get"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::MAY_TRAP
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ArrayGetOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -275,21 +275,21 @@ impl ArrayReplaceOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ArrayReplaceOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "array.replace"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::MAY_TRAP
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ArrayReplaceOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// Upstream's `AllTypesMatch` between the array and the result (as MIR's
-/// verifier compares them), `ArrayElementType` over the value, its
-/// `AttrOfType<Index>` index, and its verifier's bound.
+/// Upstream's `AllTypesMatch` between the array and the result,
+/// `ArrayElementType` over the value, its `AttrOfType<Index>` index, and its
+/// verifier's bound.
 impl Verify for ArrayReplaceOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let op = self.get_operation().deref(ctx);

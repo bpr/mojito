@@ -36,7 +36,7 @@ This is the single span representation used by:
 
 - the lexer, which stamps every token
 - the parser, which stamps AST expressions and statements
-- later MIR diagnostics, which map generated temporaries back to source
+- later ownership diagnostics, which map generated temporaries back to source
 
 The key idea is simple: the lexer owns byte offsets, and the parser preserves
 them when building AST nodes.
@@ -47,7 +47,7 @@ One practical lesson from this codebase: spans should have been added earlier.
 
 It is tempting to follow YAGNI and keep the first parser AST span-free. For this
 project, that was a false economy. Once later stages needed good diagnostics,
-especially MIR ownership errors, adding spans after the AST and parser were
+especially ownership errors, adding spans after the AST and parser were
 already established caused a fair amount of mechanical churn. Every token,
 expression builder, statement wrapper, and test expectation had to be revisited.
 

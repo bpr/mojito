@@ -36,7 +36,7 @@ use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::slots::MATERIALIZED_SLOT;
-use mojito_ir::{MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirPlace, Proj, Reg};
+use mojito_ir::{InteriorOrigin, IntrinsicSubscript, Place, PlaceLoan, Proj, Reg};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::{Ty, TyKind};
@@ -49,7 +49,7 @@ use crate::write_backs::write_back;
 /// The slot a reference to operand `place`, built where the operand lies,
 /// originates in: the `ref` binding the place is reached through, else its
 /// root.
-pub fn read_origin(place: &MirPlace) -> VarId {
+pub fn read_origin(place: &Place) -> VarId {
     place.through.unwrap_or(place.root)
 }
 
@@ -58,7 +58,7 @@ impl Emitter<'_> {
     /// slot, or the place a `ref` binding of it aliases, reached through the
     /// binding; then a field step per member, typed as HIR's place types it,
     /// else as the check does.
-    pub fn place(&mut self, expression: &HirExpr) -> Result<MirPlace, EmitError> {
+    pub fn place(&mut self, expression: &HirExpr) -> Result<Place, EmitError> {
         self.place_in(None, expression)
     }
 
@@ -67,11 +67,7 @@ impl Emitter<'_> {
     /// its hidden slot ([`Self::reference_result_place`]), is the base of the
     /// field steps below it, and so is the element a written-back subscript
     /// loads ([`Self::write_back_place`]).
-    pub fn lvalue(
-        &mut self,
-        ctx: &mut Context,
-        expression: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    pub fn lvalue(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<Place, EmitError> {
         self.place_in(Some(ctx), expression)
     }
 
@@ -273,7 +269,7 @@ impl Emitter<'_> {
     pub fn place_operand(
         &self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
     ) -> Result<(Value, PlaceAttr, Vec<Ptr<Operation>>), EmitError> {
         let root = self.slot(place.root)?;
         let mut steps = Vec::new();
@@ -301,7 +297,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         reference: VarId,
-        loans: &[MirLoan],
+        loans: &[PlaceLoan],
         site: &SourceSpan,
     ) -> Result<(), EmitError> {
         let Some(first) = loans.first() else {
@@ -320,9 +316,9 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         reference: VarId,
-        loans: &[MirLoan],
+        loans: &[PlaceLoan],
         (site, origin): (&SourceSpan, VarId),
-        dest_interior: Option<&MirInteriorOrigin>,
+        dest_interior: Option<&InteriorOrigin>,
     ) -> Result<(), EmitError> {
         let marker = self.fresh(site, Some(origin));
         let (mut places, mut roots, mut steps, mut payloads) =
@@ -361,7 +357,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         reference: VarId,
-        loans: Vec<MirLoan>,
+        loans: Vec<PlaceLoan>,
     ) -> Result<(), EmitError> {
         let Some(first) = loans.first() else {
             return Ok(());
@@ -405,10 +401,10 @@ impl Emitter<'_> {
             .tables
             .expression(self.handled(object).node)
             .and_then(|node| node.ty.as_ref());
-        let Some(intrinsic) = object_ty.and_then(MirIntrinsicSubscript::of) else {
+        let Some(intrinsic) = object_ty.and_then(IntrinsicSubscript::of) else {
             return self.refuse("expr.Index");
         };
-        if intrinsic == MirIntrinsicSubscript::VariadicStorage {
+        if intrinsic == IntrinsicSubscript::VariadicStorage {
             let place = self.lvalue(ctx, expression)?;
             let ty = place.ty.clone().unwrap_or(ty);
             let loaded = self.fresh(&location, Some(place.root));
@@ -443,13 +439,13 @@ impl Emitter<'_> {
     }
 
     /// The place name node `node`, whose slot is `slot`, roots.
-    pub fn slot_place(&mut self, slot: VarId, node: &CheckedExpr) -> MirPlace {
+    pub fn slot_place(&mut self, slot: VarId, node: &CheckedExpr) -> Place {
         if let Some(loan) = self.aliases.get(&slot) {
             let mut place = loan.place.clone();
             place.through = Some(slot);
             return place;
         }
-        let mut place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
+        let mut place = Place::root(slot, self.slot_tys.get(&slot).cloned());
         if place.root_ty.is_none() {
             let ty = node
                 .binding
@@ -472,7 +468,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: Option<&mut Context>,
         expression: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let (used, borrow) = self.used(expression, "place")?;
         let Some(node) = self.tables.expression(used.node) else {
             return self.refuse("expr.unchecked");
@@ -500,7 +496,7 @@ impl Emitter<'_> {
                 let Some(slot) = self.owner_slots.get(&temporary.owner).copied() else {
                     return self.refuse("place.materialized");
                 };
-                Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))
+                Ok(Place::root(slot, self.slot_tys.get(&slot).cloned()))
             }
             CheckedOp::Member { field, .. } => {
                 let Some(object) = used.children.first() else {
@@ -642,7 +638,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         object: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let (used, _) = self.used(object, "place")?;
         let slot = if let Some(slot) = self.own_result_slot(ctx, object)? {
             slot
@@ -656,7 +652,7 @@ impl Emitter<'_> {
                 },
             }
         };
-        Ok(MirPlace::root(slot, self.slot_tys.get(&slot).cloned()))
+        Ok(Place::root(slot, self.slot_tys.get(&slot).cloned()))
     }
 
     /// The place of `object`, a member's object the check materialized as
@@ -669,7 +665,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         object: &HirExpr,
         temporary: MaterializedTemporary,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let (slot, _) = self.stored_temporary(ctx, object, temporary)?;
         self.hidden_place(slot)
     }
@@ -697,7 +693,7 @@ impl Emitter<'_> {
     /// aliases, reached through the binding, else its slot, typed as the walk
     /// typed it, else as HIR's place for the name, which the check gives a
     /// name it bound, else as the name reads.
-    fn name_place(&mut self, node: &CheckedExpr) -> Result<MirPlace, EmitError> {
+    fn name_place(&mut self, node: &CheckedExpr) -> Result<Place, EmitError> {
         let slot = self.local_slot(node)?;
         Ok(self.slot_place(slot, node))
     }
@@ -707,7 +703,7 @@ impl Emitter<'_> {
     fn interior_operand(
         &self,
         ctx: &Context,
-        interior: Option<&MirInteriorOrigin>,
+        interior: Option<&InteriorOrigin>,
         roots: &mut Vec<Value>,
     ) -> Result<OptionalPath, EmitError> {
         let Some(interior) = interior else {

@@ -22,10 +22,9 @@
 //! bounds-checks is not moved, since moving it out of an arm not taken, or
 //! out of a loop that never runs, would trap where the program does not.
 //!
-//! A raising call's value results are those of MIR's call, which the
-//! `hlcf.if` on its raise flag decides, so nothing moves to a point between
-//! the two, where the exported call's results would be read undefined. MIR
-//! names no register for the flag itself, so nothing reading it moves.
+//! A raising call's value results are decided by the `hlcf.if` on its raise
+//! flag, so nothing moves to a point between the two, where they would be read
+//! undefined. The flag itself has no name, so nothing reading it moves.
 //!
 //! An op moves only when its one result is of a register-passable trivial
 //! type ([`TrivialTypes`]) or a `!lit.ref`, as `cse` merges only such a

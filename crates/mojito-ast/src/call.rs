@@ -1,11 +1,10 @@
 //! Phase-neutral function-call argument binding.
 //!
-//! Checking, MIR declaration lowering, and runtime frame construction share
-//! this structural contract. It deliberately knows nothing about types or
-//! values; each phase interprets the matched slots. The error adaptations
-//! kept here are `MatchError::into_type_error` and
-//! `ParamMatchError::into_type_error`, the checker-facing renderings that
-//! must live beside the types they convert.
+//! Checking, the declaration pass, and runtime frame construction share this
+//! structural contract. It deliberately knows nothing about types or values;
+//! each phase interprets the matched slots. The error adaptations kept here
+//! are `MatchError::into_type_error` and `ParamMatchError::into_type_error`,
+//! the checker-facing renderings that must live beside the types they convert.
 
 use crate::ast::{DeclaredParam, ExprKind, ParamArg, ParamKind};
 use mojito_common::error::TypeError;

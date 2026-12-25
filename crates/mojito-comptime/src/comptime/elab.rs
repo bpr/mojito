@@ -16,8 +16,8 @@ pub(super) fn block(stmts: &[Stmt], packs: Packs<'_>) -> Vec<Stmt> {
     let mut element_aliases: HashMap<String, Expr> = HashMap::new();
     for stmt in stmts {
         // `comptime T = Ts[i]` over a template's own type pack is the
-        // dependent element it denotes: later statements spell it
-        // `Ts[i]`, and the elaborator below MIR closes it per instance.
+        // dependent element it denotes: later statements spell it `Ts[i]`, and
+        // the elaborator closes it per instance.
         if let Some(packs) = packs
             && let Some((name, element)) =
                 pack_element_alias(&stmt.kind, &|base| packs.contains(base))
@@ -44,10 +44,10 @@ pub(super) fn block(stmts: &[Stmt], packs: Packs<'_>) -> Vec<Stmt> {
     out
 }
 
-/// One statement with every body it holds elaborated. A `comptime`
-/// declaration of any scope, and a `comptime if`, `comptime for`, or
-/// `comptime match`, is the check's as written: it binds every parameter
-/// expression, and the elaborator below MIR evaluates each one.
+/// One statement with every body it holds elaborated. A `comptime` declaration
+/// of any scope, and a `comptime if`, `comptime for`, or `comptime match`, is
+/// the check's as written: it binds every parameter expression, and the
+/// elaborator evaluates each one.
 fn elaborated_stmt(stmt: &Stmt, packs: Packs<'_>) -> Stmt {
     let kind = match &stmt.kind {
         // A module-scope `comptime if`, `comptime for`, or `comptime match`

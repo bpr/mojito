@@ -40,6 +40,7 @@ use pliron::verify_err;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_checked::declarations::struct_instance_in;
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_ir::type_facts::types_compatible;
 use mojito_types::types::{
@@ -156,15 +157,15 @@ impl StructCreateOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StructCreateOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "struct.create"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for StructCreateOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -233,10 +234,11 @@ impl Verify for StructCreateOp {
     }
 }
 
-/// `kgen.struct.extract`: element `index` of its literal struct operand.
-/// The index is upstream's `index`-typed attribute, a closed constant or a
-/// parameter expression a template's instance closes; MIR's constant form
-/// beyond the value is the `mojito_index_form` gap. It is `Pure`.
+/// `kgen.struct.extract`: element `index` of its literal struct operand. The
+/// index is upstream's `index`-typed attribute, a closed constant or a
+/// parameter expression a template's instance closes; the
+/// [`Const`](mojito_ir::Const) form beyond the value is the
+/// `mojito_index_form` gap. It is `Pure`.
 #[pliron_op(
     name = "kgen.struct_extract",
     format,
@@ -288,15 +290,15 @@ impl StructExtractOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StructExtractOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "struct.extract"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for StructExtractOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -327,11 +329,10 @@ impl FoldInterface for StructExtractOp {
     }
 }
 
-/// Upstream's verifier: the operand is a literal struct, the index an
-/// `index` (or MIR's `Int`) ([`index_value`]), and a known
-/// index into a closed struct is in bounds and yields its element (a
-/// reference to its referent, through a reference pack, as MIR's
-/// `verify_struct_extract` compares references by referent).
+/// Upstream's verifier: the operand is a literal struct, the index an `index`
+/// (or the `Int` struct) ([`index_value`]), and a known index into a closed
+/// struct is in bounds and yields its element (a reference to its referent,
+/// through a reference pack, compared by referent).
 impl Verify for StructExtractOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let container = self.get_operand(ctx).get_type(ctx);
@@ -384,8 +385,7 @@ impl StructConcatOp {
     }
 }
 
-/// Upstream's op is `Pure`; MIR's `kgen.struct.concat` has no core row,
-/// as the elaborator expands it.
+/// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for StructConcatOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
@@ -475,8 +475,7 @@ impl StructLoadIndirectOp {
     }
 }
 
-/// Upstream's op is `Pure`; MIR's `kgen.struct.load_indirect` has no core
-/// row, as the elaborator expands it.
+/// Upstream's op is `Pure`; the elaborator expands it.
 #[op_interface_impl]
 impl SideEffects for StructLoadIndirectOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
@@ -532,8 +531,8 @@ impl Verify for StructLoadIndirectOp {
     }
 }
 
-/// The value of `op`'s `index` constant: upstream's `AttrOfType<Index>`
-/// (or MIR's `Int`, as `kgen.source_loc`'s count is), `None` while a
+/// The value of `op`'s `index` constant: upstream's `AttrOfType<Index>` (or
+/// the `Int` struct, as `kgen.source_loc`'s count is), `None` while a
 /// template's parameter leaves it open.
 pub(crate) fn index_value(
     op: &dyn Op,
@@ -560,13 +559,12 @@ pub(crate) fn index_value(
 /// Check each `kgen.struct_create` of a nominal `!lit.struct` beneath
 /// `module` against the declaration its type names.
 ///
-/// MLIR's symbol-use verification resolves the symbol, and MIR's
-/// `verify_struct_creation` judges the creation: one operand per field,
-/// and, for a concrete instance, each operand of its field's type
-/// (`types_compatible`). The declaration is a closed instance's own or
-/// else its template's ([`struct_instance_in`]): a `lit.struct_decl` of
-/// the module, or else a struct of the `package` it links, read as MIR's
-/// verifier reads it through `Declarations::imported`.
+/// MLIR's symbol-use verification resolves the symbol, and the creation is
+/// judged against it: one operand per field, and, for a concrete instance,
+/// each operand of its field's type (`types_compatible`). The declaration is a
+/// closed instance's own or else its template's ([`struct_instance_in`]): a
+/// `lit.struct_decl` of the module, or else a struct of the `package` it
+/// links.
 pub fn verify_struct_creations(
     ctx: &Context,
     module: ModuleOp,
@@ -593,8 +591,7 @@ pub fn verify_struct_creations(
 }
 
 /// Whether `elements` is a list still open: one pack spread, or one list
-/// computed from packs, as MIR's verifier reads one
-/// (`mojito_types::types::pack_spread`, `list_spread`).
+/// computed from packs.
 fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
     let [element] = elements else {
         return false;
@@ -604,9 +601,9 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
     })
 }
 
-/// The values a literal struct of type `ty` holds, as MIR types: a
-/// `!kgen.struct`'s elements, or a reference to each referent of a
-/// reference pack (`mojito_types::types::literal_struct_elements`).
+/// The values a literal struct of type `ty` holds: a `!kgen.struct`'s
+/// elements, or a reference to each referent of a reference pack
+/// (`mojito_types::types::literal_struct_elements`).
 fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
     export_type(ctx, &ExportContext::default(), ty)
         .ok()
@@ -614,7 +611,7 @@ fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
         .and_then(literal_struct_elements)
 }
 
-/// Whether `ty` is upstream's `index`, or MIR's `Int`.
+/// Whether `ty` is upstream's `index`, or the `Int` struct.
 fn is_index(ctx: &Context, ty: TypeHandle) -> Result<bool> {
     Ok(ty.deref(ctx).is::<IndexType>() || ty == import_type(ctx, &Ty::int())?)
 }
@@ -647,9 +644,9 @@ fn nominal_creations(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<StructCrea
     }
 }
 
-/// The port of MIR's `verify_struct_creation` for the nominal `create`,
-/// its module's declarations' fields `declared` by MIR symbol, and its
-/// linked `package`'s read when the module declares none.
+/// Check the nominal `create` against its declaration, its module's
+/// declarations' fields `declared` by symbol, and its linked `package`'s read
+/// when the module declares none.
 fn verify_nominal_creation(
     ctx: &Context,
     create: StructCreateOp,

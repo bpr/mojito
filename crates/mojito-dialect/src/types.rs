@@ -1,4 +1,4 @@
-//! MIR types as Pliron types, each named after its upstream type.
+//! Types as Pliron types, each named after its upstream type.
 //!
 //! [`import_type`] maps a [`TyKind`] to its `kgen`, `lit`, `pop`, or
 //! builtin type, or to a `mojito` gap type where upstream has none;
@@ -237,9 +237,9 @@ impl From<ParamContext> for ExportContext {
     }
 }
 
-/// The MIR type `handle` stands for, interned in `params`. Every node below
-/// the root is rebuilt raw ([`Ty::new`]); a Pliron type outside the
-/// vocabulary [`import_type`] produces is refused by name.
+/// The [`Ty`] `handle` stands for, interned in `params`. Every node below the
+/// root is rebuilt raw ([`Ty::new`]); a Pliron type outside the vocabulary
+/// [`import_type`] produces is refused by name.
 pub fn export_type(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<Ty> {
     if let Some(exported) = params.types.borrow().get(&handle) {
         return Ok(exported.clone());
@@ -264,7 +264,7 @@ pub enum PayloadTyArg {
     },
 }
 
-/// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`. MIR keeps no
+/// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`. A [`Ty`] keeps no
 /// `!lit.origin`'s mutability here (R3068).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
@@ -346,7 +346,7 @@ pub fn export_ty_args(
         .collect()
 }
 
-/// `a` and `b` as MIR types, when both export.
+/// `a` and `b` as [`Ty`]s, when both export.
 pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option<(Ty, Ty)> {
     let params = ExportContext::default();
     export_type(ctx, &params, a)
@@ -388,7 +388,7 @@ fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Resu
             (8, Signedness::Unsigned) => TyKind::Ui8,
             _ => {
                 return input_err_noloc!(
-                    "`{}` is no MIR type: only `i1` and `ui8` are",
+                    "`{}` is no type a value has: only `i1` and `ui8` are",
                     handle.disp(ctx)
                 );
             }
@@ -499,7 +499,10 @@ fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Resu
     } else if let Some(generator) = read::<kgen::GeneratorType>(ctx, handle) {
         export_generator_kind(ctx, params, &generator)?
     } else {
-        return Err(input_error_noloc!("`{}` is no MIR type", handle.disp(ctx)));
+        return Err(input_error_noloc!(
+            "`{}` is no type a value has",
+            handle.disp(ctx)
+        ));
     };
     Ok(Ty::new(kind))
 }

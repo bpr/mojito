@@ -1,10 +1,10 @@
 //! Upstream POP's atomic ops (`POPOps.td`).
 //!
-//! They are `pop.atomic.rmw`, `pop.atomic.cmpxchg`, and `pop.fence`,
-//! spelled `pop.atomic_rmw` and `pop.atomic_cmpxchg` as Pliron's op names
-//! are identifiers, and an atomic `pop.load` or `pop.store`, the memory op
-//! carrying an `ordering` ([`crate::pop::memory`]). Together they are
-//! MIR's `atomic`, one op per `AtomicOp`.
+//! They are `pop.atomic.rmw`, `pop.atomic.cmpxchg`, and `pop.fence`, spelled
+//! `pop.atomic_rmw` and `pop.atomic_cmpxchg` as Pliron's op names are
+//! identifiers, and an atomic `pop.load` or `pop.store`, the memory op
+//! carrying an `ordering` ([`crate::pop::memory`]). There is one op per
+//! `AtomicOp`.
 //!
 //! An ordering is upstream's `#pop.atomic_ordering<…>`
 //! ([`AtomicOrderingAttr`]) when it is closed, and a template's
@@ -12,7 +12,7 @@
 //! denotes, which the elaborator closes per instance, with its constant
 //! form gap ([`Ordering`]). A `syncscope` is a constant typed
 //! `!kgen.string`, as upstream's `AttrOfType<KGEN_StringType>`. Each op
-//! declares MIR's `atomic` core row's effects ([`MemoryEffectsInterface`]).
+//! reads and writes ([`MemoryEffectsInterface`]).
 //!
 //! As the memory ops' gap (`docs/notes/hlcf-dialect.md` §Memory), an
 //! address is a `!lit.ref` or a `Pointer` as well as upstream's
@@ -42,6 +42,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ir::Const;
+use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
@@ -144,9 +145,9 @@ impl PayloadOrdering {
     }
 }
 
-/// `#pop.bin_op<…>`: upstream's `POP_AtomicBinOpAttr`, how a
-/// `pop.atomic_rmw` combines the held value with its operand. It holds
-/// the five combinations MIR spells of upstream's nine.
+/// `#pop.bin_op<…>`: upstream's `POP_AtomicBinOpAttr`, how a `pop.atomic_rmw`
+/// combines the held value with its operand. It holds five of upstream's nine
+/// combinations.
 #[pliron_attr(name = "pop.bin_op", format = "`<` $0 `>`", verifier = "succ")]
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
@@ -340,9 +341,8 @@ pub fn is_atomic_access(ctx: &Context, op: Ptr<Operation>) -> bool {
     ordering(ctx, op).is_some()
 }
 
-/// `pop.atomic.rmw`: the value its address operand 0 addresses, replaced
-/// by its `bin_op` of that value and operand 1, atomically. MIR's `atomic
-/// rmw.*`.
+/// `pop.atomic.rmw`: the value its address operand 0 addresses, replaced by
+/// its `bin_op` of that value and operand 1, atomically.
 #[pliron_op(
     name = "pop.atomic_rmw",
     format,
@@ -421,8 +421,8 @@ impl Verify for AtomicRmwOp {
 }
 
 /// `pop.atomic.cmpxchg`: where its address operand 0 addresses operand 1,
-/// store operand 2 there, atomically, yielding the held value beside
-/// whether it stored. MIR's `atomic cmpxchg` and `atomic cmpxchg.weak`.
+/// store operand 2 there, atomically, yielding the held value beside whether
+/// it stored.
 #[pliron_op(
     name = "pop.atomic_cmpxchg",
     format,
@@ -565,8 +565,7 @@ impl Verify for AtomicCmpxchgOp {
     }
 }
 
-/// `pop.fence`: the happens-before edges its `ordering` names. MIR's
-/// `atomic fence`.
+/// `pop.fence`: the happens-before edges its `ordering` names.
 #[pliron_op(
     name = "pop.fence",
     format,
@@ -601,20 +600,20 @@ impl Verify for FenceOp {
     }
 }
 
-/// Declare `$op`'s effects, MIR's `atomic` core row's.
+/// Declare `$op`'s effects: it reads and writes.
 macro_rules! atomic_effects {
     ($op:ident) => {
         #[op_interface_impl]
         impl MemoryEffectsInterface for $op {
-            fn core_mnemonic(&self) -> &'static str {
-                "atomic"
+            fn effects(&self, _ctx: &Context) -> Effects {
+                Effects::READS.with(Effects::WRITES)
             }
         }
 
         #[op_interface_impl]
         impl SideEffects for $op {
-            fn has_side_effects(&self, _ctx: &Context) -> bool {
-                side_effects(self.effects())
+            fn has_side_effects(&self, ctx: &Context) -> bool {
+                side_effects(self.effects(ctx))
             }
         }
     };

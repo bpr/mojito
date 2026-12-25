@@ -10,22 +10,19 @@
 //! `lit.load_consume` of the slot, and the death goes. A copy an owned
 //! parameter takes at its call's setup becomes the slot's forwarding; one
 //! bound to the call-result slot of an owned parameter hands the call the
-//! source itself, and one bound to the call-result slot of a read
-//! parameter lends it: the call's load re-roots at the source, whose span
-//! names the source as its origin, and the slot's deaths become the
-//! source's. A copy or a constant whose one use is its `mojito.drop_reg`
-//! goes with it. A register-passable copy read through a fresh
-//! `mojito.ref_make` of a whole slot reads the slot's place instead.
-//! The rules and their limits are MIR's, documented there; the two copies
-//! share [`mojito_ir::destructor_rules`].
+//! source itself, and one bound to the call-result slot of a read parameter
+//! lends it: the call's load re-roots at the source, whose span names the
+//! source as its origin, and the slot's deaths become the source's. A copy or
+//! a constant whose one use is its `mojito.drop_reg` goes with it. A
+//! register-passable copy read through a fresh `mojito.ref_make` of a whole
+//! slot reads the slot's place instead. The rules are those of
+//! [`mojito_ir::destructor_rules`].
 //!
-//! The rewrite is a peephole over MIR's instruction positions: a block's
-//! ops other than a place's steps, a slot's `lit.var_decl`, and its
-//! terminator. Every fact is read before the first edit, as MIR reads its
-//! facts of the function once, into a view of the body the rewrite then
-//! edits as MIR edits its instructions; the edits to the ops are made
-//! last ([`apply`]). A lent slot's deaths renamed are its whole
-//! `mojito.destroy`s, as MIR renames its `DropVar`s.
+//! The rewrite is a peephole over a block's positions: a block's ops other
+//! than a place's steps, a slot's `lit.var_decl`, and its terminator. Every
+//! fact is read before the first edit, into a view of the body the rewrite
+//! then edits; the edits to the ops are made last ([`apply`]). A lent slot's
+//! deaths renamed are its whole `mojito.destroy`s.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -53,7 +50,7 @@ use super::destructors::stores::slot_type;
 use super::facts::{Body, VarId, place_step, through};
 use super::loans::LoanFacts;
 use super::register_ends::RegisterEnds;
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::pog::OptionalNumber;
@@ -92,7 +89,7 @@ pub(super) fn plan(
     let declarations = body.reader.types.declarations();
     let mut mentions: HashMap<VarId, usize> = HashMap::new();
     let mut forwarded = HashSet::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         forwarded.extend(ends.forwarded(op).iter().copied());
         let named = loans
             .uses(op)
@@ -314,7 +311,7 @@ enum Form {
     DropPlace,
     Const(Value),
     DeclareVar(VarId),
-    /// A region op, its blocks in MIR's order.
+    /// A region op, its blocks in source order.
     Region {
         try_op: bool,
         blocks: Vec<Vec<Unit>>,
@@ -322,16 +319,13 @@ enum Form {
     Other,
 }
 
-/// One op standing for a MIR instruction, with what the rewrite reads of
-/// it.
+/// One op the rewrite reads, with what the rewrite reads of it.
 struct Unit {
     op: Ptr<Operation>,
     form: Form,
-    /// The registers it reads, its place's indices included, MIR's
-    /// `instruction_operand_regs`.
+    /// The registers it reads, its place's indices included.
     operands: Vec<Value>,
-    /// The slots it reads, MIR's `var_uses`; a `lit.try`'s are its
-    /// regions'.
+    /// The slots it reads; a `lit.try`'s are its regions'.
     uses: Vec<VarId>,
     /// The slot it defines whole.
     defines: Option<VarId>,
@@ -524,12 +518,11 @@ impl Reading<'_> {
         })
     }
 
-    /// The slot a call `op` consumes as its `deinit` receiver, and the
-    /// roots of the places its by-address operands retain, as MIR's
-    /// `retained_operand_places` reads them: a direct call's, and the
+    /// The slot a call `op` consumes as its `deinit` receiver, and the roots
+    /// of the places its by-address operands retain: a direct call's, and the
     /// receiver of a method whose declared receiver is `read`, a call's
-    /// operand 0 among them; any other receiver, which a `ref self` binds,
-    /// is not one.
+    /// operand 0 among them; any other receiver, which a `ref self` binds, is
+    /// not one.
     fn call_places(&self, op: Ptr<Operation>) -> Result<(Option<VarId>, Vec<VarId>)> {
         let ctx = self.ctx;
         let body = self.body;
@@ -574,7 +567,7 @@ impl Reading<'_> {
         Ok((consumed, retained))
     }
 
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn value_ty(&self, value: Value) -> Result<Ty> {
         self.body
             .reader
@@ -649,8 +642,7 @@ struct Lending {
 }
 
 impl Rewrite<'_> {
-    /// Rewrite `units` and the blocks of its region ops, those first, as
-    /// MIR's `rewrite_blocks` does.
+    /// Rewrite `units` and the blocks of its region ops, those first.
     fn blocks(&mut self, units: &mut Vec<Unit>) {
         for unit in units.iter_mut() {
             if let Form::Region { blocks, .. } = &mut unit.form {

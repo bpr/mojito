@@ -15,9 +15,8 @@
 //! the old value is initialized on every path, so every death it places is
 //! decided.
 //!
-//! An op is read where it stands for a MIR instruction: a place's steps
-//! take no step, and a death goes before the first step of the op it
-//! precedes, a copy of the write's own steps before its destruction.
+//! A place's steps take no step, and a death goes before the first step of the
+//! op it precedes, a copy of the write's own steps before its destruction.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,7 +43,7 @@ use super::super::loans::LoanFacts;
 use super::super::moves::observe_move_states;
 use super::super::values::DropValues;
 use super::splice::{At, Kill, Placed, first_step, located_at};
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
 use crate::kgen::pog::OptionalType;
@@ -91,7 +90,7 @@ pub(in super::super) fn plan(
         }
     }
     let mut points: Vec<(Ptr<Operation>, Vec<Placed>)> = Vec::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let Some(candidate) = candidates.get(&op).filter(|_| overwrites.contains(&op)) else {
             continue;
         };
@@ -129,7 +128,7 @@ pub(in super::super) fn apply(ctx: &mut Context, drops: StoreDrops) -> Result<()
     Ok(())
 }
 
-/// A write that may replace a value to destroy, MIR's `replaced_place`.
+/// A write that may replace a value to destroy.
 struct Candidate {
     /// The reference the destroyed place is reached through.
     reference: Value,
@@ -193,7 +192,7 @@ impl Stores<'_> {
         let slots = body.slots;
         let signature = body.reader.types.declarations().signature(&slots.symbol);
         let mut candidates = HashMap::new();
-        for op in mir_ordered_ops(ctx, function) {
+        for op in ordered_ops(ctx, function) {
             if !Operation::is_op::<RefStoreOp>(op, ctx) {
                 continue;
             }
@@ -399,9 +398,9 @@ pub(in super::super) fn slot_type(
         .transpose()
 }
 
-/// Whether the place a write `reference` reaches is a part the layout
-/// lays out in its root, MIR's `DropValues::defines_part`: an owned path
-/// of fields and closed elements, not reached through a reference.
+/// Whether the place a write `reference` reaches is a part the layout lays out
+/// in its root: an owned path of fields and closed elements, not reached
+/// through a reference.
 fn defines_part(
     body: &Body<'_>,
     values: &DropValues,
@@ -425,8 +424,8 @@ fn static_step(ctx: &Context, reference: Value) -> Option<bool> {
     ))
 }
 
-/// The ops of `block` strictly between `first` and `last` that stand for
-/// MIR instructions, when `first` comes before `last` in it.
+/// The ops of `block` strictly between `first` and `last` that are no place's
+/// steps, when `first` comes before `last` in it.
 fn ops_between(
     ctx: &Context,
     block: Ptr<BasicBlock>,

@@ -484,7 +484,7 @@ most:
 
 - Elaboration is the only new cost: 0.004 s, 0.016 s, and 0.273 s for the
   three programs, which reach 5, 29, and 182 concrete functions out of 911,
-  1,001, and 1,338 in MIR (`concrete_functions` beside `mir_functions` in
+  1,001, and 1,338 in MIR (`concrete_functions` beside `emitted_functions` in
   `--timings`).
 - The VM clones and indexes only the reachable graph, so `mir_clone` and
   `vm` shrink.

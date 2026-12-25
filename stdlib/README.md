@@ -47,7 +47,7 @@ point, as upstream's toolchain does.
   reallocs the buffer. `_get_copy(index)` is a library-private, non-overloaded
   value accessor used by nested collection implementations until a
   reference-returning subscript can retain its full selected-call contract as a
-  chained receiver/place in typed MIR. Ordinary public value reads already copy
+  chained receiver/place in the emitted ops. Ordinary public value reads already copy
   through the returned reference, explicit `ref` bindings retain the alias, and
   public indexing remains `__getitem__`.
 - `std/range.mojo` — current Mojo's private range family
@@ -406,7 +406,7 @@ live: mutating the mapping while a view is live is rejected, and value/entry
 yields are read-only (a conservative subset of upstream's mut-following
 value references).
 
-The register VM executes the ordinary MIR produced for these declarations;
+The register VM executes the ordinary ops produced for these declarations;
 `tests/self_host_test.rs` links and runs them. Public List/Tuple runtime variants
 have already been retired. The remaining private storage bridges are
 documented in the architecture and roadmap.

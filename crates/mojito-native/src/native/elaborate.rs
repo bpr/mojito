@@ -85,14 +85,13 @@
 //! (`Specializer::rebind_types_agree`). It runs after the loops are
 //! unrolled.
 //!
-//! A call passes a pack whole, as upstream's call passes the
-//! `VariadicPack`; a witness or method call keeps its spread when it
-//! becomes its member's call. Once the walk ends, and before the rebinds
-//! are discharged, the instance's packs are expanded by MIR's spread
-//! decision ([`spreads`]): each `kgen.struct_concat` of closed structs,
-//! each `kgen.struct_load_indirect` of a struct of pointers, and each pack
-//! an LLVM intrinsic call spreads, which is checked once it takes its
-//! elements.
+//! A call passes a pack whole, as upstream's call passes the `VariadicPack`; a
+//! witness or method call keeps its spread when it becomes its member's call.
+//! Once the walk ends, and before the rebinds are discharged, the instance's
+//! packs are expanded by one spread decision ([`spreads`]): each
+//! `kgen.struct_concat` of closed structs, each `kgen.struct_load_indirect` of
+//! a struct of pointers, and each pack an LLVM intrinsic call spreads, which
+//! is checked once it takes its elements.
 //!
 //! A parameter constant built at run time, a reflected name list read at
 //! an `Array`, is that construction instead
@@ -122,18 +121,17 @@
 //! A destroy through `Deinitable`'s witness, upstream's destructor call
 //! through a bound, is folded before the walk (`fold_destroy_witnesses`),
 //! minting its index constant past the template's registers, so a loop's
-//! clones copy it. Its witness type closes where the walk reaches it, and
-//! it lowers with the instance's lifecycle sites, before the drops: by the
-//! shared decision ([`Specializer::destroy_lowering`]) it becomes its
-//! destructor's `kgen.call`, as upstream's `concretizeCallee`
-//! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on
-//! the element read through it, or `none`. One left to destroy by its
-//! parts, of `Variant` storage, is written so
-//! ([`Specializer::storage_destruction`], [`by_parts`]): once every
-//! destroy is lowered and before the drops, its storage is read and each
-//! payload whose destroy runs code is destroyed under a `variant.is` test,
-//! through its destructor's call. Upstream makes those tests in library
-//! code (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
+//! clones copy it. Its witness type closes where the walk reaches it, and it
+//! lowers with the instance's lifecycle sites, before the drops: by the shared
+//! decision ([`Specializer::destroy_lowering`]) it becomes its destructor's
+//! `kgen.call`, as upstream's `concretizeCallee` (`KGENOps.cpp:769`) makes it
+//! the member's call, on the reference or on the element read through it, or
+//! `none`. One left to destroy by its parts, of `Variant` storage, is written
+//! so ([`Specializer::storage_destruction`], [`by_parts`]): once every destroy
+//! is lowered and before the drops, its storage is read and each payload whose
+//! destroy runs code is destroyed under a `kgen.variant_is` test, through its
+//! destructor's call. Upstream makes those tests in library code
+//! (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
 //!
 //! A construction through an initializer's witness (`T()`, `Ts[i]()`,
 //! `T(copy=x)`) is folded by the rule `inline-parametric` folds it by
@@ -198,7 +196,7 @@ use std::fmt;
 
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::mir_ordered_ops;
+use mojito_dialect::export::ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
@@ -1069,15 +1067,15 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     }
 
     /// Lower each lifecycle op the walk met to the call of the member its type
-    /// names in the instance, in turn: every destroy first, in MIR's order
+    /// names in the instance, in turn: every destroy first, in source order
     /// ([`Self::lower_destroy_site`]), then each one destroyed by its parts
     /// ([`Self::destroy_by_parts`]), then every drop
     /// ([`Self::lower_drop_site`]), then every copy and move (`lower_move`,
-    /// `lower_copy`),
-    /// then each copy constructor's call taking a memory-only value in a
-    /// register spilled (`address_copied_values`), then each site whose member
-    /// runs no code forwarded. A drop of a register the instance ends by its
-    /// parts, and a site naming a member it cannot call, are refused.
+    /// `lower_copy`), then each copy constructor's call taking a memory-only
+    /// value in a register spilled (`address_copied_values`), then each site
+    /// whose member runs no code forwarded. A drop of a register the instance
+    /// ends by its parts, and a site naming a member it cannot call, are
+    /// refused.
     fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let declarations = Declarations::default();
         let types = TrivialTypes::new(declarations);
@@ -1119,7 +1117,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             .into_iter()
             .partition(|(site, ..)| Operation::is_op::<CallParamOp>(*site, self.ctx));
         if !destroys.is_empty() {
-            let order: HashMap<Ptr<Operation>, usize> = mir_ordered_ops(self.ctx, instance)
+            let order: HashMap<Ptr<Operation>, usize> = ordered_ops(self.ctx, instance)
                 .into_iter()
                 .enumerate()
                 .map(|(position, op)| (op, position))
@@ -1134,8 +1132,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         self.destroy_by_parts(&mut rewriter, by_parts)?;
         // A copy of `Variant` storage naming no constructor whose copy runs
-        // code copies its payload by the constructor each alternative
-        // names, in MIR's order ([`Self::copy_by_parts`]).
+        // code copies its payload by the constructor each alternative names,
+        // in source order ([`Self::copy_by_parts`]).
         let (mut copies, named): (Vec<_>, Vec<_>) =
             named.into_iter().partition(|(site, ty, member)| {
                 member.is_none()
@@ -1144,7 +1142,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     && !self.specializer.copy_runs_no_code(ty)
             });
         if !copies.is_empty() {
-            let order: HashMap<Ptr<Operation>, usize> = mir_ordered_ops(self.ctx, instance)
+            let order: HashMap<Ptr<Operation>, usize> = ordered_ops(self.ctx, instance)
                 .into_iter()
                 .enumerate()
                 .map(|(position, op)| (op, position))
@@ -1383,12 +1381,12 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
     }
 
-    /// Mint the index constant of each destroy through `Deinitable`'s
-    /// witness `instance` holds, in MIR's order, before the walk: the
-    /// constants take the registers right past the template's, and every
-    /// register the walk counts follows them.
+    /// Mint the index constant of each destroy through `Deinitable`'s witness
+    /// `instance` holds, in source order, before the walk: the constants take
+    /// the registers right past the template's, and every register the walk
+    /// counts follows them.
     fn fold_destroy_witnesses(&mut self, instance: Ptr<Operation>) {
-        let calls: Vec<CallParamOp> = mir_ordered_ops(self.ctx, instance)
+        let calls: Vec<CallParamOp> = ordered_ops(self.ctx, instance)
             .into_iter()
             .filter_map(|op| destroy_witness(self.ctx, op))
             .collect();
@@ -1474,14 +1472,14 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     }
 
     /// Check each lane gather of `instance` once its types are concrete, in
-    /// MIR's order, as the pin's verifier checks them: a two-operand
+    /// source order, as the pin's verifier checks them: a two-operand
     /// `pop.simd_shuffle` with a known mask, and a `pop.array_get` or
     /// `pop.array_replace` with a known index. A broken bound fails the run
     /// ([`Specializer::check_shuffle`], [`Specializer::check_array_index`]).
     fn check_lane_gathers(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let ty = |value: Value| export_type(ctx, self.params, value.get_type(ctx)).ok();
-        for op in mir_ordered_ops(ctx, instance) {
+        for op in ordered_ops(ctx, instance) {
             let operation = op.deref(ctx);
             if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) {
                 let Some(Ok(LaneMask::Known(lanes))) = shuffle
@@ -3170,8 +3168,8 @@ fn applies(expr: &ParamExpr) -> bool {
     applies
 }
 
-/// Whether the copy or move `site`'s operand has its result's type, as MIR
-/// forwards only such a copy.
+/// Whether the copy or move `site`'s operand has its result's type, as only
+/// such a copy forwards.
 fn same_operand_type(ctx: &Context, site: Ptr<Operation>) -> bool {
     let operation = site.deref(ctx);
     operation.get_operand(0).get_type(ctx) == operation.get_result(0).get_type(ctx)

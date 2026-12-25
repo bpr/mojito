@@ -5,10 +5,10 @@ use mojito_ir::effects::Effects;
 
 use crate::effects::tests::case_declares;
 
-/// Each op declares its core row's effects, and only a store and a lifetime
+/// Each op declares its effects, and only a store and a lifetime
 /// marker are kept when nothing reads them.
 #[test]
-fn each_op_declares_its_core_rows_effects() {
+fn each_op_declares_its_effects() {
     case_declares("pop/memory", |op| match op {
         "pop.stack_allocation" => (Effects::ALLOCATES, true),
         "pop.stack_alloc_lifetime_start" => (Effects::ALLOCATES, false),

@@ -15,16 +15,15 @@
 //! parameter index) or a `mojito.ref_project`
 //! ([`crate::mojito::slot::RefProjectOp`]). An access op stands for:
 //!
-//! - MIR's `var.use`, with a [`VarUseAttr`]: a copy or a borrow is a
-//!   `lit.ref.load` of the slot, a move or a forward its
-//!   `lit.load.consume`;
-//! - MIR's `place.load` and `place.move`, with a [`PlaceAttr`]: a
-//!   `lit.ref.load` and a `lit.load.consume` of the place;
-//! - MIR's `var.store`, with a [`VarStoreAttr`], and `place.store`, with
-//!   a [`PlaceAttr`]: a `lit.ref.store` into the slot or the place;
-//! - MIR's `ref.read` and `ref.write`, carrying neither: a `lit.ref.load`
-//!   and a `lit.ref.store` through a reference that is no place's, as
-//!   upstream's are.
+//! - a use of a slot, with a [`VarUseAttr`]: a copy or a borrow is a
+//!   `lit.ref.load` of the slot, a move or a forward its `lit.load.consume`;
+//! - a read or a move of a place, with a [`PlaceAttr`]: a `lit.ref.load` and a
+//!   `lit.load.consume` of the place;
+//! - a write of a slot, with a [`VarStoreAttr`], or of a place, with a
+//!   [`PlaceAttr`]: a `lit.ref.store` into the slot or the place;
+//! - a read or a write carrying neither: a `lit.ref.load` and a
+//!   `lit.ref.store` through a reference that is no place's, as upstream's
+//!   are.
 //!
 //! The language's rules about these accesses stay in the ownership
 //! analyses; the verifiers check each op's shape and that its value has
@@ -36,7 +35,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::pliron_op;
+use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::printable::Printable;
@@ -47,7 +46,7 @@ use pliron::verify_err;
 
 use mojito_ir::effects::{Effects, var_use_effects};
 
-use crate::effects::core_effects;
+use crate::effects::MemoryEffectsInterface;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
@@ -62,8 +61,7 @@ use crate::mojito::slot::{
     referent, verify_reference_step,
 };
 
-/// What a `lit` access op stands for: a slot's `var.use` or `var.store`,
-/// or a place's access.
+/// What a `lit` access op accesses: a slot, by a use or a store, or a place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Access {
     Use(VarUseAttr),
@@ -148,9 +146,8 @@ impl VarDeclOp {
     }
 }
 
-/// VA1 to VA4: the slot carries its name, is a reference, sits in the
-/// entry block of a body keeping its slots, as MIR's slot table is the
-/// function's, and holds a reference when it binds one.
+/// VA1 to VA4: the slot carries its name, is a reference, sits in the entry
+/// block of a body keeping its slots, and holds a reference when it binds one.
 impl Verify for VarDeclOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         if self.var(ctx).is_none() {
@@ -209,11 +206,13 @@ impl RefLoadOp {
         Access::set_on(access, ctx, op.get_operation());
         op
     }
+}
 
-    /// What the load may do, by the core row of the MIR form it stands
-    /// for: a slot's `var.use`, a place's `place.load`, or a `ref.read`.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        carried_effects(ctx, self.get_operation(), "place.load", Some("ref.read"))
+/// The load reads.
+#[op_interface_impl]
+impl MemoryEffectsInterface for RefLoadOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        load_effects(ctx, self.get_operation(), Effects::READS)
     }
 }
 
@@ -250,11 +249,17 @@ impl LoadConsumeOp {
         access.set(ctx, op.get_operation());
         op
     }
+}
 
-    /// What the move may do, by the core row of the MIR form it stands
-    /// for: a slot's `var.use` or a place's `place.move`.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        carried_effects(ctx, self.get_operation(), "place.move", None)
+/// The move reads the storage and ends its value.
+#[op_interface_impl]
+impl MemoryEffectsInterface for LoadConsumeOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        load_effects(
+            ctx,
+            self.get_operation(),
+            Effects::READS.with(Effects::WRITES),
+        )
     }
 }
 
@@ -284,12 +289,12 @@ impl RefStoreOp {
         Access::set_on(access, ctx, op.get_operation());
         op
     }
+}
 
-    /// What the write may do, by the core row of the MIR form it stands
-    /// for: a slot's `var.store`, a place's `place.store`, or a
-    /// `ref.write`.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        carried_effects(ctx, self.get_operation(), "place.store", Some("ref.write"))
+#[op_interface_impl]
+impl MemoryEffectsInterface for RefStoreOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::WRITES
     }
 }
 
@@ -397,21 +402,12 @@ pub enum GerElement {
     Index(GepIndex),
 }
 
-/// What the access op `op` may do, by the core row of the MIR form its
-/// access stands for: `var.use` in its mode, `var.store`, the place's row
-/// `place`, or, carrying none, the reference's row `through`.
-fn carried_effects(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    place: &str,
-    through: Option<&str>,
-) -> Effects {
-    match (&Access::carried(ctx, op)[..], through) {
-        ([Access::Use(attr)], _) => var_use_effects(attr.mode.export()),
-        ([Access::Store(_)], _) => core_effects("var.store"),
-        ([Access::Place(_)], _) => core_effects(place),
-        ([], Some(through)) => core_effects(through),
-        _ => Effects::ANY,
+/// What the load `op` may do: what a use of a slot in its mode does, when it
+/// carries one, and `effects` through any other reference.
+fn load_effects(ctx: &Context, op: Ptr<Operation>, effects: Effects) -> Effects {
+    match Access::carried(ctx, op)[..] {
+        [Access::Use(ref attr)] => var_use_effects(attr.mode.export()),
+        _ => effects,
     }
 }
 

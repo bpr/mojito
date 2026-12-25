@@ -1,11 +1,9 @@
-//! The splice of drop elaboration's deaths, MIR's `Splice` and
-//! `BlockReplay`: where each value the walk found dying dies, read off a
-//! generator's ops as [`Edit`]s, and the ops those edits insert
-//! ([`apply`]).
+//! The splice of drop elaboration's deaths: where each value the walk found
+//! dying dies, read off a generator's ops as [`Edit`]s, and the ops those
+//! edits insert ([`apply`]).
 //!
-//! A death after an op takes the op's location, as `MirOp::located`
-//! places a drop; a death at a region's entry or at the function's entry
-//! is unlocated.
+//! A death after an op takes the op's location; a death at a region's entry or
+//! at the function's entry is unlocated.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,7 +39,7 @@ use mojito_checked::declarations::Signature;
 use mojito_ir::loan_lattice::LoanGenerationState;
 use mojito_ir::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
 use mojito_ir::value_set::{DenseSet, ValueRef, droppable_root, overlap};
-use mojito_ir::{MirPlace, OwnedStep, Proj};
+use mojito_ir::{OwnedStep, Place, Proj};
 
 /// The edits drop elaboration makes to one body: where its deaths go, and
 /// which of its slots are `deinit` parameters, whose whole death ends them
@@ -140,9 +138,8 @@ pub(in super::super) fn apply(
 
 /// One edit of a body.
 pub(in super::super) enum Edit {
-    /// A block's ops standing for MIR instructions, and its region ops,
-    /// with the deaths among them: each after the op before it, or before
-    /// the first step of the op after it.
+    /// A block's ops, and its region ops, with the deaths among them: each
+    /// after the op before it, or before the first step of the op after it.
     Block {
         block: Ptr<BasicBlock>,
         items: Vec<Item>,
@@ -213,7 +210,7 @@ pub(super) enum Kill {
     /// An owned value, `mojito.drop_reg`.
     Register(Value),
     /// An owned part of a slot, `mojito.destroy` of its place.
-    Part { slot: Value, place: MirPlace },
+    Part { slot: Value, place: Place },
     /// A rewritten parameter's whole referent, `mojito.destroy` of its
     /// place through its own reference.
     Referent { slot: Value, place: PlaceAttr },
@@ -492,7 +489,7 @@ impl<'a> Splice<'a> {
             return Kill::Register(value);
         }
         if let Some(part) = death.part() {
-            let mut place = MirPlace::root(death.root, Some(part.root_ty.clone()));
+            let mut place = Place::root(death.root, Some(part.root_ty.clone()));
             for (step, ty) in &part.steps {
                 let projection = match step {
                     OwnedStep::Field(name) => Proj::Field(name.clone()),
@@ -606,7 +603,7 @@ impl<'a> Splice<'a> {
             self.block(*region, edits)?;
         }
         let comptime_if = Operation::is_op::<ComptimeIfOp>(op, ctx);
-        // MIR lists no region's arguments for a `comptime if`.
+        // A `comptime if`'s regions have none listed.
         let arguments: Vec<Vec<Value>> = if comptime_if {
             Vec::new()
         } else {
@@ -666,10 +663,10 @@ impl<'a> Splice<'a> {
         deaths
     }
 
-    /// The entry deaths of an `hlcf.if`'s regions, listed as MIR lists
-    /// them: `then`, each elif's condition and arm, and `else`. As
-    /// `checkIfOp` unifies them, each step's arm against the next
-    /// condition (or the `else`).
+    /// The entry deaths of an `hlcf.if`'s regions, listed in source order:
+    /// `then`, each elif's condition and arm, and `else`. As `checkIfOp`
+    /// unifies them, each step's arm against the next condition (or the
+    /// `else`).
     fn if_entry_drops(&self, regions: &[Ptr<BasicBlock>]) -> Vec<Vec<Death>> {
         let facts = self.liveness.facts;
         let mut deaths = vec![Vec::new(); regions.len()];
@@ -765,7 +762,7 @@ struct Step<'a> {
 
 /// One block's ops with the facts their deaths read.
 struct BlockReplay<'a> {
-    /// Its ops standing for MIR instructions, and its region ops.
+    /// Its ops, and its region ops.
     units: Vec<Ptr<Operation>>,
     steps: Vec<Step<'a>>,
     /// The generations at the terminator; `None` when it is unreachable.
@@ -778,9 +775,8 @@ struct BlockReplay<'a> {
 }
 
 impl BlockReplay<'_> {
-    /// The block's ops with a death after each one for every value or
-    /// part that dies there, in one backward walk from `live_out`, as
-    /// MIR's `BlockReplay::elaborate` places them.
+    /// The block's ops with a death after each one for every value or part
+    /// that dies there, in one backward walk from `live_out`.
     ///
     /// A value dies at an op when it is live (loan-aware) before it, or
     /// the op touches or defines it, or a loan generation keeping it alive

@@ -132,7 +132,7 @@ pub struct FinishedPipeline {
 pub struct StagedBody {
     /// Its detached generator.
     pub op: Ptr<Operation>,
-    /// MIR's count of its registers, which the pass's splices left past the
+    /// The count of its registers, which the pass's splices left past the
     /// registers it names ([`PackageCallee::registers`]).
     pub registers: u32,
     /// The records of the splices the pass made, over the generator's

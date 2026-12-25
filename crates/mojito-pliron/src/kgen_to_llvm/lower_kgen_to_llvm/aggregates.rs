@@ -10,7 +10,7 @@
 //!   and `mojito.field_get` a struct value's field by name, a
 //!   register-passable struct of one field being that field.
 //! - `kgen.struct_gep` is its container's address advanced to the field's
-//!   offset, cast to the generic space MIR types it in (R3211); a
+//!   offset, cast to the generic space the emitter types it in (R3211); a
 //!   symbolic field index, which elaboration closes, is refused.
 //! - `mojito.closure_make` is the two-word `{ invoke, env }` callable: the
 //!   `invoke` thunk of its callee over its captures ([`Thunks`]) and the
@@ -209,8 +209,8 @@ impl AggregateSite<'_, '_> {
         if result == address.get_type(ctx) {
             return Ok(address);
         }
-        // MIR types the field's address in the generic space whatever its
-        // container's (R3211), where upstream's keeps the container's.
+        // The emitter types the field's address in the generic space whatever
+        // its container's (R3211), where upstream's keeps the container's.
         let generic = AddrSpaceCastOp::new(ctx, address, result).get_operation();
         Ok(self.push(ctx, generic))
     }
@@ -407,11 +407,11 @@ impl AggregateSite<'_, '_> {
         self.op.deref(ctx).get_result(0).get_type(ctx)
     }
 
-    /// How the native ABI holds a value of the MIR type `ty`.
+    /// How the native ABI holds a value of the [`Ty`] `ty`.
     pub(super) fn lowered(&self, ty: &Ty) -> Result<LowerTy> {
         self.pass
             .converter
-            .lower_mir(&self.function, ty)
+            .lower_ty(&self.function, ty)
             .map_err(|error| super::carried(self.loc.clone(), error))
     }
 

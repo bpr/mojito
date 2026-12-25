@@ -1,21 +1,19 @@
-//! Gaps of MIR's loan markers, which a body keeps until `lower-lit` erases
-//! them after drop elaboration.
+//! The loan markers, gaps which a body keeps until `lower-lit` erases them
+//! after drop elaboration.
 //!
-//! Upstream holds no op for a loan or an interior invalidation: the state
-//! they mark lives inside `CheckLifetimes`, which derives it from the
-//! origins of the references it walks. MIR's ownership analyses read it
-//! from these markers instead, so a body crossing before them keeps:
+//! Upstream holds no op for a loan or an interior invalidation: the state they
+//! mark lives inside `CheckLifetimes`, which derives it from the origins of
+//! the references it walks. The ownership checks read it from these markers
+//! instead, so a body crossing before them keeps:
 //!
-//! - `mojito.loans_establish` ([`LoansEstablishOp`]): MIR's
-//!   `loans.establish`, one generation of the loans a reference slot holds,
-//!   each a place's reference ([`LoansAttr`]);
-//! - `mojito.interiors_invalidate` ([`InteriorsInvalidateOp`]): MIR's
-//!   `interiors.invalidate`, the end of the generations held below an
-//!   interior origin of a slot ([`InvalidateAttr`]).
+//! - `mojito.loans_establish` ([`LoansEstablishOp`]): one generation of the
+//!   loans a reference slot holds, each a place's reference ([`LoansAttr`]);
+//! - `mojito.interiors_invalidate` ([`InteriorsInvalidateOp`]): the end of the
+//!   generations held below an interior origin of a slot ([`InvalidateAttr`]).
 //!
-//! Each slot a marker names (the reference, an interior's root, the slot
-//! an invalidation spares) is an operand, so it follows the slot's value.
-//! Each marker yields MIR's `marker` register.
+//! Each slot a marker names (the reference, an interior's root, the slot an
+//! invalidation spares) is an operand, so it follows the slot's value. Each
+//! marker yields a `marker` value.
 
 use pliron::builtin::op_interfaces::{NRegionsInterface, NResultsInterface, OneResultInterface};
 use pliron::common_traits::Verify;

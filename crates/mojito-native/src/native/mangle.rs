@@ -1,6 +1,6 @@
-//! Deterministic C-safe mangling of MIR symbol names.
+//! Deterministic C-safe mangling of symbols.
 //!
-//! MIR function names are already globally unique and deterministic
+//! Function names are already globally unique and deterministic
 //! (`src/symbol.rs` owns callable identity), but they contain characters that
 //! are not valid in native symbols (`.`, `$`, `;`, `[`, `]`, …). This module
 //! applies a purely mechanical, injective escape; it never re-derives
@@ -14,7 +14,7 @@
 //! `mjrt_*` runtime namespace (the `mojito-runtime` crate's exports), and
 //! the backend's interned callable thunks (`mjthunk_<n>`).
 
-/// Mangle a MIR symbol name into a C-safe native symbol.
+/// Mangle a symbol name into a C-safe native symbol.
 #[allow(
     clippy::format_push_string,
     reason = "TODO: write! into the buffer instead"
@@ -128,8 +128,8 @@ mod tests {
 
     #[test]
     fn wrapper_symbol_never_collides() {
-        // The exe wrapper is named `main`; every mangled symbol has the
-        // `mj_` prefix, so no MIR name can shadow it.
+        // The exe wrapper is named `main`; every mangled symbol has the `mj_`
+        // prefix, so no source name can shadow it.
         assert_ne!(mangle("main"), "main");
         assert!(mangle("main").starts_with("mj_"));
     }

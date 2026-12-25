@@ -3,7 +3,7 @@
 ///
 /// This is the single, canonical span type shared by the lexer (which stamps
 /// each token), the parser (which propagates spans onto AST nodes), and the
-/// MIR (whose `SpanTable` maps each temporary back to its origin span).
+/// emitted ops (whose locations hold it).
 pub type Span = (usize, usize);
 
 /// The 1-based line and byte column of the byte offset `byte` in `text`,
@@ -138,8 +138,8 @@ impl SourceSpan {
     }
 
     /// Return diagnostic provenance only. Semantic occurrence identity is a
-    /// phase-local lookup discriminator and must not leak into displayed spans,
-    /// MIR source maps, or source-only comparisons.
+    /// phase-local lookup discriminator and must not leak into displayed
+    /// spans, op locations, or source-only comparisons.
     #[must_use]
     pub const fn without_syntax(mut self) -> Self {
         self.syntax = None;

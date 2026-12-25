@@ -1,14 +1,14 @@
 //! The loan generations and access rules the check of loans of places
 //! reads.
 //!
-//! A reference slot holds the loan generations its `loans.establish`
-//! markers installed ([`LoanGenerationState`]); an access to a place
-//! performs a [`LoanAccess`] its form or its callee's declaration says
+//! A reference slot holds the loan generations its `mojito.loans_establish`
+//! markers installed ([`LoanGenerationState`]); an access to a place performs
+//! a [`LoanAccess`] its form or its callee's declaration says
 //! ([`CalleeRefParams`]); and an access conflicts with a live reference by
-//! [`reborrow_conflict`] and [`access_conflict`]. Places are slot indices
-//! and key paths ([`LoanPlace`]), as the move lattice's are, with nothing
-//! of the IR they are read from beyond [`LoanPlace::of`]. The dialects'
-//! check (`mojito-dialect`'s `check_lifetimes`) reads them.
+//! [`reborrow_conflict`] and [`access_conflict`]. Places are slot indices and
+//! key paths ([`LoanPlace`]), as the move lattice's are, with nothing of the
+//! IR they are read from beyond [`LoanPlace::of`]. The dialects' check
+//! (`mojito-dialect`'s `check_lifetimes`) reads them.
 //!
 //! Upstream has no persistent-loan check: a live reference keeps its
 //! origin alive inside `CheckLifetimes`, and argument exclusivity is
@@ -24,7 +24,7 @@ use mojito_types::origin::{Mutability, OriginSeg};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::move_lattice::{Key, keys_overlap, place_display, place_path};
-use crate::place::MirPlace;
+use crate::place::Place;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_checked::declarations::{Declarations, addressed_receiver};
@@ -200,8 +200,8 @@ pub struct LoanPlace {
 }
 
 impl LoanPlace {
-    /// The place MIR's `place` names.
-    pub fn of(place: &MirPlace) -> Self {
+    /// The place `place` names.
+    pub fn of(place: &Place) -> Self {
         Self {
             root: place.root,
             path: place_path(place),
@@ -263,9 +263,9 @@ impl Lends {
 
 /// The loan generation(s) a reference-bearing slot may currently contain.
 ///
-/// Each `loans.establish` marker is a reaching definition: rebinding
-/// replaces the previous generation on that path, while CFG joins retain
-/// every possible incoming generation.
+/// Each `mojito.loans_establish` marker is a reaching definition: rebinding
+/// replaces the previous generation on that path, while CFG joins retain every
+/// possible incoming generation.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct LoanGenerationState {
     pub active: BTreeMap<VarId, BTreeSet<u32>>,
@@ -319,7 +319,7 @@ impl LoanGenerationState {
     }
 
     /// End every generation of `var`: a definition with no following
-    /// `loans.establish` replaces a reference-bearing value with one
+    /// `mojito.loans_establish` replaces a reference-bearing value with one
     /// carrying no owner dependency.
     pub fn end(&mut self, var: VarId) {
         self.active.remove(&var);
@@ -505,11 +505,11 @@ pub fn mutable_reference_ty(ty: &Ty) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::{MirPlace, Proj};
+    use crate::place::{Place, Proj};
     use crate::value::Reg;
 
     fn place(projection: Proj) -> LoanPlace {
-        let mut place = MirPlace::root(0, None);
+        let mut place = Place::root(0, None);
         place.proj.push(projection);
         LoanPlace::of(&place)
     }

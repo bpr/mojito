@@ -1,10 +1,9 @@
 //! The loans a value takes on the storage the origins its type names.
 //!
-//! Upstream keeps an origin's memory live while a value whose type names
-//! it is. These rules find the places an origin names, the loan a
-//! pointer's place induces, and the interior loans a view takes, below
-//! both MIR's lowering and the emitter, which each pass their own
-//! owner-to-slot and slot-type tables.
+//! Upstream keeps an origin's memory live while a value whose type names it
+//! is. These rules find the places an origin names, the loan a pointer's place
+//! induces, and the interior loans a view takes, over the owner-to-slot and
+//! slot-type tables the emitter passes.
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -16,7 +15,7 @@ use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{Ty, named_origins};
 
-use crate::place::{MirInteriorOrigin, MirLoan, MirPlace, Proj};
+use crate::place::{InteriorOrigin, Place, PlaceLoan, Proj};
 
 /// The places a construction's result type names, and whether it names a
 /// binder.
@@ -31,7 +30,7 @@ pub type ConstructionPlaces = (Vec<(OriginPlace, Option<bool>)>, bool);
 ///
 /// A whole destination's loans are its aggregate loans instead. Sibling
 /// domains of one root keep independent generations.
-pub type TransferDomains = HashMap<(VarId, Vec<OriginSeg>), Vec<MirLoan>>;
+pub type TransferDomains = HashMap<(VarId, Vec<OriginSeg>), Vec<PlaceLoan>>;
 
 /// The `ref [origin]` arguments the check recorded the call `op` lending.
 ///
@@ -90,8 +89,8 @@ pub fn transfer_destination<S: BuildHasher>(
 pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
     (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
     transfer: &CheckedCallTransfer,
-    held: Vec<MirLoan>,
-) -> Option<Vec<MirLoan>> {
+    held: Vec<PlaceLoan>,
+) -> Option<Vec<PlaceLoan>> {
     let mut places = Vec::new();
     for origin in &transfer.sources {
         origin_places(origin, &mut places);
@@ -111,8 +110,8 @@ pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
         }) {
             continue;
         }
-        loans.push(MirLoan {
-            place: MirPlace::root(canonical.root, types.get(&canonical.root).cloned()),
+        loans.push(PlaceLoan {
+            place: Place::root(canonical.root, types.get(&canonical.root).cloned()),
             mutable: transfer.mutable,
             interior: interior_path(&canonical),
             shared: false,
@@ -139,7 +138,7 @@ pub fn is_construction(op: &CheckedOp) -> bool {
 ///
 /// `None` once a step is not a field.
 #[must_use]
-pub fn place_fields(place: &MirPlace) -> Option<Vec<&str>> {
+pub fn place_fields(place: &Place) -> Option<Vec<&str>> {
     place
         .proj
         .iter()
@@ -223,10 +222,10 @@ pub fn interior_origin<S: BuildHasher>(
     owners: &mut HashMap<OwnerId, VarId, S>,
     origin: &OriginPlace,
     fallback: Option<VarId>,
-) -> Option<MirInteriorOrigin> {
+) -> Option<InteriorOrigin> {
     let root = owners.get(&origin.root).copied().or(fallback)?;
     owners.entry(origin.root).or_insert(root);
-    Some(MirInteriorOrigin {
+    Some(InteriorOrigin {
         root,
         path: origin.path.clone(),
     })
@@ -239,7 +238,7 @@ pub fn interior_origin<S: BuildHasher>(
 /// named interior. A store over the place
 /// invalidates that domain, so the view's next use is rejected as
 /// invalidated, while reads of the place coexist.
-pub fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigin> {
+pub fn field_interior(place: &Place, named: &[String]) -> Option<InteriorOrigin> {
     if named.is_empty() {
         return None;
     }
@@ -250,7 +249,7 @@ pub fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorO
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(MirInteriorOrigin {
+    Some(InteriorOrigin {
         root: place.root,
         path: fields
             .into_iter()
@@ -277,19 +276,19 @@ pub fn pointer_place_loan<S: BuildHasher, T: BuildHasher>(
     (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
     place: &OriginPlace,
     mutable: bool,
-    source: Option<MirPlace>,
+    source: Option<Place>,
     shared: bool,
-) -> Vec<MirLoan> {
+) -> Vec<PlaceLoan> {
     let Some(root) = owners.get(&place.root).copied() else {
         return Vec::new();
     };
     let loan_place = source
         .filter(|source| source.root == root)
-        .unwrap_or_else(|| MirPlace::root(root, types.get(&root).cloned()));
+        .unwrap_or_else(|| Place::root(root, types.get(&root).cloned()));
     let interior = interior_origin(owners, place, Some(root))
         .as_ref()
         .and_then(interior_path);
-    vec![MirLoan {
+    vec![PlaceLoan {
         place: loan_place,
         mutable,
         interior,
@@ -307,7 +306,7 @@ pub fn pointer_origin_loans<S: BuildHasher, T: BuildHasher>(
     (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
     origin: &Origin,
     mutable: bool,
-) -> Option<Vec<MirLoan>> {
+) -> Option<Vec<PlaceLoan>> {
     matches!(origin.uncast(), Origin::Place(_) | Origin::Union(_)).then(|| {
         origin
             .places()
@@ -326,7 +325,7 @@ pub fn view_type_interior_loans<S: BuildHasher, T: BuildHasher>(
     (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
     ty: &Ty,
     receiver: Option<VarId>,
-) -> Vec<MirLoan> {
+) -> Vec<PlaceLoan> {
     let mut places = Vec::new();
     for origin in named_origins(ty) {
         origin_places(&origin, &mut places);
@@ -347,8 +346,8 @@ pub fn view_type_interior_loans<S: BuildHasher, T: BuildHasher>(
             interiors
         })
         .into_iter()
-        .map(|interior| MirLoan {
-            place: MirPlace::root(interior.root, types.get(&interior.root).cloned()),
+        .map(|interior| PlaceLoan {
+            place: Place::root(interior.root, types.get(&interior.root).cloned()),
             mutable: false,
             interior: Some(interior),
             shared: false,
@@ -389,7 +388,7 @@ pub fn reference_origin_places(reference: &RefTy, checked: Vec<OriginPlace>) -> 
 /// `canonical` as a loan's interior domain, when its path reaches into an
 /// owned interior or a subtree.
 #[must_use]
-pub fn interior_path(canonical: &MirInteriorOrigin) -> Option<MirInteriorOrigin> {
+pub fn interior_path(canonical: &InteriorOrigin) -> Option<InteriorOrigin> {
     canonical
         .path
         .iter()
@@ -414,11 +413,11 @@ pub const fn reference_loan_mutable(mutability: &Mutability, written: bool) -> b
 /// `loans` as a `ref` binding's declaration establishes them: each a
 /// setup loan, which the binding's reads keep live.
 #[must_use]
-pub fn reference_binding_loans(loans: &[MirLoan]) -> Vec<MirLoan> {
+pub fn reference_binding_loans(loans: &[PlaceLoan]) -> Vec<PlaceLoan> {
     loans
         .iter()
         .cloned()
-        .map(|loan| MirLoan {
+        .map(|loan| PlaceLoan {
             setup: true,
             ..loan
         })

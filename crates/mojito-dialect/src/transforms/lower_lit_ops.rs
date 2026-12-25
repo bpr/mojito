@@ -2,12 +2,11 @@
 //! upstream's `LITLowerer::lowerLITOps`.
 //!
 //! Upstream's op phase runs right after the lifetime check and destructor
-//! insertion, before the type phase (`lowerLITTypes`) lowers memory. It
-//! erases the ownership ops "used internally by the frontend and ownership
-//! lowering, but … not needed after that", and lowers each LIT op that
-//! needs no type lowering. Over the emitter's module
-//! that is, one function per
-//! step, each a walk of the function's ops in MIR's order:
+//! insertion, before the type phase (`lowerLITTypes`) lowers memory. It erases
+//! the ownership ops "used internally by the frontend and ownership lowering,
+//! but … not needed after that", and lowers each LIT op that needs no type
+//! lowering. Over the emitter's module that is, one function per step, each a
+//! walk of the function's ops in source order:
 //!
 //! 1. each lifetime-only marker erased, with the steps of the place it
 //!    marked ([`erase_markers`]): `lit.ownership.use`,
@@ -27,11 +26,11 @@
 //!    references and each `lit.ref.pack.concat` a `kgen.struct_concat`
 //!    ([`lower_ref_packs`]).
 //!
-//! Each value made is named after a fresh register in MIR's minting order,
-//! from the registers the function named before the markers went, so the
-//! module exports to MIR. A death of a slot or a place naming its
-//! destructor is refused: drop elaboration calls each death it names
-//! (`LifetimeCheck::emit_destructor_calls`), so none reaches this phase.
+//! Each value made is named after a fresh register in minting order, from the
+//! registers the function named before the markers went. A death of a slot or
+//! a place naming its destructor is refused: drop elaboration calls each death
+//! it names (`LifetimeCheck::emit_destructor_calls`), so none reaches this
+//! phase.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -55,7 +54,7 @@ use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::import::import_pop_binary;
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
@@ -119,11 +118,9 @@ pub fn lower_lit_ops(
 
 /// The op phase over the one function op `function`: whether it changed.
 ///
-/// The values it makes are named from `next` on, or past the function's
-/// last named value when `next` is `None`, which it reads before any
-/// marker goes; it leaves `next` past the last, as MIR's type phase mints
-/// from the register count the op phase leaves
-/// ([`crate::transforms::lower_lit_types::lower_function_types`]).
+/// The values it makes are named from `next` on, or past the function's last
+/// named value when `next` is `None`, which it reads before any marker goes;
+/// it leaves `next` past the last.
 ///
 /// # Errors
 ///
@@ -233,7 +230,7 @@ fn lower_named_drops(
     function: Ptr<Operation>,
 ) -> Result<usize> {
     let mut called = 0;
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let Some(member) = destructor(ctx, op) else {
             continue;
         };
@@ -284,7 +281,7 @@ pub(crate) fn lower_consumes(
         }
     };
     let mut count = 0;
-    for site in mir_ordered_ops(ctx, function) {
+    for site in ordered_ops(ctx, function) {
         let (element, destroy) = if let Some(take) = Operation::get_op::<PointerTakeOp>(site, ctx) {
             (take.element(ctx), None)
         } else if let Some(destroy) = Operation::get_op::<PointerDestroyOp>(site, ctx) {
@@ -381,7 +378,7 @@ fn lower_truth_tests(
     types: &TrivialTypes,
 ) -> Result<usize> {
     let mut lowered = 0;
-    for site in mir_ordered_ops(ctx, function) {
+    for site in ordered_ops(ctx, function) {
         let Some(truth) = Operation::get_op::<ScalarTruthOp>(site, ctx) else {
             continue;
         };
@@ -430,7 +427,7 @@ fn lower_truth_tests(
         else {
             return input_err!(site.deref(ctx).loc(), "a truth test's compare has no op");
         };
-        // MIR mints the zero, the mask, the storage, then the literal.
+        // The zero, the mask, the storage, then the literal are named in turn.
         for made in [Some(zero), Some(mask), bits, literal]
             .into_iter()
             .flatten()
@@ -450,10 +447,10 @@ fn lower_truth_tests(
     Ok(lowered)
 }
 
-/// Make each `lit.ref.pack.create` of `function` the `kgen.struct_create`
-/// of its element references and each `lit.ref.pack.concat` the
-/// `kgen.struct_concat` of its operands, each keeping its result's type, as
-/// MIR's op phase does: how many went.
+/// Make each `lit.ref.pack.create` of `function` the `kgen.struct_create` of
+/// its element references and each `lit.ref.pack.concat` the
+/// `kgen.struct_concat` of its operands, each keeping its result's type: how
+/// many went.
 fn lower_ref_packs(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,
@@ -509,9 +506,9 @@ fn is_zero_index(ctx: &Context, types: &TrivialTypes, index: Value) -> Result<bo
     ))
 }
 
-/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness at
-/// `element` on `reference`, typed as `result`, unlinked: MIR's
-/// `destroy_witness_call`, upstream's destructor call through the bound.
+/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness at `element` on
+/// `reference`, typed as `result`, unlinked: upstream's destructor call
+/// through the bound.
 fn destroy_witness_call(
     ctx: &mut Context,
     declarations: &Declarations,

@@ -901,10 +901,10 @@ fn print_fixture_exes_match_vm_output() {
 
 /// `String(x)` over a live place copies the bytes rather than aliasing them.
 ///
-/// MIR types the stringify builtin's result as a fresh owned `String`
-/// carrying no loans, so the ownership analysis reads the call as the
-/// place's last use and drops it right after the builtin. `String` is the
-/// one borrow-classified builtin (`lower::support::borrowed_operands`) whose
+/// The emitter types the stringify builtin's result as a fresh owned `String`
+/// carrying no loans, so the ownership analysis reads the call as the place's
+/// last use and drops it right after the builtin. `String` is the one
+/// borrow-classified builtin (`lower::support::borrowed_operands`) whose
 /// result outlives its call, so a result aliasing the place's buffer would
 /// dangle.
 ///
@@ -1132,7 +1132,7 @@ fn unsupported_constructs_produce_contextual_diagnostics() {
     // (source, entries, phrases the diagnostic must contain)
     let cases: &[(&str, &[&str], &[&str])] = &[
         // A `ref` argument in a non-generic space crosses a call boundary
-        // whose MIR records no space; upstream passes `ptr addrspace(3)`
+        // whose op records no space; upstream passes `ptr addrspace(3)`
         // (R2432).
         (
             "from std.memory import AddressSpace\n\n@no_inline\ndef sp[a: AddressSpace](ref[_, a] x: Int) -> Int:\n    return Int(a) + x\n\ndef compute() -> Int:\n    var x = 3\n    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.shared]()\n    return sp(q[])\n",

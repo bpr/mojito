@@ -196,9 +196,9 @@ pub struct LoweredModule {
     unhandled_error_declared: bool,
 }
 
-/// A compiled LLVM-dialect module with its target, the MIR-name to
-/// native-symbol map, and per-function debug facts. Canonical text is
-/// rendered on demand by [`Self::plir_text`].
+/// A compiled LLVM-dialect module with its target, the symbol to native-symbol
+/// map, and per-function debug facts. Canonical text is rendered on demand by
+/// [`Self::plir_text`].
 pub struct NativeModule {
     context: Context,
     module: ModuleOp,
@@ -291,7 +291,7 @@ impl NativeModule {
         emit::write_executable_sanitized(&self.context, self.module, &self.target, path, opt, debug)
     }
 
-    /// JIT-execute a compiled zero-argument value-returning MIR function and
+    /// JIT-execute a compiled zero-argument value-returning function and
     /// return its typed value. The differential harness's native side.
     pub fn jit_value(&self, entry: &str, opt: OptLevel) -> Result<JitValue, PlironError> {
         self.jit_value_with_symbols(entry, opt, &[])
@@ -345,8 +345,8 @@ impl NativeModule {
         )
     }
 
-    /// JIT-execute a compiled zero-argument `Int`-returning MIR function at
-    /// `O0` and return its value.
+    /// JIT-execute a compiled zero-argument `Int`-returning function at `O0`
+    /// and return its value.
     pub fn jit_i64(&self, entry: &str) -> Result<i64, PlironError> {
         match self.jit_value(entry, OptLevel::O0)? {
             JitValue::Int(value) => Ok(value),
@@ -360,11 +360,14 @@ impl NativeModule {
         }
     }
 
-    /// The native symbol a MIR function was mangled to, when compiled.
-    pub fn mangled_name(&self, mir_name: &str) -> Option<&str> {
-        let mir_name = self.entries.get(mir_name).map_or(mir_name, String::as_str);
+    /// The native symbol a function was mangled to, when compiled.
+    pub fn mangled_name(&self, source_symbol: &str) -> Option<&str> {
+        let source_symbol = self
+            .entries
+            .get(source_symbol)
+            .map_or(source_symbol, String::as_str);
         self.functions
-            .get(mir_name)
+            .get(source_symbol)
             .map(|meta| meta.mangled.as_str())
     }
 
@@ -459,7 +462,7 @@ pub enum JitValue {
 }
 
 /// The native return-value kind of a compiled function, derived from its
-/// checked MIR return type. Drives the typed JIT harness.
+/// checked return type. Drives the typed JIT harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetKind {
     /// `TyKind::None` — no return value.
@@ -620,14 +623,14 @@ impl TrapCategory {
 
 /// Options for a native compilation.
 pub struct CompileOptions {
-    /// MIR symbol names to compile from; the backend compiles the transitive
+    /// symbol names to compile from; the backend compiles the transitive
     /// call-graph closure of these entries and applies its supported-subset
     /// contract to that reachable set only. The CLI passes `main` (plus
-    /// `__toplevel__` when present); the differential harness passes the
-    /// pure scalar entry under test.
+    /// `__toplevel__` when present); the differential harness passes the pure
+    /// scalar entry under test.
     pub entries: Vec<String>,
-    /// `(source name, source text)` pairs used to convert MIR span byte
-    /// offsets into line/column locations for diagnostics and IR locations.
+    /// `(source name, source text)` pairs used to convert span byte offsets
+    /// into line/column locations for diagnostics and IR locations.
     pub sources: Vec<(String, String)>,
     /// The checked native target. Its triple and pinned data-layout string
     /// stamp every emitted LLVM module; JIT execution requires the host.
@@ -639,9 +642,9 @@ pub struct CompileOptions {
     pub trace_lifecycle: bool,
 }
 
-/// A native-compilation failure with enough context to act on: the MIR
-/// function it arose in (unmangled), the failure kind, and the source span
-/// when the instruction carried one.
+/// A native-compilation failure with enough context to act on: the function it
+/// arose in (unmangled), the failure kind, and the source span when the
+/// instruction carried one.
 #[derive(Debug)]
 pub struct PlironError {
     pub function: Option<String>,

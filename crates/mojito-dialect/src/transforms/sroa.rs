@@ -195,12 +195,12 @@ impl<'a> Census<'a> {
             .collect()
     }
 
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn ty(&self, ctx: &Context, value: Value) -> Option<Ty> {
         self.types.export(ctx, value.get_type(ctx)).ok()
     }
 
-    /// The MIR type of the element the `!kgen.pointer` `value` addresses.
+    /// The [`Ty`] of the element the `!kgen.pointer` `value` addresses.
     fn pointee(&self, ctx: &Context, value: Value) -> Option<Ty> {
         pointee(ctx, value).and_then(|ty| self.types.export(ctx, ty).ok())
     }

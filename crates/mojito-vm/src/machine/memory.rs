@@ -1,8 +1,8 @@
-//! The VM's emulated address space: upstream's interpreter keeps
-//! one for its loads and stores. The engine's allocations are a frame's
+//! The VM's emulated address space: upstream's interpreter keeps one for its
+//! loads and stores. The engine's allocations are a frame's
 //! `pop.stack_allocation`s, the heap (`mjrt_alloc`), read-only constants
 //! (interned literal text and materialized constant arrays), compile-time
-//! memory (`store_to_mem`), and each function's code
+//! memory (`mojito.store_to_mem`), and each function's code
 //! (`docs/vm-memory-plan.md`).
 //!
 //! An address is `allocation_id << 32 | byte_offset`. Id 0 is null, and ids
@@ -24,7 +24,7 @@ pub(super) enum AllocationKind {
     /// Read-only constant data: a literal's interned text, or a constant
     /// array the materializer wrote. Never freed.
     Constant,
-    /// `store_to_mem`'s, never freed.
+    /// `mojito.store_to_mem`'s, never freed.
     Comptime,
     /// One per function: a function value holds its address, and its
     /// bytes cannot be read or written.

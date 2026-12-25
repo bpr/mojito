@@ -330,7 +330,7 @@ pub(super) fn argument_is_owned(argument: &Expr) -> bool {
 
 /// The lowered symbol the checker records as the resolved callee of an
 /// overloaded free-function call — formatted by the canonical symbol module so
-/// it names exactly the `MirFunction` the MIR emits for that definition.
+/// it names exactly the function emitted for that definition.
 pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
     let FuncTy {
         params,
@@ -434,7 +434,7 @@ pub(super) fn method_parts_symbol(
 /// canonical. `sig.params` are the declared parameter types with `Self`
 /// substituted to the enclosing struct at declaration time; `self_ty` (the
 /// receiver struct's instance type) canonicalizes those occurrences back to
-/// `Self`, so the key matches the MIR definition side, which mangles the bare
+/// `Self`, so the key matches the definition side, which mangles the bare
 /// `Self` annotation. Pass `None` for abstract trait dispatch, whose `sig`
 /// parameters retain `TyKind::SelfType` and already spell `Self`.
 pub(super) fn method_lowered_name(
@@ -444,7 +444,7 @@ pub(super) fn method_lowered_name(
     self_ty: Option<&Ty>,
 ) -> String {
     // The variadic element participates in overload identity at its declared
-    // position (the MIR symbol walks parameters in source order).
+    // position (the symbol walks parameters in source order).
     let mut signature_types: Vec<&Ty> = sig.params.iter().collect();
     if let Some(element) = sig.variadic.as_ref() {
         let index = sig
@@ -494,12 +494,12 @@ pub(super) fn explicit_parameter_names(decls: &[ParamDecl]) -> impl Iterator<Ite
         .map(ParamDecl::name)
 }
 
-/// The lowered symbol of registered method `sig` of `type_name`, which a
-/// call selecting it names: the overload's canonical symbol when its
-/// registration qualified it ([`MethodSig::overload`]), its name one of a
-/// prescanned overload set, else the plain `{type}.{method}`, as MIR
-/// declares it. A name's registered signatures do not decide it: a stub an
-/// own member suppressed counts in the set and registers nothing.
+/// The lowered symbol of registered method `sig` of `type_name`, which a call
+/// selecting it names: the overload's canonical symbol when its registration
+/// qualified it ([`MethodSig::overload`]), its name one of a prescanned
+/// overload set, else the plain `{type}.{method}`. A name's registered
+/// signatures do not decide it: a stub an own member suppressed counts in the
+/// set and registers nothing.
 pub(super) fn selected_method_symbol(
     type_name: &str,
     method: &str,

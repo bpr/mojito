@@ -199,14 +199,12 @@ pub fn unsigned_predicate(op: InfixOp) -> ICmpPredicateAttr {
 /// The LLVM fast-math flags of a `pop` op's closed `fastmathFlags`
 /// attribute (`#pop.fmf<nnan | ninf>`), as upstream's LLVM lowering copies
 /// the property onto the instruction; none when the op has no attribute.
-pub fn fastmath_attr(fastmath: Option<&MirConst>) -> FastmathFlagsAttr {
+pub fn fastmath_attr(fastmath: Option<&Const>) -> FastmathFlagsAttr {
     use mojito_types::mlir::FastMathFlags as Flags;
     use pliron_llvm::attributes::FastmathFlags as Llvm;
     let set = fastmath
         .and_then(|flag| match flag {
-            MirConst::Value(mojito_types::ct::CtValue::MlirAttr(attribute)) => {
-                Flags::parse(attribute)
-            }
+            Const::Value(mojito_types::ct::CtValue::MlirAttr(attribute)) => Flags::parse(attribute),
             _ => None,
         })
         .unwrap_or_default();

@@ -23,7 +23,7 @@ use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::MirPlace;
+use mojito_ir::Place;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter};
@@ -32,7 +32,7 @@ use crate::exprs::Uses;
 /// What a store wrote through.
 pub enum Stored {
     /// The place it stored into.
-    Place(MirPlace),
+    Place(Place),
     /// A getter's reference, or a pointer's.
     Reference(Value),
     /// A setter or an uninitialized address, which leaves no place to
@@ -152,7 +152,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         walrus: (&HirExpr, &CheckedExpr),
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         if let Some(place) = self.walrus_destinations.get(&walrus.1.id) {
             return Ok(place.clone());
         }
@@ -245,7 +245,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         expression: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let [target, value] = expression.children.as_slice() else {
             return self.refuse("place.Named");
         };
@@ -271,7 +271,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         target: &CheckedExpr,
         value: &HirExpr,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(at) = self
             .tables
             .expression(self.handled(value).node)
@@ -314,7 +314,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (target, node): (&HirExpr, &CheckedExpr),
         handle: Value,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(ty) = self.value_tys.get(&handle).cloned() else {
             return self.refuse("expr.untyped");
         };

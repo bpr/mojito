@@ -1,14 +1,14 @@
-//! Gaps of the constant family: what MIR's constants keep beyond the
-//! `kgen` constant ops' slots ([`crate::kgen::constant`]), and the two
-//! constant forms upstream has no op for.
+//! Gaps of the constant family: what a [`Const`](mojito_ir::Const) keeps
+//! beyond the `kgen` constant ops' slots ([`crate::kgen::constant`]), and the
+//! two constant forms upstream has no op for.
 //!
-//! - [`ConstFormAttr`] says which MIR `Const` form a `kgen.param_constant`
-//!   value stands for where the value alone reads as another: MIR spells
-//!   one value several ways (`Const::Int` and `Const::Value` of an `Int`,
+//! - [`ConstFormAttr`] says which `Const` form a `kgen.param_constant` value
+//!   stands for where the value alone reads as another: `Const` spells one
+//!   value several ways (`Const::Int` and `Const::Value` of an `Int`,
 //!   `Const::Value` and `Const::Param` of a constant expression), where
 //!   upstream's one attribute is the value. It also keeps a compile-time
-//!   string list's own meta-type, where the value is typed at the `Array`
-//!   the list materializes as.
+//!   string list's own meta-type, where the value is typed at the `Array` the
+//!   list materializes as.
 //! - [`SourceSitesAttr`] is a `kgen.source_loc`'s call-site chain, which
 //!   upstream reads off the op's `callsite` location.
 //! - `mojito.store_to_mem` ([`StoreToMemOp`]) moves a run-time register
@@ -40,6 +40,7 @@ use pliron::verify_err;
 
 use mojito_common::token::SourceSpan;
 use mojito_ir::SourcePoint;
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_types::types::{kgen_simd_slots, splats_to};
 
@@ -70,9 +71,9 @@ pliron::dict_key!(
     "mojito_source_sites"
 );
 pliron::dict_key!(
-    /// The key of a `kgen.source_loc`'s count of the frames inlining added
-    /// to it, an `i64` `IntegerAttr`: upstream's inliner counts the op's
-    /// `inlineCount` down by each, which MIR's form does not carry.
+    /// The key of a `kgen.source_loc`'s count of the frames inlining added to
+    /// it, an `i64` `IntegerAttr`: upstream's inliner counts the op's
+    /// `inlineCount` down by each, which the count here does not carry.
     ATTR_KEY_MOJITO_INLINED_FRAMES,
     "mojito_inlined_frames"
 );
@@ -85,8 +86,8 @@ pliron::dict_key!(
     "mojito_call_site"
 );
 
-/// `mojito.const_form<…>`: the MIR `Const` form a constant value stands
-/// for, present only where the value alone reads as another form
+/// `mojito.const_form<…>`: the `Const` form a constant value stands for,
+/// present only where the value alone reads as another form
 /// ([`crate::kgen::constant::import_constant`]).
 #[pliron_attr(name = "mojito.const_form", format = "`<` $0 `>`", verifier = "succ")]
 #[derive(
@@ -94,7 +95,7 @@ pliron::dict_key!(
 )]
 pub struct ConstFormAttr(pub PayloadConstForm);
 
-/// A MIR `Const` form a value alone does not say.
+/// A `Const` form a value alone does not say.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadConstForm {
@@ -116,11 +117,10 @@ pub enum PayloadConstForm {
 
 /// `mojito.source_sites<[…]>`: a `kgen.source_loc`'s call-site chain.
 ///
-/// The chain is innermost first, as MIR's `SourceLoc::location` holds it,
-/// each site with the point it reports. Upstream's chain is the op's
-/// `callsite(callee at caller)` location, whose `FileLineColLoc`s are the
-/// points; a Pliron op's location here is its result register's span, as
-/// every op's is.
+/// The chain is innermost first, each site with the point it reports.
+/// Upstream's chain is the op's `callsite(callee at caller)` location, whose
+/// `FileLineColLoc`s are the points; a Pliron op's location here is its result
+/// register's span, as every op's is.
 #[pliron_attr(
     name = "mojito.source_sites",
     format = "`<[` vec($0, CharSpace(`,`)) `]>`",
@@ -165,8 +165,8 @@ impl SourceSitesAttr {
         }
     }
 
-    /// The chain, as MIR spells it, its points dropped; `None` when an
-    /// offset does not fit the host.
+    /// The chain, its points dropped; `None` when an offset does not fit the
+    /// host.
     pub fn export(&self) -> Option<Vec<SourceSpan>> {
         self.0
             .iter()
@@ -187,7 +187,7 @@ impl SourceSitesAttr {
     }
 }
 
-/// One call site: its file, when MIR names one, its byte offsets, and the
+/// One call site: its file, when the span names one, its byte offsets, and the
 /// point it reports.
 #[format("`<` $path `, ` $start `, ` $end `, ` $point `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -234,8 +234,8 @@ impl PayloadPoint {
     }
 }
 
-/// `mojito.store_to_mem`: move operand 0 into compile-time memory and
-/// yield a `!lit.ref` to it, as MIR's `store_to_mem` does.
+/// `mojito.store_to_mem`: move operand 0 into compile-time memory and yield a
+/// `!lit.ref` to it.
 #[pliron_op(
     name = "mojito.store_to_mem",
     format,
@@ -258,8 +258,8 @@ impl StoreToMemOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StoreToMemOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "store_to_mem"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::WRITES
     }
 }
 
@@ -293,9 +293,8 @@ impl Verify for StoreToMemOp {
     }
 }
 
-/// `mojito.literal_materialize`: convert the numeric literal operand 0 to
-/// its `!kgen.simd` result, as MIR's `literal.materialize` does, its
-/// target the result's type.
+/// `mojito.literal_materialize`: convert the numeric literal operand 0 to its
+/// `!kgen.simd` result, its target the result's type.
 #[pliron_op(
     name = "mojito.literal_materialize",
     format,
@@ -318,15 +317,15 @@ impl LiteralMaterializeOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for LiteralMaterializeOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "literal.materialize"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for LiteralMaterializeOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 

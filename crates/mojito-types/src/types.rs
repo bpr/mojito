@@ -786,9 +786,9 @@ pub fn simd_length_of_image(lanes: &ParamExpr) -> Option<&ParamExpr> {
         .then_some(base)
 }
 
-/// An operation's index attribute: a known position, or a parameter
-/// expression of a template that each instantiation closes. Concrete MIR
-/// holds only `Known`.
+/// An operation's index attribute: a known position, or a parameter expression
+/// of a template that each instantiation closes. Concrete ops hold only
+/// `Known`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum IndexAttr {
     Known(usize),
@@ -867,10 +867,10 @@ impl fmt::Display for IndexAttr {
 /// `i` reads lane `mask[i]` of the source lanes, the first operand's
 /// followed by the second's.
 ///
-/// A `pop.simd.shuffle` op's mask a
-/// template computes from its parameters (`_shuffle_list`'s, which
-/// `shuffle` and `join` reach) is an `Attribute`, which each instance
-/// closes and the op's verifier judges. Concrete MIR holds only `Known`.
+/// A `pop.simd.shuffle` op's mask a template computes from its parameters
+/// (`_shuffle_list`'s, which `shuffle` and `join` reach) is an `Attribute`,
+/// which each instance closes and the op's verifier judges. Concrete ops hold
+/// only `Known`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LaneMask {
     Known(Vec<usize>),
@@ -1114,7 +1114,7 @@ pub enum TyKind {
     /// `TyArg::Origin` per explicit `Origin`/`OriginSet` parameter, in source
     /// order. The tail is part of the checked identity (`P[origin_of(xs)]` and
     /// `P[origin_of(ys)]` are different types, as upstream) and erases from
-    /// the runtime ABI: mangling, layout, and MIR verification ignore it.
+    /// the runtime ABI: mangling, layout, and the ops' verifiers ignore it.
     Struct(SymbolRef, Vec<TyArg>),
     /// Compile-time-only list shape used while materializing `CtValue::List`.
     /// Checked executable List values use `Struct("List", ...)`.
@@ -1182,12 +1182,12 @@ pub enum TyKind {
     /// as they hold an `Int`.
     Index,
     /// Upstream's MLIR builtin `i1` (`__mlir_type.i1`), what
-    /// `Bool.__mlir_i1__` returns and `Bool`'s `@implicit` initializer
-    /// takes, displayed `__mlir_type.i1`. `pop.cast_from_builtin` and
+    /// `Bool.__mlir_i1__` returns and `Bool`'s `@implicit` initializer takes,
+    /// displayed `__mlir_type.i1`. `pop.cast_from_builtin` and
     /// `pop.cast_to_builtin` convert it to and from a `Bool`'s
     /// `!kgen.scalar<bool>` storage. It has no members and conforms to no
-    /// trait. MIR holds it as a register type of its own, which both
-    /// backends store as they store a `Bool`.
+    /// trait. An op holds it as a type of its own, which both backends store
+    /// as they store a `Bool`.
     I1,
     /// Upstream's MLIR builtin `ui8` (`__mlir_type.ui8`), what
     /// `pop.dtype.to_ui8` returns and `pop.dtype.from_ui8` takes, displayed
@@ -1656,8 +1656,8 @@ impl Ty {
     }
 
     /// A `SIMD[dtype, width]` vector over slots as given: ones read off
-    /// another vector or a MIR instruction, already canonical. New slots go
-    /// through [`simd_ty_from_slots`].
+    /// another vector or an op, already canonical. New slots go through
+    /// [`simd_ty_from_slots`].
     pub fn simd(dtype: SimdDtype, width: SimdWidth) -> Self {
         simd_ty_from_slots(dtype.clone(), width.clone()).unwrap_or_else(|_| simd_node(dtype, width))
     }
@@ -1783,7 +1783,7 @@ impl TyKind {
 
     /// [`TyKind::as_non_simd_struct`], answering `None` for a pointer whose
     /// provenance decodes ([`TyKind::is_pointer`]) as well. The checker,
-    /// symbol, and comptime crates read this, since above the MIR waist a
+    /// symbol, and comptime crates read this, since above the waist a
     /// pointer's copies, loans, and origin binding are still the compiler's
     /// own rules (R2501); below it a pointer is the declared struct.
     pub fn as_non_pointer_struct(&self) -> Option<(&SymbolRef, &Vec<TyArg>)> {
@@ -5406,18 +5406,18 @@ impl std::hash::Hash for TyArg {
 /// [`TyArg::Val`] holds the argument.
 ///
 /// Upstream's type parameter is one typed attribute, closed or not, and
-/// `TyArg::Val` holds that [`ParamExpr`]: a closed value or a placeholder
-/// is its constant node ([`ParamContext::constant`],
-/// [`ParamContext::placeholder`]), and anything else the residual itself.
-/// Code outside the payload's owners builds and reads a value argument only
-/// through these methods. The payload's owners are this `impl` and
-/// `TyArg`'s `PartialEq`, `Hash`, and `Display`; the `TyArg` arms of
-/// [`rewrite_tyargs`], [`erase_origins`], and `ty_arg_symbolic_in`; and the
-/// MIR text `value_arg` writer and reader. Every owner builds the payload
-/// through `held`, `held_expr`, or `held_rewritten`, so a type with a free
-/// parameter is its type node, never a closed value: [`Self::as_value`]
-/// reads no open type, and a site reading a type, closed or not, asks
-/// [`Self::as_type_value`] or [`Self::spelled_value`].
+/// `TyArg::Val` holds that [`ParamExpr`]: a closed value or a placeholder is
+/// its constant node ([`ParamContext::constant`],
+/// [`ParamContext::placeholder`]), and anything else the residual itself. Code
+/// outside the payload's owners builds and reads a value argument only through
+/// these methods. The payload's owners are this `impl` and `TyArg`'s
+/// `PartialEq`, `Hash`, and `Display`; the `TyArg` arms of [`rewrite_tyargs`],
+/// [`erase_origins`], and `ty_arg_symbolic_in`; and the dialects' payload of
+/// it. Every owner builds the payload through `held`, `held_expr`, or
+/// `held_rewritten`, so a type with a free parameter is its type node, never a
+/// closed value: [`Self::as_value`] reads no open type, and a site reading a
+/// type, closed or not, asks [`Self::as_type_value`] or
+/// [`Self::spelled_value`].
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
@@ -6877,8 +6877,8 @@ pub fn generator_converts(actual: &Ty, expected: &Ty) -> bool {
     result == expected.result || coerces(&result, &expected.result)
 }
 
-/// The checker's value-coercion predicate, shared with MIR verification so the
-/// verifier never re-derives conversion rules.
+/// The checker's value-coercion predicate, shared with the ops' verifiers so
+/// that they never re-derives conversion rules.
 pub fn value_coerces(from: &Ty, to: &Ty) -> bool {
     coerces(from, to)
 }
@@ -7120,11 +7120,11 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
 
 /// The SIMD type of two slots that may still be symbolic.
 ///
-/// A slot whose expression is a closed constant becomes `Known`, and two
-/// known slots canonicalize through [`canonical_simd_ty`]. This is the
-/// constructor of a symbolic `SIMD` application from new slots, so `Expr` never
-/// holds a closed expression; [`Ty::simd`] only reassembles slots read
-/// off a vector or a MIR instruction.
+/// A slot whose expression is a closed constant becomes `Known`, and two known
+/// slots canonicalize through [`canonical_simd_ty`]. This is the constructor
+/// of a symbolic `SIMD` application from new slots, so `Expr` never holds a
+/// closed expression; [`Ty::simd`] only reassembles slots read off a vector or
+/// an op.
 pub fn simd_ty_from_slots(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, ParamError> {
     let dtype = match dtype {
         SimdDtype::Expr(expr) => match expr.as_constant() {
@@ -7642,11 +7642,11 @@ pub fn callable_environment_coerces(
     }
     match (from, to) {
         // An unqualified callable contract does not constrain the environment
-        // in the *bound* channel: a supplied callable argument against
-        // `F: def(...)` may capture (upstream accepts this — see
+        // in the *bound* channel: a supplied callable argument against `F:
+        // def(...)` may capture (upstream accepts this — see
         // `subscript_call_contracts.mojo`), so `unify`,
-        // `callable_bound_accepts`, and MIR verify stay on this permissive
-        // predicate. Runtime value coercion uses the strict
+        // `callable_bound_accepts`, and the ops' verifiers stay on this
+        // permissive predicate. Runtime value coercion uses the strict
         // `callable_environment_value_coerces` above.
         (
             CallableEnvironment::Thin | CallableEnvironment::Capturing(_),
@@ -9298,8 +9298,8 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
     collector.output
 }
 
-/// The MIR text spelling of a placeholder nested in a call's compile-time
-/// argument, or `None`.
+/// The spelling of a placeholder nested in a call's compile-time argument, or
+/// `None`.
 ///
 /// A placeholder is an unbound origin (`origin_unbound`) in a struct's or
 /// reference's origin slot anywhere below the argument's own top level: in

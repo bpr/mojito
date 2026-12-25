@@ -1498,13 +1498,12 @@ impl fmt::Display for TypeError {
     }
 }
 
-/// Errors from the ownership analysis (`analysis`), a compiler pass over the
-/// MIR that runs after type-checking.
+/// Errors from the ownership analysis (`analysis`), a pass over the emitted
+/// ops that runs after type-checking.
 ///
 /// These model Mojo's move semantics — a value transferred with `^` is left
 /// uninitialized, so using it again is an error. Each carries the source
-/// `Span` (byte range) of the offending use, recovered from the MIR
-/// `SpanTable`.
+/// `Span` (byte range) of the offending use, recovered from the op's location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnershipError {
     /// Ownership analysis was requested for a program that did not pass semantic

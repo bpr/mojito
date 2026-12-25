@@ -1,15 +1,15 @@
 //! Symbol references: the names of a program's symbols, a function or a
 //! struct, after MLIR's `SymbolRefAttr`.
 //!
-//! Every field of a MIR body, type, or value that refers to a symbol holds
-//! it as a [`SymbolRef`]: a struct type, a frozen struct value, a
-//! compile-time application, a callee, a selected method or operator, a
-//! subscript or iterator target, a closure's function, a function
-//! constant, a lifecycle member, and a checked default's evaluator or
-//! conversion. It encodes as a newtype every encoding Mojito uses passes
-//! through, so a package's bytes are those of the bare string. A walk over a value's encoding (`mir::SymbolTable`) tells a
-//! reference from a local, field, or literal spelling by the newtype's name,
-//! as MLIR's `getSymbolUses` visits only `SymbolRefAttr`s.
+//! Every field of a body, type, or value that refers to a symbol holds it as a
+//! [`SymbolRef`]: a struct type, a frozen struct value, a compile-time
+//! application, a callee, a selected method or operator, a subscript or
+//! iterator target, a closure's function, a function constant, a lifecycle
+//! member, and a checked default's evaluator or conversion. It encodes as a
+//! newtype every encoding Mojito uses passes through, so a package's bytes are
+//! those of the bare string. A walk over a value's encoding tells a reference
+//! from a local, field, or literal spelling by the newtype's name, as MLIR's
+//! `getSymbolUses` visits only `SymbolRefAttr`s.
 
 use mojito_ast::lang_items::LangItem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

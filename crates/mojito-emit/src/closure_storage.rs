@@ -32,7 +32,7 @@ use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::slots::BINDING_SLOT_TAG;
-use mojito_ir::{MirLoan, MirPlace, Proj};
+use mojito_ir::{Place, PlaceLoan, Proj};
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
 use mojito_types::types::{Ty, TyKind};
 
@@ -91,7 +91,7 @@ impl Emitter<'_> {
         let origin = (&storage.location, storage.slot);
         for capture in &storage.fields {
             let handle_ty = capture.handle_ty();
-            let mut place = MirPlace::root(storage.slot, Some(storage.ty.clone()));
+            let mut place = Place::root(storage.slot, Some(storage.ty.clone()));
             place.project(Proj::Field(capture.field.clone()), capture.ty.clone());
             let handle = if capture.stores_handle() {
                 let borrow_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
@@ -331,14 +331,14 @@ impl Emitter<'_> {
 
     /// The loans the value of the closure `info` carries into its storage: one
     /// of each owner its reference captures reach, mutable as the capture is.
-    pub fn capture_loans(&self, info: &NestedInfo) -> Vec<MirLoan> {
-        let mut loans: Vec<MirLoan> = Vec::new();
+    pub fn capture_loans(&self, info: &NestedInfo) -> Vec<PlaceLoan> {
+        let mut loans: Vec<PlaceLoan> = Vec::new();
         let mut seen = HashSet::new();
         for capture in &info.captures {
             self.reach_capture(capture, &mut seen, &mut |slot, kind| {
                 if !loans.iter().any(|loan| loan.place.root == slot) {
-                    loans.push(MirLoan {
-                        place: MirPlace::root(slot, self.slot_tys.get(&slot).cloned()),
+                    loans.push(PlaceLoan {
+                        place: Place::root(slot, self.slot_tys.get(&slot).cloned()),
                         mutable: matches!(kind, CaptureKind::Mut | CaptureKind::Ref),
                         interior: None,
                         shared: false,
@@ -383,7 +383,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         capture: &NestedCapture,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let slot = self.captured_slot(ctx, capture)?;
         if let Some(loan) = self.aliases.get(&slot) {
             let mut place = loan.place.clone();
@@ -395,7 +395,7 @@ impl Emitter<'_> {
             .entry(slot)
             .or_insert_with(|| capture.ty.clone())
             .clone();
-        let mut place = MirPlace::root(slot, Some(ty.clone()));
+        let mut place = Place::root(slot, Some(ty.clone()));
         if self.runtime_aliases.contains(&slot)
             && let TyKind::Ref(reference) = ty.kind()
         {

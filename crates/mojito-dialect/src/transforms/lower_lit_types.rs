@@ -3,10 +3,9 @@
 //!
 //! Upstream's type phase runs after the op phase
 //! ([`crate::transforms::lower_lit_ops`]) and lowers memory: each
-//! `lit.var.decl` becomes a `pop.stack_allocation` in place, and each
-//! access of it a `pop.load` or a `pop.store`. Over the emitter's
-//! module that is, per
-//! function, a walk of its ops in MIR's order:
+//! `lit.var.decl` becomes a `pop.stack_allocation` in place, and each access
+//! of it a `pop.load` or a `pop.store`. Over the emitter's module that is, per
+//! function, a walk of its ops in source order:
 //!
 //! 1. each slot gets its address ([`bind_slots`]): a parameter slot's is a
 //!    new entry argument, the caller's address for a parameter bound by
@@ -15,8 +14,8 @@
 //!    placed at its `mojito.var_declare` when every use follows it, at the
 //!    head of the `comptime for` body or `comptime if` arm holding every
 //!    use, else at the entry, where a slot the body names nowhere gets none;
-//! 2. each `var.store` is a `pop.store`, after the start of the slot's
-//!    lifetime, and each `var.use` a `pop.load`, the address retyped for a
+//! 2. each store of a slot is a `pop.store`, after the start of the slot's
+//!    lifetime, and each use of it a `pop.load`, the address retyped for a
 //!    borrow held as a reference or a by-address parameter typed as a
 //!    reference to its value, or, for a symbolic type or one naming its
 //!    constructor, a `mojito.value_copy` or `mojito.value_move` of the
@@ -50,10 +49,9 @@
 //! the value itself
 //! ([`crate::transforms::spliced_lifecycles::forward_trivial_copies_and_moves`]).
 //!
-//! Each value made is named after a fresh register in MIR's minting
-//! order, each load or store reading through an address typed as its
-//! value after everything else its op made, so the module exports to MIR.
-//! An access no address reaches is refused.
+//! Each value made is named after a fresh register in minting order, each load
+//! or store reading through an address typed as its value after everything
+//! else its op made. An access no address reaches is refused.
 
 use std::collections::{HashMap, HashSet};
 
@@ -75,13 +73,13 @@ use pliron::value::Value;
 
 use mojito_ir::call_bindings::{ParameterBinding, addressed_operand, parameter_bindings_of};
 use mojito_ir::place::place_holds_reference;
-use mojito_ir::{Const, MirPlace};
+use mojito_ir::{Const, Place};
 
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
-use crate::export::{chain_place, mir_ordered_ops, slot_values, value_register};
+use crate::export::{chain_place, ordered_ops, slot_values, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::import::pointer_conversion;
@@ -130,8 +128,8 @@ pub type Bindings = HashMap<String, Vec<ParameterBinding>>;
 ///
 /// # Errors
 ///
-/// An access MIR's phase cannot address, or a type that does not import
-/// or export.
+/// An access the phase cannot address, or a type that does not import or
+/// export.
 pub fn lower_lit_types(
     ctx: &mut Context,
     module: ModuleOp,
@@ -195,8 +193,8 @@ pub fn lower_function_types(
     Ok(lowered || forwarded)
 }
 
-/// How each of `functions` binds its parameters, by its symbol, read
-/// before any is lowered, as MIR's `function_bindings` reads them.
+/// How each of `functions` binds its parameters, by its symbol, read before
+/// any is lowered.
 ///
 /// A slot-keeping generator's parameter slots are typed by the referents
 /// of its entry arguments, a lowered one's by what its entry arguments
@@ -252,9 +250,9 @@ pub fn module_functions(ctx: &Context, module: ModuleOp) -> Vec<Ptr<Operation>> 
         .collect()
 }
 
-/// Whether the memory walk lowers `function`: a generator keeping its
-/// slots, or one in both forms at once, keeping none and binding nothing,
-/// which MIR lowers too ([`lowered_generator`]).
+/// Whether the memory walk lowers `function`: a generator keeping its slots,
+/// or one in both forms at once, keeping none and binding nothing, which is
+/// lowered too ([`lowered_generator`]).
 pub fn lowers_memory(ctx: &Context, function: Ptr<Operation>) -> bool {
     Operation::is_op::<GeneratorOp>(function, ctx)
         && (keeps_slots(ctx, function) || !lowered_generator(ctx, function))
@@ -297,27 +295,25 @@ struct Slot {
     marked: bool,
     /// What it holds: a value, or an address by declaration.
     holds: Holds,
-    /// Whether it is a parameter bound by address typed as a reference to
-    /// the value it binds, whose storage is that value's (MIR's
-    /// `aliases_reference`).
+    /// Whether it is a parameter bound by address typed as a reference to the
+    /// value it binds, whose storage is that value's.
     aliases: bool,
 }
 
 impl Slot {
-    /// Whether it binds a reference: a `ref` parameter or local (MIR's
-    /// `binds_reference`).
+    /// Whether it binds a reference: a `ref` parameter or local.
     fn binds_reference(&self) -> bool {
         self.holds == Holds::Reference
     }
 
-    /// Whether it holds an address by declaration (MIR's `binds_address`).
+    /// Whether it holds an address by declaration.
     fn binds_address(&self) -> bool {
         self.holds != Holds::Value
     }
 
     /// The type of the storage its address addresses, and its handle: the
-    /// referent of a by-address parameter typed as a reference to it, else
-    /// its own (MIR's `storage_ty`).
+    /// referent of a by-address parameter typed as a reference to it, else its
+    /// own.
     fn storage_ty(&self, ctx: &Context) -> Result<(Ty, TypeHandle)> {
         match self.storage.0.kind() {
             TyKind::Ref(reference) if self.aliases => {
@@ -346,7 +342,7 @@ enum Holds {
 /// body (region 0) or a `comptime if` arm.
 type Scope = (Ptr<Operation>, usize);
 
-/// Where a body's slots are allocated, MIR's `declared_here`.
+/// Where a body's slots are allocated.
 #[derive(Default)]
 struct Placement {
     /// Whether each slot is allocated at its declaration: it is no
@@ -361,8 +357,7 @@ struct Placement {
     looped: HashMap<Scope, Vec<usize>>,
 }
 
-/// The memory walk over `function`, a generator, as MIR's `lower_function`
-/// lowers a parametric body.
+/// The memory walk over `function`, a generator.
 fn lower_memory(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -418,7 +413,7 @@ fn lower_memory(
         ends: HashMap::new(),
     };
     walk.ends = walk.consumed_receivers(ctx, function)?;
-    let ordered: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
+    let ordered: Vec<Ptr<Operation>> = ordered_ops(ctx, function)
         .into_iter()
         .filter(|op| !is_place_step(ctx, *op))
         .collect();
@@ -488,8 +483,7 @@ fn collect_slots(
         .collect()
 }
 
-/// Where each slot of `function` is allocated, as MIR's `declared_here`
-/// counts its uses ([`slot_uses`]), the body's own error slot,
+/// Where each slot of `function` is allocated, the body's own error slot,
 /// `error_slot`, once more, enclosed by no scope.
 fn place_slots(
     ctx: &Context,
@@ -506,7 +500,7 @@ fn place_slots(
     let mut total: HashMap<usize, usize> = HashMap::new();
     let mut enclosing: HashMap<usize, Vec<Scope>> = HashMap::new();
     let mut declares: HashMap<usize, Vec<Ptr<Operation>>> = HashMap::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let used = uses(op);
         if used.is_empty() {
             continue;
@@ -576,10 +570,8 @@ fn place_slots(
     }
 }
 
-/// The slots `op` uses, as MIR's census counts an instruction's
-/// (`instruction_slots`, then its raise edge's and handlers' error slots
-/// again): one per operand naming a slot, the slot a place is reached
-/// through, the error slot a raise edge writes once more, and each
+/// The slots `op` uses: one per operand naming a slot, the slot a place is
+/// reached through, the error slot a raise edge writes once more, and each
 /// variable error slot of a `try`'s handlers twice.
 fn slot_uses(ctx: &Context, op: Ptr<Operation>, var_of: &HashMap<Value, usize>) -> Vec<usize> {
     let mut used: Vec<usize> = operands(ctx, op)
@@ -697,12 +689,12 @@ fn scopes_of(ctx: &Context, function: Ptr<Operation>, op: Ptr<Operation>) -> Vec
     scopes
 }
 
-/// Give each slot its address, as MIR's `bind_slots` does, naming what it
-/// makes in slot order: a parameter's new entry argument, appended to
-/// `block`, then for one bound by value the allocation it is stored into;
-/// any other slot's allocation, unless the body names it nowhere. Every
-/// allocation but the body's own error slot's, `error_slot`, upstream's
-/// `ByRefError` argument, marks the lifetimes of the values it holds.
+/// Give each slot its address, naming what it makes in slot order: a
+/// parameter's new entry argument, appended to `block`, then for one bound by
+/// value the allocation it is stored into; any other slot's allocation, unless
+/// the body names it nowhere. Every allocation but the body's own error
+/// slot's, `error_slot`, upstream's `ByRefError` argument, marks the lifetimes
+/// of the values it holds.
 fn bind_slots(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -739,7 +731,7 @@ fn bind_slots(
     Ok(())
 }
 
-/// The walk lowering each op of a body's in MIR's order.
+/// The walk lowering each op of a body's in source order.
 struct Walk<'w, 'a> {
     rewriter: &'w mut PatternRewriter<'a>,
     types: &'w TrivialTypes,
@@ -753,19 +745,19 @@ struct Walk<'w, 'a> {
     own: &'w [ParameterBinding],
     /// The place each `mojito.ref_make` made, by the address standing for
     /// its reference, and the type it designates.
-    made: HashMap<Value, (MirPlace, Ty)>,
+    made: HashMap<Value, (Place, Ty)>,
     /// The place each reference binding binds, by its slot, when it binds
     /// a made reference.
-    bound: HashMap<usize, (MirPlace, Ty)>,
+    bound: HashMap<usize, (Place, Ty)>,
     /// The slot each call consuming a whole slot as its `deinit` receiver
     /// ends ([`Self::consumed_receivers`]).
     ends: HashMap<Ptr<Operation>, usize>,
 }
 
 impl Walk<'_, '_> {
-    /// Lower `op`, when it uses a slot or records captured-owner accesses:
-    /// an access or a destroy becomes the ops MIR's lowering writes, each
-    /// load or store of them reading through an address typed as its value
+    /// Lower `op`, when it uses a slot or records captured-owner accesses: an
+    /// access or a destroy becomes `pop` memory ops, each load or store of
+    /// them reading through an address typed as its value
     /// ([`Self::typed_accesses`]), and the steps of its place go with it.
     fn lower(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         if Operation::is_op::<VarDeclareOp>(op, ctx) {
@@ -821,7 +813,7 @@ impl Walk<'_, '_> {
                 address
             } else {
                 let reference = op.deref(ctx).get_operand(1);
-                let place = self.mir_place(ctx, op, reference)?;
+                let place = self.place_of(ctx, op, reference)?;
                 self.place_address(ctx, op, reference, &place)?.0
             };
             let store = StoreOp::new(ctx, value, address).get_operation();
@@ -848,7 +840,7 @@ impl Walk<'_, '_> {
                     Some(var),
                 ),
                 _ => {
-                    let place = self.mir_place(ctx, op, reference)?;
+                    let place = self.place_of(ctx, op, reference)?;
                     let (address, ty) = self.place_address(ctx, op, reference, &place)?;
                     (address, ty, whole(&place))
                 }
@@ -866,8 +858,7 @@ impl Walk<'_, '_> {
             }
             return Ok(true);
         }
-        // An atomic access is MIR's `atomic`, which reads its address as
-        // it is.
+        // An atomic access reads its address as it is.
         let plain = !is_atomic_access(ctx, op);
         let load = Operation::is_op::<RefLoadOp>(op, ctx)
             || (plain && Operation::is_op::<LoadOp>(op, ctx));
@@ -893,13 +884,13 @@ impl Walk<'_, '_> {
         Ok(false)
     }
 
-    /// A `mojito.ref_make`, MIR's `ref.make`: its place's address retyped
-    /// as the reference, or, for a whole slot holding an address, the
-    /// address it holds, which re-borrows. The place made is recorded by
-    /// the address standing for the reference.
+    /// A `mojito.ref_make`: its place's address retyped as the reference, or,
+    /// for a whole slot holding an address, the address it holds, which
+    /// re-borrows. The place made is recorded by the address standing for the
+    /// reference.
     fn lower_ref_make(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         let reference = op.deref(ctx).get_operand(0);
-        let place = self.mir_place(ctx, op, reference)?;
+        let place = self.place_of(ctx, op, reference)?;
         let (address, ty) = self.place_address(ctx, op, reference, &place)?;
         let (address, designated) = match ty.kind() {
             TyKind::Ref(held) if self.holds_reference(&place) => {
@@ -918,8 +909,7 @@ impl Walk<'_, '_> {
     }
 
     /// Record the place the reference binding `var` binds, when `value`,
-    /// stored into it, stands for a made reference (MIR's
-    /// `record_binding`).
+    /// stored into it, stands for a made reference.
     fn record_binding(&mut self, var: usize, value: Value) {
         if !self.slots[var].binds_reference() {
             return;
@@ -970,8 +960,8 @@ impl Walk<'_, '_> {
     }
 
     /// Each call of `function` that consumes a whole slot as its `deinit`
-    /// receiver, MIR's `consumed_receiver`, with that slot: a receiver a
-    /// `mojito.ref_make` makes of the slot, passed by address.
+    /// receiver, with that slot: a receiver a `mojito.ref_make` makes of the
+    /// slot, passed by address.
     fn consumed_receivers(
         &self,
         ctx: &Context,
@@ -991,7 +981,7 @@ impl Walk<'_, '_> {
             if !passed_by_address(ctx, receiver, self.types, &self.rewriter.adaptor)? {
                 continue;
             }
-            let place = self.mir_place(ctx, make, make.deref(ctx).get_operand(0))?;
+            let place = self.place_of(ctx, make, make.deref(ctx).get_operand(0))?;
             if let Some(var) = whole(&place) {
                 ends.insert(op, var);
             }
@@ -999,11 +989,10 @@ impl Walk<'_, '_> {
         Ok(ends)
     }
 
-    /// Bitcast the address of each `pop.load` and `pop.store` made for
-    /// `op`, the ops after `before`, whose value is not of its address's
-    /// element type to a pointer to the value's type, which has the same
-    /// layout, as MIR's `typed_accesses` reads them: after everything the
-    /// lowering of `op` named, each just before its access.
+    /// Bitcast the address of each `pop.load` and `pop.store` made for `op`,
+    /// the ops after `before`, whose value is not of its address's element
+    /// type to a pointer to the value's type, which has the same layout: after
+    /// everything the lowering of `op` named, each just before its access.
     fn typed_accesses(
         &mut self,
         ctx: &mut Context,
@@ -1043,13 +1032,12 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// `var.use` in a parametric body: a move
-    /// of a symbolic type, or of one naming its constructor, is a
-    /// `mojito.value_move` of the value loaded; such a copy a
-    /// `mojito.value_copy` of the value loaded through an untracked
-    /// reference; any other use a load, or the address for a borrow held as
-    /// a reference or for a by-address parameter typed as a reference to
-    /// its value, read as an address (MIR's `lower_use_var`).
+    /// A use of a slot in a parametric body: a move of a symbolic type, or of
+    /// one naming its constructor, is a `mojito.value_move` of the value
+    /// loaded; such a copy a `mojito.value_copy` of the value loaded through
+    /// an untracked reference; any other use a load, or the address for a
+    /// borrow held as a reference or for a by-address parameter typed as a
+    /// reference to its value, read as an address.
     fn lower_use(
         &mut self,
         ctx: &mut Context,
@@ -1097,13 +1085,13 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// A `place.load` or `place.move`, MIR's: a `pop.load` of the place's
-    /// address ([`Self::place_address`]); the slot, when the place is a
-    /// whole one. A load of a whole slot holding an address into a
-    /// register that is no reference reads through it.
+    /// A read or a move of a place: a `pop.load` of the place's address
+    /// ([`Self::place_address`]); the slot, when the place is a whole one. A
+    /// load of a whole slot holding an address into a register that is no
+    /// reference reads through it.
     fn lower_place_load(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<Option<usize>> {
         let reference = op.deref(ctx).get_operand(0);
-        let place = self.mir_place(ctx, op, reference)?;
+        let place = self.place_of(ctx, op, reference)?;
         let result = op.deref(ctx).get_result(0);
         let (mut address, ty) = self.place_address(ctx, op, reference, &place)?;
         if Operation::is_op::<RefLoadOp>(op, ctx)
@@ -1193,10 +1181,9 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Define `result`, an address, as `address` retyped to its type
-    /// `dest`, MIR's `retype`: a `pop.pointer_bitcast` to a
-    /// `!kgen.pointer`, else a `mojito.pointer_convert`. Returns the value
-    /// standing for `result`.
+    /// Define `result`, an address, as `address` retyped to its type `dest`: a
+    /// `pop.pointer_bitcast` to a `!kgen.pointer`, else a
+    /// `mojito.pointer_convert`. Returns the value standing for `result`.
     fn retype(
         &mut self,
         ctx: &mut Context,
@@ -1223,10 +1210,9 @@ impl Walk<'_, '_> {
         Ok(made.deref(ctx).get_result(0))
     }
 
-    /// The address operand of a `pop.load` or a `pop.store` reading
-    /// through `address`, MIR's `accessible`: a `!kgen.pointer` or a
-    /// `!lit.ref` as it is, any other address a `!kgen.pointer` to its
-    /// element.
+    /// The address operand of a `pop.load` or a `pop.store` reading through
+    /// `address`: a `!kgen.pointer` or a `!lit.ref` as it is, any other
+    /// address a `!kgen.pointer` to its element.
     fn accessible(
         &mut self,
         ctx: &mut Context,
@@ -1250,9 +1236,9 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// The place `op`, an access, a destroy, or a reference, reaches
-    /// through `reference`, as MIR's instruction names it.
-    fn mir_place(&self, ctx: &Context, op: Ptr<Operation>, reference: Value) -> Result<MirPlace> {
+    /// The place `op`, an access, a destroy, or a reference, reaches through
+    /// `reference`.
+    fn place_of(&self, ctx: &Context, op: Ptr<Operation>, reference: Value) -> Result<Place> {
         let Some(place) = carried_place(ctx, op) else {
             return input_err!(
                 op.deref(ctx).loc(),
@@ -1274,9 +1260,8 @@ impl Walk<'_, '_> {
         )
     }
 
-    /// Whether `place` is a whole slot holding an address by declaration
-    /// (MIR's `holds_reference`).
-    fn holds_reference(&self, place: &MirPlace) -> bool {
+    /// Whether `place` is a whole slot holding an address by declaration.
+    fn holds_reference(&self, place: &Place) -> bool {
         let binds = self
             .slots
             .get(place.root as usize)
@@ -1290,9 +1275,9 @@ impl Walk<'_, '_> {
     }
 
     /// `address` as a `!kgen.pointer` to `element` in the address space
-    /// `space`, or its own, MIR's `pointer_in`: retyped from a `!lit.ref` or
-    /// a `Pointer`, then bitcast when it addresses another type than
-    /// `LowerLIT` makes of `element`, or lies in another space.
+    /// `space`, or its own: retyped from a `!lit.ref` or a `Pointer`, then
+    /// bitcast when it addresses another type than `LowerLIT` makes of
+    /// `element`, or lies in another space.
     fn pointer_in(
         &mut self,
         ctx: &mut Context,
@@ -1432,7 +1417,7 @@ impl Walk<'_, '_> {
 }
 
 /// The `mojito.var_use` `op` carries, when it is a `lit.ref_load` or a
-/// `lit.load_consume` standing for a `var.use`.
+/// `lit.load_consume` of a slot.
 fn var_use(ctx: &Context, op: Ptr<Operation>) -> Option<VarUseAttr> {
     if !Operation::is_op::<RefLoadOp>(op, ctx) && !Operation::is_op::<LoadConsumeOp>(op, ctx) {
         return None;
@@ -1445,9 +1430,9 @@ fn var_use(ctx: &Context, op: Ptr<Operation>) -> Option<VarUseAttr> {
         })
 }
 
-/// The slot `place` names whole, not reached through a reference, whose
-/// value an access of it ends (MIR's `slot_ended`).
-fn whole(place: &MirPlace) -> Option<usize> {
+/// The slot `place` names whole, not reached through a reference, whose value
+/// an access of it ends.
+fn whole(place: &Place) -> Option<usize> {
     (place.is_whole_root() && place.through.is_none()).then_some(place.root as usize)
 }
 
@@ -1496,10 +1481,10 @@ fn source_name(slot: &Slot) -> Option<&str> {
     (!slot.name.starts_with('$')).then_some(slot.name.as_str())
 }
 
-/// Open each `comptime for` body and `comptime if` arm with the
-/// allocations of the slots it holds every use of, as MIR places them: a
-/// `comptime for`'s open the iteration arm of its body's `has_next` test.
-/// Each sits at the first use, in its region, of its value.
+/// Open each `comptime for` body and `comptime if` arm with the allocations of
+/// the slots it holds every use of: a `comptime for`'s open the iteration arm
+/// of its body's `has_next` test. Each sits at the first use, in its region,
+/// of its value.
 fn place_scope_allocations(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
@@ -1507,7 +1492,7 @@ fn place_scope_allocations(
     slots: &[Slot],
     placement: &Placement,
 ) {
-    let scoped: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
+    let scoped: Vec<Ptr<Operation>> = ordered_ops(ctx, function)
         .into_iter()
         .filter(|op| {
             Operation::is_op::<ComptimeForOp>(*op, ctx)
@@ -1554,11 +1539,11 @@ fn place_scope_allocations(
     }
 }
 
-/// Open `block`, the entry, with the prologue MIR's `bind_slots` writes: a
-/// parameter bound by value's allocation, the start of its lifetime, and
-/// the store of its argument, and the allocation of each slot placed
-/// neither at its declaration nor in a scope. Each sits at the first use
-/// in the body of the value it defines, else of one it reads.
+/// Open `block`, the entry, with its prologue: a parameter bound by value's
+/// allocation, the start of its lifetime, and the store of its argument, and
+/// the allocation of each slot placed neither at its declaration nor in a
+/// scope. Each sits at the first use in the body of the value it defines, else
+/// of one it reads.
 fn place_prologue(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,
@@ -1568,7 +1553,7 @@ fn place_prologue(
     placement: &Placement,
 ) {
     let in_scope: HashSet<usize> = placement.looped.values().flatten().copied().collect();
-    let ordered: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function);
+    let ordered: Vec<Ptr<Operation>> = ordered_ops(ctx, function);
     let mut prologue = Vec::new();
     let mut entries = arguments(ctx, block)
         .into_iter()
@@ -1658,9 +1643,9 @@ fn retire_slots(
     Ok(())
 }
 
-/// Clear the variable each span of `function`'s values originates in, as
-/// MIR's `lower_function` clears a lowered body's: in each op's location,
-/// the spans fused after its own, and in each block's, its arguments'.
+/// Clear the variable each span of `function`'s values originates in: in each
+/// op's location, the spans fused after its own, and in each block's, its
+/// arguments'.
 fn clear_origins(ctx: &Context, function: Ptr<Operation>) {
     let mut ops = nested_ops(ctx, function);
     ops.push(function);
@@ -1737,20 +1722,19 @@ fn span_without_origin(ctx: &Context, location: Location) -> Location {
     }
 }
 
-/// The ops of `block` in MIR's order: each op, then its regions' ops.
+/// The ops of `block` in source order: each op, then its regions' ops.
 fn block_ordered_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
     let mut ordered = Vec::new();
     for op in block.deref(ctx).iter(ctx).collect::<Vec<_>>() {
         ordered.push(op);
-        ordered.extend(mir_ordered_ops(ctx, op));
+        ordered.extend(ordered_ops(ctx, op));
     }
     ordered
 }
 
-/// The own location of the first of `ordered` that has one and reads the
-/// first of `values` any of them reads, as MIR's `allocation_ops` locates
-/// an op it places; unknown when none does. A terminator reads nothing,
-/// and a `try` reads its handlers' error slots.
+/// The own location of the first of `ordered` that has one and reads the first
+/// of `values` any of them reads; unknown when none does. A terminator reads
+/// nothing, and a `try` reads its handlers' error slots.
 fn first_use_location(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,

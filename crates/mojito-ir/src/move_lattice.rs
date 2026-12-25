@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use mojito_types::types::{Ty, TyKind, copy_is_identity};
 
-use crate::place::{MirPlace, Proj};
+use crate::place::{Place, Proj};
 use crate::slots::{CALL_RESULT_SLOT, binding_slot_spelling};
 
 /// A place's move/init state. A three-point lattice ordered by how "moved" a
@@ -78,8 +78,8 @@ pub fn keys_overlap(left: &Key, right: &Key) -> bool {
         )
 }
 
-/// Map a MIR place's projection chain to a path of lattice keys.
-pub fn place_path(place: &MirPlace) -> Vec<Key> {
+/// Map a place's projection chain to a path of lattice keys.
+pub fn place_path(place: &Place) -> Vec<Key> {
     place
         .proj
         .iter()

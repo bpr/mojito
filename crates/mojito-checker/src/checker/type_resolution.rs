@@ -6011,8 +6011,8 @@ fn is_hole_argument(arg: &mojito_ast::ast::ParamArg) -> bool {
     }
 }
 
-/// The bracket argument a display or a module display constant spells, as
-/// its literal constructor's application: the parameter value MIR reads,
+/// The bracket argument a display or a module display constant spells, as its
+/// literal constructor's application: the parameter value the emitter reads,
 /// never the display's run-time value.
 fn applied_display_argument(application: ParamExpr) -> BoundArgument {
     BoundArgument::attribute(TyArg::expr(application))

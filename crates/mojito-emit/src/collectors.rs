@@ -77,7 +77,7 @@ use mojito_ir::collectors::{
     element_lit_ref_type, element_origin, kept_order, list_array_type, list_constructor_args,
     pack_value_type,
 };
-use mojito_ir::{MirPlace, Proj, UseMode};
+use mojito_ir::{Place, Proj, UseMode};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{
     Ty, TyKind, bound_variadic_pack_type, default_literal, variadic_list_type,
@@ -99,7 +99,7 @@ pub struct Gathered {
 /// (`None`), and each part of one referenced again (`Some`), in order
 /// ([`mojito_ir::collectors::kept_order`] for a pack's).
 #[derive(Default)]
-pub struct Postlude(Vec<(VarId, Option<MirPlace>)>);
+pub struct Postlude(Vec<(VarId, Option<Place>)>);
 
 impl Emitter<'_> {
     /// The collector of `shape`'s `*args` over the collected operands
@@ -443,7 +443,7 @@ impl Emitter<'_> {
             register,
         };
         let slot = self.stored_in_slot(ctx, (moved, name), &found)?;
-        let mut place = MirPlace::root(slot, Some(found.clone()));
+        let mut place = Place::root(slot, Some(found.clone()));
         place.project(Proj::Field("_value".to_string()), value_ty.clone());
         let references = self.reserve_filled(location);
         let (root, attr, steps) = self.place_operand(ctx, &place)?;
@@ -593,7 +593,7 @@ impl Emitter<'_> {
     /// type, whose value the collector took or its owner keeps.
     fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<(VarId, Ty)>) -> Result<(), EmitError> {
         for (slot, ty) in ended {
-            let place = MirPlace::root(slot, Some(ty));
+            let place = Place::root(slot, Some(ty));
             let (reference, attr, steps) = self.place_operand(ctx, &place)?;
             let op = MarkDestroyedOp::new(ctx, reference, Some(attr)).get_operation();
             self.define_after_steps(ctx, steps, op, &[]);
@@ -631,7 +631,7 @@ impl Emitter<'_> {
     ) -> Result<(Value, VarId), EmitError> {
         let result = self.reserve_filled(location);
         let slot = self.stored_in_slot(ctx, (value, name), ty)?;
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, &reference_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
@@ -757,7 +757,7 @@ impl Emitter<'_> {
         ctx: &Context,
         value: Value,
         ignoring: Option<Ptr<Operation>>,
-    ) -> Option<(MirPlace, Vec<Value>)> {
+    ) -> Option<(Place, Vec<Value>)> {
         let op = defining_op(value).filter(|_| unused(ctx, value, ignoring))?;
         let Some(read) = Operation::get_op::<FieldGetOp>(op, ctx) else {
             let place = self
@@ -842,7 +842,7 @@ impl Emitter<'_> {
             }
             Address::Slot { op, value, var } => {
                 let declared = self.slot_tys.get(&var).cloned();
-                let place = MirPlace::root(var, declared.or_else(|| Some(element.clone())));
+                let place = Place::root(var, declared.or_else(|| Some(element.clone())));
                 let (reference, attr, _) = self.place_operand(ctx, &place)?;
                 let pointer = self.readdress(
                     ctx,
@@ -1013,7 +1013,7 @@ impl Emitter<'_> {
     /// op, such as an operator, whose result is a value of its own. A read
     /// through the reference a call returns, whose op does not tell a receiver
     /// from an argument, is refused (`collector.owner`).
-    fn element_owners(&self, ctx: &Context, value: Value) -> Result<Vec<MirPlace>, EmitError> {
+    fn element_owners(&self, ctx: &Context, value: Value) -> Result<Vec<Place>, EmitError> {
         let Some(op) = defining_op(value) else {
             return Ok(Vec::new());
         };
@@ -1021,7 +1021,7 @@ impl Emitter<'_> {
             if self.released(ctx, op, var) {
                 Vec::new()
             } else {
-                vec![MirPlace::root(var, self.slot_tys.get(&var).cloned())]
+                vec![Place::root(var, self.slot_tys.get(&var).cloned())]
             }
         };
         if place_load(ctx, op) || Operation::is_op::<RefMakeOp>(op, ctx) {
@@ -1120,14 +1120,14 @@ struct PackElement {
     /// or the owner it was read out of keeps it.
     shallow: bool,
     /// The places its value was read out of, which the call keeps live.
-    owners: Vec<MirPlace>,
+    owners: Vec<Place>,
 }
 
 /// What a pack's references point into ([`Emitter::references`]).
 #[derive(Default)]
 struct Referents {
     /// The places the call keeps live.
-    kept: Vec<MirPlace>,
+    kept: Vec<Place>,
     /// The slots marked destroyed once the pack is made, with their types.
     ended: Vec<(VarId, Ty)>,
     /// The slots owning their values, kept live as the places are.
@@ -1139,7 +1139,7 @@ struct Borrowed {
     pointer: Value,
     /// Where the element lies, which the call keeps live, unless it is
     /// reached through a `ref` slot.
-    kept: Option<MirPlace>,
+    kept: Option<Place>,
     /// Whether the collector made the address, which is then numbered with
     /// the fill's values.
     late: bool,
@@ -1152,7 +1152,7 @@ enum Address {
     Load { op: Ptr<Operation>, value: Value },
     /// A field read out of a slot's loaded value goes, with the load
     /// (`reads`), for the address of the field's `place`.
-    Field { place: MirPlace, reads: Vec<Value> },
+    Field { place: Place, reads: Vec<Value> },
     /// A slot's copying use, `op`, becomes the slot's address.
     Slot {
         op: Ptr<Operation>,

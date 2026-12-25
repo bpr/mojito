@@ -31,10 +31,9 @@ use super::{
 /// The pipeline the elaborator's output runs through, as upstream picks one
 /// by its optimization level.
 ///
-/// Both open with `lower-memory`, the memory
-/// half of upstream's `LowerLIT`, which the program's MIR runs before the
-/// elaborator imports it; [`Self::final_body_passes`] are the rest of its
-/// passes over each body, which [`finish_concrete`] runs.
+/// Both open with `lower-memory`, the memory half of upstream's `LowerLIT`,
+/// which has run before the elaborator; [`Self::final_body_passes`] are the
+/// rest of its passes over each body, which [`finish_concrete`] runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConcretePipeline {
     /// Upstream's first optimization pipeline after elaboration, then

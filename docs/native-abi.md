@@ -1,27 +1,25 @@
 # The Shared Native Target, Layout, and Runtime ABI
 
-This is the normative contract every native backend (Pliron today, Cranelift
-or any later backend) compiles against. Its code owners are
-`crates/mojito-native-core` below the MIR waist — `target.rs` (checked
-build configuration), `layout.rs` (the layout engine), `materialize.rs`
-(constant byte images), and `rt_abi.rs` (the runtime contract table) — and
+This is the normative contract every native backend (Pliron today, Cranelift or
+any later backend) compiles against. Its code owners are
+`crates/mojito-native-core` below the waist — `target.rs` (checked build
+configuration), `layout.rs` (the layout engine), `materialize.rs` (constant
+byte images), and `rt_abi.rs` (the runtime contract table) — and
 `crates/mojito-native`'s `mangle.rs` (symbol mangling) above it, with one
-runtime implementation,
-the independently versioned `crates/mojito-runtime` C-ABI library. Backends
-consume these; they never re-derive layout from Rust's unspecified
-`repr(Rust)`, from LLVM defaults, or from the VM.
+runtime implementation, the independently versioned `crates/mojito-runtime`
+C-ABI library. Backends consume these; they never re-derive layout from Rust's
+unspecified `repr(Rust)`, from LLVM defaults, or from the VM.
 
 Three artifacts stay in lockstep: this document, the `rt_abi` contract table,
 and the `mojito-runtime` implementation. The agreement is mechanical, not
 aspirational — see [Mechanical checks](#mechanical-checks).
 
-The register VM implements this layout: it runs concrete MIR over an
-emulated byte address space, each value at the size, alignment, and form
-this document gives it (`crates/mojito-vm/src/machine/`), its constants
-written by the same materializer, and `mjrt_*` and the libc allowlist
-emulated over that address space against `rt_abi`'s signatures. It does
-not link `mojito-runtime`, and `mojito-runtime` must never depend on the
-`mojito` crate.
+The register VM implements this layout: it runs concrete ops over an emulated
+byte address space, each value at the size, alignment, and form this document
+gives it (`crates/mojito-vm/src/machine/`), its constants written by the same
+materializer, and `mjrt_*` and the libc allowlist emulated over that address
+space against `rt_abi`'s signatures. It does not link `mojito-runtime`, and
+`mojito-runtime` must never depend on the `mojito` crate.
 
 ## ABI versioning
 
@@ -190,7 +188,7 @@ divergence.
 ## Layout
 
 Owned by `native::layout::LayoutCx`, keyed off checker `Ty` plus the
-program's `Declarations` struct index (MIR-level struct identity is the
+program's `Declarations` struct index (an op's struct identity is the
 specialized name; an erased instance, `Box$mono$V$REMOVED$ARG`, is declared
 with the same fields as every instance agreeing on its kept arguments, so it
 lays out identically and its values cross the call boundary unchanged).
@@ -215,8 +213,8 @@ Rules:
   (x86-64: spaces 270 and 271 are 4/4, every other space 8/8). Allocas,
   runtime buffers, runtime entry points, and the C ABI table are space 0;
   a `ref`/`mut` parameter and a `ref` result are generic `ptr` slots, so a
-  non-generic operand there is rejected until MIR records its space
-  (R2432). A reference adds runtime metadata only when its
+  non-generic operand there is rejected until the ops record its
+  space (R2432). A reference adds runtime metadata only when its
   checked type requires it — no checked type does today. Dangling ZST-style
   pointers are aligned sentinels, never null.
 - `Tuple`/`RuntimePack`/nominal structs are ordinary aggregates of their
@@ -224,28 +222,27 @@ Rules:
   (one field, declaring `RegisterPassable` or `TrivialRegisterPassable`
   unconditionally, lifecycle members or not) lays out as its field, which
   is the same size, alignment, and offset 0.
-- A `!pop.array<n, T>` (MIR's `pop_array`) is `n` elements of `T` at its
-  stride, aligned like one element. Its size is closed before layout: a
-  parameter size is an elaboration-time value, and layout rejects one left
-  symbolic.
-- A homogeneous run-time collector is the bundled `VariadicList[T,
-  is_owned]`, an ordinary struct whose one field is upstream's
-  `Span[Pointer[T, origin], ImmUntrackedOrigin]`: `{ data: ptr to [len x
-  ptr], size: Int }` (16/8). It declares `RegisterPassable`, so it is held
-  as that `Span`, the same layout, and passed as an aggregate parameter. The call
-  builds it in MIR: each element is the caller's own place for a `read`
-  collector, or a caller slot the element is moved into, and `data` points
-  at the caller's `__passed_varargs__` slot, the `!pop.array` of their
-  addresses (zero-size when `len == 0`), which `VariadicList`'s
-  `@implicit` constructor wraps. An owned list's callee owns the elements: a consuming
-  iterator narrows its copy of the span past each element it moves out,
-  and the list's `__deinit__` destroys the elements the span still covers,
-  last to first, through their addresses.
-- A `read` heterogeneous collector is the bundled `VariadicPack`, an
-  ordinary struct whose one field is upstream's `!lit.ref.pack`: one
-  target pointer per element, in order (`8 × n`/8), held as that field. The call builds it
-  in MIR over the caller's own places, or caller slots it binds an rvalue
-  element to and destroys after the call.
+- A `!pop.array<n, T>` is `n` elements of `T` at its stride, aligned like one
+  element. Its size is closed before layout: a parameter size is an
+  elaboration-time value, and layout rejects one left symbolic.
+- A homogeneous run-time collector is the bundled `VariadicList[T, is_owned]`,
+  an ordinary struct whose one field is upstream's `Span[Pointer[T, origin],
+  ImmUntrackedOrigin]`: `{ data: ptr to [len x ptr], size: Int }` (16/8). It
+  declares `RegisterPassable`, so it is held as that `Span`, the same layout,
+  and passed as an aggregate parameter. The call builds it in the ops: each
+  element is the caller's own place for a `read` collector, or a caller slot
+  the element is moved into, and `data` points at the caller's
+  `__passed_varargs__` slot, the `!pop.array` of their addresses (zero-size
+  when `len == 0`), which `VariadicList`'s `@implicit` constructor wraps. An
+  owned list's callee owns the elements: a consuming iterator narrows its copy
+  of the span past each element it moves out, and the list's `__deinit__`
+  destroys the elements the span still covers, last to first, through their
+  addresses.
+- A `read` heterogeneous collector is the bundled `VariadicPack`, an ordinary
+  struct whose one field is upstream's `!lit.ref.pack`: one target pointer per
+  element, in order (`8 × n`/8), held as that field. The call builds it in the
+  ops over the caller's own places, or caller slots it binds an rvalue element
+  to and destroys after the call.
 - `Variant[T1..Tn]` is a `u32` tag at offset 0 (the alternative's index in
   the type — the ordering is part of the type) with every payload overlaid at
   the first offset aligned to the widest alternative; size pads to
@@ -265,7 +262,7 @@ Rules:
 - A **retained callable** (`TyKind::Func`) is the two-word value
   `{ invoke: ptr, env: ptr }` (16/8). `invoke` is a backend-interned thunk
   (`mjthunk_<n>`, outside the `mj_` mangle image); `env` points at the
-  frame-local environment record of the creating `MakeClosure`, or is null
+  frame-local environment record of the creating `mojito.closure_make`, or is null
   for a bare function value or empty-capture closure. Generic callable
   values (`TyKind::GenericFunc`) have no representation: monomorphization turns
   each call through one into a direct call to its instance, passing a
@@ -332,8 +329,8 @@ Rules:
   and `StringSpan(literal)` is the ordinary 16/8 aggregate
   `{ _data: *const u8, _size: i64 }` whose `_data` is `ptr()`. A view owns
   no heap, so no release runs; `mjrt_pointer_status` classifies the
-  constant pool address as live. `String.__deinit__` compiles from its real
-  MIR, dropping its reference to an owned buffer only and freeing the
+  constant pool address as live. `String.__deinit__` compiles from its
+  library body, dropping its reference to an owned buffer only and freeing the
   allocation at a count of 0 (`dealloc` lowers to `mjrt_free`). A String
   the backend builds itself — a compile-time String
   constant, a literal default or argument, a raised literal message — is
@@ -354,8 +351,9 @@ Rules:
   sret slot when the return type is an aggregate — a function never receives
   both). A function whose error type is `Never` — a `raises E` body
   elaborated at `E = Never` — cannot raise and has the nonraising ABI
-  (`MirFunction::can_raise`). The outcome is laid out by the ordinary aggregate rules:
-  `{ tag: u32, ok: T, err: MjError }` (`native::layout::outcome_layout`) with
+  (`Signature::can_raise`). The outcome is laid out by the ordinary aggregate
+  rules: `{ tag: u32, ok: T, err: MjError }`
+  (`native::layout::outcome_layout`) with
   `tag` 0 (`MJ_TAG_OK`) or 1 (`MJ_TAG_ERR`); exactly one payload is
   initialized, selected by the tag. Success, error, return, and
   `try`/`finally` cleanup paths lower as **explicit CFG edges** — platform
@@ -375,16 +373,16 @@ Rules:
   its diagnostic for byte parity with the VM's `RuntimeError::Raised`
   display.
 - **The propagation path destroys what it holds**: each raise point is a
-  MIR `raise`, a raising call's in its error region, and drop elaboration
-  has destroyed at its arm's entry what the raise holds, into a handler or
-  out of the function alike, as upstream's error arm does. A raising call
-  branches on its callee's outcome tag; both paths join after the
-  instruction, its error flag the join's argument, and the error region's
-  `if` branches on it. The propagate block then only byte-copies the error
-  out and tags the outcome. No native drop carries a run-time flag over
-  its whole slot, and no frame exit sweeps one: the MIR verifier holds
-  every drop to a slot each path reaching it holds, so drop elaboration's
-  drops are static, as upstream's destructor insertion leaves them.
+  `raise`, a raising call's in its error region, and drop elaboration has
+  destroyed at its arm's entry what the raise holds, into a handler or out of
+  the function alike, as upstream's error arm does. A raising call branches on
+  its callee's outcome tag; both paths join after the op, its error flag the
+  join's argument, and the error region's `if` branches on it. The propagate
+  block then only byte-copies the error out and tags the outcome. No native
+  drop carries a run-time flag over its whole slot, and no frame exit sweeps
+  one: the ops' verifiers hold every drop to a slot each path reaching it
+  holds, so drop elaboration's drops are static, as upstream's destructor
+  insertion leaves them.
 
 ### Retained callables
 
@@ -409,7 +407,7 @@ Rules:
   parameter receives by address, so the closure's one slot holds the
   storage's address.
 - The **environment record** is frame-local storage of the creating
-  `MakeClosure` (one entry allocation per site, slots re-stored on each
+  `mojito.closure_make` (one entry allocation per site, slots re-stored on each
   execution): one pointer slot per capture, holding the captured place's
   address. A closure owns nothing, so dropping one does no work. No runtime
   symbol participates: the value, record, and thunks are entirely
@@ -417,8 +415,8 @@ Rules:
 
 ## Calling convention
 
-- The C calling convention (`ccc`) everywhere; specialized MIR functions map
-  1:1 to deterministically mangled native symbols.
+- The C calling convention (`ccc`) everywhere; specialized functions map 1:1 to
+  deterministically mangled native symbols.
 - Scalars pass and return by value (`Bool` as i1 in SSA, byte-sized at ABI
   boundaries as above).
 - A struct `Declarations::translated_type` unwraps (one field, declaring
@@ -432,7 +430,7 @@ Rules:
   for a consumed receiver. A `@__transparent_wrapper` struct is one of
   them, so the decorator changes no native layout: where the pin's
   wrapper would differ, passing under the C ABI as its field rather than
-  as a C struct, no call passes a struct (`external_call`'s callees take
+  as a C struct, no call passes a struct (`pop.external_call`'s callees take
   primitives and pointers, and `@export` is unsupported, R936). The rules
   below apply to every other struct.
 - Aggregates pass **by reference** and return through an sret-style out
@@ -472,10 +470,10 @@ Rules:
 
 ## Symbols and mangling
 
-Owned by `native::mangle`. MIR names are already globally unique and
+Owned by `native::mangle`. The emitter names are already globally unique and
 deterministic (`src/symbol.rs`); mangling is a purely mechanical injective
-escape: prefix `mj_`, then per byte — `[A-Za-z0-9]` passes through, `_`
-becomes `_u`, any other byte becomes `_hh` (two lowercase hex digits).
+escape: prefix `mj_`, then per byte — `[A-Za-z0-9]` passes through, `_` becomes
+`_u`, any other byte becomes `_hh` (two lowercase hex digits).
 
 Reserved namespaces, all outside the `mj_` image: the wrapper `main`, the
 runtime family `mjrt_*` (the `mojito-runtime` exports), and the
@@ -485,7 +483,7 @@ compile-time memory), all private
 linkage — never exported from produced objects.
 
 The only other foreign symbols generated code references are the libc
-callees of `mojito_types::ffi::CALLEES` behind the `external_call` builtin
+callees of `mojito_types::ffi::CALLEES` behind the `pop.external_call` builtin
 (`open`, `read`, `write`, `close`, `fcntl`, `lseek`, `unlink`, `mkdir`,
 `rmdir`, `opendir`, `readdir`, `closedir`, `getcwd`, `getenv`, `setenv`,
 `unsetenv`, `strerror`, `__errno_location`, `memcpy`, `strlen`, `__xstat`,
@@ -513,9 +511,9 @@ short write. The VM runs the same instances, so print parity is structural:
 there is one implementation of the join and of every value's display text,
 not a matched pair. A `SIMD` value's text comes from its declared
 `write_to`/`write_repr_to`; `mjrt_fmt_f64`, which `_write_float`'s staged
-leaf calls through `external_call`, still produces the VM's float text (Rust's `{:?}` shortest round
+leaf calls through `pop.external_call`, still produces the VM's float text (Rust's `{:?}` shortest round
 trip — `3.0`, `1e300`, `NaN`, `inf`). A program's own `write(1, ...)`
-through `external_call` and `print`'s flushes are both unbuffered syscalls in
+through `pop.external_call` and `print`'s flushes are both unbuffered syscalls in
 program order, so they interleave as on the VM, which appends both to its
 captured stdout in the same order. `print(file=)` changes only the
 descriptor; `flush` is a no-op.
@@ -549,11 +547,11 @@ failure behavior. Summary (authoritative rows in `native::rt_abi`):
 | `mjrt_dealloc(ptr, size, align)` | Consumes a live nonzero `mjrt_alloc` allocation, validating `size`/`align` against its header (mismatch traps, category 3); null and zero-size sentinels are no-ops; a repeated deallocation traps (category 10). |
 | `mjrt_write_stdout(data, len)` | Borrows; full write with interrupt retry; traps (category 4) on failure. Generated code no longer calls it; `print` and `input`'s prompt write through libc `write`. |
 | `mjrt_fmt_i64/u64(value, out) -> u64` | Borrows `out` (≥ 20 bytes); returns bytes written; no NUL. **Unused by generated code** since integer display moved to the stdlib's Mojo bodies; the rows stay until the next `MJRT_ABI_VERSION` bump retires them. |
-| `mjrt_fmt_f64(value, out) -> u64` | Borrows `out` (≥ 32 bytes); VM display text. `_write_float` calls it through `external_call`. |
+| `mjrt_fmt_f64(value, out) -> u64` | Borrows `out` (≥ 32 bytes); VM display text. `_write_float` calls it through `pop.external_call`. |
 | `mjrt_repr_string(data, len, out) -> u64` | Borrows `data` and `out` (≥ `2 * len + 2` bytes); returns the VM's single-quoted, escaped string repr; no NUL. **Unused by generated code** since `repr` of a String moved to the compiled `String.write_repr_to`; the row stays until the next `MJRT_ABI_VERSION` bump retires it. |
 | `mjrt_trap(category) -> !` | Reports on stderr, exits `64 + category` (clamped to 127); runs no destructors. |
 | `mjrt_unhandled_error(data, len) -> !` | Borrows the raised UTF-8 message; reports `unhandled error: <message>` on stderr and exits `64 + 5`; runs no destructors. |
-| `mjrt_abort(data, len) -> !` | Borrows the abort's UTF-8 message; reports `abort: <message>` on stderr and exits `64 + 7`; runs no destructors. `std.os.abort(message)` calls it through `external_call`. |
+| `mjrt_abort(data, len) -> !` | Borrows the abort's UTF-8 message; reports `abort: <message>` on stderr and exits `64 + 7`; runs no destructors. `std.os.abort(message)` calls it through `pop.external_call`. |
 | `mjrt_trace(kind, data, len)` | Borrows the UTF-8 payload; reports one ordered lifecycle event (`mjtrace <kind> <payload>`) on stderr. Emitted only by trace-instrumented builds, never by default emission; write errors are ignored so tracing cannot perturb behavior. Kinds: 1 drop, 2 consume, 3 cleanup, 4 raise, 5 catch. **Kind 2 has no emitter** since `lower-lit` erases `consume.var`; it stays until the next `MJRT_ABI_VERSION` bump retires it. |
 | `mjrt_read_line(out)` | Borrows `out` (≥ 24 bytes) and writes an `MjString` of the line (trailing `\n` then `\r` stripped), as the library builds a String of its length: up to 23 bytes inline (`MJ_STRING_FLAG_IS_INLINE`, the length in `cap`'s top byte, the rest zero), a longer line owned, `data` 8 bytes into a fresh caller-owned `mjrt_alloc` allocation that holds a reference count of 1 and then the length rounded up to 8 bytes, `cap` its 8-byte units flagged `MJ_STRING_FLAG_IS_REF_COUNTED`, and `size` the length. EOF yields the empty inline string (nothing to free, never blocks noninteractive runs); a read error traps (category 6). Generated code no longer calls it. |
 

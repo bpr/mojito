@@ -1,18 +1,17 @@
 //! Drop elaboration's register-loan facts, read off a body's ops.
 //!
-//! They are MIR's `DropFacts` over one generator of the parametric
-//! import, by the rules of [`mojito_ir::register_loan_lattice`]: one
-//! forward walk ([`walk_forward`], entering every region op) records the
-//! loan generations reaching each op and each block's ends, the parts each
-//! op uses through its operand values, and the owned values each op,
-//! region op, and terminator defines or ends. The walk never refuses an
-//! op, and no verdict comes from it.
+//! They are read over one generator, by the rules of
+//! [`mojito_ir::register_loan_lattice`]: one forward walk ([`walk_forward`],
+//! entering every region op) records the loan generations reaching each op and
+//! each block's ends, the parts each op uses through its operand values, and
+//! the owned values each op, region op, and terminator defines or ends. The
+//! walk never refuses an op, and no verdict comes from it.
 //!
-//! An op is read where it stands for a MIR instruction: a place's steps
-//! (`lit.ref.struct_ger`, `mojito.ref_project`) and a slot's declaration
-//! (`lit.var_decl`) stand for none and are skipped, and a place's index operands are read as the operands of the
-//! op accessing it, before its own, in MIR's operand order. What could not
-//! be read is refused before the walk, which reads each op's step once.
+//! A place's steps (`lit.ref.struct_ger`, `mojito.ref_project`) and a slot's
+//! declaration (`lit.var_decl`) are skipped, and a place's index
+//! operands are read as the operands of the op accessing it, before its own,
+//! in operand order. What could not be read is refused before the walk, which
+//! reads each op's step once.
 //!
 //! Upstream keeps an origin's storage live while a value whose type names
 //! that origin is, with loans derived from origins; the provenance here is
@@ -49,7 +48,7 @@ use super::loans::LoanFacts;
 use super::region_walk::{ForwardObserver, ForwardScan, region_op, walk_forward};
 use super::register_ends::{RegisterEnds, terminator};
 use super::values::DropValues;
-use crate::export::{mir_ordered_ops, value_register};
+use crate::export::{ordered_ops, value_register};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
 use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
@@ -85,7 +84,7 @@ pub struct DropFacts {
     ops: HashMap<Ptr<Operation>, OpRegisters>,
     /// The parts each generation lends, by its marker's register.
     loan_roots: BTreeMap<u32, DropLoanGeneration>,
-    /// What drop liveness reads of each op standing for a MIR instruction.
+    /// What drop liveness reads of each op the walk steps over.
     accesses: HashMap<Ptr<Operation>, OpAccesses>,
     unreached: LoanGenerationState,
     unused: RegisterUses,
@@ -168,14 +167,14 @@ impl DropFacts {
         &self.loan_roots
     }
 
-    /// Whether `op` stands for a MIR instruction: no region op, place
-    /// step, slot declaration, or terminator.
+    /// Whether the walk steps over `op`: no region op, place step, slot
+    /// declaration, or terminator.
     pub fn stands(&self, op: Ptr<Operation>) -> bool {
         self.accesses.contains_key(&op)
     }
 
-    /// What drop liveness reads of `op` ([`OpAccesses`]); nothing for an op
-    /// standing for no MIR instruction.
+    /// What drop liveness reads of `op` ([`OpAccesses`]); nothing for a
+    /// place's step or a declaration.
     pub fn accesses(&self, op: Ptr<Operation>) -> &OpAccesses {
         self.accesses.get(&op).unwrap_or(&self.no_accesses)
     }
@@ -216,7 +215,7 @@ impl DropFacts {
         let mut steps = HashMap::new();
         let mut accesses = HashMap::new();
         let mut region_results = HashMap::new();
-        for op in mir_ordered_ops(ctx, function) {
+        for op in ordered_ops(ctx, function) {
             if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
                 let count = establish
                     .loans(ctx)
@@ -310,8 +309,7 @@ struct OpRegisters {
     ended: Vec<ValueRef>,
 }
 
-/// What the walk reads of one op standing for a MIR instruction, read
-/// once before it.
+/// What the walk reads of one op, read once before it.
 struct OpStep {
     step: RegisterLoanStep<Value>,
     /// The operand values the op loads by value, each with its load rank
@@ -338,8 +336,7 @@ struct StepReader<'a> {
 }
 
 impl StepReader<'_> {
-    /// The step of `op`, as MIR's drop facts read the instruction it
-    /// stands for.
+    /// The step of `op`.
     fn op_step(&self, op: Ptr<Operation>) -> Result<OpStep> {
         let ctx = self.ctx;
         let declarations = self.declarations;
@@ -518,7 +515,7 @@ impl StepReader<'_> {
                 .filter_map(|value| self.values.register_root(*value)),
         );
         let step = RegisterLoanStep {
-            operands: self.mir_operands(op),
+            operands: self.operands_of(op),
             results,
             uses: self.loans.uses(op).to_vec(),
             reached,
@@ -565,11 +562,10 @@ impl StepReader<'_> {
         results
     }
 
-    /// The operand values of `op` in MIR's operand order: the index
-    /// operands of the places it accesses, then its own operands standing
-    /// for registers, a write through a reference register's reference
-    /// before its value.
-    fn mir_operands(&self, op: Ptr<Operation>) -> Vec<Value> {
+    /// The operand values of `op` in operand order: the index operands of the
+    /// places it accesses, then its own operands standing for registers, a
+    /// write through a reference register's reference before its value.
+    fn operands_of(&self, op: Ptr<Operation>) -> Vec<Value> {
         let ctx = self.ctx;
         let all = operands(ctx, op);
         let mut ordered = Vec::new();
@@ -786,7 +782,7 @@ impl StepReader<'_> {
         Ok(self.body.addressed(value)?.is_some())
     }
 
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn ty(&self, value: Value) -> Result<Ty> {
         self.body
             .reader
@@ -794,7 +790,7 @@ impl StepReader<'_> {
             .export(self.ctx, value.get_type(self.ctx))
     }
 
-    /// The MIR type `ty` names, when it names one.
+    /// The [`Ty`] `ty` names, when it names one.
     fn optional_ty(&self, ty: &OptionalType) -> Result<Option<Ty>> {
         match ty {
             OptionalType::Some(ty) => self.body.reader.types.export(self.ctx, *ty).map(Some),

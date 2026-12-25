@@ -3,9 +3,7 @@
 
 use crate::value::Const;
 use mojito_common::token::SourceSpan;
-use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
-use std::collections::HashMap;
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -76,7 +74,7 @@ pub fn inline_frames(inline_count: &Const) -> usize {
 /// the location of every op it brings ([`Self::inlined`]), so the op keeps
 /// its own line inside the callee's frame, as upstream's inliner keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MirLoc {
+pub struct OpLoc {
     /// The op's own span, in the innermost frame's callee.
     pub span: SourceSpan,
     /// The call the innermost frame's code was inlined at, absent for code
@@ -84,7 +82,7 @@ pub struct MirLoc {
     pub inlined_at: Option<std::sync::Arc<InlinedAt>>,
 }
 
-impl MirLoc {
+impl OpLoc {
     /// This location's code inlined into a caller at `call`, from the
     /// function named `callee`: the call stacks onto the outermost frame,
     /// as MLIR's inliner stacks a call site onto the locations it inlines.
@@ -124,7 +122,7 @@ impl MirLoc {
     }
 }
 
-impl From<SourceSpan> for MirLoc {
+impl From<SourceSpan> for OpLoc {
     fn from(span: SourceSpan) -> Self {
         Self {
             span,
@@ -138,17 +136,8 @@ impl From<SourceSpan> for MirLoc {
 /// location.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InlinedAt {
-    /// The inlined function's MIR symbol.
+    /// The inlined function's symbol.
     pub callee: String,
     /// The call's location, itself chained when the call was inlined too.
-    pub call: MirLoc,
+    pub call: OpLoc,
 }
-
-/// Maps each register the body defines to its source span and (if it names
-/// one) the origin variable.
-///
-/// Borrow-checker diagnostics point at real code through it. An erasure
-/// retires a register's span with its definition (`retire_unnamed_storage`),
-/// as MLIR erases an op's location with the op.
-#[derive(Debug, Clone, Default)]
-pub struct SpanTable(pub HashMap<u32 /*reg*/, (SourceSpan, Option<VarId>)>);

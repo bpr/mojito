@@ -1,17 +1,16 @@
 //! The parameters a call binds its arguments to, and which of them take
 //! ownership.
 //!
-//! Upstream's `lit.call` carries its callee's argument conventions; MIR's
-//! calls and the dialects' ops name a callee instead, a declared
-//! function, a trait requirement, or a `def(...)` bound's signature
-//! ([`Callee`]), whose [`ParameterContract`] binds each argument
-//! ([`ArgumentBinding`]). An argument a `var` or `deinit` parameter takes
-//! ([`owned_convention`]) ends an owned register ([`owned_register`]), as
-//! both MIR's and the dialects' lifetime checks read it.
+//! Upstream's `lit.call` carries its callee's argument conventions; the ops
+//! name a callee instead, a declared function, a trait requirement, or a
+//! `def(...)` bound's signature ([`Callee`]), whose [`ParameterContract`]
+//! binds each argument ([`ArgumentBinding`]). An argument a `var` or `deinit`
+//! parameter takes ([`owned_convention`]) ends an owned register
+//! ([`owned_register`]).
 
 use crate::binder_scopes::nested_application_scope;
 use crate::instantiation::peel_refs;
-use crate::value::{MirWitness, Reg};
+use crate::value::{GetWitness, Reg};
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
@@ -62,8 +61,8 @@ impl<'a> Callee<'a> {
             .or_else(|| callable_bound_requirement(receiver?, target).map(Self::Contract))
     }
 
-    /// The requirement a `call.param` of `witness` binds.
-    pub fn witness(declarations: &'a Declarations, witness: &MirWitness) -> Option<Self> {
+    /// The requirement a `kgen.call_param` of `witness` binds.
+    pub fn witness(declarations: &'a Declarations, witness: &GetWitness) -> Option<Self> {
         declarations
             .witness_requirement(&witness.trait_name, &witness.requirement)
             .map(Self::Required)
@@ -393,7 +392,7 @@ pub fn method_witness(
     (method, dispatch): (&str, &str),
     refined_bound: Option<&[String]>,
     declarations: &Declarations,
-) -> Option<MirWitness> {
+) -> Option<GetWitness> {
     if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch)
         || calls_bound_callee(receiver, method, dispatch)
     {
@@ -406,7 +405,7 @@ pub fn method_witness(
         _ => return None,
     };
     let (trait_name, _) = declarations.declaring_trait(bounds, dispatch)?;
-    Some(MirWitness {
+    Some(GetWitness {
         ty: ty.clone(),
         trait_name,
         requirement: mojito_types::symbol_ref::SymbolRef::new(dispatch),

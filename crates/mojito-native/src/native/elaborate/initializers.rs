@@ -17,7 +17,7 @@
 //! (`Elaborator.cpp:913`), making it the `kgen.call` of the witness's member
 //! (`KGENOps.cpp:769`), a scalar's `__init__` among them (R3324).
 
-use mojito_dialect::export::mir_ordered_ops;
+use mojito_dialect::export::ordered_ops;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::pliron::context::Ptr;
@@ -26,23 +26,23 @@ use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::transforms::initializers::{
     called_witness, construct, fold_site, initializer_witness,
 };
-use mojito_ir::MirWitness;
+use mojito_ir::GetWitness;
 
 use super::{Construct, Instantiation, PendingInitializer};
 use crate::native::mono::{Bindings, MonoError, Specializer};
 
 impl Instantiation<'_, '_, '_, '_> {
-    /// Fold each initializer witness call of `instance` that `bindings`
-    /// close, in MIR's order, before the walk: the reads take the registers
-    /// past the template's and the destroy constants, and every register the
-    /// walk counts follows them. The walk then meets the ops made as it
-    /// meets any of the template's.
+    /// Fold each initializer witness call of `instance` that `bindings` close,
+    /// in source order, before the walk: the reads take the registers past the
+    /// template's and the destroy constants, and every register the walk
+    /// counts follows them. The walk then meets the ops made as it meets any
+    /// of the template's.
     pub(super) fn fold_initializers(
         &mut self,
         instance: Ptr<Operation>,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        let calls: Vec<CallParamOp> = mir_ordered_ops(self.ctx, instance)
+        let calls: Vec<CallParamOp> = ordered_ops(self.ctx, instance)
             .into_iter()
             .filter_map(|op| initializer_witness(self.ctx, op))
             .collect();
@@ -83,7 +83,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// Fail the run on the first initializer witness call `instance` still
     /// holds once its walk ends ([`Specializer::unconstructed`]).
     pub(super) fn reject_unconstructed(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
-        let left = mir_ordered_ops(self.ctx, instance)
+        let left = ordered_ops(self.ctx, instance)
             .into_iter()
             .filter_map(|op| initializer_witness(self.ctx, op))
             .find_map(|call| self.witness(call).ok());
@@ -137,9 +137,9 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// The witness the initializer witness `call` calls, as MIR holds it;
-    /// the detail of one that does not export.
-    fn witness(&self, call: CallParamOp) -> Result<MirWitness, String> {
+    /// The witness the initializer witness `call` calls; the detail of one
+    /// that does not export.
+    fn witness(&self, call: CallParamOp) -> Result<GetWitness, String> {
         called_witness(self.ctx, self.params, call)
             .map_err(|error| error.disp(self.ctx).to_string())
     }

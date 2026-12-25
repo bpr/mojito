@@ -183,9 +183,8 @@ pub fn literal_of(ty: &Ty) -> Option<ExactNum> {
         .or_else(|| kind.float_literal_value().cloned().map(ExactNum::Float))
 }
 
-/// The error for a literal register whose type carries no value:
-/// concrete MIR closes every literal type, so this is a compiler invariant
-/// violation.
+/// The error for a literal register whose type carries no value: concrete ops
+/// closes every literal type, so this is a compiler invariant violation.
 pub fn literal_type_error(ty: Option<&Ty>) -> RuntimeError {
     RuntimeError::TypeError(format!(
         "a literal register of type {} carries no closed value",

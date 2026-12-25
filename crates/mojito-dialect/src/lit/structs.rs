@@ -1,6 +1,6 @@
 //! Upstream LIT's struct declaration (`LITOps.td`): `lit.struct_decl`, its
-//! `lit.struct_field`s, and its `lit.alias_decl`s, with MIR's struct
-//! declaration mapped onto them.
+//! `lit.struct_field`s, and its `lit.alias_decl`s, with the struct declaration
+//! mapped onto them.
 //!
 //! A declaration crosses as upstream's slots wherever one holds it:
 //!
@@ -12,7 +12,8 @@
 //! - `canonicalTrait`, the `!lit.trait` of its declared conformances, in
 //!   declaration order.
 //! - `convention`, `register_passable` or `memory_only`
-//!   ([`TypeConventionAttr`]); MIR keeps no trivial register-passability.
+//!   ([`TypeConventionAttr`]); the declaration keeps no trivial
+//!   register-passability.
 //! - `transparentWrapper`, a unit attribute present exactly when set.
 //! - `linearTypeErrorMsg`, the explicit-destroy message, present exactly
 //!   when the struct has the obligation.
@@ -132,7 +133,7 @@ pliron::dict_key!(
 pub struct StructDeclOp;
 
 impl StructDeclOp {
-    /// The MIR symbol the declaration carries.
+    /// The symbol the declaration carries.
     pub fn symbol(&self, ctx: &Context) -> Option<String> {
         string(ctx, self.get_operation(), &ATTR_KEY_MOJITO_SYMBOL)
     }
@@ -153,7 +154,7 @@ impl Verify for StructDeclOp {
             );
         }
         if self.symbol(ctx).is_none() {
-            return verify_err!(self.loc(ctx), "a `lit.struct_decl` carries its MIR symbol");
+            return verify_err!(self.loc(ctx), "a `lit.struct_decl` carries its symbol");
         }
         let attributes = &op.deref(ctx).attributes;
         let params = type_attr(ctx, op, &ATTR_KEY_PARAMS)
@@ -524,7 +525,7 @@ pub fn export_struct_type(
 ) -> Result<StructDeclaration> {
     let operation = op.get_operation();
     let Some(name) = op.symbol(ctx) else {
-        return input_err_noloc!("a `lit.struct_decl` carries its MIR symbol");
+        return input_err_noloc!("a `lit.struct_decl` carries its symbol");
     };
     let held = operation.deref(ctx);
     let extra = struct_decl(&held, &name)?;

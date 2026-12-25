@@ -28,9 +28,8 @@
 //!   `none`, as upstream's `concretizeCallee` makes it the member's call
 //!   ([`lower_destroy`]).
 //!
-//! Every op made sits at the site's location, and each value it mints is
-//! named after a fresh register in MIR's minting order, so the instance
-//! exports to the specializer's text.
+//! Every op made sits at the site's location, and each value it mints is named
+//! after a fresh register in minting order, so the numbering is deterministic.
 
 use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
@@ -312,9 +311,8 @@ pub fn lower_destroy(
     Ok(lowered)
 }
 
-/// The call of `constructor` moving the value `op` moves, in place of
-/// `op`: its result is the move's, as MIR's `value.move` naming its
-/// constructor is the call initializing its register.
+/// The call of `constructor` moving the value `op` moves, in place of `op`:
+/// its result is the move's.
 pub fn lower_move(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,

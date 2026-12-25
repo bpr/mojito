@@ -25,7 +25,7 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_ir::MirWitness;
+use mojito_ir::GetWitness;
 use mojito_ir::construction::{InitializerConstruction, initializer_construction};
 use mojito_ir::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
@@ -125,7 +125,7 @@ pub(in crate::native) struct Suspended(FunctionFrame);
 pub(in crate::native) struct CallFacts {
     pub(in crate::native) receiver: Option<CallReceiver>,
     /// Its compile-time arguments.
-    pub(in crate::native) param_args: Vec<mojito_ir::MirParamArg>,
+    pub(in crate::native) param_args: Vec<mojito_ir::CallParamArg>,
     /// The arguments the checker solved.
     pub(in crate::native) instantiated: Vec<TyArg>,
     /// Its spelled receiver.
@@ -862,10 +862,10 @@ impl<'a> Specializer<'a> {
     }
 
     /// The alternative index `index` of a variant op in the instance
-    /// `bindings` stand for, a `variant.make`'s, a `variant.is`'s, or a
-    /// `pop.variant_bitcast`'s: a
-    /// `_get_type_index[T, *Ts]()` is `T`'s position in the bound pack.
-    /// `None` inside when the instance leaves it open.
+    /// `bindings` stand for, a `kgen.variant_create`'s, a `kgen.variant_is`'s,
+    /// or a `pop.variant_bitcast`'s: a `_get_type_index[T, *Ts]()` is `T`'s
+    /// position in the bound pack. `None` inside when the instance leaves it
+    /// open.
     ///
     /// # Errors
     ///
@@ -1038,7 +1038,7 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn initializer_construction(
         &mut self,
         template: &str,
-        (witness, operands): (&MirWitness, usize),
+        (witness, operands): (&GetWitness, usize),
         bindings: &Bindings,
     ) -> Result<Closed<Option<InitializerConstruction<'a>>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
@@ -1096,7 +1096,7 @@ impl<'a> Specializer<'a> {
 
     /// The failure of an initializer witness call of `witness` that
     /// `template`'s instance left unfolded.
-    pub(in crate::native) fn unconstructed(template: &str, witness: &MirWitness) -> MonoError {
+    pub(in crate::native) fn unconstructed(template: &str, witness: &GetWitness) -> MonoError {
         MonoError {
             function: Some(template.to_string()),
             ..unconstructed_error(witness)

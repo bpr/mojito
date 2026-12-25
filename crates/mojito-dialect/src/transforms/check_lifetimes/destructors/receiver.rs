@@ -16,7 +16,7 @@ use mojito_ir::destructor_rules::{
     ReceiverEnd, entry_states, receiver_end, receiver_entry, receiver_fields,
 };
 use mojito_ir::slots::out_self_slot_of;
-use mojito_ir::{MirPlace, Proj};
+use mojito_ir::{Place, Proj};
 
 use super::super::facts::{Body, MoveFacts};
 use super::super::moves::observe_move_states;
@@ -107,7 +107,7 @@ pub(in super::super) fn plan(
                 .into_iter()
                 .map(|index| {
                     let (field, ty) = &fields[index];
-                    let mut place = MirPlace::root(slot, root_ty.clone());
+                    let mut place = Place::root(slot, root_ty.clone());
                     place.project(Proj::Field(field.clone()), ty.clone());
                     Placed::new(Kill::Part { slot: value, place }, location.clone())
                 })

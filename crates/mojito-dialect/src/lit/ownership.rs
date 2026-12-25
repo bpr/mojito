@@ -8,19 +8,17 @@
 //! Each reads or writes no storage: `CheckLifetimes` and destructor
 //! insertion read them, and `LowerLIT` erases them.
 //!
-//! - `lit.ownership.use` uses a slot, which stays live up to it, as
-//!   upstream's parser marks a binding it keeps alive. It stands for MIR's
-//!   `lifetime.keep_alive`, which extends an owner's live range through a
-//!   closure invocation.
+//! - `lit.ownership.use` uses a slot, which stays live up to it, as upstream's
+//!   parser marks a binding it keeps alive. It extends an owner's live range
+//!   through a closure invocation.
 //! - `lit.ownership.mark_initialized` marks a place initialized without
-//!   writing it, so a constructor may fill its storage through pointers.
-//!   It stands for MIR's `ownership.mark_initialized`, carrying the place's
-//!   `mojito.place`.
-//! - `lit.ownership.mark_destroyed` ends a place's value without running
-//!   its destructor. Carrying the place's `mojito.place`, it stands for
-//!   MIR's `ownership.mark_destroyed`. Carrying none, its operand a slot,
-//!   it is the exit `mark_destroyed` upstream ends a `deinit` parameter or
-//!   pack with once its parts are destroyed, MIR's `consume.var`.
+//!   writing it, so a constructor may fill its storage through pointers. It
+//!   carries the place's `mojito.place`.
+//! - `lit.ownership.mark_destroyed` ends a place's value without running its
+//!   destructor. Carrying the place's `mojito.place`, it marks that place.
+//!   Carrying none, its operand a slot, it is the exit `mark_destroyed`
+//!   upstream ends a `deinit` parameter or pack with once its parts are
+//!   destroyed.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface,

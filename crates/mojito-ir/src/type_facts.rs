@@ -1,5 +1,4 @@
-//! The type facts the verifiers of MIR's instructions and of the dialects'
-//! ops both ask.
+//! The type facts the ops' verifiers ask.
 //!
 //! They ask whether two types agree for the verifier
 //! ([`types_compatible`]), what a rebind, an access, or an atomic op judges
@@ -9,7 +8,7 @@
 //! [`reference_capability`]), and what LLVM translation rejects
 //! ([`is_untranslatable`], [`llvm_index_finding`]).
 
-use crate::value::{Const, MirIntrinsicSubscript};
+use crate::value::{Const, IntrinsicSubscript};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamId;
@@ -88,9 +87,9 @@ pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
     // A literal is used only at its own type, as upstream's
     // `StringLiteral[v]`, `IntLiteral[v]`, and `FloatLiteral[v]` are: two
     // texts are two types, and a numeric conversion is an explicit
-    // `literal.materialize` (`#pop.int_literal_convert`). A side mentioning
-    // a parameter is the instance's to bind, possibly to the literal
-    // itself.
+    // `mojito.literal_materialize` (`#pop.int_literal_convert`). A side
+    // mentioning a parameter is the instance's to bind, possibly to the
+    // literal itself.
     let is_literal = |ty: &Ty| ty.is_numeric_literal() || ty.is_string_literal();
     if is_literal(found) || is_literal(expected) {
         return contains_type_param(found) || contains_type_param(expected);
@@ -100,9 +99,9 @@ pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
         && !mojito_types::types::callable_environment_coerces(found, expected)
     {
         // Environment differences are semantic, not a representational detail
-        // that lowering may erase. In particular, an inference/default contract
-        // is not a general MIR-level wildcard for a concrete capture set.
-        // This is deliberately the permissive bound-channel predicate: the
+        // that lowering may erase. In particular, an inference/default
+        // contract is not a general wildcard for a concrete capture set. This
+        // is deliberately the permissive bound-channel predicate: the
         // checker's strict value-coercion rule (no capturing closure into an
         // unqualified `def(...)` value) has already run, and comptime callable
         // bounds legitimately ground `Capturing` values against `Default`
@@ -285,8 +284,8 @@ pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
             .any(|member| types_compatible(member, expected));
     }
     // A struct may nominally conform to a `def(...)` callable trait; the
-    // conformance is checker-verified and not yet recorded in MIR
-    // declarations, so the verifier does not re-check it here.
+    // conformance is checker-verified and not yet recorded in declarations, so
+    // the verifier does not re-check it here.
     if found.kind().is_non_simd_struct() && matches!(expected.kind(), TyKind::Func(_)) {
         return true;
     }
@@ -311,7 +310,7 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
     types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
 }
 
-/// The types a `value.rebind` from `input` to `result` judges.
+/// The types a `kgen.rebind` from `input` to `result` judges.
 ///
 /// They are a rebound `!kgen.pointer`'s elements, the storage
 /// `lower-memory` lowers a place's rebind step to address, a rebound
@@ -525,9 +524,8 @@ pub fn contains_type_param(ty: &Ty) -> bool {
 /// The reference record of a source `ref` or a `!lit.ref`.
 ///
 /// Upstream spells both as the one `!lit.ref` type: every rule over a
-/// reference type reads this record, and whether a slot binds a reference
-/// from its declaration (a MIR function's `binds_reference`), never from the
-/// tag.
+/// reference type reads this record, and whether a slot binds a reference from
+/// its declaration (a function's `binds_reference`), never from the tag.
 pub fn reference_record(ty: &Ty) -> Option<&RefTy> {
     match ty.kind() {
         mojito_types::types::TyKind::Ref(reference) => Some(reference),
@@ -577,20 +575,18 @@ pub fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
 /// A `!lit.ref.pack` yields the references it holds. `None` when `base` is no
 /// such storage. An elaborated `*args` is the tuple its call site collected,
 /// and an empty one keeps no element type.
-pub fn storage_element_types(intrinsic: MirIntrinsicSubscript, base: &Ty) -> Option<Vec<Ty>> {
+pub fn storage_element_types(intrinsic: IntrinsicSubscript, base: &Ty) -> Option<Vec<Ty>> {
     match (intrinsic, base.kind()) {
-        (MirIntrinsicSubscript::TupleStorage, TyKind::RuntimePack(elements)) => {
-            Some(elements.clone())
-        }
-        (MirIntrinsicSubscript::TupleStorage, _) => literal_struct_elements(base).or_else(|| {
+        (IntrinsicSubscript::TupleStorage, TyKind::RuntimePack(elements)) => Some(elements.clone()),
+        (IntrinsicSubscript::TupleStorage, _) => literal_struct_elements(base).or_else(|| {
             tuple_elements(base).map(|elements| elements.into_iter().cloned().collect())
         }),
-        (MirIntrinsicSubscript::VariadicStorage, TyKind::VariadicPack(element))
-        | (MirIntrinsicSubscript::ComptimeList, TyKind::ComptimeList(element)) => {
+        (IntrinsicSubscript::VariadicStorage, TyKind::VariadicPack(element))
+        | (IntrinsicSubscript::ComptimeList, TyKind::ComptimeList(element)) => {
             Some(vec![element.clone()])
         }
         (
-            MirIntrinsicSubscript::VariadicStorage,
+            IntrinsicSubscript::VariadicStorage,
             TyKind::Tuple(elements) | TyKind::RuntimePack(elements),
         ) => Some(elements.clone()),
         _ => None,

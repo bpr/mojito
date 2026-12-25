@@ -1,7 +1,7 @@
 //! The checked declaration metadata of a lowered program.
 //!
-//! Each struct and callable's resolved signature, which MIR carries beside
-//! its bodies, a backend consumes, and a package records once per
+//! Each struct and callable's resolved signature, which the ops' signatures
+//! are built from, a backend consumes, and a package records once per
 //! declaration.
 
 use crate::checked::{CheckedConst, ExplicitDestroyInfo, ResultConvention, StructConformance};
@@ -80,23 +80,23 @@ pub struct StructDeclaration {
     /// The struct's unparameterized associated types (`Element` of `List`),
     /// sorted by member, each over the struct's own binders: the elaborator
     /// solves `C.Element` from them once `C` is bound to an instance, so
-    /// elaborated MIR carries none. Members with parameters of their own are
+    /// elaborated ops carry none. Members with parameters of their own are
     /// [`Self::parameterized_associated_types`].
     pub associated_types: Vec<(String, Ty)>,
     /// The struct's parameterized associated types (`IteratorType[o]` of
     /// `List`), sorted by member: the elaborator answers
     /// `C.IteratorType[origin_of(xs)]` from them once `C` is bound to an
-    /// instance, so elaborated MIR carries none.
+    /// instance, so elaborated ops carry none.
     pub parameterized_associated_types: Vec<ParameterizedAssociatedType>,
     /// The struct's compile-time value members (`K` of `comptime K = 7`),
     /// sorted by member, each a parameter expression over the struct's own
-    /// binders: the elaborator answers `T.K` from them once `T` is bound to
-    /// an instance, so elaborated MIR carries none.
+    /// binders: the elaborator answers `T.K` from them once `T` is bound to an
+    /// instance, so elaborated ops carry none.
     pub associated_values: Vec<(String, ParamExpr)>,
     /// The struct's parameterized compile-time value members (`get` of
     /// `comptime get[idx: Int]: Int = Self.values[idx]`), sorted by member:
     /// the elaborator answers `T.get[0]` from them once `T` is bound to an
-    /// instance, so elaborated MIR carries none.
+    /// instance, so elaborated ops carry none.
     pub parameterized_associated_values: Vec<ParameterizedAssociatedValue>,
     /// The symbols of the members the struct owns that a backend finds
     /// from a value's type, sorted by key, as upstream's struct nests its
@@ -1112,7 +1112,7 @@ impl InlineLevel {
         Ok(declared.map_or(Self::Automatic, |(level, _)| level))
     }
 
-    /// The spelling MIR text gives it.
+    /// The spelling an op gives it.
     pub const fn spelling(self) -> &'static str {
         match self {
             Self::Automatic => "automatic",
@@ -1123,7 +1123,7 @@ impl InlineLevel {
         }
     }
 
-    /// The level MIR text spells `spelling`.
+    /// The level `spelling` spells.
     pub fn from_spelling(spelling: &str) -> Option<Self> {
         [
             Self::Automatic,

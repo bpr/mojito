@@ -9,14 +9,13 @@
 //! of the function's binders is a read of it. A pair that only happens to
 //! spell one counts too, which keeps a parameter and never drops one.
 //!
-//! [`ParameterReads`] is one function's census. Its caller hands it the
-//! values of the body one by one, by their lowered layout or whole, and the
-//! calls and lifecycle sites that read only what their members kept: the
-//! dialects' `remove-unused-params` off its ops, MIR's verifier off its
-//! instructions. [`LiftedBodies`] is the same walk collecting the bodies
-//! lifted from a function that its values name, and [`drop_arguments`] and
-//! [`drop_receiver_arguments`] are what a call loses for its callee's
-//! removed parameters.
+//! [`ParameterReads`] is one function's census. Its caller hands it the values
+//! of the body one by one, by their lowered layout or whole, and the calls and
+//! lifecycle sites that read only what their members kept:
+//! `remove-unused-params` off its ops. [`LiftedBodies`] is the same walk
+//! collecting the bodies lifted from a function that its values name, and
+//! [`drop_arguments`] and [`drop_receiver_arguments`] are what a call loses
+//! for its callee's removed parameters.
 
 use crate::lifecycle_rules::close_over_fields;
 use crate::parameter_rules::{
@@ -24,7 +23,7 @@ use crate::parameter_rules::{
     supplied_parameter_arguments,
 };
 use crate::struct_reads::{LayoutReads, StructReads};
-use crate::value::MirParamArg;
+use crate::value::CallParamArg;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_types::ct::CtValue;
@@ -379,7 +378,7 @@ pub fn drop_arguments(
     target: &str,
     decls: &[ParamDecl],
     ids: &[ParamId],
-    param_arg_regs: &mut [MirParamArg],
+    param_arg_regs: &mut [CallParamArg],
     instantiated_args: &mut Vec<TyArg>,
 ) -> Option<Vec<usize>> {
     let supplied: Vec<&ParamId> = supplied_parameter_arguments(decls, param_arg_regs)

@@ -7,10 +7,8 @@ publish = false
 
 # The emitter builds a body's ops straight from the checked program and its
 # HIR region tree, through the dialects' builders, as upstream's
-# `IREmitter` is a library over `LITDialect` and `HLCFDialect`. It names
-# no MIR: `mojito-mir` is not among its dependencies, so the rule that it
-# builds no MIR instruction is Cargo's (decision 9 of
-# `docs/pliron-backend-pivot-plan.md`).
+# `IREmitter` is a library over `LITDialect` and `HLCFDialect`. It builds
+# no other form.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }

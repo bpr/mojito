@@ -3,13 +3,13 @@
 //!
 //! - A destroy through `Deinitable`'s witness that its lowering leaves in
 //!   place ([`mojito_ir::consumes::DestroyLowering::Stays`]) is written as the
-//!   destroys of its parts (`Specializer::storage_destruction`): the
-//!   storage read, and per alternative whose destroy runs code a
-//!   `variant.is` test whose arm destroys the payload through its pointer.
-//! - A `mojito.value_copy` naming no constructor is written as the copies
-//!   of its alternatives' payloads (`Specializer::payload_constructors`):
-//!   a `variant.is` switch whose arm per alternative is that payload's
-//!   `variant.copy`, naming its copy constructor.
+//!   destroys of its parts (`Specializer::storage_destruction`): the storage
+//!   read, and per alternative whose destroy runs code a `kgen.variant_is`
+//!   test whose arm destroys the payload through its pointer.
+//! - A `mojito.value_copy` naming no constructor is written as the copies of
+//!   its alternatives' payloads (`Specializer::payload_constructors`): a
+//!   `kgen.variant_is` switch whose arm per alternative is that payload's
+//!   `mojito.variant_copy`, naming its copy constructor.
 //!
 //! The specializer names the member instances, demanding each, and
 //! [`mojito_dialect::transforms::storage_parts`] writes the ops in the
@@ -30,7 +30,7 @@ use super::{Construct, Instantiation};
 use crate::native::mono::MonoError;
 
 impl Instantiation<'_, '_, '_, '_> {
-    /// Destroy each of `destroys`, in MIR's order, by its parts, once the
+    /// Destroy each of `destroys`, in source order, by its parts, once the
     /// instance's destroys are lowered, each destructor call made one of the
     /// instance's calls.
     pub(super) fn destroy_by_parts(
@@ -83,10 +83,10 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Copy each of `copies`, in MIR's order, by its parts, once its
-    /// destroys by parts are lowered, each copy constructor a payload's copy
-    /// names one of the instance's references. A copy one of whose
-    /// alternatives names nothing stays.
+    /// Copy each of `copies`, in source order, by its parts, once its destroys
+    /// by parts are lowered, each copy constructor a payload's copy names one
+    /// of the instance's references. A copy one of whose alternatives names
+    /// nothing stays.
     pub(super) fn copy_by_parts(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,

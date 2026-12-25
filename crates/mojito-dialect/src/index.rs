@@ -1,13 +1,11 @@
 //! MLIR's `index` dialect ops, which upstream's library spells over the
 //! builtin `index` type through `__mlir_op`.
 //!
-//! They are `index.add`, `index.sub`, `index.mul`, `index.divs`,
-//! `index.and`, and `index.shrs`, each over operands and a result of
-//! `index` (`SameOperandsAndResultType`), and `index.cmp`, a compare under
-//! its `#index.cmp_predicate` into an `i1`. MIR keeps the arithmetic as a
-//! `binary` over `index` registers and an unsigned compare as a `pop` of
-//! `ult`, `ule`, `ugt`, or `uge`. Each is `Pure` but `index.divs`, which
-//! may trap on a zero divisor ([`ScalarEffects`]).
+//! They are `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.and`,
+//! and `index.shrs`, each over operands and a result of `index`
+//! (`SameOperandsAndResultType`), and `index.cmp`, a compare under its
+//! `#index.cmp_predicate` into an `i1`. Each is `Pure` but `index.divs`, which
+//! may trap on a zero divisor ([`MemoryEffectsInterface`]).
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
@@ -15,6 +13,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 
+use crate::effects::MemoryEffectsInterface;
 use crate::mojito::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
@@ -36,7 +35,7 @@ use mojito_types::mlir::CmpPredicate;
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::pop::scalar::{ATTR_KEY_PRED, ScalarEffects, operator_folds};
+use crate::pop::scalar::{ATTR_KEY_PRED, operator_folds};
 
 /// `#index.cmp_predicate<p>`: an `index.cmp`'s predicate, a signed
 /// (`slt`) or unsigned (`ult`) ordering, or an equality.
@@ -124,8 +123,8 @@ macro_rules! index_op {
         }
 
         #[op_interface_impl]
-        impl ScalarEffects for $op {
-            fn effects(&self) -> Effects {
+        impl MemoryEffectsInterface for $op {
+            fn effects(&self, _ctx: &Context) -> Effects {
                 $effects
             }
         }
@@ -225,8 +224,8 @@ impl CmpOp {
 operator_folds!(AddOp, SubOp, MulOp, DivSOp, AndOp, ShrSOp, CmpOp);
 
 #[op_interface_impl]
-impl ScalarEffects for CmpOp {
-    fn effects(&self) -> Effects {
+impl MemoryEffectsInterface for CmpOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
         Effects::PURE
     }
 }

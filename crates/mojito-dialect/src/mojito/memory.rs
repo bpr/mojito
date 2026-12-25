@@ -25,6 +25,7 @@ use pliron::verify_err;
 use mojito_ir::call_bindings::{
     addressed_operand, call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_ir::type_facts::types_compatible;
 use mojito_types::types::{Ty, TyKind};
@@ -38,9 +39,9 @@ use crate::mojito::call::spread_position;
 use crate::pop::memory::address_element;
 use crate::types::{ExportContext, export_type};
 
-/// `mojito.pointer_convert`: its operand's address retyped among a
-/// `Pointer`, a `!kgen.pointer`, and a `!lit.ref` of one element, as MIR's
-/// `pointer.convert` does, where no `lit.ref.to_pointer` stands for it.
+/// `mojito.pointer_convert`: its operand's address retyped among a `Pointer`,
+/// a `!kgen.pointer`, and a `!lit.ref` of one element, where no
+/// `lit.ref.to_pointer` stands for it.
 #[pliron_op(
     name = "mojito.pointer_convert",
     format,
@@ -63,15 +64,15 @@ impl PointerConvertOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for PointerConvertOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pointer.convert"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for PointerConvertOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -137,9 +138,9 @@ impl Verify for PointerConvertOp {
 /// a cast that round-trips; or its operand, whose address it is
 /// (`rules::conversion_forwards`).
 ///
-/// Upstream's lowered pointers hold no reference type. MIR's do, so a
-/// conversion that changes its operand's type stays where a call passes it
-/// as an address ([`passes_address`]), whose passing that type keys.
+/// Upstream's lowered pointers hold no reference type. Mojito's do, so a
+/// conversion that changes its operand's type stays where a call passes it as
+/// an address ([`passes_address`]), whose passing that type keys.
 pub(crate) fn fold_conversion(
     ctx: &Context,
     op: Ptr<Operation>,
@@ -167,11 +168,10 @@ pub(crate) fn fold_conversion(
     (!passed).then(|| adaptor.forward(ctx, value)).flatten()
 }
 
-/// Whether operand `index` of `op`, of type `operand`, is a call's
-/// operand that passes the address of the value its parameter takes, as
-/// `mir::call_addresses::addressed_registers_in` reads a MIR call. A
-/// receiver, a callee, and an operand whose parameter the call does not
-/// name are when they are references.
+/// Whether operand `index` of `op`, of type `operand`, is a call's operand
+/// that passes the address of the value its parameter takes. A receiver, a
+/// callee, and an operand whose parameter the call does not name are when they
+/// are references.
 pub(crate) fn passes_address_at(
     ctx: &Context,
     op: Ptr<Operation>,

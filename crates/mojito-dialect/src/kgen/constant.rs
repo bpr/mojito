@@ -1,19 +1,19 @@
-//! MIR's constants as upstream KGEN's constant ops (`KGENOps.td`), and a
-//! compile-time test's MIR constant as a typed `kgen.param_expr`.
+//! Constants as upstream KGEN's constant ops (`KGENOps.td`), and a
+//! compile-time test's constant as a typed `kgen.param_expr`.
 //!
-//! - `kgen.param_constant` ([`ParamConstantOp`]) is `const`, upstream's
+//! - `kgen.param_constant` ([`ParamConstantOp`]) is upstream's
 //!   `kgen.param.constant`. Its `value` is a typed attribute whose type is
 //!   its result's, as upstream's verifier requires ([`import_constant`]): a
 //!   closed constant is a constant node typed by the result, a
 //!   `Const::Param` its own expression, and `Const::UninitMem`
 //!   `#interp.uninitmem`.
-//! - `kgen.is_run_in_comptime_interpreter`
-//!   ([`IsRunInComptimeInterpreterOp`]) is the MIR instruction of its name.
-//! - `kgen.source_loc` ([`SourceLocOp`]) is MIR's `kgen.source_loc`, its
-//!   `inlineCount` a constant as `value` is. It folds once inlining has
-//!   added more frames than the count names, as upstream's inliner counts
-//!   `inlineCount` down past zero before `SourceLocOp::fold` folds it; one
-//!   that never folds reports the outermost site ([`resolve_source_loc`]).
+//! - `kgen.is_run_in_comptime_interpreter` ([`IsRunInComptimeInterpreterOp`])
+//!   is the op of its name.
+//! - `kgen.source_loc` ([`SourceLocOp`]) is upstream's, its `inlineCount` a
+//!   constant as `value` is. It folds once inlining has added more frames than
+//!   the count names, as upstream's inliner counts `inlineCount` down past
+//!   zero before `SourceLocOp::fold` folds it; one that never folds reports
+//!   the outermost site ([`resolve_source_loc`]).
 //!
 //! An `hlcf.comptime_if` condition is upstream's `!kgen.scalar<bool>`
 //! typed attribute ([`import_const`]). A closed [`Const::Bool`] crosses as
@@ -46,6 +46,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
+use mojito_ir::effects::Effects;
 use mojito_ir::{Const, SourcePoint, inline_frames};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamKind;
@@ -76,8 +77,8 @@ pliron::dict_key!(
     "inlineCount"
 );
 
-/// A constant's typed value attribute, with the MIR form it stands for
-/// where the value alone reads as another.
+/// A constant's typed value attribute, with the form it stands for where the
+/// value alone reads as another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Constant {
     pub value: ConstantAttr,
@@ -85,7 +86,7 @@ pub struct Constant {
 }
 
 /// The typed attributes a constant op's value is: upstream's
-/// `TypedAttrInterface` slot, narrowed to the two MIR spells.
+/// `TypedAttrInterface` slot, narrowed to the two Mojito spells.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstantAttr {
     /// A constant node or a parameter expression.
@@ -280,8 +281,8 @@ impl ParamConstantOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ParamConstantOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "const"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
@@ -368,8 +369,8 @@ impl IsRunInComptimeInterpreterOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for IsRunInComptimeInterpreterOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "is_run_in_comptime_interpreter"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::ANY
     }
 }
 
@@ -377,8 +378,8 @@ impl MemoryEffectsInterface for IsRunInComptimeInterpreterOp {
 /// depends on who runs it.
 #[op_interface_impl]
 impl SideEffects for IsRunInComptimeInterpreterOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -398,7 +399,7 @@ impl Verify for IsRunInComptimeInterpreterOp {
 
 /// `kgen.source_loc`: the `(line, column, file)` of the call site
 /// `inlineCount` frames out along its call-site chain. Upstream yields the
-/// three as results; MIR yields one `Tuple[index, index, !kgen.string]`,
+/// three as results; Mojito's yields one `Tuple[index, index, !kgen.string]`,
 /// and keeps the chain as a gap ([`SourceSitesAttr`]).
 #[pliron_op(
     name = "kgen.source_loc",
@@ -538,8 +539,8 @@ impl FoldInterface for SourceLocOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for SourceLocOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "kgen.source_loc"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::READS
     }
 }
 

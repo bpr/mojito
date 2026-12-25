@@ -22,7 +22,7 @@ use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
-use crate::export::{body_removals, mir_regions};
+use crate::export::{body_removals, ordered_regions};
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::{ELSE_REGION, TryOp};
 use crate::types::{ExportContext, export_type};
@@ -73,15 +73,13 @@ impl GeneratorHeader {
 /// The ops and the blocks of the function op `function`'s body, at any
 /// depth.
 ///
-/// They are as MIR counts the instructions and blocks they stand for
-/// (`MirFunction::instruction_count`, `block_count`): terminators are not
-/// counted, nor the `else` a `lit.try` does not have.
+/// Terminators are not counted, nor the `else` a `lit.try` does not have.
 pub fn body_size(ctx: &Context, function: Ptr<Operation>) -> (usize, usize) {
     let stub = Operation::get_op::<TryOp>(function, ctx)
         .filter(|op| op.has_stub_else(ctx))
         .map(|_| function.deref(ctx).get_region(ELSE_REGION));
     let (mut ops, mut blocks) = (0, 0);
-    for region in mir_regions(ctx, function) {
+    for region in ordered_regions(ctx, function) {
         if Some(region) == stub {
             continue;
         }

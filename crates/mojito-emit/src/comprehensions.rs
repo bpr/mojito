@@ -18,7 +18,7 @@ use mojito_checked::checked::{
 };
 use mojito_dialect::hlcf::ops::{ContinueOp, IfOp, LoopOp, YieldOp, loop_label_name, set_label};
 use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::MirPlace;
+use mojito_ir::Place;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 
@@ -272,7 +272,7 @@ impl Emitter<'_> {
             .map(|operand| self.value(ctx, operand))
             .collect::<Result<Vec<_>, _>>()?;
         let CollectionConstruction { target, insert, .. } = collection.construction;
-        let place = MirPlace::root(collection.slot, Some(target.clone()));
+        let place = Place::root(collection.slot, Some(target.clone()));
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
         let receiver =
             self.place_reference(ctx, &place, &handle_ty, (&location, collection.slot))?;

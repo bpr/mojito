@@ -1,6 +1,6 @@
 //! Upstream LIT's trait declaration (`LITOps.td`): `lit.trait_decl` and the
-//! bodiless `lit.fn` requirements its body holds, with MIR's trait
-//! declaration mapped onto them.
+//! bodiless `lit.fn` requirements its body holds, with the trait declaration
+//! mapped onto them.
 //!
 //! A declaration crosses as upstream's slots wherever one holds it:
 //!
@@ -90,7 +90,7 @@ pliron::dict_key!(
 pub struct TraitDeclOp;
 
 impl TraitDeclOp {
-    /// The MIR symbol the declaration carries.
+    /// The symbol the declaration carries.
     pub fn symbol(&self, ctx: &Context) -> Option<String> {
         string(ctx, self.get_operation(), &ATTR_KEY_MOJITO_SYMBOL)
     }
@@ -130,7 +130,7 @@ impl Verify for TraitDeclOp {
             );
         }
         if self.symbol(ctx).is_none() {
-            return verify_err!(self.loc(ctx), "a `lit.trait_decl` carries its MIR symbol");
+            return verify_err!(self.loc(ctx), "a `lit.trait_decl` carries its symbol");
         }
         if self.params(ctx).is_none() {
             return verify_err!(
@@ -319,7 +319,7 @@ pub fn export_trait(
     op: TraitDeclOp,
 ) -> Result<TraitDeclaration> {
     let Some(name) = op.symbol(ctx) else {
-        return input_err_noloc!("a `lit.trait_decl` carries its MIR symbol");
+        return input_err_noloc!("a `lit.trait_decl` carries its symbol");
     };
     let Some(generator) = op.params(ctx) else {
         return input_err_noloc!("trait `{name}`'s `params` are a `!kgen.generator`");

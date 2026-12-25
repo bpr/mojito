@@ -34,7 +34,7 @@ use mojito_checked::declarations::{Declarations, Signature as BodySignature};
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::mir_ordered_ops;
+use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
@@ -52,7 +52,7 @@ use mojito_ir::call_bindings::lends_parameter_immutably;
 use mojito_ir::call_defaults::replace_abstract_self;
 use mojito_ir::origin_loans::TransferDomains;
 use mojito_ir::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
-use mojito_ir::{LoopLabel, MirLoan, MirLoc, TryLabel};
+use mojito_ir::{LoopLabel, OpLoc, PlaceLoan, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
@@ -262,15 +262,15 @@ pub struct Emitter<'a> {
     /// The place each `ref` binding over a place aliases, as the loan its
     /// declaration establishes: a read or a write of the binding goes to
     /// that place through it.
-    pub aliases: HashMap<VarId, MirLoan>,
+    pub aliases: HashMap<VarId, PlaceLoan>,
     /// The loans each slot's value holds, which a copy of it carries.
-    pub aggregate_loans: HashMap<VarId, Vec<MirLoan>>,
+    pub aggregate_loans: HashMap<VarId, Vec<PlaceLoan>>,
     /// The loans the body's calls transferred into each interior
     /// destination domain, which a later transfer into it extends.
     pub transfer_domain_loans: TransferDomains,
     /// The loans each conversion of a materialized temporary holds on the
     /// slot the temporary was stored in, by the conversion's node.
-    pub conversion_view_loans: HashMap<CheckedNodeId, Vec<MirLoan>>,
+    pub conversion_view_loans: HashMap<CheckedNodeId, Vec<PlaceLoan>>,
     /// The body's `ref` bindings: the slot of each `ref` declaration.
     pub ref_bindings: HashSet<VarId>,
     /// What the body's local `comptime` bindings denote, and the functions
@@ -292,7 +292,7 @@ pub struct Emitter<'a> {
     /// The place each read of a place loaded or each reference to one
     /// addresses, as the read or the reference was built: where a chained
     /// comparison's middle operand lies, which its next link reads again.
-    pub value_places: HashMap<Value, mojito_ir::MirPlace>,
+    pub value_places: HashMap<Value, mojito_ir::Place>,
     /// The span of each value, which a re-raising handler's caught error
     /// takes from the first store into its `try`'s slot.
     pub value_spans: HashMap<Value, RegSpan>,
@@ -304,7 +304,7 @@ pub struct Emitter<'a> {
     pub indexes: HashMap<u32, Value>,
     /// The place each walrus of the current statement stored into, which
     /// every later read of the walrus reads.
-    pub walrus_destinations: HashMap<CheckedNodeId, mojito_ir::MirPlace>,
+    pub walrus_destinations: HashMap<CheckedNodeId, mojito_ir::Place>,
     /// The walrus whose setter's value is being built.
     pub walrus_yield: Option<WalrusYield>,
     /// The span of the value first stored into each error slot.
@@ -384,7 +384,7 @@ pub struct Emitter<'a> {
     pub constructed_copies: HashSet<Value>,
     /// The place each borrowed iteration source's slot borrows, which its
     /// `__iter__` call is made on.
-    pub iteration_sources: HashMap<VarId, mojito_ir::MirPlace>,
+    pub iteration_sources: HashMap<VarId, mojito_ir::Place>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.
@@ -731,7 +731,7 @@ impl Emitter<'_> {
     pub fn define_pending(&mut self, ctx: &Context, op: Ptr<Operation>) {
         let location = arguments_location(ctx, self.locate, &[None]);
         op.deref_mut(ctx).set_loc(location);
-        let own = self.loc.clone().map(MirLoc::from);
+        let own = self.loc.clone().map(OpLoc::from);
         locate_op(ctx, self.locate, op, own.as_ref());
         self.pending_reads.push(op.deref(ctx).get_result(0));
         op.insert_at_back(self.block, ctx);
@@ -747,7 +747,7 @@ impl Emitter<'_> {
             result.set_name(ctx, Some(register_name(*reg)));
             self.value_regs.insert(result, *reg);
         }
-        let own = self.loc.clone().map(MirLoc::from);
+        let own = self.loc.clone().map(OpLoc::from);
         locate_op(ctx, self.locate, op, own.as_ref());
         op.insert_at_back(self.block, ctx);
     }
@@ -761,7 +761,7 @@ impl Emitter<'_> {
 
     /// Append `steps` at the construct's location.
     pub fn place_steps(&self, ctx: &Context, steps: Vec<Ptr<Operation>>) {
-        let own = self.loc.clone().map(MirLoc::from);
+        let own = self.loc.clone().map(OpLoc::from);
         for step in steps {
             locate_op(ctx, self.locate, step, own.as_ref());
             step.insert_at_back(self.block, ctx);
@@ -829,17 +829,17 @@ impl Emitter<'_> {
             .collect();
         let location = arguments_location(ctx, self.locate, &spans);
         op.deref_mut(ctx).set_loc(location);
-        let own = self.loc.clone().map(MirLoc::from);
+        let own = self.loc.clone().map(OpLoc::from);
         locate_op(ctx, self.locate, op, own.as_ref());
     }
 
     /// The location an op whose first result spans `first` takes as its
     /// own: that span, else the construct's.
-    fn own_location(&self, first: Option<&RegSpan>) -> Option<MirLoc> {
+    fn own_location(&self, first: Option<&RegSpan>) -> Option<OpLoc> {
         first
             .map(|(span, _)| span.clone())
             .or_else(|| self.loc.clone())
-            .map(MirLoc::from)
+            .map(OpLoc::from)
     }
 
     /// Number the values the walk left pending once the body is built,
@@ -921,7 +921,7 @@ impl Emitter<'_> {
         if parts.is_empty() {
             return HashMap::new();
         }
-        mir_ordered_ops(ctx, op)
+        ordered_ops(ctx, op)
             .into_iter()
             .enumerate()
             .filter_map(|(place, op)| Some((*parts.get(&op)?, place)))

@@ -58,7 +58,7 @@ use mojito::Compiler;
 use mojito::checked_package::Package;
 use mojito::compiler::{CompiledProgram, ImportedSource};
 use mojito::declaration::FunctionDeclaration;
-use mojito::dialect::export::mir_ordered_ops;
+use mojito::dialect::export::ordered_ops;
 use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::constant::ParamConstantOp;
 use mojito::dialect::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
@@ -9043,7 +9043,7 @@ fn locates<O: Op>(source: &str, values: &[(&str, Option<u32>)]) {
     let ops: Vec<Ptr<Operation>> = module.get_body(&ctx, 0).deref(&ctx).iter(&ctx).collect();
     let spans: Vec<RegSpan> = ops
         .into_iter()
-        .flat_map(|function| mir_ordered_ops(&ctx, function))
+        .flat_map(|function| ordered_ops(&ctx, function))
         .filter(|op| Operation::is_op::<O>(*op, &ctx))
         .map(|op| {
             let results = op.deref(&ctx).get_num_results();
@@ -9125,7 +9125,7 @@ fn verify(ctx: &Context, module: ModuleOp) -> Result<(), String> {
 /// Refuse a load in the generator `op` of a value nothing uses
 /// ([`reads_for_nothing`]).
 fn loads_only_what_it_uses(ctx: &Context, op: Ptr<Operation>) -> Result<(), String> {
-    mir_ordered_ops(ctx, op)
+    ordered_ops(ctx, op)
         .into_iter()
         .find(|inner| reads_for_nothing(ctx, *inner))
         .map_or(Ok(()), |load| {

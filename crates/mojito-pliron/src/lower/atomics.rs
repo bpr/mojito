@@ -12,19 +12,19 @@ use mojito_types::mlir::{AtomicBinOp, AtomicOrdering};
 use pliron_llvm::attributes::{AtomicOrderingAttr, AtomicRmwKindAttr, SyncScopeAttr};
 
 /// The ordering a closed `ordering` constant names, `None` for any other.
-pub fn closed_ordering(ordering: &MirConst) -> Option<AtomicOrdering> {
+pub fn closed_ordering(ordering: &Const) -> Option<AtomicOrdering> {
     match ordering {
-        MirConst::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
+        Const::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
         _ => None,
     }
 }
 
 /// The LLVM scope of an atomic op's `syncscope`: the system's when it has
 /// none or an empty one, `None` for a scope no string names.
-pub fn sync_scope(syncscope: Option<&MirConst>) -> Option<SyncScopeAttr> {
+pub fn sync_scope(syncscope: Option<&Const>) -> Option<SyncScopeAttr> {
     match syncscope {
         None => Some(SyncScopeAttr::System),
-        Some(MirConst::Value(CtValue::KgenString(scope))) => Some(match scope.as_str() {
+        Some(Const::Value(CtValue::KgenString(scope))) => Some(match scope.as_str() {
             "" => SyncScopeAttr::System,
             "singlethread" => SyncScopeAttr::SingleThread,
             named => SyncScopeAttr::NamedScope(StringAttr::new(named.to_string())),

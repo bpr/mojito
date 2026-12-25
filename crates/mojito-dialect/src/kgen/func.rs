@@ -1,6 +1,6 @@
-//! MIR's callable types as upstream KGEN's: a function type ([`FuncTy`]) is
-//! `!kgen.func`, and a generic function's or a generator's declared
-//! parameters over what applying them yields are `!kgen.generator`.
+//! Callable types as upstream KGEN's: a function type ([`FuncTy`]) is
+//! `!kgen.func`, and a generic function's or a generator's declared parameters
+//! over what applying them yields are `!kgen.generator`.
 //!
 //! A `!kgen.func` holds upstream's three slots:
 //!
@@ -65,7 +65,7 @@ pub struct FnMetadata {
     pub origins: FnOriginMetadata,
 }
 
-/// Upstream's `FnEffects` bits a MIR function type holds: `throws`, and
+/// Upstream's `FnEffects` bits a function type holds: `throws`, and
 /// `refresult` for a `ref` result.
 #[format("`<` $throws `, ` $refresult `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -79,9 +79,8 @@ pub struct FnEffects {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadConvention {
     /// No spelled convention, which upstream's parser resolves to `imm` or
-    /// `imm_mem` by the argument's register-passability. A keyword
-    /// collector's convention, which a MIR function type does not keep, is
-    /// this one too.
+    /// `imm_mem` by the argument's register-passability. A keyword collector's
+    /// convention, which a function type does not keep, is this one too.
     Unspelled,
     /// `imm`, spelled.
     Imm,
@@ -587,8 +586,8 @@ pub fn export_generator(
         .collect()
 }
 
-/// The MIR type of a `!kgen.generator`: a generic function's over a
-/// `!kgen.func` body, a generator's over any other.
+/// The [`Ty`] of a `!kgen.generator`: a generic function's over a `!kgen.func`
+/// body, a generator's over any other.
 pub fn export_generator_kind(
     ctx: &Context,
     params: &ExportContext,

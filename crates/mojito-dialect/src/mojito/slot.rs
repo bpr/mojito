@@ -1,39 +1,38 @@
-//! Gaps of MIR's variable slots and places, which a body keeps until
-//! `lower-memory` lowers them.
+//! Variable slots and places, gaps which a body keeps until `lower-memory`
+//! lowers them.
 //!
-//! A body keeping its slots holds one upstream `lit.var.decl` per slot
-//! that is no parameter, at the head of its entry block, and binds each
-//! parameter slot as an entry-block argument ([`crate::lit::var`]). MIR's
-//! slot table is the function's, where upstream's `lit.var.decl` sits at
-//! the declaration. What upstream does not hold:
+//! A body keeping its slots holds one upstream `lit.var.decl` per slot that is
+//! no parameter, at the head of its entry block, and binds each parameter slot
+//! as an entry-block argument ([`crate::lit::var`]). The slot table is the
+//! function's, where upstream's `lit.var.decl` sits at the declaration. What
+//! upstream does not hold:
 //!
 //! - `mojito.slots` ([`SlotsAttr`]): a generator's parameter slots, whose
 //!   presence says the body keeps its slots;
 //! - `mojito.var` ([`VarAttr`]): a `lit.var.decl`'s source name and
 //!   whether it binds a reference;
-//! - `mojito.var_declare` ([`VarDeclareOp`]): MIR's `var.declare`, where a
-//!   `var x: T` slot's scope begins, which upstream's `lit.var.decl` marks
-//!   by where it sits;
+//! - `mojito.var_declare` ([`VarDeclareOp`]): the start of a slot's scope,
+//!   where a `var x: T` slot's scope begins, which upstream's `lit.var.decl`
+//!   marks by where it sits;
 //! - `mojito.var_use` and `mojito.var_store` ([`VarUseAttr`],
-//!   [`VarStoreAttr`]): what MIR's `var.use` and `var.store` carry beyond
-//!   the `lit` access op standing for each;
-//! - `mojito.place` ([`PlaceAttr`]): what MIR's place keeps beyond the
-//!   steps leading to it: its root's and its own checked types, and the
-//!   reference it is accessed through;
-//! - `mojito.ref_make` ([`RefMakeOp`]): MIR's `ref.make`, a place's
-//!   reference retyped as the reference the checker made of it. Upstream's
-//!   reference to a place is the place's own reference, or its
-//!   `lit.ref.immut` or `lit.ref.upcast`, typed from the variable's own
-//!   origin, where MIR's slot carries none;
+//!   [`VarStoreAttr`]): what a slot's use and store carry beyond their `lit`
+//!   access op;
+//! - `mojito.place` ([`PlaceAttr`]): what a place keeps beyond the steps
+//!   leading to it: its root's and its own checked types, and the reference it
+//!   is accessed through;
+//! - `mojito.ref_make` ([`RefMakeOp`]): a place's reference retyped as the
+//!   reference the checker made of it. Upstream's reference to a place is the
+//!   place's own reference, or its `lit.ref.immut` or `lit.ref.upcast`, typed
+//!   from the variable's own origin, where Mojito's slot carries none;
 //! - `mojito.ref_project` ([`RefProjectOp`]): a place's subscript, variant
 //!   payload, or rebind step, where upstream addresses storage by a
 //!   `pop.variadic.get`, a `pop.variant.bitcast`, or a `kgen.rebind` of a
 //!   pointer;
-//! - `mojito.storage_get` ([`StorageGetOp`]): MIR's `index.get` of
-//!   compiler-private storage ([`IntrinsicAttr`]), which upstream reads by
-//!   a `kgen.struct.extract` or a `pop.variadic.get`;
-//! - `mojito.tuple_make` ([`TupleMakeAttr`]): a `kgen.struct_create` that
-//!   is MIR's `tuple.make`, which moves its elements into the storage.
+//! - `mojito.storage_get` ([`StorageGetOp`]): a subscript of compiler-private
+//!   storage ([`IntrinsicAttr`]), which upstream reads by a
+//!   `kgen.struct.extract` or a `pop.variadic.get`;
+//! - `mojito.tuple_make` ([`TupleMakeAttr`]): a `kgen.struct_create` of tuple
+//!   storage, which moves its elements into the storage.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::{
@@ -54,7 +53,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::{MirIntrinsicSubscript, UseMode};
+use mojito_ir::effects::Effects;
+use mojito_ir::{IntrinsicSubscript, UseMode};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
@@ -139,7 +139,7 @@ pub struct SlotsAttr(pub Vec<PayloadVar>);
 )]
 pub struct VarAttr(pub PayloadVar);
 
-/// How a `var.use` uses its slot ([`UseMode`]).
+/// How a load of a slot uses it ([`UseMode`]).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadUseMode {
@@ -172,8 +172,8 @@ impl PayloadUseMode {
     }
 }
 
-/// `mojito.var_use<mode, constructor>`: the `var.use` a `lit.ref.load` or
-/// `lit.load.consume` of a slot is, and the `__copyinit__` or
+/// `mojito.var_use<mode, constructor>`: how a `lit.ref.load` or
+/// `lit.load.consume` of a slot uses it, and the `__copyinit__` or
 /// `__moveinit__` it names.
 #[pliron_attr(
     name = "mojito.var_use",
@@ -188,8 +188,8 @@ pub struct VarUseAttr {
     pub constructor: OptionalName,
 }
 
-/// `mojito.var_store<binding_ty, in_place>`: the `var.store` a
-/// `lit.ref.store` into a slot is, with its checked binding type and
+/// `mojito.var_store<binding_ty, in_place>`: what a
+/// `lit.ref.store` into a slot keeps: its checked binding type and
 /// whether it binds the preceding call's result storage.
 #[pliron_attr(
     name = "mojito.var_store",
@@ -242,8 +242,8 @@ pub enum PayloadProject {
 )]
 pub struct ProjectAttr(pub PayloadProject);
 
-/// `mojito.tuple_make<typed>`: a `kgen.struct_create` that is MIR's
-/// `tuple.make`, and whether it named its element types.
+/// `mojito.tuple_make<typed>`: a `kgen.struct_create` of tuple storage, and
+/// whether it named its element types.
 #[pliron_attr(
     name = "mojito.tuple_make",
     format = "`<` $typed `>`",
@@ -256,7 +256,7 @@ pub struct TupleMakeAttr {
     pub typed: bool,
 }
 
-/// The storage a `mojito.storage_get` reads ([`MirIntrinsicSubscript`]).
+/// The storage a `mojito.storage_get` reads ([`IntrinsicSubscript`]).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadIntrinsic {
@@ -266,19 +266,19 @@ pub enum PayloadIntrinsic {
 }
 
 impl PayloadIntrinsic {
-    pub const fn import(intrinsic: MirIntrinsicSubscript) -> Self {
+    pub const fn import(intrinsic: IntrinsicSubscript) -> Self {
         match intrinsic {
-            MirIntrinsicSubscript::TupleStorage => Self::TupleStorage,
-            MirIntrinsicSubscript::VariadicStorage => Self::VariadicStorage,
-            MirIntrinsicSubscript::ComptimeList => Self::ComptimeList,
+            IntrinsicSubscript::TupleStorage => Self::TupleStorage,
+            IntrinsicSubscript::VariadicStorage => Self::VariadicStorage,
+            IntrinsicSubscript::ComptimeList => Self::ComptimeList,
         }
     }
 
-    pub const fn export(self) -> MirIntrinsicSubscript {
+    pub const fn export(self) -> IntrinsicSubscript {
         match self {
-            Self::TupleStorage => MirIntrinsicSubscript::TupleStorage,
-            Self::VariadicStorage => MirIntrinsicSubscript::VariadicStorage,
-            Self::ComptimeList => MirIntrinsicSubscript::ComptimeList,
+            Self::TupleStorage => IntrinsicSubscript::TupleStorage,
+            Self::VariadicStorage => IntrinsicSubscript::VariadicStorage,
+            Self::ComptimeList => IntrinsicSubscript::ComptimeList,
         }
     }
 }
@@ -310,11 +310,11 @@ impl VarDeclareOp {
     }
 }
 
-/// MIR's `var.declare` begins the slot's scope and touches no memory.
+/// It begins the slot's scope and touches no memory.
 #[op_interface_impl]
 impl MemoryEffectsInterface for VarDeclareOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "var.declare"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
@@ -406,9 +406,8 @@ impl Verify for RefProjectOp {
     }
 }
 
-/// `mojito.ref_make`: MIR's `ref.make`, the reference its operand, a
-/// place's reference (its root slot or its last step), is, typed as the
-/// reference the checker made of the place.
+/// `mojito.ref_make`: its operand, a place's reference (its root slot or its
+/// last step), typed as the reference the checker made of the place.
 #[pliron_op(
     name = "mojito.ref_make",
     format,
@@ -444,11 +443,11 @@ impl RefMakeOp {
     }
 }
 
-/// MIR's `ref.make` reads the place it lends.
+/// It reads the place it lends.
 #[op_interface_impl]
 impl MemoryEffectsInterface for RefMakeOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "ref.make"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::READS
     }
 }
 
@@ -537,8 +536,7 @@ impl Verify for StorageGetOp {
 }
 
 /// The `!lit.ref` a slot holding `referent` is: mutable, in the generic
-/// address space, under the untracked origin, as MIR's slot carries no
-/// origin of its own.
+/// address space, under the untracked origin.
 pub fn slot_type(ctx: &Context, referent: &Ty) -> Result<TypeHandle> {
     import_type(
         ctx,

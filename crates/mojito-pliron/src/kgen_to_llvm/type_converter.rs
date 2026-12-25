@@ -1,8 +1,8 @@
 //! Upstream's `POPToLLVMTypeConverter`, built on [`lower_ty`].
 //!
-//! A `kgen`, `pop`, or `lit` type exports to the MIR type it stands for,
-//! which the native ABI lays out (`docs/native-abi.md`), so every value
-//! takes the representation the native ABI gives its type
+//! A `kgen`, `pop`, or `lit` type exports to the [`Ty`] it stands for, which
+//! the native ABI lays out (`docs/native-abi.md`), so every value takes the
+//! representation the native ABI gives its type
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 
 use std::cell::RefCell;
@@ -38,8 +38,8 @@ pub struct TypeConverter {
     structs: StructFieldIndex,
     target: NativeTarget,
     lowered: RefCell<HMap<TypeHandle, LowerTy>>,
-    /// The same, by the MIR type a field or a lane has.
-    lowered_mir: RefCell<HMap<Ty, LowerTy>>,
+    /// The same, by the [`Ty`] a field or a lane has.
+    lowered_types: RefCell<HMap<Ty, LowerTy>>,
     /// The fields of each struct type, `None` for a type no struct declares.
     fields: RefCell<HMap<Ty, Option<Rc<StructFields>>>>,
 }
@@ -61,7 +61,7 @@ impl TypeConverter {
             structs,
             target: target.clone(),
             lowered: RefCell::default(),
-            lowered_mir: RefCell::default(),
+            lowered_types: RefCell::default(),
             fields: RefCell::default(),
         })
     }
@@ -84,7 +84,7 @@ impl TypeConverter {
         }
     }
 
-    /// The MIR type the dialect type `ty` stands for.
+    /// The [`Ty`] the dialect type `ty` stands for.
     pub fn ty(&self, ctx: &Context, ty: TypeHandle) -> pliron::result::Result<Ty> {
         export_type(ctx, &self.params, ty)
     }
@@ -101,26 +101,26 @@ impl TypeConverter {
             return Ok(lowered.clone());
         }
         let lowered = self
-            .lower_mir(function, &self.ty(ctx, ty)?)
+            .lower_ty(function, &self.ty(ctx, ty)?)
             .map_err(|error| super::carried(Location::Unknown, error))?;
         self.lowered.borrow_mut().insert(ty, lowered.clone());
         Ok(lowered)
     }
 
-    /// How the native ABI represents a value of the MIR type `ty` in the
+    /// How the native ABI represents a value of the [`Ty`] `ty` in the
     /// function `function` ([`lower_ty`]).
-    pub fn lower_mir(&self, function: &str, ty: &Ty) -> Result<LowerTy, PlironError> {
-        if let Some(lowered) = self.lowered_mir.borrow().get(ty) {
+    pub fn lower_ty(&self, function: &str, ty: &Ty) -> Result<LowerTy, PlironError> {
+        if let Some(lowered) = self.lowered_types.borrow().get(ty) {
             return Ok(lowered.clone());
         }
         let lowered = lower_ty(function, ty, &self.layout(), &self.declarations, None)?;
-        self.lowered_mir
+        self.lowered_types
             .borrow_mut()
             .insert(ty.clone(), lowered.clone());
         Ok(lowered)
     }
 
-    /// The fields of the struct the MIR type `ty` is an instance of.
+    /// The fields of the struct the [`Ty`] `ty` is an instance of.
     pub fn struct_fields(&self, ty: &Ty) -> Option<Rc<StructFields>> {
         if let Some(fields) = self.fields.borrow().get(ty) {
             return fields.clone();

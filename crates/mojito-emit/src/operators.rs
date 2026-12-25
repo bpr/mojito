@@ -49,7 +49,7 @@ use mojito_ir::call_bindings::{
     OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
 };
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{MirPlace, UseMode, place_holds_reference};
+use mojito_ir::{Place, UseMode, place_holds_reference};
 use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamExpr;
@@ -536,7 +536,7 @@ impl<'a> Emitter<'a> {
         locations: &TestLocations,
     ) -> Result<(VarId, Value), EmitError> {
         let held = self.hold(ctx, value, ty)?;
-        let place = MirPlace::root(held, Some(ty.clone()));
+        let place = Place::root(held, Some(ty.clone()));
         let read = if self.reads_by_value(tested.operand) {
             self.load_place(ctx, &place, ty, (&locations.left, held))?
         } else {
@@ -1033,7 +1033,7 @@ impl<'a> Emitter<'a> {
             Some(ChainMiddle::Read(value, _)) => value,
             Some(ChainMiddle::Slot(slot, ty)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
-                self.chain_place(ctx, &MirPlace::root(slot, Some(ty)), address, &location)?
+                self.chain_place(ctx, &Place::root(slot, Some(ty)), address, &location)?
             }
             Some(ChainMiddle::Lent(place)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
@@ -1278,7 +1278,7 @@ impl<'a> Emitter<'a> {
     fn chain_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         address: Option<(Mutability, ChainRole<'_>)>,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
@@ -1312,7 +1312,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         operand: &'e HirExpr,
         value: Value,
-        (first, lent): (bool, Option<MirPlace>),
+        (first, lent): (bool, Option<Place>),
     ) -> Result<ChainMiddle<'e>, EmitError> {
         if let Some(place) = lent {
             return self.lent_chain_middle(ctx, operand, place, first);
@@ -1375,7 +1375,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         operand: &'e HirExpr,
-        place: MirPlace,
+        place: Place,
         first: bool,
     ) -> Result<ChainMiddle<'e>, EmitError> {
         if !first {
@@ -1525,14 +1525,14 @@ struct Chain<'e> {
 /// What a chained comparison's next link reads as its left operand.
 enum ChainMiddle<'e> {
     /// The value the previous link read, with the place it read it from.
-    Read(Value, Option<MirPlace>),
+    Read(Value, Option<Place>),
     /// A named place (`x`, `x.f`) the next link reads where it lies.
     Place(&'e HirExpr),
     /// The hidden slot holding the first middle's owned temporary, of its
     /// type.
     Slot(VarId, Ty),
     /// The place a later middle lies at, which its link lent or addressed.
-    Lent(MirPlace),
+    Lent(Place),
 }
 
 /// How a chain link's dunder takes one of its operands: the dunder's

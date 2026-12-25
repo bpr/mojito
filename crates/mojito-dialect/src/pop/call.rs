@@ -1,18 +1,18 @@
 //! Upstream POP's foreign calls (`POPOps.td`): `pop.external_call` and
 //! `pop.call_llvm_intrinsic`.
 //!
-//! - `pop.external_call` ([`ExternalCallOp`]) is MIR's `external_call`:
-//!   a call of the C function its `func`, a `!kgen.string` constant, names
-//!   over its operands. MIR's callee is a row of the closed libc table,
-//!   which gives the C prototype upstream's optional `numFixedArgs` and
-//!   argument attributes spell, so the op carries neither.
-//! - `pop.call_llvm_intrinsic` ([`CallLlvmIntrinsicOp`]) is MIR's
-//!   `llvm.intrinsic`: a call of the intrinsic its `intrin` names, under
-//!   its `hasSideEffects` flag, a closed one upstream's `i1` and a
-//!   template's a constant, its `expandPackOperandIdx` MIR's `spread`.
+//! - `pop.external_call` ([`ExternalCallOp`]) is a call of the C function its
+//!   `func`, a `!kgen.string` constant, names over its operands. The callee is
+//!   a row of the closed libc table, which gives the C prototype upstream's
+//!   optional `numFixedArgs` and argument attributes spell, so the op carries
+//!   neither.
+//! - `pop.call_llvm_intrinsic` ([`CallLlvmIntrinsicOp`]) is a call of the
+//!   intrinsic its `intrin` names, under its `hasSideEffects` flag, a closed
+//!   one upstream's `i1` and a template's a constant, its
+//!   `expandPackOperandIdx` the operand spread.
 //!
-//! Each yields at most one result, upstream's `Optional<AnyType>`, and
-//! none when MIR's call has no destination.
+//! Each yields at most one result, upstream's `Optional<AnyType>`, and none
+//! when the call's value is unread.
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::NRegionsInterface;
@@ -123,15 +123,15 @@ impl ExternalCallOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ExternalCallOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "external_call"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::ANY
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ExternalCallOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -313,7 +313,7 @@ impl CallLlvmIntrinsicOp {
         })
     }
 
-    /// The side-effect flag as the constant MIR spells.
+    /// The side-effect flag as a constant.
     pub fn has_side_effect(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
         if let Some(flag) = self.flag(ctx) {
             return Ok(Const::Value(CtValue::Bool(flag)));
@@ -356,16 +356,6 @@ impl CallLlvmIntrinsicOp {
             .remove(&ATTR_KEY_EXPAND_PACK_OPERAND_IDX);
     }
 
-    /// What the call may do: trap alone when its flag is closed false,
-    /// anything otherwise, as MIR's `llvm.intrinsic` row says.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        if self.known_side_effect(ctx) == Some(false) {
-            Effects::MAY_TRAP
-        } else {
-            Effects::ANY
-        }
-    }
-
     /// The flag, when it is the `i1` attribute.
     fn flag(self, ctx: &Context) -> Option<bool> {
         self.get_operation()
@@ -373,6 +363,19 @@ impl CallLlvmIntrinsicOp {
             .attributes
             .get::<IntegerAttr>(&ATTR_KEY_HAS_SIDE_EFFECTS)
             .map(|flag| flag.value().to_u64() != 0)
+    }
+}
+
+/// The call may trap alone when its flag is closed false, and do anything
+/// otherwise.
+#[op_interface_impl]
+impl MemoryEffectsInterface for CallLlvmIntrinsicOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        if self.known_side_effect(ctx) == Some(false) {
+            Effects::MAY_TRAP
+        } else {
+            Effects::ANY
+        }
     }
 }
 

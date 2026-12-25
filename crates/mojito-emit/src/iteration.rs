@@ -31,7 +31,7 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{interior_origin, view_type_interior_loans};
-use mojito_ir::{LoopLabel, MirLoan, MirPlace, TryLabel, place_value_ty};
+use mojito_ir::{LoopLabel, Place, PlaceLoan, TryLabel, place_value_ty};
 use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
@@ -99,7 +99,7 @@ impl Emitter<'_> {
         self.iteration_sources.insert(dest, place.clone());
         let handle = self.place_reference(ctx, &place, &ref_ty, (&span, place.root))?;
         self.store_binding(ctx, dest, handle, &ref_ty)?;
-        let loans = vec![MirLoan {
+        let loans = vec![PlaceLoan {
             place: loan_place,
             mutable,
             interior,
@@ -135,7 +135,7 @@ impl Emitter<'_> {
         let receiver_ty = self.slot_tys.get(&source).cloned();
         let receiver_place = (protocol.mode != IterationMode::Owned).then(|| {
             borrowed_place.map_or_else(
-                || MirPlace::root(source, receiver_ty.clone()),
+                || Place::root(source, receiver_ty.clone()),
                 |mut place| {
                     place.through = Some(source);
                     place
@@ -206,7 +206,7 @@ impl Emitter<'_> {
         let contract = call.contract();
         let callee = self.method_callee(call.target.as_str())?;
         let lends = self.method_lends(&callee, &contract, (0, false))?;
-        let place = MirPlace::root(iter, self.slot_tys.get(&iter).cloned());
+        let place = Place::root(iter, self.slot_tys.get(&iter).cloned());
         let handle = lent(self.place_handle_ty(&place, Mutability::Mutable)?, lends);
         let receiver = self.place_reference(ctx, &place, &handle, (&span, iter))?;
         let target = self.method_call_target(
@@ -304,7 +304,7 @@ impl Emitter<'_> {
                 self.establish_copied_loans(ctx, dest, loans)
             }
             IterationBindingAction::CopyReference => {
-                let place = MirPlace::root(raw, Some(plan.yielded_ty.clone()));
+                let place = Place::root(raw, Some(plan.yielded_ty.clone()));
                 let handle = self.place_reference(ctx, &place, &plan.yielded_ty, (&span, raw))?;
                 let read = self.fresh(&span, None);
                 let ty = import_type(ctx, &plan.binding_ty).map_err(|error| self.failed(&error))?;
@@ -317,7 +317,7 @@ impl Emitter<'_> {
                 self.store_binding(ctx, dest, owned, &plan.binding_ty)
             }
             IterationBindingAction::BorrowReference => {
-                let place = MirPlace::root(raw, Some(plan.yielded_ty.clone()));
+                let place = Place::root(raw, Some(plan.yielded_ty.clone()));
                 let handle = self.place_reference(ctx, &place, &plan.binding_ty, (&span, raw))?;
                 self.bind_reference(ctx, dest)?;
                 self.slot_tys.insert(dest, plan.binding_ty.clone());

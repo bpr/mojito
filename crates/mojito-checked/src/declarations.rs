@@ -45,8 +45,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-/// A program's MIR declarations: its own, and those of the package it
-/// imports, if any, which a lookup resolves on first use.
+/// A program's declarations: its own, and those of the package it imports, if
+/// any, which a lookup resolves on first use.
 ///
 /// Look a declaration up by name through [`Self::function`] and
 /// [`Self::structure`]: `structs` and `functions` hold the program's own
@@ -386,18 +386,18 @@ impl Declarations {
         })
     }
 
-    /// The one field a value of the struct `name` is held as below the MIR
-    /// waist, as upstream's `LowerKGENToLLVM` lowers a register-passable
-    /// `!kgen.struct` of one element to that element: the pin's
-    /// unoptimized LLVM passes `L(TrivialRegisterPassable){v: Int}` as
-    /// `i64`, and `R(Movable, RegisterPassable){v: Int}` with a
-    /// `__deinit__` as `i64` too. The struct declares `RegisterPassable` or
+    /// The one field a value of the struct `name` is held as below the waist,
+    /// as upstream's `LowerKGENToLLVM` lowers a register-passable
+    /// `!kgen.struct` of one element to that element: the pin's unoptimized
+    /// LLVM passes `L(TrivialRegisterPassable){v: Int}` as `i64`, and
+    /// `R(Movable, RegisterPassable){v: Int}` with a `__deinit__` as `i64`
+    /// too. The struct declares `RegisterPassable` or
     /// `TrivialRegisterPassable` unconditionally
-    /// ([`StructDeclaration::register_passable`], decided on the
-    /// template) and has exactly one field; the trait already requires that
-    /// field to conform, and the answer is the declaration's, so every
-    /// instance of a template, erased ones included, agrees. A lifecycle
-    /// member runs on the held value, taking and returning it as its field.
+    /// ([`StructDeclaration::register_passable`], decided on the template) and
+    /// has exactly one field; the trait already requires that field to
+    /// conform, and the answer is the declaration's, so every instance of a
+    /// template, erased ones included, agrees. A lifecycle member runs on the
+    /// held value, taking and returning it as its field.
     pub fn register_field(&self, name: &str) -> Option<&(String, Ty)> {
         let declaration = self.structure(name)?;
         match declaration.fields.as_slice() {
@@ -1145,15 +1145,6 @@ impl<'d> Signature<'d> {
                 entry(slot)
             }
         }
-    }
-
-    /// The type of every parameter slot, in slot order, as
-    /// [`Self::param_ty_with`] gives it; a slot `entry` types by nothing
-    /// is left out.
-    pub fn param_tys_with(&self, entry: impl Fn(usize) -> Option<Ty>) -> Vec<Ty> {
-        (0..self.slot_count())
-            .filter_map(|slot| self.param_ty_with(slot, &entry))
-            .collect()
     }
 
     /// What the body returns: the declared result, or the `None` type

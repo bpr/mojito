@@ -1864,8 +1864,7 @@ fn lowered_struct<'a>(
 }
 
 /// The parameters `method`'s lowered `declaration` declares itself: an
-/// initializer's declaration declares its struct's `owner_decls` first, as
-/// MIR lowers one.
+/// initializer's declaration declares its struct's `owner_decls` first.
 fn own_decls<'a>(
     method: &str,
     owner_decls: usize,

@@ -67,9 +67,9 @@ pub struct EffectFacts {
 /// One source argument after ordinary call binding selected a concrete method
 /// parameter.
 ///
-/// Keeping the source slot and effective convention together lets HIR/MIR
-/// retain caller storage without rebuilding keyword/default binding or
-/// origin-dependent `ref` mutability.
+/// Keeping the source slot and effective convention together lets the HIR and
+/// the emitter retain caller storage without rebuilding keyword/default
+/// binding or origin-dependent `ref` mutability.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallArgument {
     pub source: CheckedCallArgumentSource,
@@ -168,8 +168,8 @@ pub enum CheckedCallValueAdjustment {
 
 /// Call-boundary facts for one supplied argument.
 ///
-/// `value_source` identifies the source occurrence which MIR evaluates once.
-/// Lowering must derive a separate per-call register by applying
+/// `value_source` identifies the source occurrence which the emitter evaluates
+/// once. Lowering must derive a separate per-call register by applying
 /// `adjustments`, retain the original caller place when the corresponding
 /// [`CheckedCallArgument`] requires it, and emit the invalidations immediately
 /// at this call rather than at source evaluation.
@@ -211,8 +211,8 @@ pub enum CheckedResultAdapter {
 /// Canonical checker-to-lowering contract for one selected method-like call.
 ///
 /// Nominal subscripts use this exact record rather than a reduced parallel
-/// resolver.  Future syntactic call forms can share it without teaching MIR
-/// overload resolution, origin solving, or effect inference.
+/// resolver. Future syntactic call forms can share it without teaching the
+/// emitter overload resolution, origin solving, or effect inference.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallContract {
     pub target: String,
@@ -242,7 +242,7 @@ pub struct CheckedCallContract {
     /// The selected callee's whole declared list, origin binders in place.
     pub param_decls: Vec<mojito_types::types::ParamDecl>,
     /// The solved arguments over `param_decls`, one per declared binder, in
-    /// the caller's binder scope, as a MIR call's `instantiated_args`: the
+    /// the caller's binder scope, as a call's `instantiated_args`: the
     /// application the call carries. Empty when the callee declares none.
     #[serde(default)]
     pub instantiated_args: Vec<mojito_types::types::TyArg>,
@@ -478,13 +478,13 @@ pub struct IterationProtocol {
     /// Target convention and result-category adaptation, filled once the
     /// checker has combined this source protocol with its loop target.
     pub binding: Option<Box<CheckedIterationBinding>>,
-    /// Concrete borrowed collection storage retained by this iteration.  The
+    /// Concrete borrowed collection storage retained by this iteration. The
     /// checker records the canonical owner identity and interior generation;
-    /// HIR/MIR use it both to avoid an accidental value copy and to keep the
-    /// owner live while rejecting a use of an iterator after structural
-    /// invalidation.  Generic `Iterable` remains `None`: its abstract
-    /// `Iterator.__next__` requirement yields `Element` values, so a `ref`
-    /// loop target over a generic bound is rejected outright.
+    /// the HIR and the emitter use it both to avoid an accidental value copy
+    /// and to keep the owner live while rejecting a use of an iterator after
+    /// structural invalidation. Generic `Iterable` remains `None`: its
+    /// abstract `Iterator.__next__` requirement yields `Element` values, so a
+    /// `ref` loop target over a generic bound is rejected outright.
     pub borrowed_origin: Option<mojito_types::origin::OriginPlace>,
     /// The declared interior projection of the yielded reference relative to
     /// the source origin (`__next__ -> ref[o._get_owned_interior["element"]]`
@@ -501,8 +501,8 @@ pub struct IterationProtocol {
     /// ASAP destruction does.
     pub source_retained: bool,
     pub prepare: String,
-    /// The error type the `prepare` `__iter__` raises, when it raises: MIR
-    /// calls that `__iter__` as an ordinary raising method call, as
+    /// The error type the `prepare` `__iter__` raises, when it raises: the
+    /// emitter calls that `__iter__` as an ordinary raising method call, as
     /// upstream's `emitForStmt` does, rather than inside the normalization.
     pub prepare_raises: Option<Ty>,
     /// How `prepare` receives a borrowed source by address: a `ref self`
@@ -584,15 +584,14 @@ pub struct InteriorInvalidation {
 /// iterable.
 ///
 /// The check spelled the iterable as its `__iter__()` call and named the
-/// function MIR lifts for it: `initial` is that function applied to the
-/// binders the iterable reads, typed as the iterator, upstream's
-/// `kgen.param.for` initial operand. `binder` is the iterator each step
-/// binds. `has_next` and `next_iter` are the
-/// `paramfor_has_next`/`paramfor_next_iter` applications over the binder,
-/// which the elaborator runs to step it; the loop variable is an alias of
-/// `next_value`, the `paramfor_next_value` application over it. The body
-/// is checked once with the binder symbolic; `native::mono` unrolls it
-/// under each instance's bindings.
+/// function the emitter lifts for it: `initial` is that function applied to
+/// the binders the iterable reads, typed as the iterator, upstream's
+/// `kgen.param.for` initial operand. `binder` is the iterator each step binds.
+/// `has_next` and `next_iter` are the `paramfor_has_next`/`paramfor_next_iter`
+/// applications over the binder, which the elaborator runs to step it; the
+/// loop variable is an alias of `next_value`, the `paramfor_next_value`
+/// application over it. The body is checked once with the binder symbolic;
+/// `native::mono` unrolls it under each instance's bindings.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ComptimeIteration {
     pub binder: mojito_types::param_expr::ParamRef,
@@ -762,8 +761,8 @@ pub enum ImplicitOp {
     /// `def(...)` bound, inflated to `ty`: the struct its signature names,
     /// applied to the callee, as upstream binds `F` in `apply(dbl)` to
     /// `inflated$<signature>` with `#__CALL__#=dbl`
-    /// (`getInflatedClosureTarget`). The value has no field: MIR lowers it
-    /// as an empty struct of `ty`, and declares the struct from
+    /// (`getInflatedClosureTarget`). The value has no field: the emitter
+    /// lowers it as an empty struct of `ty`, and declares the struct from
     /// `signature`, the callee's function type.
     Inflate { ty: Ty, signature: Ty },
     /// An `Indexer` normalized through the exact checked
@@ -782,10 +781,10 @@ pub enum ImplicitOp {
     /// with. The value keeps its operand's type.
     MaterializeTemporary(MaterializedTemporary),
     /// `rebind[dest](x)` over an operand of type `operand`, which only a
-    /// generator holds, as upstream's `emitRebindOpIfNeeded`: MIR reads the
-    /// operand as a value at `dest` through a value rebind, or retypes its
-    /// place to `dest`, and the elaborator asserts the two types equal per
-    /// instance.
+    /// generator holds, as upstream's `emitRebindOpIfNeeded`: the emitter
+    /// reads the operand as a value at `dest` through a value rebind, or
+    /// retypes its place to `dest`, and the elaborator asserts the two types
+    /// equal per instance.
     Rebind { operand: Ty, dest: Ty },
     /// A truthiness test (`if`/`while`/ternary/comprehension filter/case
     /// guard condition, `not`'s operand, an `and`/`or` left operand) of a
@@ -863,12 +862,12 @@ impl ImplicitOp {
         }
     }
 
-    /// Whether the operation denotes its operand's value where it lies,
-    /// so the node keeps its operand's category and place: a borrow, a
-    /// copy, an uncopied load, a temporary's slot, how a call passes an
-    /// argument, a reference result's referent, or an assertion ahead of
-    /// the operand. MIR lowers each where its consumer takes the operand,
-    /// and an assertion where the operand's own op is lowered.
+    /// Whether the operation denotes its operand's value where it lies, so the
+    /// node keeps its operand's category and place: a borrow, a copy, an
+    /// uncopied load, a temporary's slot, how a call passes an argument, a
+    /// reference result's referent, or an assertion ahead of the operand. The
+    /// emitter lowers each where its consumer takes the operand, and an
+    /// assertion where the operand's own op is lowered.
     pub const fn is_use(&self) -> bool {
         matches!(
             self,
@@ -1117,10 +1116,10 @@ impl DecidedOp {
 /// or `!kgen.pointer` it is spelled over.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AddressOp {
-    /// `__get_mvalue_as_litref(place)`: the `!lit.ref` of the place, under
-    /// the origin the check inferred for it, `mutable` when the place's
-    /// owner is. MIR lowers it as a `ref.make` of the place, erasing the
-    /// origin the checked type keeps.
+    /// `__get_mvalue_as_litref(place)`: the `!lit.ref` of the place, under the
+    /// origin the check inferred for it, `mutable` when the place's owner is.
+    /// The emitter lowers it as a `ref.make` of the place, erasing the origin
+    /// the checked type keeps.
     MvalueAsLitRef { mutable: bool },
     /// `__get_litref_as_mvalue(r)`: the place the `!lit.ref` `r` refers
     /// to, which is the reference `r` already is. The node's
@@ -1281,7 +1280,7 @@ impl VariantOp {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MlirOpKind {
     /// A `pop` or `index` op over `!kgen.simd` storage or `index` values
-    /// (``__mlir_op.`pop.add`(a, b)``). MIR lowers it to the instruction
+    /// (``__mlir_op.`pop.add`(a, b)``). The emitter lowers it to the op
     /// [`mojito_types::mlir::MlirOp::lowering`] names. `fastmath` is its
     /// `fastmathFlags` attribute, which only
     /// [`mojito_types::mlir::MlirOp::takes_fastmath_flags`] ops carry.
@@ -1290,19 +1289,19 @@ pub enum MlirOpKind {
         fastmath: Option<mojito_types::param_expr::ParamExpr>,
     },
     /// An op over a `!kgen.pointer` or a `!lit.ref`
-    /// (``__mlir_op.`lit.ref.to_pointer`(r)``, ``__mlir_op.`pop.load`[…](p)``),
-    /// as upstream's `Pointer` bodies spell them. MIR lowers the
-    /// conversions to `pointer.convert`, the bitcast to `pointer.bitcast`,
-    /// the offset to the pointer `+`, the address to `pop.pointer_to_index`,
-    /// and the load and store to a `ref.read` and `ref.write` through the
+    /// (``__mlir_op.`lit.ref.to_pointer`(r)``,
+    /// ``__mlir_op.`pop.load`[…](p)``), as upstream's `Pointer` bodies spell
+    /// them. The emitter lowers the conversions to a `lit.ref_to_pointer` or a
+    /// `mojito.pointer_convert`, the bitcast to `pop.pointer_bitcast`, the
+    /// offset to `pop.offset`, the address to `pop.pointer_to_index`, and the
+    /// load and store to a `lit.ref_load` and a `lit.ref_store` through the
     /// address.
     Pointer(mojito_types::mlir::PointerOp),
-    /// An atomic op (``__mlir_op.`pop.atomic.rmw`[…](p, v)``, or a
-    /// `pop.load` or `pop.store` carrying an `ordering`), as `std.atomic`
-    /// spells them. `ordering` is the op's `ordering` (a cmpxchg's
-    /// `success_ordering`), `failure_ordering` a cmpxchg's, and `syncscope`
-    /// the `!kgen.string` scope. MIR keeps it as `MirInstr::Atomic`
-    /// through the address.
+    /// An atomic op (``__mlir_op.`pop.atomic.rmw`[…](p, v)``, or a `pop.load`
+    /// or `pop.store` carrying an `ordering`), as `std.atomic` spells them.
+    /// `ordering` is the op's `ordering` (a cmpxchg's `success_ordering`),
+    /// `failure_ordering` a cmpxchg's, and `syncscope` the `!kgen.string`
+    /// scope. The emitter emits it as its `pop` atomic op through the address.
     Atomic {
         op: mojito_types::mlir::AtomicOp,
         ordering: mojito_types::param_expr::ParamExpr,
@@ -1310,12 +1309,11 @@ pub enum MlirOpKind {
         syncscope: Option<mojito_types::param_expr::ParamExpr>,
     },
     /// ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
-    /// hasSideEffects=…](operands)``: a call of the LLVM intrinsic
-    /// `intrinsic` names (a `!kgen.string`), with the `Bool` side-effect
-    /// flag. `spread` is the position of an operand that is a
-    /// heterogeneous collector (upstream's loaded `!kgen.pack`), whose
-    /// elements the instance passes in its place. MIR keeps it as
-    /// `MirInstr::CallLlvmIntrinsic`.
+    /// hasSideEffects=…](operands)``: a call of the LLVM intrinsic `intrinsic`
+    /// names (a `!kgen.string`), with the `Bool` side-effect flag. `spread` is
+    /// the position of an operand that is a heterogeneous collector
+    /// (upstream's loaded `!kgen.pack`), whose elements the instance passes in
+    /// its place. The emitter emits it as `pop.call_llvm_intrinsic`.
     LlvmIntrinsic {
         intrinsic: mojito_types::param_expr::ParamExpr,
         has_side_effect: mojito_types::param_expr::ParamExpr,
@@ -1324,65 +1322,65 @@ pub enum MlirOpKind {
     /// ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``:
     /// element `index` (the compile-time `Int` the attribute casts) of the
     /// literal struct `s`, upstream's `!kgen.struct`, which Mojito holds as
-    /// compiler-private tuple storage. MIR reads it as that storage's
-    /// element. ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` is one
-    /// too: element reference `index` of the reference pack `p`,
-    /// upstream's `!lit.ref.pack`, read the same way.
+    /// compiler-private tuple storage. The emitter reads it as that storage's
+    /// element. ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` is one too:
+    /// element reference `index` of the reference pack `p`, upstream's
+    /// `!lit.ref.pack`, read the same way.
     StructExtract {
         index: mojito_types::param_expr::ParamExpr,
     },
-    /// ``__mlir_op.`kgen.struct.load_indirect`(p)``: the literal struct of
-    /// the values the `!kgen.struct` of `!kgen.pointer`s `p` addresses, as
-    /// the bundled `VariadicPack` loads its elements. MIR keeps it as
-    /// `MirInstr::LoadIndirect`.
+    /// ``__mlir_op.`kgen.struct.load_indirect`(p)``: the literal struct of the
+    /// values the `!kgen.struct` of `!kgen.pointer`s `p` addresses, as the
+    /// bundled `VariadicPack` loads its elements. The emitter emits it as
+    /// `kgen.struct_load_indirect`.
     StructLoadIndirect,
-    /// ``__mlir_op.`kgen.rebind`[_type=T](v)``: `v` read at `T`, the body
-    /// of upstream's by-value `rebind`. MIR keeps it as `MirInstr::Rebind`,
+    /// ``__mlir_op.`kgen.rebind`[_type=T](v)``: `v` read at `T`, the body of
+    /// upstream's by-value `rebind`. The emitter emits it as `kgen.rebind`,
     /// whose two types each instance asserts equal.
     Rebind,
-    /// ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(), _type=…]()``:
-    /// the `(line, column, file)` of the call site `inline_count` (the
-    /// compile-time `Int` the attribute casts) inlined frames out from the
-    /// op. MIR keeps it as `MirInstr::SourceLoc`.
+    /// ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(),
+    /// _type=…]()``: the `(line, column, file)` of the call site
+    /// `inline_count` (the compile-time `Int` the attribute casts) inlined
+    /// frames out from the op. The emitter emits it as `kgen.source_loc`.
     SourceLoc {
         inline_count: mojito_types::param_expr::ParamExpr,
     },
-    /// ``__mlir_op.`pop.simd.shuffle`[mask=…, _type=…](a, b)``: the lanes
-    /// of `a` followed by those of `b`, gathered by the `mask` attribute's
-    /// indices into the `_type` vector. MIR keeps it as a two-operand
-    /// `MirInstr::SimdShuffle`.
+    /// ``__mlir_op.`pop.simd.shuffle`[mask=…, _type=…](a, b)``: the lanes of
+    /// `a` followed by those of `b`, gathered by the `mask` attribute's
+    /// indices into the `_type` vector. The emitter emits it as a two-operand
+    /// `pop.simd_shuffle`.
     SimdShuffle { mask: mojito_types::types::LaneMask },
-    /// ``__mlir_op.`pop.array.repeat`[_type=…](v)``: the `_type`
-    /// `!pop.array` holding `v` in every element. MIR keeps it as
-    /// `MirInstr::ArrayRepeat`.
+    /// ``__mlir_op.`pop.array.repeat`[_type=…](v)``: the `_type` `!pop.array`
+    /// holding `v` in every element. The emitter emits it as
+    /// `pop.array_repeat`.
     ArrayRepeat,
     /// ``__mlir_op.`pop.array.get`[_type=…, index=i.__mlir_index__()](a)``:
-    /// element `index` (an `index`-valued expression) of the `!pop.array`
-    /// `a`. MIR keeps it as `MirInstr::ArrayGet`.
+    /// element `index` (an `index`-valued expression) of the `!pop.array` `a`.
+    /// The emitter emits it as `pop.array_get`.
     ArrayGet {
         index: mojito_types::param_expr::ParamExpr,
     },
     /// ``__mlir_op.`pop.array.replace`[_type=…, index=…](v, a)``: the
-    /// `!pop.array` `a` with element `index` replaced by `v`. MIR keeps it
-    /// as `MirInstr::ArrayReplace`.
+    /// `!pop.array` `a` with element `index` replaced by `v`. The emitter
+    /// emits it as `pop.array_replace`.
     ArrayReplace {
         index: mojito_types::param_expr::ParamExpr,
     },
-    /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element
-    /// `i` (a run-time `!kgen.scalar<index>` operand) of the `!pop.array` the
-    /// `!kgen.pointer` `p` addresses. MIR keeps it as `MirInstr::ArrayGep`.
+    /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element `i`
+    /// (a run-time `!kgen.scalar<index>` operand) of the `!pop.array` the
+    /// `!kgen.pointer` `p` addresses. The emitter emits it as `pop.array_gep`.
     ArrayGep,
     /// `external_call[callee, return_type, ...](args)`: upstream's
-    /// `pop.external_call[func = callee]` over the loaded arguments, which
-    /// its `external_call` body emits. `symbol` is the callee, a row of the
-    /// closed libc table (`mojito_types::ffi`); the result is the declared
-    /// return type. MIR keeps it as `MirInstr::ExternalCall`.
+    /// `pop.external_call[func = callee]` over the loaded arguments, which its
+    /// `external_call` body emits. `symbol` is the callee, a row of the closed
+    /// libc table (`mojito_types::ffi`); the result is the declared return
+    /// type. The emitter emits it as `pop.external_call`.
     ExternalCall { symbol: String },
-    /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static,
-    /// read-only address of the compile-time value `v`, a
-    /// `!kgen.pointer` to its type, laid out once per program (upstream's
-    /// `global_constant` body). MIR keeps it as `MirInstr::GlobalConstant`
-    /// over `v`, which an instance closes.
+    /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static, read-only
+    /// address of the compile-time value `v`, a `!kgen.pointer` to its type,
+    /// laid out once per program (upstream's `global_constant` body). The
+    /// emitter emits it as `pop.global_constant` over `v`, which an instance
+    /// closes.
     GlobalConstant {
         value: mojito_types::param_expr::ParamExpr,
     },
@@ -1405,15 +1403,15 @@ pub enum MlirOpKind {
     },
     /// ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(place))``:
     /// the place is initialized from here, with nothing written, so a
-    /// constructor may write its storage through pointers
-    /// (`Tuple.__init__`). Its operand is the `__get_mvalue_as_litref`
-    /// call, whose argument is the place. MIR keeps it as
-    /// `MirInstr::MarkInitialized` over the place.
+    /// constructor may write its storage through pointers (`Tuple.__init__`).
+    /// Its operand is the `__get_mvalue_as_litref` call, whose argument is the
+    /// place. The emitter emits it as `lit.ownership_mark_initialized` over
+    /// the place.
     MarkInitialized,
     /// ``__mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(place))``:
-    /// the place's value ends with nothing destroyed, after its storage
-    /// was moved out through pointers (`Tuple.consume_elements`). MIR
-    /// keeps it as `MirInstr::MarkDestroyed` over the place.
+    /// the place's value ends with nothing destroyed, after its storage was
+    /// moved out through pointers (`Tuple.consume_elements`). The emitter
+    /// emits it as `lit.ownership_mark_destroyed` over the place.
     MarkDestroyed,
 }
 
@@ -1518,8 +1516,8 @@ pub enum TransferVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CheckedConstruction {
     /// A comprehension resolved to a nominal constructor and insertion
-    /// protocol. MIR lowers it as ordinary construction plus exact method
-    /// calls; it must not reconstruct a native collection from syntax.
+    /// protocol. The emitter lowers it as ordinary construction plus exact
+    /// method calls; it must not reconstruct a native collection from syntax.
     Collection(Box<CollectionConstruction>),
     /// The construction of a type the check left symbolic through the
     /// initializer it selected: `T()`, `Self.T()`, `Ts[i]()`, `FT()` over a
@@ -1649,8 +1647,9 @@ pub struct CheckedExpr {
     pub effects: EffectFacts,
     /// Stable identities and storage types for generator binders introduced by
     /// a collection comprehension. Entries are in source `for`-clause order.
-    /// Keeping these on the checked node prevents MIR from accidentally
-    /// interning a binder by its spelling and aliasing an outer local.
+    /// Keeping these on the checked node prevents the emitter from
+    /// accidentally interning a binder by its spelling and aliasing an outer
+    /// local.
     pub comprehension_bindings: Vec<CheckedComprehensionBinding>,
     /// The caller-substituted loan transfers of the call this node is.
     pub call_transfers: Vec<CheckedCallTransfer>,
@@ -1730,8 +1729,8 @@ pub struct CheckedCallee {
     pub contract: Option<Box<CheckedCallContract>>,
     /// Every compile-time argument the call solved, in declaration order
     /// ([`GenericInstantiation::arguments`]), those it inferred from its
-    /// arguments' types (`size(Counter[4](1))` binds `n = 4`) included:
-    /// MIR carries them as compile-time data, so the elaborator binds a
+    /// arguments' types (`size(Counter[4](1))` binds `n = 4`) included: the
+    /// emitter carries them as compile-time data, so the elaborator binds a
     /// parameter no run-time parameter or result spells.
     pub instantiated_args: Option<Vec<mojito_types::types::TyArg>>,
     /// The declared parameters of a parameterized method applied in place
@@ -1741,8 +1740,8 @@ pub struct CheckedCallee {
     pub param_decls: Option<Vec<mojito_types::types::ParamDecl>>,
     /// The monomorphic contract a generic callable value takes under its
     /// explicit compile-time arguments, with the complete arguments in
-    /// declaration order, defaults included: the substitution witness
-    /// indirect-call MIR keeps.
+    /// declaration order, defaults included: the substitution witness an
+    /// indirect call's op keeps.
     pub callable_contract: Option<(Ty, Vec<mojito_types::types::TyArg>)>,
     /// The effective conventions the callee binds the call's run-time
     /// arguments by, one per argument, a `*args` collector's elements
@@ -1751,11 +1750,11 @@ pub struct CheckedCallee {
     /// a construction's, or a builtin's, as upstream's call emission reads
     /// each argument's convention off the callee's signature.
     pub conventions: Option<Vec<CheckedArgumentConvention>>,
-    /// The concrete owner accesses a callable environment performs during
-    /// the call, from the selected callable and its non-escaping callable
-    /// arguments, for a call that records no `contract`: MIR translates
-    /// their owners to function-local slots, and loan analysis treats them
-    /// as the call's effects.
+    /// The concrete owner accesses a callable environment performs during the
+    /// call, from the selected callable and its non-escaping callable
+    /// arguments, for a call that records no `contract`: the emitter
+    /// translates their owners to function-local slots, and loan analysis
+    /// treats them as the call's effects.
     pub capture_accesses: Option<Vec<mojito_types::origin::CaptureOrigin>>,
     /// The conversion the error this raising call raises takes, in its
     /// error region, to the error type its context propagates, as
@@ -1789,10 +1788,10 @@ pub struct CheckedCallee {
     /// where a construction written as a call (`List[Int](a, b,
     /// __list_literal__=None)`) is built where written.
     pub display: bool,
-    /// The named owned-interior region of a container the reference the
-    /// call returns points into (`xs[i]` into `xs`'s `element`), as the
-    /// origin of upstream's `!lit.ref` result. The full stable path is a
-    /// checker fact; MIR does not reconstruct it from indexing syntax.
+    /// The named owned-interior region of a container the reference the call
+    /// returns points into (`xs[i]` into `xs`'s `element`), as the origin of
+    /// upstream's `!lit.ref` result. The full stable path is a checker fact;
+    /// the emitter does not reconstruct it from indexing syntax.
     pub interior_reference: Option<mojito_types::origin::OriginPlace>,
     /// The type a construction builds and the initializer it builds it
     /// through: a display's or comprehension's constructor, or a
@@ -1859,23 +1858,22 @@ pub enum CheckedOp {
     },
     /// A compile-time value read as a run-time value, as upstream's
     /// `kgen.param.constant`: `Ts.length`, `len(Ts)`, a module constant, a
-    /// value binder, or a field chain of a compile-time binding (`q.a` in
-    /// `def f[q: Q]()`, upstream's struct extract on the parameter
-    /// attribute, never a read of the whole struct). `value` is its
-    /// attribute, which the elaborator folds per instance;
-    /// `literal_target` is [`DecidedOp::ParamConstant`]'s. It has no value
-    /// operand: `applications` are the outermost lifted applications under
-    /// the syntax it replaced, whose thunks `value` applies (MIR lifts
-    /// them; it never lowers them as values), as [`Self::TypeValue`]'s
-    /// are.
+    /// value binder, or a field chain of a compile-time binding (`q.a` in `def
+    /// f[q: Q]()`, upstream's struct extract on the parameter attribute, never
+    /// a read of the whole struct). `value` is its attribute, which the
+    /// elaborator folds per instance; `literal_target` is
+    /// [`DecidedOp::ParamConstant`]'s. It has no value operand: `applications`
+    /// are the outermost lifted applications under the syntax it replaced,
+    /// whose thunks `value` applies (the emitter lifts them; it never lowers
+    /// them as values), as [`Self::TypeValue`]'s are.
     ///
     /// `lifted` is the expression the check lifted to the function `value`
     /// applies, as upstream's `kgen.param.constant` of a `#pop.apply`: the
     /// seal makes the constant the op over the expression's implicit
     /// operations but its consumer's uses, which apply to the constant's
-    /// result ([`ImplicitOp::is_consumer_use`]), and the thunk MIR lifts
-    /// for it returns its value. It is the op's one value operand. `None` for a read of a
-    /// compile-time value.
+    /// result ([`ImplicitOp::is_consumer_use`]), and the thunk the emitter
+    /// lifts for it returns its value. It is the op's one value operand.
+    /// `None` for a read of a compile-time value.
     ParamConstant {
         value: mojito_types::param_expr::ParamExpr,
         literal_target: Option<Ty>,
@@ -3213,14 +3211,14 @@ pub enum CheckedStmtOp {
         /// attribute: the binding has no storage, and each read is a
         /// materialization of it.
         denotes: Option<mojito_types::param_expr::ParamExpr>,
-        /// The sequence a local display binding denotes (`comptime L =
-        /// [n, n + 1]`), typed and not closed by the check, as upstream's
-        /// alias holds its value as its attribute: a list of the elements
-        /// of the application of the function MIR lifts from `value`, by
-        /// the name the check gave it, to the binders in scope. MIR binds
+        /// The sequence a local display binding denotes (`comptime L = [n, n +
+        /// 1]`), typed and not closed by the check, as upstream's alias holds
+        /// its value as its attribute: a list of the elements of the
+        /// application of the function the emitter lifts from `value`, by the
+        /// name the check gave it, to the binders in scope. The emitter binds
         /// it at the head of each function lifted for a compile-time
-        /// expression that reads it; a loop over the name iterates it, and
-        /// a type or a parameter argument reading an element or the length
+        /// expression that reads it; a loop over the name iterates it, and a
+        /// type or a parameter argument reading an element or the length
         /// carries it.
         display: Option<mojito_types::param_expr::ParamExpr>,
     },
@@ -5925,8 +5923,8 @@ pub struct StructConformance {
     pub conditions: Vec<mojito_types::types::GenericConstraint>,
 }
 
-/// A struct's explicit-destruction obligation, which its MIR declaration
-/// carries for each struct that has one.
+/// A struct's explicit-destruction obligation, which its declaration carries
+/// for each struct that has one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExplicitDestroyInfo {
     /// The `@explicit_destroy` message, or the reason a `not Deinitable
@@ -6039,7 +6037,7 @@ pub enum AnnotationSite {
 
 /// Declaration-owned identity for a checked compile-time parameter list.
 /// Runtime reification consumes these already-resolved declarations instead of
-/// reclassifying source bounds in MIR or the VM.
+/// reclassifying source bounds in the emitter or the VM.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum GenericSite {
     Function {
@@ -6189,9 +6187,9 @@ pub enum CheckedConst {
         instantiated_args: Vec<mojito_types::types::TyArg>,
     },
     /// A default that is neither a folded literal nor a conversion of one
-    /// (`String("a")`, `TWO + 1`): MIR lowers the expression as the
-    /// zero-parameter function `function`, and each call that takes the
-    /// slot materializes its compile-time application, which the elaborator
+    /// (`String("a")`, `TWO + 1`): the emitter lowers the expression as the
+    /// zero-parameter function `function`, and each call that takes the slot
+    /// materializes its compile-time application, which the elaborator
     /// evaluates once per instance, as upstream's call binding writes the
     /// default's parameter expression into the call.
     ///
@@ -7423,14 +7421,14 @@ node_facts! {
         /// The in-place dunder an augmented store's place takes
         /// ([`CheckedStmtOp::AugAssign`]'s `inplace`).
         augmented_in_place: Box<CheckedCallContract>,
-        /// The application the check lifted the occurrence as: a
-        /// compile-time `Int` or `Bool` expression of a body that the check
-        /// compiles to no parameter expression (`h(L[0])`, `n > 2`), written
-        /// in a type or a parameter argument or bound by a local `comptime`,
-        /// applies the function MIR lifts over the binders it reads, by the
-        /// name the check gave it. Two spellings of one expression over the
-        /// same bindings carry one application, as the pin identifies them
-        /// by structure. The seal makes it the outermost
+        /// The application the check lifted the occurrence as: a compile-time
+        /// `Int` or `Bool` expression of a body that the check compiles to no
+        /// parameter expression (`h(L[0])`, `n > 2`), written in a type or a
+        /// parameter argument or bound by a local `comptime`, applies the
+        /// function the emitter lifts over the binders it reads, by the name
+        /// the check gave it. Two spellings of one expression over the same
+        /// bindings carry one application, as the pin identifies them by
+        /// structure. The seal makes it the outermost
         /// [`CheckedOp::ParamConstant`] over the occurrence ([`lifted_node`]).
         lifted_application: Box<mojito_types::param_expr::ParamExpr>,
         /// The sequence a local display binding denotes, recorded on its

@@ -6,8 +6,8 @@
 //! callee (`processCallOp`, `Elaborator.cpp:913`); any other stays indirect,
 //! as upstream's `CallIndirectOp` through a dynamic value (`:2077`).
 //!
-//! Mojito spells both calls as `call.indirect` and devirtualizes the first
-//! where upstream never makes it indirect (R3327).
+//! Mojito spells both calls as `kgen.call_indirect` and devirtualizes the
+//! first where upstream never makes it indirect (R3327).
 
 use mojito_ast::ast::ArgConvention;
 use mojito_types::types::TyKind;
@@ -80,7 +80,7 @@ impl Specializer<'_> {
         owner: &str,
         callable: &str,
         contract: &[ParamDecl],
-        (param_args, contract_values): (&[mojito_ir::MirParamArg], &[TyArg]),
+        (param_args, contract_values): (&[mojito_ir::CallParamArg], &[TyArg]),
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<KnownCallee, MonoError> {
         let (target, region) = match self.nested_generators.get(callable) {

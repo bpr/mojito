@@ -1,9 +1,9 @@
 //! Upstream's interpreter dialect (`InterpreterAttrs.td`): the attributes
 //! the compile-time interpreter's memory model names.
 //!
-//! [`UninitMemAttr`] is `#interp.uninitmem`, the value of a promoted slot
-//! no store reached, which a `kgen.param_constant` materializes (MIR's
-//! `Const::UninitMem`).
+//! [`UninitMemAttr`] is `#interp.uninitmem`, the value of a promoted slot no
+//! store reached, which a `kgen.param_constant` materializes
+//! ([`mojito_ir::Const::UninitMem`]).
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;

@@ -1,23 +1,21 @@
-//! Gaps: MIR types, parameter meta-types, and body and declaration facts
-//! no upstream type or attribute names.
+//! Gaps: types, parameter meta-types, and body and declaration facts no
+//! upstream type or attribute names.
 //!
 //! Each is a gap `docs/notes/hlcf-dialect.md` §Gaps lists. [`crate::types`]
-//! maps the MIR types to and from `TyKind`, and [`crate::kgen::param`] the
+//! maps the [`Ty`]s to and from `TyKind`, and [`crate::kgen::param`] the
 //! meta-types to and from `MetaTy`. The attributes ([`BodyAttr`],
-//! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a
-//! location carry beyond upstream's slots ([`crate::import`]), and
-//! [`StructDeclAttr`] and [`ConditionsAttr`] what a `lit.struct_decl` and
-//! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]),
-//! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
-//! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
-//! the constants' in [`constant`], the memory ops' in [`memory`], the
-//! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
-//! lifecycle ops' in [`lifecycle`], the variant reads' in [`variant`], the
-//! variable slots' and places' in [`slot`], the loan markers' in [`loan`],
-//! the atomic, external-call, and
-//! LLVM-intrinsic ops' in [`foreign`], and the
-//! lowering passes' conversion cast in [`cast`] and run-time check in
-//! [`trap`].
+//! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a location
+//! carry beyond upstream's slots ([`crate::import`]), and [`StructDeclAttr`]
+//! and [`ConditionsAttr`] what a `lit.struct_decl` and its `kgen.conformance`
+//! tables carry beyond theirs ([`crate::lit::structs`]), and [`TraitFnAttr`]
+//! what a trait requirement's `lit.fn` carries beyond its own
+//! ([`crate::lit::traits`]). The calls' gaps are in [`call`], and the
+//! constants' in [`constant`], the memory ops' in [`memory`], the aggregate
+//! ops' in [`aggregate`], the scalar ops' in [`scalar`], the lifecycle ops' in
+//! [`lifecycle`], the variant reads' in [`variant`], the variable slots' and
+//! places' in [`slot`], the loan markers' in [`loan`], the atomic,
+//! external-call, and LLVM-intrinsic ops' in [`foreign`], and the lowering
+//! passes' conversion cast in [`cast`] and run-time check in [`trap`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -47,8 +45,8 @@ pub mod variant;
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s, `kgen.extern_generator`'s, or
-    /// `kgen.func`'s MIR symbol ([`pliron::builtin::attributes::StringAttr`]): Pliron's symbol
-    /// names are identifiers, MLIR's and MIR's are strings.
+    /// `kgen.func`'s symbol ([`pliron::builtin::attributes::StringAttr`]):
+    /// Pliron's symbol names are identifiers, MLIR's and Mojito's are strings.
     ATTR_KEY_MOJITO_SYMBOL,
     "mojito_symbol"
 );
@@ -58,8 +56,8 @@ pliron::dict_key!(
     "mojito_body"
 );
 pliron::dict_key!(
-    /// The key of a generator's [`FnDeclAttr`], present exactly when MIR
-    /// declares the function.
+    /// The key of a generator's [`FnDeclAttr`], present exactly when the
+    /// program declares the function.
     ATTR_KEY_MOJITO_FN_DECL,
     "mojito_fn_decl"
 );
@@ -202,7 +200,7 @@ pub struct MetaDictEntry {
     pub value: TypeHandle,
 }
 
-/// `mojito.span<start, end, origin>`: a MIR span's offsets and origin.
+/// `mojito.span<start, end, origin>`: a span's offsets and origin.
 ///
 /// It holds the byte offsets and the variable the span originates in, the
 /// metadata of the fused location that carries it ([`crate::location`]).
@@ -249,19 +247,18 @@ pub struct UniquedLocAttr(pub Uniqued<Location>);
 )]
 pub struct TryErrorSlotsAttr(pub Vec<PayloadErrorSlot>);
 
-/// `mojito.body`: what a MIR body keeps beyond its `kgen.generator`'s
-/// region and `functionType`.
+/// `mojito.body`: what a body keeps beyond its `kgen.generator`'s region and
+/// `functionType`.
 ///
 /// - `error_slot`: the function's error slot ([`PayloadErrorSlot`]),
 ///   which upstream passes as the `byref_error` argument.
 /// - the removed parameters and arguments: upstream's
 ///   `RemoveUnusedParams` result, which upstream applies rather than keeps.
 ///
-/// The body reads its signature from the generator, as upstream's does,
-/// and so does a MIR body, from its declaration (`mir::Signature`). The register
-/// count is not kept: a body counts one past the highest register it names
-/// ([`crate::rewriter::named_register_bound`]), and only a value carries a register's type and
-/// span, as in MLIR.
+/// The body reads its signature from the generator, as upstream's does. The
+/// register count is not kept: a body counts one past the highest register it
+/// names ([`crate::rewriter::named_register_bound`]), and only a value carries
+/// a register's type and span, as in MLIR.
 #[pliron_attr(
     name = "mojito.body",
     format = "`<` $error_slot `, [` vec($removed_params, CharSpace(`,`)) `], [` vec($callee_removed_params, CharSpace(`,`)) `], [` vec($removed_args, CharSpace(`,`)) `], [` vec($callee_removed_args, CharSpace(`,`)) `]>`",
@@ -278,8 +275,7 @@ pub struct BodyAttr {
     pub callee_removed_args: Vec<CalleeArgs>,
 }
 
-/// The error slot a body or a `lit.try` handler names, as MIR's
-/// [`ErrorSlot`] does.
+/// The error slot a body or a `lit.try` handler names.
 ///
 /// `Some(N)` is the register holding its address after `lower-memory`,
 /// and `Var(N)` the variable slot `vN` before it, as upstream's
@@ -344,8 +340,8 @@ pub struct CalleeArgs {
     pub args: Vec<u32>,
 }
 
-/// `mojito.fn_decl`: what a MIR function declaration keeps beyond its
-/// generator's `funcTypeGenerator` and `inlineLevel`.
+/// `mojito.fn_decl`: what a function declaration keeps beyond its generator's
+/// `funcTypeGenerator` and `inlineLevel`.
 ///
 /// - `method`: the signature's first input is the receiver, typed
 ///   `kgen.param<Self>` (a `ref` one `!lit.ref<kgen.param<Self>, o>`), as
@@ -372,7 +368,7 @@ pub struct FnDeclAttr {
     pub region_binders: TypeHandle,
 }
 
-/// `mojito.struct_decl`: what a MIR struct declaration keeps beyond its
+/// `mojito.struct_decl`: what a struct declaration keeps beyond its
 /// `lit.struct_decl`'s slots and body.
 ///
 /// - `module`: the declaring module's dotted path, which upstream's

@@ -4397,7 +4397,7 @@ impl Checker {
                     self.record_at(span.clone()).overload_target = Some(target.clone());
                 }
                 // The own list is no bracket of the construction: its
-                // arguments reach MIR in the recorded instantiation alone.
+                // arguments reach the ops in the recorded instantiation alone.
                 self.record_declared_attributes(span.clone(), &bracket_attributes);
                 self.record_construction_instantiation(
                     span,
@@ -4413,11 +4413,11 @@ impl Checker {
                     ),
                 );
                 self.record_selected_method_conversions("__init__", &selected, args, kwargs)?;
-                // Constructor calls use the same reference-parameter handles as
-                // ordinary calls. Record their retained caller places after
-                // overload selection so MIR does not have to inspect the
-                // constructor declaration (and rejected candidates cannot leak
-                // facts into the selected call).
+                // Constructor calls use the same reference-parameter handles
+                // as ordinary calls. Record their retained caller places after
+                // overload selection so the emitter does not have to inspect
+                // the constructor declaration (and rejected candidates cannot
+                // leak facts into the selected call).
                 self.record_constructor_call(
                     span,
                     name,

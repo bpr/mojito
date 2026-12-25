@@ -62,7 +62,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{Const, MirLoan, MirPlace, UseMode, mir_place_handle_ty, place_holds_reference};
+use mojito_ir::{Const, Place, PlaceLoan, UseMode, place_handle_ty, place_holds_reference};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
 use mojito_types::origin::Mutability;
@@ -216,7 +216,7 @@ impl<'a> Emitter<'a> {
                 .expression(self.tables.held(expression.node))
                 .map_or_else(|| node.location(), CheckedExpr::location);
             let Some(handle_ty) =
-                mir_place_handle_ty(&place, self.ref_bindings.contains(&place.root), None)
+                place_handle_ty(&place, self.ref_bindings.contains(&place.root), None)
             else {
                 return self.refuse("return.untyped");
             };
@@ -229,11 +229,10 @@ impl<'a> Emitter<'a> {
         let Some(loan) = self.aliases.get(&slot).cloned() else {
             // A binding of a call's reference result, or a `for ref`
             // target, holds the handle itself.
-            let mut place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
+            let mut place = Place::root(slot, self.slot_tys.get(&slot).cloned());
             place.through = Some(slot);
-            let Some(handle_ty) =
-                mir_place_handle_ty(&place, self.ref_bindings.contains(&slot), None)
-                    .filter(|_| self.runtime_aliases.contains(&slot))
+            let Some(handle_ty) = place_handle_ty(&place, self.ref_bindings.contains(&slot), None)
+                .filter(|_| self.runtime_aliases.contains(&slot))
             else {
                 return self.refuse("return.forwarded_handle");
             };
@@ -250,7 +249,7 @@ impl<'a> Emitter<'a> {
             .filter(|ty| self.ref_bindings.contains(&slot) && matches!(ty.kind(), TyKind::Ref(_)))
             .cloned()
             .or_else(|| {
-                mir_place_handle_ty(
+                place_handle_ty(
                     &loan.place,
                     self.ref_bindings.contains(&loan.place.root),
                     Some(mutability),
@@ -301,7 +300,7 @@ impl<'a> Emitter<'a> {
     pub fn place_reference(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         handle_ty: &Ty,
         (location, origin): (&SourceSpan, VarId),
     ) -> Result<Value, EmitError> {
@@ -317,9 +316,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The referent of `slot`, a reference parameter typed `slot_ty` or a
-    /// `ref` binding holding a reference typed `slot_ty`, read at
-    /// `location` as a `ty` through the `ref.make` of the slot reached
-    /// through itself. The read's register is numbered before the handle's.
+    /// `ref` binding holding a reference typed `slot_ty`, read at `location`
+    /// as a `ty` through the `mojito.ref_make` of the slot reached through
+    /// itself. The read's register is numbered before the handle's.
     pub fn referent(
         &mut self,
         ctx: &mut Context,
@@ -331,8 +330,8 @@ impl<'a> Emitter<'a> {
         // The handle is typed as a reference to the slot's storage, a
         // pointer parameter's pointer, before the place is marked as
         // reached through the slot.
-        let mut place = MirPlace::root(slot, Some(slot_ty.clone()));
-        let Some(handle_ty) = mir_place_handle_ty(
+        let mut place = Place::root(slot, Some(slot_ty.clone()));
+        let Some(handle_ty) = place_handle_ty(
             &place,
             self.ref_bindings.contains(&slot),
             Some(Mutability::Immutable),
@@ -627,7 +626,7 @@ impl<'a> Emitter<'a> {
     pub fn load_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         ty: &Ty,
         (location, origin): (&SourceSpan, VarId),
     ) -> Result<Value, EmitError> {
@@ -642,7 +641,7 @@ impl<'a> Emitter<'a> {
     pub fn place_use(
         &mut self,
         ctx: &mut Context,
-        (place, ty): (&MirPlace, &Ty),
+        (place, ty): (&Place, &Ty),
         location: &SourceSpan,
         uses: Uses,
     ) -> Result<Value, EmitError> {
@@ -662,7 +661,7 @@ impl<'a> Emitter<'a> {
     pub fn lent_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
@@ -807,7 +806,7 @@ impl<'a> Emitter<'a> {
     pub fn load_place_as(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         ty: &Ty,
         loaded: (u32, RegSpan),
     ) -> Result<Value, EmitError> {
@@ -824,7 +823,7 @@ impl<'a> Emitter<'a> {
     pub fn move_place_into(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         moved: (u32, RegSpan),
     ) -> Result<Value, EmitError> {
         let Some(ty) = place.ty.clone() else {
@@ -1443,7 +1442,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (slot, loan): (VarId, MirLoan),
+        (slot, loan): (VarId, PlaceLoan),
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let location = node.location();
@@ -1563,7 +1562,7 @@ impl<'a> Emitter<'a> {
             }) {
                 return self.value(ctx, operand);
             }
-            let mut place = MirPlace::root(slot, slot_ty);
+            let mut place = Place::root(slot, slot_ty);
             place.ty = ty;
             place.through = Some(slot);
             return self.move_place(ctx, &place, node);
@@ -1600,7 +1599,7 @@ impl<'a> Emitter<'a> {
     pub fn move_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let moved = self.fresh(&node.location(), Some(place.root));

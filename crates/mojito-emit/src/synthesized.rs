@@ -25,7 +25,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, VarId};
 use mojito_ir::call_contract::owned_convention;
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{MirPlace, Proj, UseMode};
+use mojito_ir::{Place, Proj, UseMode};
 use mojito_types::origin::RefTy;
 use mojito_types::types::{ParamDecl, Ty, TyKind, trivially_register_passable_leaf};
 
@@ -161,7 +161,7 @@ impl Emitter<'_> {
                     let value = match step {
                         FieldStep::Argument(slot, mode) => this.take_slot(ctx, *slot, ty, *mode)?,
                         FieldStep::Reference(slot, reference) => {
-                            let mut place = MirPlace::root(*slot, Some(reference.referent.clone()));
+                            let mut place = Place::root(*slot, Some(reference.referent.clone()));
                             place.through = Some(*slot);
                             this.lend_place(ctx, &place, &TyKind::Ref(reference.clone()).into())?
                         }
@@ -217,7 +217,7 @@ impl Emitter<'_> {
     pub fn take_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         ty: &Ty,
         mode: UseMode,
     ) -> Result<Value, EmitError> {
@@ -236,7 +236,7 @@ impl Emitter<'_> {
     pub fn lend_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         handle_ty: &Ty,
     ) -> Result<Value, EmitError> {
         let (root, attr, steps) = self.place_operand(ctx, place)?;
@@ -316,8 +316,8 @@ fn synthesized_frame(
 
 /// The place of field `(name, ty)` of the value of type `owner` in slot
 /// `root`.
-fn field_place(root: VarId, owner: &Ty, (name, ty): (&str, &Ty)) -> MirPlace {
-    MirPlace {
+fn field_place(root: VarId, owner: &Ty, (name, ty): (&str, &Ty)) -> Place {
+    Place {
         root,
         root_ty: Some(owner.clone()),
         proj: vec![Proj::Field(name.to_string())],

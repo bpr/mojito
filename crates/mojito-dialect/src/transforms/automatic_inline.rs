@@ -211,8 +211,8 @@ struct CallGraph {
     /// Each function, by its symbol, in module order.
     nodes: Vec<(String, Ptr<Operation>)>,
     rows: HashMap<String, usize>,
-    /// The rows of the functions MIR declares, the only ones a call may
-    /// splice; at `-O0`, of those declared always-inline.
+    /// The rows of the declared functions, the only ones a call may splice; at
+    /// `-O0`, of those declared always-inline.
     followed: HashSet<usize>,
     /// The rows each function names, in the order a post-order walk of its
     /// body meets them, each once.
@@ -341,8 +341,8 @@ impl CallGraph {
     }
 
     /// The row of the callee `symbol` a call of the function at `row` may
-    /// splice (`canInlineCallee`): a function MIR declares, outside the
-    /// caller's strongly connected component.
+    /// splice (`canInlineCallee`): a declared function, outside the caller's
+    /// strongly connected component.
     fn readable(&self, row: usize, symbol: &str, walk: &BottomUp) -> Option<usize> {
         let &callee = self.rows.get(symbol)?;
         (self.followed.contains(&callee) && walk.components[callee] != walk.components[row])

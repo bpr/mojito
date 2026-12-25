@@ -512,9 +512,9 @@ pub enum CompilerError {
     Comptime(ComptimeError),
     Type(TypeError),
     Ownership(OwnershipError),
-    /// Typed-MIR semantic verification findings — compiler invariant
-    /// violations, never user errors: the checker accepted the program, so an
-    /// entry here means the emitter produced metadata the backend must refuse.
+    /// The verifiers' findings — compiler invariant violations, never user
+    /// errors: the checker accepted the program, so an entry here means the
+    /// emitter produced metadata the backend must refuse.
     Verify(Vec<String>),
     /// The elaborator refused to instantiate a body the entry roots reach.
     Elaborate(MonoError),
@@ -887,7 +887,7 @@ impl Compiler {
                 functions, units, ..
             },
         ) = emit_and_check(&checked, &declarations, &sources)?;
-        timing::count("mir_functions", functions.len() as u64);
+        timing::count("emitted_functions", functions.len() as u64);
         let param_stats = context.param_context().stats();
         timing::count("param_expr.interned", param_stats.interned);
         timing::count("param_expr.intern_hits", param_stats.hits);
@@ -958,10 +958,10 @@ impl Compiler {
         context.set_body_fact_reuse(self.body_fact_reuse.unwrap_or_else(|| {
             std::env::var_os("MOJITO_BODY_FACT_REUSE").is_none_or(|value| value != "0")
         }));
-        // One elaboration and one check: every body is checked once with
-        // every `comptime if` arm and `comptime for` body open and its
-        // binders symbolic, and the elaborator below MIR decides, unrolls,
-        // and finds the instances the entries reach.
+        // One elaboration and one check: every body is checked once with every
+        // `comptime if` arm and `comptime for` body open and its binders
+        // symbolic, and the elaborator decides, unrolls, and finds the
+        // instances the entries reach.
         let own = {
             let _elaborate = timing::span("elaborate");
             elaborate_prepared(&prepared).map_err(CompilerError::Comptime)?

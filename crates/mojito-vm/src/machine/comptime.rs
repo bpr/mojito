@@ -100,7 +100,7 @@ impl VmBackend {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
             // A `ref` parameter takes the reference the application spells
-            // (`store_to_mem`), never a value.
+            // (`mojito.store_to_mem`), never a value.
             if signature.is_ref(slot) && !matches!(arg, CtValue::StoreToMem(_)) {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
@@ -176,7 +176,8 @@ impl VmBackend {
     }
 
     /// Record the type the allocation `op` made holds, when `op` is an
-    /// `mjrt_alloc` or a `store_to_mem`, whose result `registers` holds.
+    /// `mjrt_alloc` or a `mojito.store_to_mem`, whose result `registers`
+    /// holds.
     pub(super) fn record_held(&mut self, op: &Op, registers: &Block) -> Result<(), RuntimeError> {
         let (dest, held) = match op {
             Op::Alloc {

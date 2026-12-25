@@ -5,8 +5,8 @@
 //! these in an op: its library asserts them or leaves them undefined. The
 //! passes of the lowering to LLVM write each check as one of these ops, and
 //! `lower-control-flow`, which makes every other block, branches from it to
-//! the function's one block for its category. No import builds one: MIR has
-//! no form it stands for.
+//! the function's one block for its category. It is made below the elaborator
+//! alone.
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{

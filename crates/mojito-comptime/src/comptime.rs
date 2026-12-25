@@ -2,8 +2,8 @@
 //!
 //! A pass between linking and the check that normalizes declarations, per
 //! `docs/notes/comptime.md`. It evaluates nothing: the check binds every
-//! parameter expression, and `native::mono` evaluates each one below MIR,
-//! running a compile-time application once on the register VM
+//! parameter expression, and `native::mono` evaluates each one, running a
+//! compile-time application once on the register VM
 //! (`docs/notes/ctfe-request-path.md`), as upstream evaluates parameter
 //! expressions only in its elaborator, after sema.
 //!

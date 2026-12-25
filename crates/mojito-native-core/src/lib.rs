@@ -2,9 +2,9 @@
 //! backend-independent half of `src/native`. Every native backend consumes
 //! these instead of inventing its own target model, data layout, or runtime
 //! contract; the normative specification is `docs/native-abi.md`. Pure Rust
-//! with no LLVM dependency, sitting BELOW the MIR waist (the MIR verifier's
-//! layout probe uses it), while monomorphization and mangling remain above
-//! in the root `native` module.
+//! with no LLVM dependency, sitting BELOW the waist (the ops' verifiers probe
+//! layouts through it), while monomorphization and mangling remain above in
+//! the root `native` module.
 
 pub mod layout;
 pub mod materialize;

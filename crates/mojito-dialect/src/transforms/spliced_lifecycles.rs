@@ -1,15 +1,14 @@
 //! The lifecycle sites of a generator a splice binding a callee's
 //! parameters made concrete, named and lowered.
 //!
-//! Upstream's copy/move and destructor insertion leaves a witness call at
-//! each lifecycle site of a type parameter's value, which
-//! `inlineGeneratorCall`'s substitution of the callee's parameter
-//! application makes concrete: the witness folds to its member's
-//! `kgen.call`, or to the value for a trivial type. A lowered body keeps
-//! such a site as a lifecycle op ([`crate::mojito::lifecycle`]), which
-//! names nothing, so after a splice each site of a type that now names its
-//! member is named and lowered, in these steps, each a walk of the
-//! function's ops in MIR's order:
+//! Upstream's copy/move and destructor insertion leaves a witness call at each
+//! lifecycle site of a type parameter's value, which `inlineGeneratorCall`'s
+//! substitution of the callee's parameter application makes concrete: the
+//! witness folds to its member's `kgen.call`, or to the value for a trivial
+//! type. A lowered body keeps such a site as a lifecycle op
+//! ([`crate::mojito::lifecycle`]), which names nothing, so after a splice each
+//! site of a type that now names its member is named and lowered, in these
+//! steps, each a walk of the function's ops in source order:
 //!
 //! 1. each `kgen.variant_create` names the `__moveinit__` of its payload,
 //!    and each `mojito.call_method`'s result adapter the `__copyinit__` of
@@ -52,7 +51,7 @@ use mojito_ir::{
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::{Ty, is_symbolic};
 
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
@@ -125,9 +124,9 @@ pub(crate) fn forward_trivial_copies_and_moves(
     Ok(called || passed || forwarded)
 }
 
-/// Give each `kgen.call` of `function`, in MIR's order, the result slot
-/// its callee takes ([`pass_result_slot`]): whether any call passed or
-/// dropped one, which adds the slot's ops.
+/// Give each `kgen.call` of `function`, in source order, the result slot its
+/// callee takes ([`pass_result_slot`]): whether any call passed or dropped
+/// one, which adds the slot's ops.
 pub(crate) fn pass_result_slots(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -143,10 +142,9 @@ pub(crate) fn pass_result_slots(
     Ok(nested_ops(ctx, function).len() != before)
 }
 
-/// Name the `__moveinit__` each `kgen.variant_create` of a known
-/// alternative moves its payload in by, and the `__copyinit__` each
-/// `mojito.call_method`'s result adapter copies its element by, as MIR's
-/// `name_constructors` names them: a site whose type names none, or a
+/// Name the `__moveinit__` each `kgen.variant_create` of a known alternative
+/// moves its payload in by, and the `__copyinit__` each `mojito.call_method`'s
+/// result adapter copies its element by: a site whose type names none, or a
 /// variant's of an alternative only an instance resolves, names none.
 pub(crate) fn name_constructors(
     ctx: &Context,
@@ -197,9 +195,9 @@ pub(crate) fn name_constructors(
     Ok(())
 }
 
-/// The ops of `function` that are `O`s, in MIR's order.
+/// The ops of `function` that are `O`s, in source order.
 fn sites<O: Op>(ctx: &Context, function: Ptr<Operation>) -> Vec<O> {
-    mir_ordered_ops(ctx, function)
+    ordered_ops(ctx, function)
         .into_iter()
         .filter_map(|op| Operation::get_op::<O>(op, ctx))
         .collect()
@@ -249,7 +247,7 @@ fn lower_destroys(
         runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
         instance: false,
     };
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let Some(call) = destroy_witness(ctx, op) else {
             continue;
         };
@@ -288,9 +286,8 @@ fn lower_destroys(
 /// How [`lower_copies_and_moves`] finds the constructor a site calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Naming {
-    /// The `__copyinit__` or `__moveinit__` its result's type names, as
-    /// MIR's `name_constructors` names a splice's sites; a site naming one
-    /// that takes no one value it copies or moves is refused.
+    /// The `__copyinit__` or `__moveinit__` its result's type names; a site
+    /// naming one that takes no one value it copies or moves is refused.
     ByType,
     /// The constructor the site carries, as `lower-lit` reads the sites the
     /// frontend and the memory lowering named; a site whose constructor
@@ -313,7 +310,7 @@ fn lower_copies_and_moves(
     naming: Naming,
 ) -> Result<bool> {
     let mut named = Vec::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         let name = if Operation::is_op::<ValueCopyOp>(op, ctx) {
             "__copyinit__"
         } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
@@ -383,7 +380,7 @@ fn forward_trivial_lifecycles(
     function: Ptr<Operation>,
     declarations: &Declarations,
 ) -> bool {
-    let forwarded: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
+    let forwarded: Vec<Ptr<Operation>> = ordered_ops(ctx, function)
         .into_iter()
         .filter(|&op| {
             if constructor(ctx, op).is_some() {

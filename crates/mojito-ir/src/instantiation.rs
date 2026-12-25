@@ -29,7 +29,7 @@ use crate::call_bindings::passes_receiver;
 use crate::place::Proj;
 use crate::slots::returns_out_self;
 use crate::splice::caller_scope;
-use crate::value::{Const, MirParamArg};
+use crate::value::{CallParamArg, Const};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
@@ -646,7 +646,7 @@ impl Instantiation<'_> {
         Ok(())
     }
 
-    pub fn instantiate_param_arg(&self, arg: &mut MirParamArg) -> Result<(), ParamError> {
+    pub fn instantiate_param_arg(&self, arg: &mut CallParamArg) -> Result<(), ParamError> {
         if let Some(expr) = &mut arg.expr {
             *expr = self.context.replace(expr, &self.bindings)?;
         }

@@ -58,7 +58,7 @@ fn artifact_execution_matches_direct_execution() {
         let compiler = Compiler::default();
         let compiled = compiler.compile_path(&path).expect("compile fixture");
         let direct = compiler.execute(&compiled).expect("direct execution");
-        let text = compiled.emit_mir().expect("emit compiled MIR");
+        let text = compiled.emit_mir().expect("emit the compiled artifact");
         let via_artifact =
             run_artifact(text.as_bytes(), fixture, BackendKind::Vm).expect("execute artifact");
         assert_eq!(via_artifact.output, direct.output, "{fixture}");
@@ -126,7 +126,7 @@ fn non_vm_backends_refuse_artifact_execution() {
     }
 }
 
-/// A call, a loop's region transfers, and `binary`, `unary`, and `pop`
+/// A call, a loop's region transfers, and binary, unary, and `pop`
 /// over lanes: the artifact sums the squares below 100 in a callee and
 /// divides by the sum less 328350, so the division traps only when the sum
 /// is right.
@@ -264,7 +264,7 @@ fn vm_runs_aggregate_ops() {
 /// compared into a `bool` mask, selected, shuffled across two sources, and
 /// read and written by lane; a `bool` vector bitcast to a `UInt8` and back,
 /// and reduced; the `llvm.vector.reduce.smax`, `ctpop`, `ctlz`, and
-/// `vector.deinterleave2` intrinsics; `builtin.cast` through `index`; and
+/// `vector.deinterleave2` intrinsics; the casts through `index`; and
 /// `is_run_in_comptime_interpreter`. The division traps only when the
 /// lanes sum to 237, and a lane index past the vector traps.
 #[test]
@@ -291,12 +291,12 @@ fn vm_runs_simd_ops() {
     );
 }
 
-/// Constants, strings, function values, and external calls: `print`'s
-/// `stdout` constant and its `write` to the captured standard output,
-/// string literals' interned text, a thin function value and a closure
-/// called through `call.indirect`, an enum's case names through
-/// `pop.global_constant`, and the libc environment calls each run, and an
-/// artifact of the program prints what the direct run prints.
+/// Constants, strings, function values, and external calls: `print`'s `stdout`
+/// constant and its `write` to the captured standard output, string literals'
+/// interned text, a thin function value and a closure called through
+/// `kgen.call_indirect`, an enum's case names through `pop.global_constant`,
+/// and the libc environment calls each run, and an artifact of the program
+/// prints what the direct run prints.
 #[test]
 fn vm_runs_constants_and_function_values() {
     for fixture in [
@@ -313,7 +313,7 @@ fn vm_runs_constants_and_function_values() {
             .execute(&compiled)
             .unwrap_or_else(|error| panic!("{fixture}: {error:?}"));
         assert!(!direct.output.is_empty(), "{fixture}");
-        let text = compiled.emit_mir().expect("emit compiled MIR");
+        let text = compiled.emit_mir().expect("emit the compiled artifact");
         let artifact = run_artifact(text.as_bytes(), fixture, BackendKind::Vm)
             .unwrap_or_else(|error| panic!("{fixture}: {error:?}"));
         assert_eq!(artifact.output, direct.output, "{fixture}");

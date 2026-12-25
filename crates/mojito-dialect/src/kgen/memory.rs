@@ -31,6 +31,7 @@ use crate::hlcf::ops::new_op;
 use crate::lit::types::StructType as NominalStructType;
 use crate::pop::memory::{accessible_as, index_attr};
 use crate::types::{ExportContext, export_type, read};
+use mojito_ir::effects::Effects;
 
 pliron::dict_key!(
     /// The key of a `kgen.struct_gep`'s field index.
@@ -135,23 +136,22 @@ impl StructGepOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StructGepOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "kgen.struct.gep"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for StructGepOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// Upstream's verifier, over the types MIR keeps: a known index into a
-/// `!kgen.struct` that is not parametric is in bounds and yields its
-/// field's pointer, and one into a nominal `!lit.struct` (upstream's is
-/// lowered to its fields' `!kgen.struct` first) or a `!kgen.param` is not
-/// checked further.
+/// Upstream's verifier, over the types Mojito keeps: a known index into a
+/// `!kgen.struct` that is not parametric is in bounds and yields its field's
+/// pointer, and one into a nominal `!lit.struct` (upstream's is lowered to its
+/// fields' `!kgen.struct` first) or a `!kgen.param` is not checked further.
 impl Verify for StructGepOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let container = self.get_operand(ctx).get_type(ctx);

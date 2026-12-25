@@ -69,8 +69,8 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// The rewriter of a function whose new values take the registers from
-    /// `first` on, as a body MIR counts past the registers it no longer
-    /// names does; `None` names none.
+    /// `first` on, as a body whose count passes the registers it still names
+    /// does; `None` names none.
     pub const fn numbered_from(adaptor: FoldAdaptor<'a>, first: Option<u32>) -> Self {
         Self {
             adaptor,
@@ -219,9 +219,7 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// Locate `made` at `op`, its one result with the whole span of `like`,
-    /// and name that result, leaving `made` unlinked, as MIR gives a
-    /// register a pass mints for a value it stands in for the span of that
-    /// value's register.
+    /// and name that result, leaving `made` unlinked.
     pub fn define_like(
         &mut self,
         ctx: &Context,
@@ -236,11 +234,10 @@ impl<'a> PatternRewriter<'a> {
         result
     }
 
-    /// Locate `made` at `op`, each result with the whole span of the value
-    /// at its position in `likes`. A result whose value is marked `true`
-    /// stands in for it, taking its name and its readers; every other is
-    /// named after a fresh register, in order, as MIR keeps a register a
-    /// rewrite carries over and mints the rest.
+    /// Locate `made` at `op`, each result with the whole span of the value at
+    /// its position in `likes`. A result whose value is marked `true` stands
+    /// in for it, taking its name and its readers; every other is named after
+    /// a fresh register, in order.
     pub fn define_standing(
         &mut self,
         ctx: &Context,
@@ -732,10 +729,9 @@ pub fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     ops
 }
 
-/// The blocks of `op`'s regions, as the source orders them and MIR walks
-/// them: the `else` of an `hlcf.if`, its region 1, follows its elifs, that of
-/// an `hlcf.match`, its region 0, its cases, and that of a `lit.try`, its
-/// handlers.
+/// The blocks of `op`'s regions, as the source orders them: the `else` of an
+/// `hlcf.if`, its region 1, follows its elifs, that of an `hlcf.match`, its
+/// region 0, its cases, and that of a `lit.try`, its handlers.
 pub fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> {
     indexed_region_blocks(ctx, op)
         .into_iter()

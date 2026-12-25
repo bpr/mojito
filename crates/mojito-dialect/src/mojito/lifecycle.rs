@@ -1,35 +1,34 @@
-//! Gaps of the lifecycle ops: MIR's copies, moves, and deaths, and its
-//! consuming loads through a pointer.
+//! Gaps of the lifecycle ops: copies, moves, and deaths, and consuming loads
+//! through a pointer.
 //!
-//! Upstream's destructor insertion leaves none of them as an op: a copy is
-//! the value itself or a `kgen.call` of its type's `__copyinit__`, a move a
-//! call of its `__moveinit__` (or the value, moved by bits), and a death a
-//! call of its `__deinit__`, through the bound's witness for a type
-//! parameter's value. Drop elaboration leaves MIR the same once `lower-lit`
-//! has run: each site naming its member is the member's call, and each that
-//! runs no code in any instance the value. Before then, and in a site of a
-//! type only an instance decides (a type parameter's value), which the
-//! elaborator names and calls per instance where upstream calls the
-//! witness, MIR keeps the site. The dialect carries those:
+//! Upstream's destructor insertion leaves none of them as an op: a copy is the
+//! value itself or a `kgen.call` of its type's `__copyinit__`, a move a call
+//! of its `__moveinit__` (or the value, moved by bits), and a death a call of
+//! its `__deinit__`, through the bound's witness for a type parameter's value.
+//! Drop elaboration leaves a body the same once `lower-lit` has run: each site
+//! naming its member is the member's call, and each that runs no code in any
+//! instance the value. Before then, and in a site of a type only an instance
+//! decides (a type parameter's value), which the elaborator names and calls
+//! per instance where upstream calls the witness, the site stays. The dialect
+//! carries those:
 //!
-//! - `mojito.value_copy` ([`ValueCopyOp`]) is MIR's `value.copy`;
-//! - `mojito.value_move` ([`ValueMoveOp`]) is MIR's `value.move`;
-//! - `mojito.drop_reg` ([`DropRegOp`]) is MIR's `drop.reg`;
-//! - `mojito.destroy` ([`DestroyOp`]) is MIR's `drop.var` of a slot, or,
-//!   carrying the place's `mojito.place`, its `drop.place`, where upstream's
-//!   destructor insertion calls the destructor on the slot's or the
-//!   place's `lit.load.consume`;
-//! - `mojito.pointer_take` ([`PointerTakeOp`]) is MIR's `pointer.take`,
-//!   upstream's `lit.load.consume` of `__get_address_as_owned_value`, and
-//!   `mojito.pointer_destroy` ([`PointerDestroyOp`]) its `pointer.destroy`,
-//!   that load whose value destructor insertion destroys. `lower-lit`
-//!   lowers both, so a lowered body holds neither.
+//! - `mojito.value_copy` ([`ValueCopyOp`]) is a copy of its operand;
+//! - `mojito.value_move` ([`ValueMoveOp`]) is a move of its operand;
+//! - `mojito.drop_reg` ([`DropRegOp`]) ends a value nothing owns further;
+//! - `mojito.destroy` ([`DestroyOp`]) is the death of a slot, or, carrying the
+//!   place's `mojito.place`, of a place, where upstream's destructor insertion
+//!   calls the destructor on the slot's or the place's `lit.load.consume`;
+//! - `mojito.pointer_take` ([`PointerTakeOp`]) is upstream's
+//!   `lit.load.consume` of `__get_address_as_owned_value`, and
+//!   `mojito.pointer_destroy` ([`PointerDestroyOp`]) that load whose value
+//!   destructor insertion destroys. `lower-lit` lowers both, so a lowered body
+//!   holds neither.
 //!
-//! A site names its member as MIR's does: a copy or a move its
-//! constructor as `mojito_constructor`, and a death its destructor as
-//! `mojito_destructor`, each typed by its declaration as a call's callee
-//! is. Drop elaboration and `lower-lit` call each named copy, move, and
-//! `drop.reg`, so one in a lowered body ([`in_lowered_body`]) is refused.
+//! A site names its member: a copy or a move its constructor as
+//! `mojito_constructor`, and a death its destructor as `mojito_destructor`,
+//! each typed by its declaration as a call's callee is. Drop elaboration and
+//! `lower-lit` call each named copy, move, and `mojito.drop_reg`, so one in a
+//! lowered body ([`in_lowered_body`]) is refused.
 
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{
@@ -49,11 +48,11 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ir::call_contract::owned_register;
-use mojito_ir::effects::{EffectRule, Effects, core_op};
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_types::types::ref_pack_pointers;
 
-use crate::effects::side_effects;
+use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -114,11 +113,13 @@ impl ValueCopyOp {
         set_constructor(ctx, op.get_operation(), member);
         op
     }
+}
 
-    /// What the copy may do, by MIR's `value.copy` core row: it reads, and
-    /// calls the constructor it names.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        constructor_effects(ctx, self.get_operation(), "value.copy")
+/// The copy reads, and calls the constructor it names.
+#[op_interface_impl]
+impl MemoryEffectsInterface for ValueCopyOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        constructor_effects(ctx, self.get_operation(), Effects::READS)
     }
 }
 
@@ -206,11 +207,13 @@ impl ValueMoveOp {
         set_constructor(ctx, op.get_operation(), member);
         op
     }
+}
 
-    /// What the move may do: MIR's `value.move` has no core row, as
-    /// concrete MIR holds none, so it may do anything.
-    pub fn effects(&self, _ctx: &Context) -> Effects {
-        row_effects("value.move")
+/// The move may do anything: it runs a `__moveinit__` the elaborator names.
+#[op_interface_impl]
+impl MemoryEffectsInterface for ValueMoveOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::ANY
     }
 }
 
@@ -239,9 +242,9 @@ impl FoldInterface for ValueMoveOp {
     }
 }
 
-/// VM1 and VM2: the move names no member in a lowered body, and it is of
-/// its result's type as `LowerLIT` lowers both ([`accessible_as`]):
-/// upstream's lowered types hold no origins, and MIR's keep them (R3094).
+/// VM1 and VM2: the move names no member in a lowered body, and it is of its
+/// result's type as `LowerLIT` lowers both ([`accessible_as`]): upstream's
+/// lowered types hold no origins, and Mojito's keep them (R3094).
 impl Verify for ValueMoveOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_unnamed(ctx, self.get_operation())?;
@@ -287,12 +290,13 @@ impl DropRegOp {
         set_destructor(ctx, op.get_operation(), member);
         op
     }
+}
 
-    /// What the drop may do: MIR's `drop.reg` has no core row, as drop
-    /// elaboration leaves a backend only an unnamed one, so it may do
-    /// anything.
-    pub fn effects(&self, _ctx: &Context) -> Effects {
-        row_effects("drop.reg")
+/// The drop may do anything: it runs a destructor the elaborator names.
+#[op_interface_impl]
+impl MemoryEffectsInterface for DropRegOp {
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::ANY
     }
 }
 
@@ -325,11 +329,10 @@ impl Verify for DropRegOp {
     }
 }
 
-/// `mojito.destroy`: the death of the value its operand, a slot or a
-/// place's reference, holds, which leaves the storage empty: MIR's
-/// `drop.var` of a slot, or, carrying the place's `mojito.place`, its
-/// `drop.place`. It runs the `__deinit__` it names, or the one its
-/// instance's type decides, or drops the value's fields by their types.
+/// `mojito.destroy`: the death of the value its operand, a slot or a place's
+/// reference, holds, which leaves the storage empty. It runs the `__deinit__`
+/// it names, or the one its instance's type decides, or drops the value's
+/// fields by their types.
 #[pliron_op(
     name = "mojito.destroy",
     format,
@@ -497,11 +500,10 @@ pub fn destructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
 
 /// Whether `op` sits in a lowered body and no slot-form one.
 ///
-/// It reads the body as MIR's `MirFunction::is_lowered_only` does: a
-/// `kgen.func`, or a
-/// `kgen.generator` keeping no slots that binds an entry argument, raises
-/// through an address, or holds a `pop.stack_allocation`. A generator with
-/// none of these is both forms at once, and so is an op in no function.
+/// It is a `kgen.func`, or a `kgen.generator` keeping no slots that binds an
+/// entry argument, raises through an address, or holds a
+/// `pop.stack_allocation`. A generator with none of these is both forms at
+/// once, and so is an op in no function.
 pub fn in_lowered_body(ctx: &Context, op: Ptr<Operation>) -> bool {
     let mut at = op.deref(ctx).get_parent_op(ctx);
     while let Some(parent) = at {
@@ -596,15 +598,6 @@ pub(crate) fn lowered_generator(ctx: &Context, function: Ptr<Operation>) -> bool
         || nested_ops(ctx, function)
             .into_iter()
             .any(|op| Operation::is_op::<StackAllocationOp>(op, ctx))
-}
-
-/// What an op standing for the MIR form `mnemonic` may do: its core row's
-/// effects, or anything for a form with no row.
-fn row_effects(mnemonic: &str) -> Effects {
-    match core_op(mnemonic).map(|row| row.effects) {
-        Some(EffectRule::Constructor(effects)) => effects,
-        _ => Effects::ANY,
-    }
 }
 
 /// Whether `found` is a `!lit.ref_pack` and `result` the `!kgen.struct` of

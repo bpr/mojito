@@ -19,10 +19,9 @@
 //! and a later read or a second end is a use of an uninitialized value. A
 //! destruction ends a slot the same way, each part of it live.
 //!
-//! Forms the import never makes before the check are not read: MIR's
-//! `ref.store` (no lowering builds it), a closure's captures (the import
-//! refuses them), and the subscript forms the emitter rewrites into
-//! their accessors' calls before it verifies.
+//! Forms the emitter never makes before the check are not read: a closure's
+//! captures and the subscript forms the emitter rewrites into their accessors'
+//! calls before it verifies.
 
 use std::collections::HashSet;
 
@@ -88,11 +87,10 @@ pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), Ow
     Ok(())
 }
 
-/// Reject a module-scope store that refills a field maybe moved out, as
-/// MIR's `module_scope_maybe_moved_refill` does: no decided drop can
-/// destroy the old value, and module scope has no drop walk to destroy it
-/// on the paths that hold it. `facts` reads the body undeclared, its
-/// parameters initialized and every other slot not.
+/// Reject a module-scope store that refills a field maybe moved out: no
+/// decided drop can destroy the old value, and module scope has no drop walk
+/// to destroy it on the paths that hold it. `facts` reads the body undeclared,
+/// its parameters initialized and every other slot not.
 pub(super) fn check_module_scope_refills(
     ctx: &Context,
     facts: &MoveFacts,
@@ -113,9 +111,9 @@ pub(super) fn check_module_scope_refills(
     refill.map_or(Ok(()), Err)
 }
 
-/// Replay the moves of the body `facts` reads from `entry`, each slot's
-/// state entering it, handing every op and the slots' states reaching it
-/// to `observer` exactly once, as MIR's `observe_move_states` does.
+/// Replay the moves of the body `facts` reads from `entry`, each slot's state
+/// entering it, handing every op and the slots' states reaching it to
+/// `observer` exactly once.
 ///
 /// # Errors
 ///
@@ -396,8 +394,8 @@ fn check_whole_destruction(
     })
 }
 
-/// The source span of the transfer that moved `path` out of `var`: the
-/// blamed hole's own `^`, the first in MIR's order.
+/// The source span of the transfer that moved `path` out of `var`: the blamed
+/// hole's own `^`, the first in source order.
 fn partial_move_span(facts: &MoveFacts, var: VarId, path: &[Key]) -> SourceSpan {
     facts
         .consumers

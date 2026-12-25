@@ -26,7 +26,7 @@ use mojito_ir::origin_loans::{
     view_type_interior_loans,
 };
 use mojito_ir::type_facts::carries_references;
-use mojito_ir::{MirInteriorOrigin, MirLoan, MirPlace};
+use mojito_ir::{InteriorOrigin, Place, PlaceLoan};
 use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
 use mojito_types::types::Ty;
 
@@ -72,7 +72,7 @@ impl Emitter<'_> {
     /// borrows, else its source's; and a materialized temporary, a loan of its
     /// owner's slot, else its operand's; and a borrow, those of the place it
     /// lends ([`Self::borrowed_loans`]).
-    pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
+    pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<PlaceLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
                 .conversion_view_loans
@@ -88,8 +88,8 @@ impl Emitter<'_> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node)
             && let Some(slot) = self.owner_slots.get(&temporary.owner).copied()
         {
-            return Ok(vec![MirLoan {
-                place: MirPlace::root(slot, self.slot_tys.get(&slot).cloned()),
+            return Ok(vec![PlaceLoan {
+                place: Place::root(slot, self.slot_tys.get(&slot).cloned()),
                 mutable: temporary.mutable,
                 interior: None,
                 shared: false,
@@ -201,7 +201,7 @@ impl Emitter<'_> {
         &mut self,
         (expression, node): (&HirExpr, &CheckedExpr),
         mutable: bool,
-    ) -> Result<Option<Vec<MirLoan>>, EmitError> {
+    ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
         match &node.op {
             CheckedOp::Identifier(name, _)
                 if self.function_name(node, name).is_none()
@@ -211,15 +211,20 @@ impl Emitter<'_> {
                 let slot = self.local_slot(node)?;
                 let held = match self.aggregate_loans.get(&slot) {
                     Some(loans) => loans.clone(),
-                    None => vec![self.aliases.get(&slot).cloned().unwrap_or_else(|| MirLoan {
-                        place: self.root_place(slot),
-                        mutable,
-                        interior: None,
-                        shared: false,
-                        setup: false,
-                    })],
+                    None => vec![
+                        self.aliases
+                            .get(&slot)
+                            .cloned()
+                            .unwrap_or_else(|| PlaceLoan {
+                                place: self.root_place(slot),
+                                mutable,
+                                interior: None,
+                                shared: false,
+                                setup: false,
+                            }),
+                    ],
                 };
-                let lent = held.into_iter().map(|loan| MirLoan { mutable, ..loan });
+                let lent = held.into_iter().map(|loan| PlaceLoan { mutable, ..loan });
                 Ok(Some(lent.collect()))
             }
             CheckedOp::Member { .. }
@@ -242,7 +247,7 @@ impl Emitter<'_> {
         &mut self,
         node: &CheckedExpr,
         object: &HirExpr,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         if node
             .op
             .callee()
@@ -282,7 +287,7 @@ impl Emitter<'_> {
         &mut self,
         expression: &HirExpr,
         node: &CheckedExpr,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let Some(ty) = node.ty.as_ref() else {
             return self.refuse("expr.untyped");
         };
@@ -388,7 +393,7 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            let domain = (!transfer.dest_path.is_empty()).then(|| MirInteriorOrigin {
+            let domain = (!transfer.dest_path.is_empty()).then(|| InteriorOrigin {
                 root,
                 path: transfer.dest_path.clone(),
             });
@@ -425,7 +430,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
         mutable: bool,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let Some(source) = expression.children.first() else {
             return self.refuse("bind.aggregate_borrow");
         };
@@ -467,7 +472,7 @@ impl Emitter<'_> {
 
     /// The loans of the places the origin of the pointer call `node`'s
     /// contract returns names; `None` for any other result.
-    fn contract_pointer_loans(&mut self, node: &CheckedExpr) -> Option<Vec<MirLoan>> {
+    fn contract_pointer_loans(&mut self, node: &CheckedExpr) -> Option<Vec<PlaceLoan>> {
         let reference = node.op.selected_call()?.result_ty.pointer_lit_ref()?;
         let mutable = reference.mutability.known()?;
         pointer_origin_loans(
@@ -489,7 +494,7 @@ impl Emitter<'_> {
         &mut self,
         expression: &HirExpr,
         node: &CheckedExpr,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let (Some(object), Some((args, _))) = (
             self.method_receiver(expression, node),
             node.op.call_arguments(),
@@ -543,7 +548,7 @@ impl Emitter<'_> {
         &mut self,
         source: &HirExpr,
         named: &[String],
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = self.aggregate_borrows(source)?;
         let interiors = self.element_interiors(source);
         if !interiors.is_empty() {
@@ -561,7 +566,7 @@ impl Emitter<'_> {
                 else {
                     continue;
                 };
-                loans.push(MirLoan {
+                loans.push(PlaceLoan {
                     place: self.root_place(interior.root),
                     mutable: false,
                     interior: Some(interior),
@@ -588,7 +593,7 @@ impl Emitter<'_> {
             return Ok(loans);
         }
         let interior = field_interior(&place, named);
-        loans.push(MirLoan {
+        loans.push(PlaceLoan {
             place,
             mutable,
             interior,
@@ -631,8 +636,8 @@ impl Emitter<'_> {
         source: &HirExpr,
         mutable: bool,
         shared: bool,
-    ) -> Result<Vec<MirLoan>, EmitError> {
-        let loan = |place, interior| MirLoan {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
+        let loan = |place, interior| PlaceLoan {
             place,
             mutable,
             interior,
@@ -667,7 +672,7 @@ impl Emitter<'_> {
     /// The place borrowed place `source` lies in that no op reaches: its
     /// own where it stands, else that of the outermost container it is read
     /// out of. `None` when that is no place.
-    fn container_place(&mut self, source: &HirExpr) -> Result<Option<MirPlace>, EmitError> {
+    fn container_place(&mut self, source: &HirExpr) -> Result<Option<Place>, EmitError> {
         if self.stands_in_place(source) {
             return self.place(source).map(Some);
         }
@@ -776,8 +781,8 @@ impl Emitter<'_> {
     }
 
     /// The whole place of slot `root`.
-    fn root_place(&self, root: VarId) -> MirPlace {
-        MirPlace::root(root, self.slot_tys.get(&root).cloned())
+    fn root_place(&self, root: VarId) -> Place {
+        Place::root(root, self.slot_tys.get(&root).cloned())
     }
 
     /// The node `expression` computes under the uses, temporaries, reference
@@ -826,7 +831,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
         ty: &Ty,
-    ) -> Result<Option<Vec<MirLoan>>, EmitError> {
+    ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
         let Some((named, binders)) = construction_origin_places(ty) else {
             return Ok(None);
         };
@@ -857,7 +862,7 @@ impl Emitter<'_> {
         }
         let mut loans = Vec::new();
         let mut chosen_sources = Vec::new();
-        let mut carried: Option<Vec<MirLoan>> = None;
+        let mut carried: Option<Vec<PlaceLoan>> = None;
         for (place, cast) in named {
             let Some(root) = self.owner_slots.get(&place.root).copied() else {
                 continue;
@@ -888,7 +893,7 @@ impl Emitter<'_> {
             };
             match source {
                 Some(source) if source.root == root && !lies_in_interior(&place) => {
-                    loans.push(MirLoan {
+                    loans.push(PlaceLoan {
                         place: source,
                         mutable,
                         interior: None,
@@ -907,7 +912,7 @@ impl Emitter<'_> {
                     if carried.is_none() {
                         carried = Some(self.value_argument_loans(expression, node)?);
                     }
-                    let from_values: Vec<MirLoan> = carried
+                    let from_values: Vec<PlaceLoan> = carried
                         .as_deref()
                         .unwrap_or_default()
                         .iter()
@@ -924,7 +929,7 @@ impl Emitter<'_> {
                                 true,
                             )
                             .into_iter()
-                            .map(|loan| MirLoan {
+                            .map(|loan| PlaceLoan {
                                 setup: true,
                                 ..loan
                             }),
@@ -947,7 +952,7 @@ impl Emitter<'_> {
                     continue;
                 }
                 loans.extend(match index.and_then(|index| lowered[index].clone()) {
-                    Some(place) => vec![MirLoan {
+                    Some(place) => vec![PlaceLoan {
                         place,
                         mutable,
                         interior: None,
@@ -969,7 +974,7 @@ impl Emitter<'_> {
         &mut self,
         expression: &HirExpr,
         node: &CheckedExpr,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = Vec::new();
         for argument in positional_then_keyword(expression, node) {
             if self.category(argument) != Some(ValueCategory::Place) {
@@ -988,7 +993,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
         ty: &Ty,
-    ) -> Result<Vec<MirLoan>, EmitError> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let arguments = positional_then_keyword(expression, node);
         let mut loans = Vec::new();
         for argument in &arguments {

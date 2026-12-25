@@ -730,12 +730,12 @@ impl Checker {
 
     /// Type `left op right` over a struct or a type parameter as upstream's
     /// `emitBinOpCall` does: the receiver `lt`'s dunder call
-    /// `left.__op__(right)`, else, when the right operand has a type `rt`,
-    /// its reflected dunder call `right.__rop__(left)`, marked reflected so
-    /// MIR still evaluates the operands in source order. A literal receiver
-    /// whose own dunder takes no `right` first materializes to its default
-    /// type (`Int`, `Float64`), whose dunder is tried before the reflected
-    /// one. `None` when none selects a candidate.
+    /// `left.__op__(right)`, else, when the right operand has a type `rt`, its
+    /// reflected dunder call `right.__rop__(left)`, marked reflected so the
+    /// emitter still evaluates the operands in source order. A literal
+    /// receiver whose own dunder takes no `right` first materializes to its
+    /// default type (`Int`, `Float64`), whose dunder is tried before the
+    /// reflected one. `None` when none selects a candidate.
     fn infer_operator_call(
         &self,
         span: &SourceSpan,
@@ -781,14 +781,13 @@ impl Checker {
         }
     }
 
-    /// Type `left op right` as its right operand's reflected method call,
-    /// as upstream's `emitBinOpCall` tries it once the left operand's
-    /// dunder takes no right one: `right.__radd__(left)` for an arithmetic
-    /// or bitwise operator, and for a comparison the mirrored one,
-    /// `right.__gt__(left)` for `left < right`
-    /// ([`InfixOp::right_operand_dunder`]). The call is marked reflected
-    /// so MIR still evaluates the operands in source order. `None` when no
-    /// candidate takes `left`.
+    /// Type `left op right` as its right operand's reflected method call, as
+    /// upstream's `emitBinOpCall` tries it once the left operand's dunder
+    /// takes no right one: `right.__radd__(left)` for an arithmetic or bitwise
+    /// operator, and for a comparison the mirrored one, `right.__gt__(left)`
+    /// for `left < right` ([`InfixOp::right_operand_dunder`]). The call is
+    /// marked reflected so the emitter still evaluates the operands in source
+    /// order. `None` when no candidate takes `left`.
     fn infer_reflected_operator_call(
         &self,
         span: &SourceSpan,

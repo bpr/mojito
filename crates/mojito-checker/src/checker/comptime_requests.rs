@@ -1,6 +1,6 @@
-//! Which compile-time expressions are requests: the one predicate the
-//! checker consults before lifting such an expression into the function MIR
-//! binds, which the elaborator below MIR evaluates. See
+//! Which compile-time expressions are requests: the one predicate the checker
+//! consults before lifting such an expression into the function the emitter
+//! binds, which the elaborator evaluates. See
 //! `docs/notes/ctfe-request-path.md`.
 
 use mojito_ast::ast::{Expr, ExprKind};
@@ -31,18 +31,17 @@ pub trait CalleeOracle {
 /// Whether `expression` applies a callable the check does not fold
 /// itself.
 ///
-/// That is a call of a module `def`, a construction of a struct (`P(3)`),
-/// or a static method of one (`S.f(n)`), anywhere below its root (`f(1)`,
-/// `S.f(n) + 1`, `[f(1), 2]`, `L[f(2)]`). A compile-time evaluation of one
-/// in a body is a request the elaborator below MIR serves from its
-/// worklist. A `SIMD` construction is no request, the check folding its
-/// builtin initializer or denoting any other as its application
-/// (`Checker::selected_call`), and neither is a `Dict` or `Set` one, which
-/// the elaborator folds as a literal; but a method of a literal is
-/// (`"abc".byte_length()`, `{"a": 1}.get("a")`), and so is
-/// a subscript of any display (`[2, 1][0]`, `(1, "a")[1]`, `{"a": 1}["a"]`),
-/// the display's `__getitem_param__` or `__getitem__` call, and an operator over a tuple display (`(1, 2) < (1, 3)`), which calls
-/// `Tuple`'s dunder.
+/// That is a call of a module `def`, a construction of a struct (`P(3)`), or a
+/// static method of one (`S.f(n)`), anywhere below its root (`f(1)`, `S.f(n) +
+/// 1`, `[f(1), 2]`, `L[f(2)]`). A compile-time evaluation of one in a body is
+/// a request the elaborator serves from its worklist. A `SIMD` construction is
+/// no request, the check folding its builtin initializer or denoting any other
+/// as its application (`Checker::selected_call`), and neither is a `Dict` or
+/// `Set` one, which the elaborator folds as a literal; but a method of a
+/// literal is (`"abc".byte_length()`, `{"a": 1}.get("a")`), and so is a
+/// subscript of any display (`[2, 1][0]`, `(1, "a")[1]`, `{"a": 1}["a"]`), the
+/// display's `__getitem_param__` or `__getitem__` call, and an operator over a
+/// tuple display (`(1, 2) < (1, 3)`), which calls `Tuple`'s dunder.
 pub fn applies_callable(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
     struct Finder<'o, O> {
         oracle: &'o O,

@@ -1,6 +1,5 @@
-//! A place's address in `lower-lit`'s type phase, MIR's `place_address`:
-//! upstream's `LowerLIT` making each `lit.ref.struct.ger` a
-//! `kgen.struct.gep` (`LowerLIT.cpp:2196`).
+//! A place's address in `lower-lit`'s type phase: upstream's `LowerLIT` making
+//! each `lit.ref.struct.ger` a `kgen.struct.gep` (`LowerLIT.cpp:2196`).
 //!
 //! The chain of steps from a place's root slot to the reference an access
 //! or a destroy reads becomes, from the slot's address, a `kgen.struct_gep`
@@ -26,7 +25,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ir::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
-use mojito_ir::{Const, MirPlace};
+use mojito_ir::{Const, Place};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{FieldIndex, Ty, TyKind, storage_ty};
 
@@ -48,17 +47,17 @@ use crate::pop::variant::VariantBitcastOp;
 use crate::types::import_type;
 
 impl Walk<'_, '_> {
-    /// The address the place `reference` reaches, `place` as MIR names it,
-    /// a `!kgen.pointer`, beside the type of the storage there, with the
+    /// The address the place `reference` reaches, `place` as the emitter names
+    /// it, a `!kgen.pointer`, beside the type of the storage there, with the
     /// ops computing it put before `op`, the access, destroy, or reference
-    /// reading it, and named in MIR's order: the root's address or the
-    /// handle a slot holds, then each step's lowering.
+    /// reading it, and named in source order: the root's address or the handle
+    /// a slot holds, then each step's lowering.
     pub(super) fn place_address(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
         reference: Value,
-        place: &MirPlace,
+        place: &Place,
     ) -> Result<(Value, Ty)> {
         let mut steps = Vec::new();
         let mut at = reference;
@@ -96,7 +95,7 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         root: usize,
-        place: &MirPlace,
+        place: &Place,
     ) -> Result<(Ty, Value, usize)> {
         let root_ty = self.slots[root].storage.0.clone();
         let through = place.through.map_or(root, |through| through as usize);
@@ -459,10 +458,9 @@ impl Walk<'_, '_> {
         Ok(self.define(ctx, op, made))
     }
 
-    /// The index attribute the subscript `index` holds, a known position
-    /// or a parameter the elaborator closes, as upstream's
-    /// `lit.ref.pack.get` takes its index: the constant defining it, read
-    /// as MIR reads a `const` ([`index_constant`]).
+    /// The index attribute the subscript `index` holds, a known position or a
+    /// parameter the elaborator closes, as upstream's `lit.ref.pack.get` takes
+    /// its index: the constant defining it, read by [`index_constant`].
     fn index_attr(&self, ctx: &Context, index: Value) -> Result<Option<FieldIndex>> {
         let Some(constant) = index
             .defining_op()
@@ -489,9 +487,8 @@ impl Walk<'_, '_> {
     }
 }
 
-/// `lower-memory`'s refusal of `op`, an access, a destroy, or a
-/// reference, for `what`, worded as MIR's: the instruction's mnemonic,
-/// then `what`.
+/// `lower-memory`'s refusal of `op`, an access, a destroy, or a reference, for
+/// `what`: the op's name, then `what`.
 pub(super) fn refusal(ctx: &Context, op: Ptr<Operation>, what: &str) -> Error {
     let place = carried_place(ctx, op).is_some();
     let mnemonic = if Operation::is_op::<RefMakeOp>(op, ctx) {

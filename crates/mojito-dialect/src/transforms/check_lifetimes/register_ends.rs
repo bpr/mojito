@@ -1,15 +1,13 @@
 //! Owned values and the operands that end them, read off a body's ops.
 //!
-//! Upstream's `CheckLifetimes` tracks an owned SSA value beside memory
-//! values in one `ValueSet`, one bit each: the op defining it initializes
-//! it, and an operand that takes ownership (a `var`/`deinit` argument, a
-//! store, an aggregate's element) consumes it, as does its destructor
-//! call. [`RegisterEnds`] answers both questions for one generator of the
-//! parametric import, as MIR's `RegisterEnds` answers them for the
-//! function the generator stands for: which values hold an owned value,
-//! and which operands each op and each terminator take ownership of. An
-//! argument binds its parameter through the callee's
-//! [`ParameterContract`], the one binder MIR's copy reads.
+//! Upstream's `CheckLifetimes` tracks an owned SSA value beside memory values
+//! in one `ValueSet`, one bit each: the op defining it initializes it, and an
+//! operand that takes ownership (a `var`/`deinit` argument, a store, an
+//! aggregate's element) consumes it, as does its destructor call.
+//! [`RegisterEnds`] answers both questions for one generator: which values
+//! hold an owned value, and which operands each op and each terminator take
+//! ownership of. An argument binds its parameter through the callee's
+//! [`ParameterContract`], the one binder of a call.
 
 use std::collections::{HashMap, HashSet};
 
@@ -32,7 +30,7 @@ use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, Reader};
-use crate::export::{ScalarForm, mir_ordered_ops, scalar_form, value_register};
+use crate::export::{ScalarForm, ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{
@@ -86,8 +84,7 @@ impl RegisterEnds {
         self.owned.is_empty()
     }
 
-    /// The owned values in the order of the registers they stand for,
-    /// MIR's root order.
+    /// The owned values in the order of their names' numbers.
     pub fn owned_values(&self) -> &[Value] {
         &self.ordered
     }
@@ -140,7 +137,7 @@ impl RegisterEnds {
             body,
             reader: body.reader,
         };
-        let ordered_ops = mir_ordered_ops(ctx, function);
+        let ordered_ops = ordered_ops(ctx, function);
         let mut owned = HashSet::new();
         let mut borrowed_packs = HashSet::new();
         let mut parameters = HashSet::new();
@@ -326,7 +323,7 @@ impl Ends<'_> {
         Ok(owned_register(&ty, self.reader.types.declarations()))
     }
 
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn ty(&self, value: Value) -> Result<Ty> {
         self.reader.types.export(self.ctx, value.get_type(self.ctx))
     }

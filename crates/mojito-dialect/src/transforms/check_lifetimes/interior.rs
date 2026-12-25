@@ -1,8 +1,7 @@
 //! What the lifetime scan reads of one body's interior origins: the
-//! generations its `mojito.loans_establish` ops install, what each op does
-//! to the generations reaching it, and the reference slots it reads, each
-//! with the span MIR reports it at (MIR's `collect_interior_generations`,
-//! `transfer_interior_instruction`, and `interior_reference_uses`).
+//! generations its `mojito.loans_establish` ops install, what each op does to
+//! the generations reaching it, and the reference slots it reads, each with
+//! the span it is reported at.
 //!
 //! A place reads its root slot and the slot it is reached through, as a
 //! reference-bearing aggregate slot can carry a generation as well as a
@@ -19,7 +18,7 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
-use mojito_ir::MirInteriorOrigin;
+use mojito_ir::InteriorOrigin;
 use mojito_ir::interior_lattice::{
     InteriorGeneration, InteriorGenerations, InteriorState, first_use_per_reference,
 };
@@ -47,7 +46,7 @@ pub(super) struct InteriorFacts {
 }
 
 impl InteriorFacts {
-    /// The interior facts of the body `body` reads, its ops in MIR's order
+    /// The interior facts of the body `body` reads, its ops in source order
     /// `ordered`; `None` when it installs no interior generation.
     ///
     /// # Errors
@@ -117,7 +116,7 @@ impl InteriorFacts {
         }
     }
 
-    /// The reference slots `op` reads, each at the span MIR reports it at,
+    /// The reference slots `op` reads, each at the span it is reported at,
     /// first use first.
     pub(super) fn uses(&self, op: Ptr<Operation>) -> &[(VarId, SourceSpan)] {
         self.ops.get(&op).map_or(&[], |op| op.uses.as_slice())
@@ -127,7 +126,7 @@ impl InteriorFacts {
 /// What the lifetime scan reads of one op's interior origins.
 #[derive(Default)]
 struct InteriorOp {
-    /// The reference slots it reads, each at the span MIR reports it at.
+    /// The reference slots it reads, each at the span it is reported at.
     uses: Vec<(VarId, SourceSpan)>,
     transfer: Option<Transfer>,
 }
@@ -149,7 +148,7 @@ enum Transfer {
     /// A mutation of `base` at `at` stales the generations it reaches,
     /// sparing `except`'s own.
     Invalidate {
-        base: MirInteriorOrigin,
+        base: InteriorOrigin,
         except: Option<VarId>,
         include_base_generation: bool,
         at: SourceSpan,
@@ -163,9 +162,7 @@ struct OpReader<'a> {
 }
 
 impl OpReader<'_> {
-    /// What `op` reads and does to the generations reaching it, as MIR's
-    /// `interior_reference_uses` and `transfer_interior_instruction` read
-    /// the instruction it stands for.
+    /// What `op` reads and does to the generations reaching it.
     fn op(&self, op: Ptr<Operation>) -> Result<InteriorOp> {
         let ctx = self.ctx;
         let body = self.body;
@@ -340,9 +337,9 @@ fn origin(
     body: &Body<'_>,
     root: Value,
     path: &[PayloadSeg],
-) -> Result<MirInteriorOrigin> {
+) -> Result<InteriorOrigin> {
     let params = body.reader.types.params();
-    Ok(MirInteriorOrigin {
+    Ok(InteriorOrigin {
         root: body.slot(root)?,
         path: path
             .iter()

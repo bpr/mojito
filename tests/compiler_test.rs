@@ -2,7 +2,7 @@ mod module_ops;
 
 use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
-use mojito::dialect::export::{export_type_declarations, mir_ordered_ops};
+use mojito::dialect::export::{export_type_declarations, ordered_ops};
 use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
 use mojito::dialect::kgen::variant::VariantCreateOp;
@@ -451,7 +451,7 @@ fn linked_std_utils_variant_constructs_tests_projects_and_sets() {
                 .clone_into(&mut ctx, name)
                 .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)))
                 .expect("the package holds the body");
-            mir_ordered_ops(&ctx, body)
+            ordered_ops(&ctx, body)
                 .into_iter()
                 .filter_map(|op| Operation::get_op::<VariantCreateOp>(op, &ctx))
                 .any(|construction| matches!(construction.index(&ctx), Some(GepIndex::Expr(_))))
@@ -483,7 +483,7 @@ fn variant_pack_forwarding_through_a_generic_def_runs() {
 fn pack_spread_into_own_pack_method_is_template_served() {
     // A pack-keyed `def` spreading its collector into a method's own-pack
     // collector, on an instance or through the type, is served by its
-    // template: the spread closes per call below MIR.
+    // template: the spread closes per call in the elaborator.
     let compiler = Compiler::default();
     let program = compiler
         .compile_source(
@@ -976,7 +976,7 @@ fn variant_protocols_are_conditioned_on_every_alternative() {
 }
 
 #[test]
-fn pipeline_verifies_typed_mir_before_execution() {
+fn pipeline_verifies_the_emitted_ops_before_execution() {
     // The verification stage sits between checking and ownership: a healthy
     // program compiles, and the dedicated error variant renders findings as a
     // compiler invariant report rather than a user diagnostic.
@@ -986,7 +986,7 @@ fn pipeline_verifies_typed_mir_before_execution() {
             "def main():\n    var x = 1\n    print(x)\n",
             std::path::Path::new("/tmp/mojito_verify_stage.mojo"),
         )
-        .expect("a checked program passes MIR verification");
+        .expect("a checked program's ops verify");
     let rendered = CompilerError::Verify(vec![
         "fn 'main': register r1 has no checked type".to_string(),
     ])
@@ -1454,9 +1454,9 @@ fn generic_def_runs_for_two_types() {
 
 #[test]
 fn generic_def_declares_no_clone() {
-    // The checked program declares the generic `def` alone: both calls run
-    // its MIR, and its own `return 7` is the one checked occurrence,
-    // keeping its literal type and materialization.
+    // The checked program declares the generic `def` alone: both calls run its
+    // body, and its own `return 7` is the one checked occurrence, keeping its
+    // literal type and materialization.
     let program = Compiler::default()
         .compile_unlinked(TEMPLATE_TWO_TYPES)
         .expect("compile");
@@ -1619,7 +1619,7 @@ fn template_rebind_and_where_are_instance_obligations() {
 #[test]
 fn template_loop_is_unrolled_per_instance() {
     // A `comptime for` over a value parameter, with a `comptime if` on its
-    // index, stays in the body to MIR: the elaborator unrolls it per trip
+    // index, stays in the emitted body: the elaborator unrolls it per trip
     // count, and every copy updates that instance's own `sum`.
     let source = "def total[n: Int]() -> Int:\n    var sum = 0\n    comptime for i in range(n):\n        comptime if i == 1:\n            sum += 10\n        else:\n            sum += 1\n    return sum\n\ndef main():\n    print(total[0]())\n    print(total[1]())\n    print(total[3]())\n";
     let compiler = Compiler::default();
@@ -2141,10 +2141,9 @@ fn unavailable_initializer_is_rejected() {
 
 #[test]
 fn tuple_teardowns_are_unrolled_per_instance() {
-    // `Tuple.consume_elements` and `deinit_with` take a compile-time
-    // callable binder and move each element out through a pointer in a
-    // `comptime for` the body keeps to MIR: the elaborator unrolls it per
-    // instance.
+    // `Tuple.consume_elements` and `deinit_with` take a compile-time callable
+    // binder and move each element out through a pointer in a `comptime for`
+    // the emitted body keeps: the elaborator unrolls it per instance.
     let source = "def main():\n    var pair = (String(\"b\"), 1)\n    var words = (String(\"x\"), String(\"y\"), String(\"z\"))\n    print(pair[0], words[2])\n";
     let compiler = Compiler::default();
     let program = compile_entry(&compiler, source);
@@ -2310,8 +2309,8 @@ const METHOD_GETTERS: &str = "@fieldwise_init\nstruct Counter[T: Copyable & Mova
 
 #[test]
 fn generic_struct_method_instances_run() {
-    // A generic struct's method is checked once, with the struct's
-    // parameters symbolic, and its MIR is instantiated per instance.
+    // A generic struct's method is checked once, with the struct's parameters
+    // symbolic, and its body is instantiated per instance.
     let compiler = Compiler::default();
     let program = compile_entry(&compiler, METHOD_GETTERS);
     assert_eq!(
@@ -4496,7 +4495,7 @@ fn post_elaboration_folds_parameter_arithmetic() {
             )
             .expect("compile the generator");
         let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
-        mir_ordered_ops(&ctx, module_ops::function(&ctx, module, "f$mono$V5"))
+        ordered_ops(&ctx, module_ops::function(&ctx, module, "f$mono$V5"))
             .into_iter()
             .map(|op| Operation::get_opid(op, &ctx).to_string())
             .collect::<Vec<_>>()

@@ -1,7 +1,8 @@
 //! The `with` statement: a type-aware desugar into ordinary statements
 //! (`VarDecl`, `Try`, `If`, `Raise`, `Expr`) that is checked in place and
-//! spliced into the final checked tree (`desugar.rs`), so HIR, MIR, and the
-//! backends never see a context manager. The manager type selects the shape:
+//! spliced into the final checked tree (`desugar.rs`), so the HIR, the ops,
+//! and the backends never see a context manager. The manager type selects the
+//! shape:
 //!
 //! - a consuming `__enter__` (`var self`, no `__exit__` allowed): the enter
 //!   result stands in for the manager and lives to the end of the block;

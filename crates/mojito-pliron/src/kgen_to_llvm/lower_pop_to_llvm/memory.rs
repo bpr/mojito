@@ -282,14 +282,14 @@ impl Site<'_, '_> {
         Ok(storage)
     }
 
-    /// How the native ABI holds a value of the MIR type `ty`.
+    /// How the native ABI holds a value of the [`Ty`] `ty`.
     fn lowered_ty(&self, ty: &Ty) -> Result<LowerTy> {
         self.converter
-            .lower_mir(self.function, ty)
+            .lower_ty(self.function, ty)
             .map_err(|error| carried(self.loc.clone(), error))
     }
 
-    /// The layout of the MIR type `ty`.
+    /// The layout of the [`Ty`] `ty`.
     fn layout_of(&self, ctx: &Context, ty: &Ty) -> Result<Layout> {
         self.converter
             .layout()

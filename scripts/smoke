@@ -12,7 +12,7 @@ remains the broad check.
 minute more: every test target in the workspace must compile (`cargo check
 --tests`), and each `suite` line's root test target runs whole, one failure
 per failing test. `scripts/claude_loop.py` passes it, so a task that breaks a
-MIR pass case or a snapshot test answers for it before the next task starts.
+dialect pass case or a snapshot test answers for it before the next task starts.
 
 The script builds the CLI first (with the `backend-pliron` feature unless
 `--vm-only`), under the same LLVM environment `scripts/check-pliron` uses.

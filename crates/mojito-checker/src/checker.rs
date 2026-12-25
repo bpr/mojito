@@ -463,13 +463,13 @@ pub struct Checker {
     declared_structs: declaration_table::DeclarationSet,
     /// The program's overloaded top-level names, so an overloaded `def` owns
     /// its binders under its declaration-relative owner and is named by the
-    /// signature-qualified symbol MIR names it by: its
-    /// own, and an imported package's, answered from the package's
-    /// declarations. Shared with the checked program it carries to MIR.
+    /// signature-qualified symbol the emitter names it by: its own, and an
+    /// imported package's, answered from the package's declarations. Shared
+    /// with the checked program it carries to the emitter.
     overload_sets: std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     /// The program's module integer constants, each folded once before any
     /// declaration's symbol spells it: its own, and an imported package's.
-    /// Shared with the checked program it carries to MIR.
+    /// Shared with the checked program it carries to the emitter.
     program_constants: std::sync::Arc<mojito_checked::package::ProgramConstants>,
     /// The wrapper of every trait default a top-level struct inherits, in
     /// program order.
@@ -931,8 +931,8 @@ pub struct Checker {
     nested_def_params: RefCell<FactMap<SourceSpan, Vec<mojito_types::origin::OwnerId>>>,
     /// Per view-returning method call, the owned-interior tags its declared
     /// return origin projects on the receiver (see
-    /// [`MethodSig::view_return_interior`]). Checker-only: MIR loans stay
-    /// whole-place.
+    /// [`MethodSig::view_return_interior`]). Checker-only: the emitted loans
+    /// stay whole-place.
     view_result_interiors: RefCell<FactMap<SourceSpan, Vec<String>>>,
     /// Per selected call, the callee's runtime parameters in declaration
     /// order, for rules that name a parameter or read a free call's
@@ -3204,11 +3204,11 @@ impl Checker {
     }
 
     /// An ordinary value use of a reference-returning expression owns an
-    /// independent value: MIR lowers it to `ReadRef` followed by `CopyValue`.
-    /// Reference-bearing contexts record a `reference_value_use` fact and
-    /// retain the handle instead. Validate the remaining reads after the whole
-    /// tree has been checked so a later enclosing context can mark a nested
-    /// result as a retained handle before this distinction is enforced.
+    /// independent value: the emitter lowers it to a `lit.ref_load` followed
+    /// by a copy. Reference-bearing contexts record a `reference_value_use`
+    /// fact and retain the handle instead. Validate the remaining reads after
+    /// the whole tree has been checked so a later enclosing context can mark a
+    /// nested result as a retained handle before this distinction is enforced.
     fn check_reference_result_reads(&self) -> Result<(), TypeError> {
         let read_referents: Vec<Ty> = {
             let records = self.emitter.borrow();
@@ -3643,7 +3643,7 @@ struct StructInfo {
     /// Exact lowered `__call__` method selected by the declared callable
     /// conformance. This is distinct from the callable contract: overloaded
     /// methods with the same arity require the signature-qualified target to
-    /// survive into indirect-call MIR.
+    /// survive into the indirect call's op.
     callable_target: Option<String>,
     /// The witness table of each declared conformance, verified at
     /// definition; see [`mojito_checked::declaration::StructDeclaration::witness_tables`].

@@ -13,11 +13,11 @@ use crate::kgen::call::tests::first;
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
 use crate::print::tests::verifier_case;
 
-/// Each op declares its core row's effects: the test and the take
+/// Each op declares its effects: the test and the take
 /// theirs, the checked read a trap, and a construction and a copy a call
 /// when they name a constructor.
 #[test]
-fn each_op_declares_its_core_rows_effects() {
+fn each_op_declares_its_effects() {
     let (ctx, plain) = verifier_case("kgen/variant");
     assert_eq!(declared::<VariantIsOp>(&ctx, plain), (Effects::PURE, true));
     assert_eq!(

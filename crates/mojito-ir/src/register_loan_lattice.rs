@@ -120,7 +120,7 @@ impl<K: Copy + Eq + Hash> RegisterLoanState<K> {
     }
 }
 
-/// The owner parts one `loans.establish` generation carries.
+/// The owner parts one `mojito.loans_establish` generation carries.
 ///
 /// A later establishment for the same aggregate replaces the old marker; keeping the marker as the key prevents historical
 /// owners from becoming one permanent dependency of the variable slot.
@@ -421,7 +421,7 @@ pub fn split_single_hop<K: PartialEq, T: Ord + Copy>(
 /// value.
 #[derive(Clone, Debug)]
 pub struct RegisterLoanStep<K> {
-    /// The operand registers, in MIR's operand order.
+    /// The operand registers, in operand order.
     pub operands: Vec<K>,
     pub results: Vec<K>,
     /// The slots the op reads, whose active generations' loan roots it
@@ -446,8 +446,8 @@ pub struct RegisterLoanStep<K> {
     pub origin_operands: Vec<K>,
     /// The parts an aggregate place read's result aliases.
     pub aliased: BTreeSet<ValueRef>,
-    /// Whether the op is a `value.copy` running a copy initializer, whose
-    /// result inherits its operand's loans but none of its aliases.
+    /// Whether the op is a `mojito.value_copy` running a copy initializer,
+    /// whose result inherits its operand's loans but none of its aliases.
     pub copies: bool,
     /// A scalar read's result register and the parts it borrows for one
     /// hop.

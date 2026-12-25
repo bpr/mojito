@@ -2,8 +2,8 @@
 //! `VariadicPack.__deinit__` unrolling a `comptime for` of
 //! `destroy_pointee` over the elements.
 //!
-//! A pack aggregate has no destructor of its own, so a `drop.var` or
-//! `drop.place` of one names none. A `Tuple`'s private storage is
+//! A pack aggregate has no destructor of its own, so a `mojito.destroy`
+//! of one names none. A `Tuple`'s private storage is
 //! upstream's `!kgen.struct`, trivially destructible: its drop destroys
 //! nothing, since `Tuple.__deinit__` destroys each element itself. The
 //! owning heterogeneous collector (`var *args: *Ts`, the `owned_pack`
@@ -17,7 +17,7 @@
 //! The dialects' drop elaboration refines each pack's death by this rule
 //! ([`pack_deaths`]).
 
-use crate::place::{MirPlace, Proj};
+use crate::place::{Place, Proj};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 
@@ -25,7 +25,7 @@ use mojito_types::types::{Ty, TyKind};
 #[derive(Debug, Clone)]
 pub enum PackDeath {
     /// The death of one element that runs code, its place.
-    Element(MirPlace),
+    Element(Place),
     /// The end of the whole slot holding the pack, upstream's exit
     /// `mark_destroyed`.
     End(VarId),
@@ -40,7 +40,7 @@ pub enum PackDeath {
 /// slot. The owning collector `owned_pack`'s elements die last to first,
 /// and any other `Tuple` storage destroys none.
 pub fn pack_deaths(
-    place: &MirPlace,
+    place: &Place,
     owned_pack: Option<VarId>,
     runs_no_code: &dyn Fn(&Ty) -> bool,
 ) -> Option<Vec<PackDeath>> {
@@ -52,7 +52,7 @@ pub fn pack_deaths(
 
 /// Push the deaths of the pack `place` ([`pack_deaths`]) onto `out`.
 fn push_pack_deaths(
-    place: &MirPlace,
+    place: &Place,
     owned_pack: Option<VarId>,
     runs_no_code: &dyn Fn(&Ty) -> bool,
     out: &mut Vec<PackDeath>,
@@ -117,7 +117,7 @@ mod tests {
 
     /// The deaths of the slot `0`'s place `place`, each element's
     /// projection and how a whole slot ends; `None` for no pack.
-    fn shape(place: &MirPlace, owned_pack: Option<VarId>) -> Option<Vec<String>> {
+    fn shape(place: &Place, owned_pack: Option<VarId>) -> Option<Vec<String>> {
         let deaths = pack_deaths(place, owned_pack, &|ty: &Ty| ty.is_int())?;
         Some(
             deaths
@@ -134,7 +134,7 @@ mod tests {
     fn owned_collector_drops_its_elements_last_to_first() {
         let pack: Ty = TyKind::Tuple(vec![noisy(), Ty::int(), noisy()]).into();
         assert_eq!(
-            shape(&MirPlace::root(0, Some(pack)), Some(0)).unwrap(),
+            shape(&Place::root(0, Some(pack)), Some(0)).unwrap(),
             ["drop [ConstIndex(2)]", "drop [ConstIndex(0)]", "consume $0"]
         );
     }
@@ -143,11 +143,11 @@ mod tests {
     fn tuple_storage_drop_destroys_no_element() {
         let inner: Ty = TyKind::Tuple(vec![Ty::int(), noisy()]).into();
         let storage: Ty = TyKind::Tuple(vec![noisy(), inner]).into();
-        let mut place = MirPlace::root(0, Some(noisy()));
+        let mut place = Place::root(0, Some(noisy()));
         place.project(Proj::Field("storage".into()), storage.clone());
         assert!(shape(&place, None).unwrap().is_empty());
         assert_eq!(
-            shape(&MirPlace::root(0, Some(storage)), None).unwrap(),
+            shape(&Place::root(0, Some(storage)), None).unwrap(),
             ["consume $0"]
         );
     }
@@ -156,7 +156,7 @@ mod tests {
     fn runtime_pack_drops_its_elements_first_to_last() {
         let pack: Ty = TyKind::RuntimePack(vec![noisy(), Ty::int(), noisy()]).into();
         assert_eq!(
-            shape(&MirPlace::root(0, Some(pack)), None).unwrap(),
+            shape(&Place::root(0, Some(pack)), None).unwrap(),
             ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]", "consume $0"]
         );
     }
@@ -173,6 +173,6 @@ mod tests {
             .into(),
         ])
         .into();
-        assert!(shape(&MirPlace::root(0, Some(spread)), Some(0)).is_none());
+        assert!(shape(&Place::root(0, Some(spread)), Some(0)).is_none());
     }
 }

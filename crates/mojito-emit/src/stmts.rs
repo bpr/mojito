@@ -58,7 +58,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::origin_loans::{interior_origin, interior_path, reference_binding_loans};
-use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
+use mojito_ir::{Const, LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
@@ -145,7 +145,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The value of type `ty` moved out of `slot`, a `var.use` move naming the
+    /// The value of type `ty` moved out of `slot`, a consuming load naming the
     /// type's `__moveinit__`: defined at `located`'s span with its origin,
     /// else unspanned.
     pub fn move_out_of(
@@ -325,7 +325,7 @@ impl Emitter<'_> {
     pub fn store_into(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         src: Value,
     ) -> Result<(), EmitError> {
         if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
@@ -338,7 +338,7 @@ impl Emitter<'_> {
     pub fn store_at(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         src: Value,
     ) -> Result<(), EmitError> {
         let (reference, attr, steps) = self.place_operand(ctx, place)?;
@@ -1027,9 +1027,9 @@ impl Emitter<'_> {
                 && let Some(slot_ty) = self.slot_tys.get(&slot).cloned()
             {
                 let location = node.location();
-                let mut place = MirPlace::root(slot, Some(slot_ty.clone()));
+                let mut place = Place::root(slot, Some(slot_ty.clone()));
                 place.through = Some(slot);
-                let Some(handle_ty) = mir_place_handle_ty(&place, true, None) else {
+                let Some(handle_ty) = place_handle_ty(&place, true, None) else {
                     return self.refuse("ref.untyped");
                 };
                 let handle = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
@@ -1112,7 +1112,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (node, value): (&CheckedStmt, &HirExpr),
         reference: VarId,
-        (place, mutable): (MirPlace, bool),
+        (place, mutable): (Place, bool),
     ) -> Result<(), EmitError> {
         if let Some(ty) = node
             .binding_ty
@@ -1132,7 +1132,7 @@ impl Emitter<'_> {
             .filter(|ty| matches!(ty.kind(), TyKind::Ref(_)))
             .cloned()
             .or_else(|| {
-                mir_place_handle_ty(
+                place_handle_ty(
                     &place,
                     self.ref_bindings.contains(&place.root),
                     Some(mutability),
@@ -1155,7 +1155,7 @@ impl Emitter<'_> {
         let op = RefStoreOp::new(ctx, handle, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
         let root = place.root;
-        let loan = |place, interior| MirLoan {
+        let loan = |place, interior| PlaceLoan {
             place,
             mutable,
             interior,
@@ -1376,8 +1376,8 @@ impl Emitter<'_> {
                 Some(TyKind::Ref(reference)) => Some(reference.referent.clone()),
                 _ => None,
             };
-            let mut place = MirPlace::root(dest, slot_ty);
-            let Some(handle_ty) = mir_place_handle_ty(
+            let mut place = Place::root(dest, slot_ty);
+            let Some(handle_ty) = place_handle_ty(
                 &place,
                 self.ref_bindings.contains(&dest),
                 Some(Mutability::Mutable),

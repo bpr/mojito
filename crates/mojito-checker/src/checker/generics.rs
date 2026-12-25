@@ -1795,9 +1795,9 @@ impl Checker {
             ),
         };
         if record {
-            // A generic function's value names its instance at the
-            // arguments the bracket bound, as upstream's symbol reference
-            // names a specialization; MIR carries them to the elaborator.
+            // A generic function's value names its instance at the arguments
+            // the bracket bound, as upstream's symbol reference names a
+            // specialization; the emitter carries them to the elaborator.
             if !instance_arguments.is_empty() {
                 self.record_at(span.clone()).generic_instantiation =
                     Some(mojito_checked::checked::GenericInstantiation {

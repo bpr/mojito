@@ -1720,8 +1720,8 @@ impl Checker {
     /// `Set[Float64]`) instead of merely coercing the aggregate shell.
     ///
     /// Candidate scoring uses `record = false`; after overload selection the
-    /// checked path repeats this with `record = true`, retaining the chosen root
-    /// type and any element conversions for HIR/MIR.
+    /// checked path repeats this with `record = true`, retaining the chosen
+    /// root type and any element conversions for the HIR and the emitter.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn infer_with_expected(
         &self,

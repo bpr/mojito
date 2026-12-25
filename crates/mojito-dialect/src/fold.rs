@@ -2,17 +2,15 @@
 //! (`OpFoldResult X::fold(FoldAdaptor)`), and the rewrites of one op its
 //! `X::canonicalize` makes.
 //!
-//! [`FoldInterface`] is an op's `fold`. It asks the rules MIR's
-//! instructions ask (`mojito_ir::fold`) of its operands' types and
-//! constants, which a [`FoldAdaptor`] answers, so a pass decides what an
-//! operand's constant is: `canonicalize` the constant op defining it.
-//! [`Canonicalize`] is an op's `canonicalize`. [`materialize_constant`] is
-//! the dialects' `materializeConstant`.
+//! [`FoldInterface`] is an op's `fold`. It asks the rules of `mojito_ir::fold`
+//! of its operands' types and constants, which a [`FoldAdaptor`] answers, so a
+//! pass decides what an operand's constant is: `canonicalize` the constant op
+//! defining it. [`Canonicalize`] is an op's `canonicalize`.
+//! [`materialize_constant`] is the dialects' `materializeConstant`.
 //!
-//! Upstream keeps a value that owns something in memory, so its folds share
-//! an operand freely. MIR holds one in a register, so a fold here gives an
-//! owned operand only when nothing else reads it
-//! ([`FoldAdaptor::forward`]).
+//! Upstream keeps a value that owns something in memory, so its folds share an
+//! operand freely. An op holds one as a value, so a fold here gives an owned
+//! operand only when nothing else reads it ([`FoldAdaptor::forward`]).
 
 use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
@@ -96,9 +94,9 @@ impl<'a> FoldAdaptor<'a> {
         }
     }
 
-    /// The adaptor answering a callee `callees` lacks by its declaration
-    /// among the program's, as MIR's `bound_call` reads a call: a reader
-    /// of a generator module, whose package callees no function op holds.
+    /// The adaptor answering a callee `callees` lacks by its declaration among
+    /// the program's: a reader of a generator module, whose package callees no
+    /// function op holds.
     #[must_use]
     pub const fn with_declared_callees(self) -> Self {
         Self {
@@ -122,7 +120,7 @@ impl<'a> FoldAdaptor<'a> {
         self.types.params()
     }
 
-    /// The MIR type `value` has; `None` for one no MIR type stands for.
+    /// The [`Ty`] `value` has; `None` for one no [`Ty`] stands for.
     pub fn ty(&self, ctx: &Context, value: Value) -> Option<Ty> {
         self.types.export(ctx, value.get_type(ctx)).ok()
     }

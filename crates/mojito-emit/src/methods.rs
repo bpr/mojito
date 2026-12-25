@@ -69,9 +69,9 @@ use mojito_ir::call_shape::{ShapedCallee, resolve_callee};
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
-use mojito_ir::value::MirResultAdapter;
+use mojito_ir::value::ResultAdapter;
 use mojito_ir::{
-    MirLoan, MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle,
+    Place, PlaceLoan, StoredHandle, place_holds_reference, place_value_ty, stored_handle,
 };
 use mojito_symbol::symbol::{
     is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
@@ -744,7 +744,7 @@ impl<'a> Emitter<'a> {
     pub fn receiver_of_place(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         (location, node): (&SourceSpan, &CheckedExpr),
         wanted: Option<Mutability>,
     ) -> Result<Value, EmitError> {
@@ -766,7 +766,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         setter: &CheckedCallContract,
         receiver: &HirExpr,
-        (raw, place): (Value, Option<&MirPlace>),
+        (raw, place): (Value, Option<&Place>),
         getter_mutates: bool,
     ) -> Result<Value, EmitError> {
         let (_, uses) = self.receiver_core(receiver)?;
@@ -1038,7 +1038,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("call.omitted");
         }
         let adapter = contract.result_adapter.map(|kind| {
-            let mut adapter = MirResultAdapter::new(kind);
+            let mut adapter = ResultAdapter::new(kind);
             adapter.constructor = self
                 .declarations
                 .struct_member(ty, "__copyinit__")
@@ -1225,7 +1225,7 @@ impl<'a> Emitter<'a> {
     pub fn place_receiver(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         (location, node): (&mojito_common::token::SourceSpan, &CheckedExpr),
         wanted: Option<Address>,
     ) -> Result<Value, EmitError> {
@@ -1288,7 +1288,7 @@ impl<'a> Emitter<'a> {
         let location = core_node.location();
         if let Some(slot) = self.own_result_slot(ctx, core)? {
             let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-            let place = MirPlace::root(slot, Some(ty));
+            let place = Place::root(slot, Some(ty));
             return self.place_receiver(ctx, &place, (&location, core_node), wanted);
         }
         let value = self.value(ctx, core)?;
@@ -1305,7 +1305,7 @@ impl<'a> Emitter<'a> {
         match slot {
             Some(slot) => {
                 let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-                let place = MirPlace::root(slot, Some(ty));
+                let place = Place::root(slot, Some(ty));
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             None => self.addressed_value(ctx, core, value, wanted),
@@ -1320,7 +1320,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (core, core_node): (&HirExpr, &CheckedExpr),
         value: Value,
-        loans: Vec<MirLoan>,
+        loans: Vec<PlaceLoan>,
     ) -> Result<VarId, EmitError> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
@@ -1396,7 +1396,7 @@ impl<'a> Emitter<'a> {
                 match self.result_storage(ctx, core, value)? {
                     Some(slot) => {
                         let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-                        let place = MirPlace::root(slot, Some(ty));
+                        let place = Place::root(slot, Some(ty));
                         self.place_receiver(ctx, &place, (&location, core_node), wanted)
                     }
                     None => self.addressed_value(ctx, core, value, wanted),
@@ -1556,7 +1556,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
-        let place = MirPlace::root(slot, Some(ty));
+        let place = Place::root(slot, Some(ty));
         self.place_receiver(ctx, &place, (&location, copy_node), Some(Address::MUTABLE))
     }
 

@@ -15,7 +15,7 @@ roadmap checkbox.
 ### Cranelift alternate backend
 
 Not planned: Pliron is Mojito's supported route to LLVM and optimized
-binaries. The verified-MIR waist deliberately permits a Cranelift backend, so
+binaries. The verified `kgen.func` waist deliberately permits a Cranelift backend, so
 this stays an option rather than a plan.
 
 - Build it only if portability, build cost, or upstream risk justifies it.
@@ -223,7 +223,7 @@ Upstream's IR generation passes a concrete register-passable `read`
 argument by value, under its `imm` convention; only a memory-only one, or
 one whose type is still a parameter, goes by address (`imm_mem`) until
 `LowerArgConventions` loads it. Mojito does the same (R677, plus
-`lower-arg-conventions` over `mir::loaded_call_operands`), so it does not address an `Int` or
+`lower-arg-conventions` over `mojito_ir::call_bindings::loaded_call_operands`), so it does not address an `Int` or
 `Bool` `read` operand for a later pass to load (R2252).
 
 - The pin's compile-time interpreter runs the unlowered instance, and it
@@ -254,7 +254,7 @@ parse with the pin's "'ref' patterns are only valid on the left side of an
 assignment" (`assets/parse_error/ref_struct_field.mojo`). Reference storage
 is spelled `Pointer[T, origin]`, as upstream spells it. The extension, kept
 since 2026-09-09, ran a second representation of stored references beside
-`Pointer` through the checker, MIR, ownership analysis, and both backends.
+`Pointer` through the checker, the IR, ownership analysis, and both backends.
 
 - The bundled iterators that held a `ref` source (`_ListIter`,
   `_ListReversedIter`, `_OptionalIter`, `_ArrayIter`, `_TakeDictEntryIter`)
@@ -265,8 +265,7 @@ since 2026-09-09, ran a second representation of stored references beside
   spelling.
 - Nothing declares a `ref` field, and no machinery for one remains:
   closure capture storage holds each by-reference capture as a `!lit.ref`
-  value field, as upstream's `ClosureEmitter` does, and MIR 1.241 rejects
-  an older artifact that declares one.
+  value field, as upstream's `ClosureEmitter` does.
 - Reopen when upstream accepts a `ref` field.
 
 ### Rare origin-binder shapes stay rejected
@@ -434,7 +433,7 @@ first, as upstream gathers nothing before its lowering to LLVM.
   passes (`docs/notes/dialect-lowering.md`, "What R3329 measured").
 - Reopen if a Pliron release offers a gather cheaper than the time it
   saves, or keeps an op's operands and results inline as MLIR does, or if
-  the difference grows past a fifth of the MIR lowering's time again.
+  the difference grows past a fifth of that lowering's time again.
 
 ### `Pointer(to=<temporary>)` is unsupported
 
@@ -632,15 +631,14 @@ supported; omit it". Upstream's op takes an optional `alignment`
 ### A raising callee called with no raise edge is not spliced before elaboration
 
 `inline-parametric` keeps a call of an always-inline raising generator
-that passes no raise edge, in MIR's copy and the dialects' alike (R3348).
+that passes no raise edge (R3348).
 Upstream's `kgen.call` always passes its error argument, so its
 `InlineParametric` never meets such a call. The lowering omits the edge
 only where the call's contract cannot raise, at `E = Never`.
 
 - No program splices one: a census of every `assets/ok` and
   `assets/ownership_ok` fixture and every `inline-parametric` golden found
-  MIR's former branch, which bound the caller's own error slot, keeping
-  every such call (2026-12-19).
+  every such call kept (2026-12-19).
 - Spelling that runs: none is needed. The call stays and runs, as
   `assets/ok/trait_default_typed_raises_parameter.mojo` and a
   `raises Never` caller of an `@always_inline` `raises E` callee at
@@ -653,20 +651,20 @@ only where the call's contract cannot raise, at `E = Never`.
 ### A callee read with removed arguments is not spliced as its reduced generator before elaboration
 
 The dialects' `inline-parametric` keeps a call of a callee whose body
-records removed arguments (`Unported::RemovedArguments`), where MIR's copy
-admits the callee's reduced generator, the body without those arguments
+records removed arguments (`Unported::RemovedArguments`), where it could
+admit the callee's reduced generator, the body without those arguments
 (R3261). Upstream's `RemoveUnusedParams` rewrites every direct call to
 name the `_REMOVED_ARG` clone first, so its `InlineParametric` never reads
 a callee with removals through its own name.
 
 - No program splices one: the R3261 probe read 197 package callees with
-  removed arguments that MIR admits, such as `TypeList.__len__`,
+  removed arguments, such as `TypeList.__len__`,
   `ParameterList.__len__`, and `Tuple.__len__$ov$SelfRead`, over every
-  `assets/ok` and `assets/ownership_ok` fixture, and MIR kept every call
-  (2026-12-19). Every caller recording the reason alone matched MIR's
-  output.
+  `assets/ok` and `assets/ownership_ok` fixture, and every call of one
+  was kept (2026-12-19).
 - Spelling that runs: none is needed. The call stays and runs.
-- Reopen when a probe finds MIR splicing a callee's reduced generator.
+- Reopen when a probe finds a call whose callee's reduced generator would be
+  spliced.
 
 ### A `for` over a parameter bounded only by its own `__iter__` is rejected
 

@@ -8,11 +8,10 @@
 //! `pop.array_gep`, and `pop.pointer_bitcast` as Pliron's op names are
 //! identifiers.
 //!
-//! Each declares its effects from its MIR core row
-//! ([`MemoryEffectsInterface`]), and a lifetime marker's fall on each
+//! Each declares its effects ([`MemoryEffectsInterface`]), and a lifetime marker's fall on each
 //! allocation it names, so one naming none has none. A `pop.load` or
-//! `pop.store` carrying an `ordering` is MIR's atomic load or store ([`crate::pop::atomic`]),
-//! whose dead-code answer is MIR's `atomic` row's. An address is upstream's `!kgen.pointer`;
+//! `pop.store` carrying an `ordering` is an atomic load or store
+//! ([`crate::pop::atomic`]), which reads and writes. An address is upstream's `!kgen.pointer`;
 //! as gaps, a load or store also reads through a `!lit.ref` or a `Pointer`
 //! ([`address_element`]), and a bitcast also retypes a `Pointer`, where
 //! upstream reaches the `!kgen.pointer` a `Pointer` wraps first
@@ -39,14 +38,14 @@ use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_ir::Const;
-use mojito_ir::effects::{EffectRule, Effects, core_op};
+use mojito_ir::effects::Effects;
 use mojito_ir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
-use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
+use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
@@ -120,15 +119,15 @@ impl StackAllocationOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StackAllocationOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.stack_allocation"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::ALLOCATES
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for StackAllocationOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -173,12 +172,13 @@ impl StackAllocLifetimeStartOp {
     pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
         new_op(ctx, Vec::new(), values, 0)
     }
+}
 
-    /// What the marker does, by MIR's core row
-    /// (`EffectRule::Markers`): an allocation of each operand, and nothing
-    /// when it names none.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        marker_effects(ctx, self.get_operation(), "pop.stack_alloc.lifetime.start")
+/// The marker allocates each operand, and does nothing when it names none.
+#[op_interface_impl]
+impl MemoryEffectsInterface for StackAllocLifetimeStartOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        marker_effects(ctx, self.get_operation(), Effects::ALLOCATES)
     }
 }
 
@@ -214,12 +214,13 @@ impl StackAllocLifetimeEndOp {
     pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
         new_op(ctx, Vec::new(), values, 0)
     }
+}
 
-    /// What the marker does, by MIR's core row
-    /// (`EffectRule::Markers`): a free of each operand, and nothing when it
-    /// names none.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        marker_effects(ctx, self.get_operation(), "pop.stack_alloc.lifetime.end")
+/// The marker frees each operand, and does nothing when it names none.
+#[op_interface_impl]
+impl MemoryEffectsInterface for StackAllocLifetimeEndOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        marker_effects(ctx, self.get_operation(), Effects::FREES)
     }
 }
 
@@ -262,16 +263,16 @@ impl LoadOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for LoadOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.load"
+    fn effects(&self, ctx: &Context) -> Effects {
+        access_effects(ctx, self.get_operation(), Effects::READS)
     }
 }
 
-/// An atomic load also writes, as MIR's `atomic` row says.
+/// An atomic load also writes.
 #[op_interface_impl]
 impl SideEffects for LoadOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(access_effects(ctx, self.get_operation()))
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -332,15 +333,15 @@ impl StoreOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for StoreOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.store"
+    fn effects(&self, ctx: &Context) -> Effects {
+        access_effects(ctx, self.get_operation(), Effects::WRITES)
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for StoreOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(access_effects(ctx, self.get_operation()))
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -405,15 +406,15 @@ impl ArrayGepOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for ArrayGepOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "array.gep"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::MAY_TRAP
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for ArrayGepOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -482,15 +483,15 @@ impl PointerBitcastOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for PointerBitcastOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pointer.bitcast"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for PointerBitcastOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -522,11 +523,11 @@ impl Verify for PointerBitcastOp {
     }
 }
 
-/// `pop.global_constant`: the `!kgen.pointer` to a read-only,
-/// program-wide copy of its typed `value`, which is the result's element,
-/// as upstream's `PointerElementType<"result", "value">` requires. Its
-/// `value` is a constant op's ([`Constant`]), the `mojito.const_form` gap
-/// included. MIR keeps no `alignment`, upstream's optional attribute.
+/// `pop.global_constant`: the `!kgen.pointer` to a read-only, program-wide
+/// copy of its typed `value`, which is the result's element, as upstream's
+/// `PointerElementType<"result", "value">` requires. Its `value` is a constant
+/// op's ([`Constant`]), the `mojito.const_form` gap included. Mojito keeps no
+/// `alignment`, upstream's optional attribute.
 #[pliron_op(
     name = "pop.global_constant",
     format,
@@ -585,16 +586,16 @@ impl GlobalConstantOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for GlobalConstantOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.global_constant"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for GlobalConstantOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
@@ -667,10 +668,9 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
 
 /// Whether a value of type `found` is accessed as `element`.
 ///
-/// It is when the types are the same, or one `LowerLIT` makes the same, as
-/// MIR's `verify::accessible_as` reads them. Upstream compares its lowered
-/// types, which hold no origins, by identity; MIR's keep their origins
-/// (the note's §Memory).
+/// It is when the types are the same, or one `LowerLIT` makes the same.
+/// Upstream compares its lowered types, which hold no origins, by identity;
+/// Mojito's keep their origins (the note's §Memory).
 pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     found == element
         || export_pair(ctx, found, element)
@@ -681,25 +681,12 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
 /// an address of `element`.
 ///
 /// It is when it is accessed as the element ([`accessible_as`]) or is the
-/// element's storage, as MIR's `atomic` reads them
-/// (`verify::atomic_holds`): the pin's `Atomic.store` stores a `Scalar`'s
+/// element's storage: the pin's `Atomic.store` stores a `Scalar`'s
 /// `_mlir_value` through a pointer to the `Scalar`.
 pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     accessible_as(ctx, found, element)
         || export_pair(ctx, found, element)
             .is_some_and(|(found, element)| mojito_ir::type_facts::atomic_holds(&found, &element))
-}
-
-/// What the `pop.load` or `pop.store` `op` may do: MIR's `atomic` row's
-/// effects when it carries an ordering, its own row's otherwise.
-pub fn access_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
-    core_effects(if is_atomic_access(ctx, op) {
-        "atomic"
-    } else if Operation::is_op::<StoreOp>(op, ctx) {
-        "pop.store"
-    } else {
-        "pop.load"
-    })
 }
 
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
@@ -743,14 +730,23 @@ fn verify_accessed(
     Ok(())
 }
 
-/// The effects of the marker `op` standing for the MIR form `mnemonic`: its
-/// core row's on each operand, and none when it has none, as upstream's
-/// `getEffects` adds one per operand.
-fn marker_effects(ctx: &Context, op: Ptr<Operation>, mnemonic: &str) -> Effects {
-    match core_op(mnemonic).map(|row| row.effects) {
-        Some(EffectRule::Markers(_)) if op.deref(ctx).get_num_operands() == 0 => Effects::PURE,
-        Some(EffectRule::Markers(effects)) => effects,
-        _ => Effects::ANY,
+/// What the `pop.load` or `pop.store` `op` may do: `effects`, or read and
+/// write when it carries an ordering, as upstream's atomic access does.
+fn access_effects(ctx: &Context, op: Ptr<Operation>, effects: Effects) -> Effects {
+    if is_atomic_access(ctx, op) {
+        Effects::READS.with(Effects::WRITES)
+    } else {
+        effects
+    }
+}
+
+/// The effects of the marker `op`: `effects` on each operand, and none when
+/// it has none, as upstream's `getEffects` adds one per operand.
+fn marker_effects(ctx: &Context, op: Ptr<Operation>, effects: Effects) -> Effects {
+    if op.deref(ctx).get_num_operands() == 0 {
+        Effects::PURE
+    } else {
+        effects
     }
 }
 

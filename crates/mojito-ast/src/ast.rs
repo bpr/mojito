@@ -3,9 +3,9 @@
 //! Kept separate from the parser so linking, compile-time elaboration, semantic
 //! checking, lowering, and syntax-oriented tools do not depend on parser internals.
 //!
-//! **Spans.** Every [`Expr`] carries a source [`Span`] (`token::Span`), stamped by
-//! the parser, so later stages (the MIR's `SpanTable`) can point diagnostics back
-//! at source. The span is *metadata*: [`Expr`]'s `PartialEq` compares only the
+//! **Spans.** Every [`Expr`] carries a source [`Span`] (`token::Span`),
+//! stamped by the parser, so later stages can point diagnostics back at
+//! source. The span is *metadata*: [`Expr`]'s `PartialEq` compares only the
 //! `kind`, so AST-literal assertions in the tests stay span-agnostic.
 
 use std::borrow::Cow;
@@ -2612,8 +2612,8 @@ pub enum ExprKind {
     /// Positional call-argument expansion (`*values`). Heterogeneous pack
     /// specialization expands this into ordinary arguments before checking.
     Spread(Box<Expr>),
-    /// The transfer sigil `expr^`: an ownership move checked by MIR dataflow,
-    /// including field-sensitive partial moves.
+    /// The transfer sigil `expr^`: an ownership move checked by
+    /// `check-lifetimes`, including field-sensitive partial moves.
     Transfer(Box<Expr>),
     /// A non-empty list literal `[a, b, …]` — a `List` whose element type is
     /// inferred from the elements.

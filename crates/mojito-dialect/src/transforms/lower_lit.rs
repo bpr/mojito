@@ -4,9 +4,8 @@
 //! Its op phase ([`crate::transforms::lower_lit_ops`]) then its type phase
 //! ([`crate::transforms::lower_lit_types`]) run on each function.
 //!
-//! Each function's type phase names what it makes from the register its
-//! op phase left off at, as MIR's type phase mints from the register count
-//! the op phase leaves.
+//! Each function's type phase names what it makes from the register its op
+//! phase left off at.
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};

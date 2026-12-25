@@ -1,16 +1,16 @@
-//! The rules of a consuming load's lowering: what a `pointer.destroy` of
-//! an element calls, and the reference a consuming load reads through.
+//! The rules of a consuming load's lowering: what a `mojito.pointer_destroy`
+//! of an element calls, and the reference a consuming load reads through.
 //!
-//! `pointer.take` and `pointer.destroy` are upstream's `lit.load.consume`
-//! of `__get_address_as_owned_value(k)`, the second discarding what it
-//! loads. `LowerLIT` makes the consuming load a plain load through an
-//! untracked `!lit.ref` ([`untracked_reference_ty`]), a destroy then
-//! calling its destructor ([`destroy_lowering`]), or, where only an
+//! `mojito.pointer_take` and `mojito.pointer_destroy` are upstream's
+//! `lit.load.consume` of `__get_address_as_owned_value(k)`, the second
+//! discarding what it loads. `LowerLIT` makes the consuming load a plain load
+//! through an untracked `!lit.ref` ([`untracked_reference_ty`]), a destroy
+//! then calling its destructor ([`destroy_lowering`]), or, where only an
 //! instance names one, `Deinitable.__deinit__`'s witness
-//! ([`destroy_witness`]). `lower-lit`, `inline-parametric`, and the
-//! elaborator lower by these rules.
+//! ([`destroy_witness`]). `lower-lit`, `inline-parametric`, and the elaborator
+//! lower by these rules.
 
-use crate::value::MirWitness;
+use crate::value::GetWitness;
 use mojito_checked::declaration::TraitDeclaration;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
@@ -72,8 +72,8 @@ pub fn destroy_lowering(
 
 /// `Deinitable.__deinit__`'s witness at `element`, the one a destroy
 /// calls.
-pub fn destroy_witness(element: Ty) -> MirWitness {
-    MirWitness {
+pub fn destroy_witness(element: Ty) -> GetWitness {
+    GetWitness {
         ty: element,
         trait_name: DEINITABLE.to_string(),
         requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
@@ -96,14 +96,14 @@ pub fn untracked_reference_ty(pointer: &Ty, element: &Ty) -> Option<Ty> {
     )
 }
 
-/// Whether `witness` names `Deinitable.__deinit__`, the destroy
-/// MIR's `destroy_witness_call` writes.
-pub fn is_destroy_witness(witness: &MirWitness) -> bool {
+/// Whether `witness` names `Deinitable.__deinit__`, the destroy destructor
+/// insertion writes.
+pub fn is_destroy_witness(witness: &GetWitness) -> bool {
     is_destroy_requirement(witness.requirement.as_str())
 }
 
-/// Whether a witness's `requirement` is `Deinitable.__deinit__`'s, the one
-/// a destroy calls (MIR's `destroy_witness_call`).
+/// Whether a witness's `requirement` is `Deinitable.__deinit__`'s, the one a
+/// destroy calls.
 pub fn is_destroy_requirement(requirement: &str) -> bool {
     requirement == TraitDeclaration::deinitializer().dispatch
 }

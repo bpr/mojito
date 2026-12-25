@@ -515,7 +515,7 @@ are limited to the explicitly implemented type constructors.
 Current Mojo also permits a function type as a generic bound (`F: def(Int) ->
 Int`). Mojito retains that shape as a dependent checked callable constraint:
 conventions, effects, reference origins, and the result type survive substitution,
-nominal conformance, bounded indirect dispatch, HIR, and verified MIR. Traits
+nominal conformance, bounded indirect dispatch, HIR, and the verified ops. Traits
 compose with the function type as further requirements of the binder, on
 either side of it (`F: ImplicitlyCopyable & RegisterPassable & def[width:
 SIMDLength](SIMD[DType.int32, width]) -> SIMD[DType.int32, width]`, `F:
@@ -1310,7 +1310,8 @@ Notes:
 - **`^` (transfer sigil)** is a postfix that marks an ownership *move* of its operand
   (`x^`, `raise e^`). It is the sigil when it abuts the last token of its
   operand, a closing parenthesis included (`(s)^`, `(lambda {var t^} -> Int:
-  t.id)^`); a whitespace-separated `^` is bitwise xor. MIR represents whole-value and projected-field moves;
+  t.id)^`); a whitespace-separated `^` is bitwise xor. The ops represent whole-value and
+  projected-field moves;
   ownership analysis rejects use-after-move, double moves, conditional moves,
   and invalid partial-move uses.
 - **`factor`** has unary `+`, `-`, and `~`. Unary `-` applies to `Int`
@@ -1420,7 +1421,7 @@ function pointer; the default function type can carry an environment. These fact
 parse into the `ExprKind::FunctionType` expression node (upstream's), in an
 annotation, a bracket operand, or an alias body alike, whose parameter types,
 result, and typed error are annotation expressions; they participate in callable conformance, escape and
-indirect-call checking, and are preserved in checked HIR and the MIR call ABI.
+indirect-call checking, and are preserved in checked HIR and the call ops.
 Own `def[...]` binders form a nested generic scope for a callable constraint or
 compile-time callable value; a parametric function type is not an ordinary
 runtime-parameter annotation.
@@ -1501,7 +1502,7 @@ A `NAME` is also a **SIMD type** when it is `SIMD[DType.<dt>, <width>]`,
 
 `ref NAME = place` is an executable local reference binding. It aliases variable,
 field, or indexed storage without copying; indexed operands are evaluated once at
-the binding. Persistent MIR loan analysis extends the owner through the reference's
+the binding. The lifetime check's loan analysis extends the owner through the reference's
 last use and rejects overlapping mutation across branches, joins, loops, moves, and
 calls. Origin unions in signatures, origin parameters, and reference returns are
 retained syntax but do not yet have interprocedural semantics.
@@ -1601,7 +1602,7 @@ does not consume loop fuel. Shared compile-time values
 are `Int`/`Bool`/`String`/`Tuple`/`List` (integer arithmetic & comparisons, `and`/`or`/
 `not`, `String` `+`/`==`, indexing a comptime tuple/list) and it reads `comptime NAME`
 constants. **CTFE:** a `comptime` context may call a **pure top-level function** through
-the same HIR/MIR/register-VM execution machinery as runtime code, under a shared fuel
+the same HIR, elaborator, and register-VM execution machinery as runtime code, under a shared fuel
 budget (`comptime CAP = next_power_of_two(17)`).
 **Materialization:** module-level `comptime` constants are inlined as literals into runtime
 code (values, value-parameter arguments), so a top-level comptime value is usable inside
@@ -1670,8 +1671,8 @@ literals stays a literal (`var u: UInt = 1 + 2`); combined with a concrete numer
 takes that type (`u + 1 : UInt`). The explicit conversions `Int(x)` / `UInt(x)` /
 `Float64(x)` are still needed to convert *between concrete* numeric types. Integer
 materialization uses destination-width two's-complement wrapping; float materialization
-rounds the exact value once to binary32 or binary64. MIR represents this boundary with
-an explicit `MaterializeLiteral` instruction.
+rounds the exact value once to binary32 or binary64. The ops represent this boundary
+with an explicit `mojito.literal_materialize`.
 
 ## SIMD
 

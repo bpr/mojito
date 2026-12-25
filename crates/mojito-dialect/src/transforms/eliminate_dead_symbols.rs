@@ -213,10 +213,7 @@ fn eliminate_dead_generators(
         .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
     {
         let Some(name) = structure.symbol(ctx) else {
-            return input_err!(
-                structure.loc(ctx),
-                "a `lit.struct_decl` carries its MIR symbol"
-            );
+            return input_err!(structure.loc(ctx), "a `lit.struct_decl` carries its symbol");
         };
         if live.structs.contains(&name) {
             drop_members(ctx, structure, &dead);
@@ -378,8 +375,7 @@ impl<'s, 'c> Walk<'s, 'c> {
     }
 }
 
-/// A struct's op, and the MIR declaration it stands for once the walk
-/// reads it.
+/// A struct's op, and the declaration it stands for once the walk reads it.
 struct DeclaredStruct {
     op: StructDeclOp,
     declaration: OnceCell<StructDeclaration>,

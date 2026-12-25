@@ -1,7 +1,6 @@
-//! The rules of memory lowering both MIR and the dialects read.
+//! The rules of memory lowering.
 //!
-//! MIR's `lower-memory` and the dialects' `lower-lit` and
-//! `lower-arg-conventions` read how an entry
+//! The dialects' `lower-lit` and `lower-arg-conventions` read how an entry
 //! register is rebound to the form an instance binds its parameter in
 //! ([`entry_rebinding`]), and how a place's step addresses a field or an
 //! element ([`field_index`], [`index_constant`], [`spreads_open_pack`],

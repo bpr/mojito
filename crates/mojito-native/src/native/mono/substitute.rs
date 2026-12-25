@@ -349,7 +349,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 return match eval_ct(dependent.expr(), bindings) {
                     Ok(CtValue::Type(element)) => substitute_ty(&element, bindings),
                     _ => Err(unsupported(format!(
-                        "dependent type `{ty}` has no concrete MIR declaration fact"
+                        "dependent type `{ty}` has no concrete declaration fact"
                     ))),
                 };
             };
@@ -372,7 +372,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
         TyKind::Assoc { base, name, args } => declared_associated_type(base, name, args, bindings)?
             .ok_or_else(|| {
                 unsupported(format!(
-                    "associated type `{ty}` has no concrete MIR declaration fact"
+                    "associated type `{ty}` has no concrete declaration fact"
                 ))
             })?,
         // A generic callable remains as a transient storage type until its
@@ -888,7 +888,7 @@ pub(super) fn answer_arg_conformances(
 
 /// The failure of an initializer witness call of `witness` an instance
 /// left unfolded ([`Specializer::unconstructed`]).
-pub(super) fn unconstructed_error(witness: &mojito_ir::MirWitness) -> MonoError {
+pub(super) fn unconstructed_error(witness: &mojito_ir::GetWitness) -> MonoError {
     let verb = if witness.requirement.as_str()
         == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
     {

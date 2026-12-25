@@ -23,7 +23,7 @@ mojito currently has:
   source-package precedence; explicit `__init__.mojo` re-exports; isolated linked
   identities; configurable roots; and bundled standard-library lookup
 - compile-time elaboration for `comptime if`, `comptime for`, richer compile-time
-  values, and fuel-bounded pure-function CTFE through the MIR/VM path
+  values, and fuel-bounded pure-function CTFE on the register VM
 - checked callable contracts and values: dependent `F: def(...)` bounds,
   generic anonymous `def[...]` contracts, symbolic defaults for
   `thin` callable-value parameters, closure-trait binders `F: def(...)`
@@ -31,7 +31,7 @@ mojito currently has:
   specialization, explicit-Origin overload/generic/pack selection, nominal
   callable structs, and read/write capture effects carried into loan analysis
 - arbitrary-precision `IntLiteral` and exact finite `FloatLiteral` evaluation,
-  with checked, explicit MIR materialization into wrapping integer and rounded
+  with checked, explicit materialization into wrapping integer and rounded
   floating runtime scalars
 - a HIR lowering of each checked body into a tree of structured region ops
   (`hlcf`)
@@ -181,8 +181,8 @@ are:
 - `mojito-dialect`: the Pliron dialects shaped like upstream's, with
   ownership, borrow, and liveness analysis, drop elaboration, and the passes
 - `mojito-emit`: the emitter, which builds a checked body's ops
-- `mojito-mir`: the MIR the ops still pass through between stages, with its
-  verifier
+- `mojito-ir`: the values an op holds, and the rules the emitter and the passes
+  read
 - `mojito-native`: the elaborator to concrete ops, which runs compile-time
   applications on the VM
 - `mojito-vm`: register VM execution
@@ -191,7 +191,7 @@ are:
 - `src/`: the `Compiler` driver and the CLI
 - `stdlib/`: the bundled `std` library, written in Mojo
 - `assets/`: executable and negative test fixtures
-- `tests/`: parser, checker, HIR, MIR, VM, ownership, and drop tests
+- `tests/`: parser, checker, HIR, emission, dialect, VM, ownership, and drop tests
 
 For code navigation and responsibility ownership, see the
 [symbol-level architecture map](symbol-map.md). For the complete pipeline,
@@ -221,7 +221,7 @@ Examples of modeled behavior:
 
 This is the part of the project that makes it useful as a model implementation:
 it shows how systems-language semantics can be enforced as compiler analyses
-over a small MIR instead of being scattered through an interpreter.
+over a small IR instead of being scattered through an interpreter.
 
 ## Comptime
 
@@ -236,7 +236,7 @@ Supported pieces include:
 - richer compile-time values such as integers, booleans, strings, tuples, and
   lists, plus compile-time-only type facts
 - small pure-function CTFE, implemented by cloning/restricting helper bodies,
-  folding compile-time-only facts, and executing the result through MIR/VM with
+  folding compile-time-only facts, and executing the result on the VM with
   fuel
 - materialization of compile-time values into ordinary runtime code where the
   subset supports it
@@ -255,8 +255,8 @@ overload sets. The checker chooses a single best candidate at each call site:
 - exact type matches beat candidates that require coercion
 - ambiguous coercion cases are rejected at type-check time
 
-The selected callee is recorded as a checker fact and preserved through MIR
-lowering. Overloaded definitions lower to stable signature-based names such as
+The selected callee is recorded as a checker fact and preserved through
+emission. Overloaded definitions lower to stable signature-based names such as
 `choose$ov$Int` or `Box.__init__$ov$String`; the source still says
 `choose(x)` or `Box(x)`.
 

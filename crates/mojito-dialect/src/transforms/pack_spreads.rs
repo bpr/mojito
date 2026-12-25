@@ -31,7 +31,7 @@ use mojito_ir::pack_spreads::{
 };
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, pointer_struct_pointees};
 
-use crate::export::mir_ordered_ops;
+use crate::export::ordered_ops;
 use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
@@ -57,7 +57,7 @@ pub enum Unexpanded {
 
 /// Expand the packs of `function`, whose types are closed: every
 /// concatenation, then every indirect load, then every intrinsic call's
-/// spread, each in MIR's order.
+/// spread, each in source order.
 ///
 /// New values are named by `rewriter` in that order. Returns the intrinsic
 /// calls whose spread was expanded, which take their elements now.
@@ -71,18 +71,18 @@ pub fn expand_pack_spreads(
     function: Ptr<Operation>,
     params: &ExportContext,
 ) -> Result<Vec<CallLlvmIntrinsicOp>, Unexpanded> {
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         if Operation::is_op::<StructConcatOp>(op, ctx) {
             expand_struct_concat(ctx, rewriter, op, params)?;
         }
     }
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         if let Some(load) = Operation::get_op::<StructLoadIndirectOp>(op, ctx) {
             expand_struct_load_indirect(ctx, rewriter, load, params)?;
         }
     }
     let mut expanded = Vec::new();
-    for op in mir_ordered_ops(ctx, function) {
+    for op in ordered_ops(ctx, function) {
         if let Some(call) = expand_pack_operand(ctx, rewriter, op, params)? {
             expanded.push(call);
         }

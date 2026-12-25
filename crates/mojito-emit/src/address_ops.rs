@@ -1,11 +1,11 @@
 //! The address builtins ([`mojito_checked::checked::CheckedOp::Address`]):
-//! `__get_mvalue_as_litref(place)` is a `ref.make` of the place,
-//! `__get_litref_as_mvalue(r)` a `pointer.convert` of `r` to its `ref` handle,
-//! `__get_address_as_owned_value(k)` a `pointer.take` through the untracked
-//! pointer `k` is held as, and its discard a `pointer.destroy`, naming its
-//! element's destructor where it is built. An assignment to
-//! `__get_address_as_uninit_lvalue(k)` stores through the same untracked
-//! pointer ([`Emitter::store_uninitialized`]).
+//! `__get_mvalue_as_litref(place)` is a `mojito.ref_make` of the place,
+//! `__get_litref_as_mvalue(r)` a `mojito.pointer_convert` of `r` to its `ref`
+//! handle, `__get_address_as_owned_value(k)` a `mojito.pointer_take` through
+//! the untracked pointer `k` is held as, and its discard a
+//! `mojito.pointer_destroy`, naming its element's destructor where it is
+//! built. An assignment to `__get_address_as_uninit_lvalue(k)` stores through
+//! the same untracked pointer ([`Emitter::store_uninitialized`]).
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -18,7 +18,7 @@ use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::{Const, MirPlace};
+use mojito_ir::{Const, Place};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::types::{Ty, TyKind};
 
@@ -128,7 +128,7 @@ impl Emitter<'_> {
         let (pointer, ty) = self.untracked_pointer(ctx, &node.location(), address)?;
         let slot = self.hold(ctx, pointer, &ty)?;
         let index = self.constant(ctx, node, &Const::Int(0))?;
-        let mut place = MirPlace::root(slot, Some(ty));
+        let mut place = Place::root(slot, Some(ty));
         place.project(self.index_step(index)?, element.clone());
         self.store_at(ctx, &place, src)
     }

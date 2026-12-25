@@ -12,16 +12,15 @@ use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 
 use super::{CallLlvmIntrinsicOp, ExternalCallOp};
-use crate::effects::{op_effects, would_be_trivially_dead};
+use crate::effects::{MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::export_constant;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::ExportContext;
 
-/// An external call declares MIR's `external_call` row's effects; an
-/// intrinsic call may only trap under a closed false flag, and is kept
-/// only under another.
+/// An external call may do anything; an intrinsic call may only trap under a
+/// closed false flag, and is kept only under another.
 #[test]
 fn each_op_declares_its_effects() {
     let (ctx, module) = verifier_case("pop/call");
@@ -67,9 +66,8 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
 }
 
 /// A flag closed as a constant expression, as a splice binding std's
-/// `llvm_intrinsic` leaves it, declares no side effect when false, so the
-/// call yielding nothing is dead, as MIR's `would_be_trivially_dead` finds
-/// it; MIR's spelling of the flag still crosses back.
+/// `llvm_intrinsic` leaves it, declares no side effect when false, so the call
+/// yielding nothing is dead; the flag's spelling still crosses back.
 #[test]
 fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     let (ctx, module) = verifier_case("pop/call");

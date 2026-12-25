@@ -3,12 +3,12 @@
 //! register.
 //!
 //! Upstream's `LowerToLLVMPipeline` splits `lower-kgen-to-llvm` from
-//! `lower-pop-to-llvm`, so between them a body's converted values (its
-//! block arguments, now LLVM types) meet users a later pass converts (its
-//! `pop` ops, still over `pop` types). A cast bridges each such pair, and
+//! `lower-pop-to-llvm`, so between them a body's converted values (its block
+//! arguments, now LLVM types) meet users a later pass converts (its `pop` ops,
+//! still over `pop` types). A cast bridges each such pair, and
 //! `reconcile-unrealized-casts` ([`crate::reconcile_unrealized_casts`])
-//! removes every cast chain whose ends agree. No import builds one: MIR
-//! has no form it stands for.
+//! removes every cast chain whose ends agree. It is made below the elaborator
+//! alone.
 
 use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;

@@ -21,7 +21,7 @@ pub enum SpreadRead {
     /// A read of the caller's collector: a place load or move, or a
     /// variable use.
     Collector,
-    /// A `struct.create`; `tuple` when it creates a literal struct of
+    /// A `kgen.struct_create`; `tuple` when it creates a literal struct of
     /// values (a `TyKind::Tuple`).
     Create { tuple: bool },
 }
@@ -33,7 +33,7 @@ pub enum SpreadExpansion {
     Whole,
     /// An intrinsic takes each element, extracted from the pack.
     Extract(Vec<Ty>),
-    /// An intrinsic takes the fields of the `struct.create` defining the
+    /// An intrinsic takes the fields of the `kgen.struct_create` defining the
     /// pack.
     Fields,
     /// An intrinsic takes each element, read from the collector's place.

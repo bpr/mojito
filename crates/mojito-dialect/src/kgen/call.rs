@@ -25,14 +25,13 @@
 //! A call's compile-time arguments are attributes alone, its callee's
 //! ([`verify_attribute_arguments`]).
 //!
-//! [`RaiseEdgeInterface`] splits the operands so and checks the raise
-//! edge: the error region MIR's `verify_error_region` requires after a
-//! raising call, which upstream's `emitCallControlFlow` builds.
-//! [`verify_symbol_uses`] checks each `kgen.call`'s callee and each
-//! `mojito.closure_make`'s function against the generator the module
-//! defines for it or the declaration its linked package holds, and each
-//! nominal `kgen.struct_create` against the struct the module or that
-//! package declares for it, as MLIR's symbol-use verification does.
+//! [`RaiseEdgeInterface`] splits the operands so and checks the raise edge:
+//! the error region a raising call requires after it, which upstream's
+//! `emitCallControlFlow` builds. [`verify_symbol_uses`] checks each
+//! `kgen.call`'s callee and each `mojito.closure_make`'s function against the
+//! generator the module defines for it or the declaration its linked package
+//! holds, and each nominal `kgen.struct_create` against the struct the module
+//! or that package declares for it, as MLIR's symbol-use verification does.
 //! [`verify`] holds a call to its callee: the op's own verifier to the
 //! signature that types the callee, and the symbol uses to its declaration.
 
@@ -58,7 +57,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ir::fold::calls_directly;
-use mojito_ir::{Const, MirWitness};
+use mojito_ir::{Const, GetWitness};
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::constant::{ParamConstantOp, export_constant};
@@ -98,7 +97,7 @@ pliron::dict_key!(
 /// `FuncSymbolGenerator`, a function symbol and the compile-time arguments
 /// bound to it, typed by the callee's `!kgen.generator`.
 ///
-/// The symbol is MIR's string (the note's §Gaps, "Symbol names"), and the
+/// The symbol is Mojito's string (the note's §Gaps, "Symbol names"), and the
 /// arguments are the call's `instantiated_args`. The type is the callee's
 /// declared signature, where upstream's is the signature its arguments
 /// instantiate.
@@ -406,7 +405,7 @@ impl Verify for CallOp {
 
 /// `kgen.call_indirect`: call the callable value operand 0 holds, a
 /// `!kgen.func` or a generic one's `!kgen.generator`. Its gap attribute is
-/// `mojito_call_indirect` ([`CallIndirectAttr`]): MIR binds a generic
+/// `mojito_call_indirect` ([`CallIndirectAttr`]): the emitter binds a generic
 /// value's parameters on the call, where upstream binds them first with
 /// `lit.bind_params`.
 #[pliron_op(name = "kgen.call_indirect", format, interfaces = [NRegionsInterface<0>])]
@@ -630,9 +629,9 @@ impl Verify for CallIndirectOp {
 /// `GetWitnessAttr`, the entry `name` of the table recording `type`'s
 /// conformance to `trait`, typed by the requirement's `!kgen.generator`.
 ///
-/// The trait and the entry are MIR's strings (the note's §Gaps, "Symbol
-/// names"): the entry is the requirement's dispatch symbol, which names
-/// it among the trait's overloads as upstream's witness name does.
+/// The trait and the entry are Mojito's strings (the note's §Gaps, "Symbol
+/// names"): the entry is the requirement's dispatch symbol, which names it
+/// among the trait's overloads as upstream's witness name does.
 #[pliron_attr(
     name = "kgen.get_witness",
     format = "`<` $type_value `, ` $trait_symbol `, ` $witness_name ` : ` $signature `>`",
@@ -649,14 +648,13 @@ pub struct GetWitnessAttr {
 }
 
 impl GetWitnessAttr {
-    /// The MIR witness the attribute stands for, its type exported under
-    /// `params`.
+    /// The witness the attribute stands for, its type exported under `params`.
     ///
     /// # Errors
     ///
     /// A type that does not export.
-    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<MirWitness> {
-        Ok(MirWitness {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<GetWitness> {
+        Ok(GetWitness {
             ty: export_type(ctx, params, self.type_value)?,
             trait_name: self.trait_symbol.clone(),
             requirement: SymbolRef::new(self.witness_name.as_str()),
@@ -804,20 +802,18 @@ impl Verify for CallParamOp {
 /// against the symbols it defines or links, as MLIR's symbol-use
 /// verification resolves a symbol through the table that defines it.
 ///
-/// A callee the module defines (a generator or extern generator whose MIR
-/// symbol it is) has that op's `funcTypeGenerator` as its type, and a
-/// `kgen.func` its `mojito_declaration`, the declaration a call is typed
-/// by, or its own signature when undeclared. A callee
-/// it does not define is looked up in the package its link dependencies
-/// name, resolved through `packages`, and has the generator type that
-/// package's declaration signs ([`crate::kgen::decl::import_declaration`]),
-/// as MIR's verifier reads it through `Declarations::imported`. A
-/// nominal struct creation is judged against its struct's declaration, the
-/// module's or the package's
-/// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held
-/// to its callee's declaration too ([`verify::verify_call_uses`]), and each
-/// place to its struct's and its function's, with each copy, move, and
-/// death to the member its type's struct records
+/// A callee the module defines (a generator or extern generator whose symbol
+/// it is) has that op's `funcTypeGenerator` as its type, and a `kgen.func` its
+/// `mojito_declaration`, the declaration a call is typed by, or its own
+/// signature when undeclared. A callee it does not define is looked up in the
+/// package its link dependencies name, resolved through `packages`, and has
+/// the generator type that package's declaration signs
+/// ([`crate::kgen::decl::import_declaration`]). A nominal struct creation is
+/// judged against its struct's declaration, the module's or the package's
+/// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held to
+/// its callee's declaration too ([`verify::verify_call_uses`]), and each place
+/// to its struct's and its function's, with each copy, move, and death to the
+/// member its type's struct records
 /// ([`crate::mojito::slot::verify::verify_place_uses`]).
 pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
     let block = module.get_body(ctx, 0);
@@ -967,11 +963,11 @@ fn known_function(ctx: &Context, adaptor: &FoldAdaptor<'_>, callee: Value) -> Op
     }
 }
 
-/// The port of MIR's `verify_error_region`, with the edge's types: a
-/// raising call's flag is typed as a condition and its slot as a
-/// `!kgen.pointer`; later in its block an `hlcf.if` takes the flag as its
-/// condition, or the block's terminator carries it; and nothing between
-/// reads a result of the call, which the raise path leaves undefined.
+/// Check the error region, with the edge's types: a raising call's flag is
+/// typed as a condition and its slot as a `!kgen.pointer`; later in its block
+/// an `hlcf.if` takes the flag as its condition, or the block's terminator
+/// carries it; and nothing between reads a result of the call, which the raise
+/// path leaves undefined.
 fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
     let operation = op.get_operation();
     let name = op_name(ctx, operation);

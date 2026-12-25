@@ -841,7 +841,7 @@ impl Checker {
     /// `__getitem__`: the getter contract is selected by ordinary subscript
     /// inference, the right-hand side is typed against the referent, and the
     /// recorded fact is the place's store accessor pair with no setter
-    /// (`setter: None`), so MIR finishes with `WriteRef`.
+    /// (`setter: None`), so the emitter finishes with a `lit.ref_store`.
     fn check_subscript_reference_assignment(
         &self,
         target: &Expr,
@@ -1045,11 +1045,11 @@ impl Checker {
             return Err(TypeError::NotIndexable(obj_ty.to_string()));
         }
         self.prepare_index_argument(&obj_ty, index)?;
-        // Current Mojo permits a general compile-time parameter subscript hook,
-        // not only the dependent accessor family synthesized for variadic
-        // structs. Pass the source index as a checked value parameter and no
-        // runtime argument; ordinary generic-method specialization then leaves
-        // an exact callable target for HIR/MIR.
+        // Current Mojo permits a general compile-time parameter subscript
+        // hook, not only the dependent accessor family synthesized for
+        // variadic structs. Pass the source index as a checked value parameter
+        // and no runtime argument; ordinary generic-method specialization then
+        // leaves an exact callable target for the HIR and the emitter.
         if self.subscript_getter(&obj_ty) == Some(SubscriptGetter::Param) {
             let parameter_arguments = [mojito_ast::ast::subscript_param_arg(index)];
             return self.infer_method_call(
@@ -1693,9 +1693,9 @@ impl Checker {
 
     /// A type's compile-time value member read as a runtime value (`T.K`,
     /// `Self.T.K`, `A.K`, `Self.K`): the parameter value
-    /// [`Self::type_member_value`] builds, recorded at `span` for MIR to
-    /// carry, typed by its value type. Type-valued members stay type-position
-    /// only (`T.Element` in annotations).
+    /// [`Self::type_member_value`] builds, recorded at `span` for the emitter
+    /// to carry, typed by its value type. Type-valued members stay
+    /// type-position only (`T.Element` in annotations).
     pub(super) fn read_type_member(
         &self,
         span: SourceSpan,
@@ -1720,10 +1720,10 @@ impl Checker {
         Some(Ok(ty))
     }
 
-    /// A generic alias or a struct's parameterized `comptime` member
-    /// applied as a runtime value (`plus_one[k]`, `S[10].plus[2]`,
-    /// `IsSmall[Int]`): the parameter value its application binds, recorded
-    /// at `expr` for MIR to carry, typed by its value type.
+    /// A generic alias or a struct's parameterized `comptime` member applied
+    /// as a runtime value (`plus_one[k]`, `S[10].plus[2]`, `IsSmall[Int]`):
+    /// the parameter value its application binds, recorded at `expr` for the
+    /// emitter to carry, typed by its value type.
     pub(super) fn read_parametric_value(&self, expr: &Expr) -> Option<Result<Ty, TypeError>> {
         let value = match self
             .parametric_value_application(expr)

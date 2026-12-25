@@ -32,7 +32,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::lends_receiver_immutably;
 use mojito_ir::origin_loans::reference_binding_loans;
-use mojito_ir::{Const, MirLoan, MirParamArg, MirPlace};
+use mojito_ir::{CallParamArg, Const, Place, PlaceLoan};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
@@ -127,7 +127,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         value: &HirExpr,
         plan: &[CheckedTupleUnpackElement],
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(owner) = plan.first().and_then(|element| element.temporary) else {
             return self.lvalue(ctx, value);
         };
@@ -142,7 +142,7 @@ impl<'a> Emitter<'a> {
         };
         let place = if self.indirect_result(value) {
             let slot = self.call_result_slot(ctx, tuple, (reg, &ty))?;
-            MirPlace::root(slot, Some(ty))
+            Place::root(slot, Some(ty))
         } else {
             self.materialized_place(ctx, tuple, &ty)?
         };
@@ -157,7 +157,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (items, plan): (&[CheckedTarget], &[CheckedTupleUnpackElement]),
-        (source, root): (&MirPlace, &MirPlace),
+        (source, root): (&Place, &Place),
         unpacking: &mut Unpacking<'_, 'a>,
     ) -> Result<(), EmitError> {
         for (item, element) in items.iter().zip(plan) {
@@ -230,7 +230,7 @@ impl<'a> Emitter<'a> {
     fn element_reference(
         &mut self,
         ctx: &mut Context,
-        source: &MirPlace,
+        source: &Place,
         (element, reference): (&CheckedTupleUnpackElement, &RefTy),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
@@ -253,11 +253,11 @@ impl<'a> Emitter<'a> {
             (location, source.root),
         )?;
         let callee = self.callee_symbol(ctx, accessor, &element.instantiated_args)?;
-        let arguments: Vec<MirParamArg> = element
+        let arguments: Vec<CallParamArg> = element
             .param_decls
             .iter()
             .filter(|decl| decl.is_argument_binder(&element.param_decls))
-            .map(|decl| MirParamArg {
+            .map(|decl| CallParamArg {
                 name: Some(CompileTimeParam::keyword(decl).to_string()),
                 value: None,
                 expr: None,
@@ -337,8 +337,8 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         handle: Value,
         reference: &RefTy,
-        (root, location): (&MirPlace, &SourceSpan),
-    ) -> Result<MirPlace, EmitError> {
+        (root, location): (&Place, &SourceSpan),
+    ) -> Result<Place, EmitError> {
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
@@ -349,7 +349,7 @@ impl<'a> Emitter<'a> {
         let loans = vec![loan];
         self.establish_loans(ctx, slot, &reference_binding_loans(&loans), location)?;
         self.aggregate_loans.insert(slot, loans);
-        let mut place = MirPlace::root(slot, Some(storage));
+        let mut place = Place::root(slot, Some(storage));
         place.ty = Some(reference.referent.clone());
         place.through = Some(slot);
         Ok(place)
@@ -375,7 +375,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (slot, ty): (VarId, Ty),
         handle: Value,
-        (root, location): (&MirPlace, &SourceSpan),
+        (root, location): (&Place, &SourceSpan),
     ) -> Result<(), EmitError> {
         let mutable = matches!(
             ty.kind(),
@@ -458,7 +458,7 @@ impl<'a> Emitter<'a> {
 /// or an open setter.
 enum Destination<'e, 'a> {
     Name(&'e HirExpr, VarId, Ty),
-    Place(&'e HirExpr, MirPlace),
+    Place(&'e HirExpr, Place),
     Setter(Box<OpenSetter<'e, 'a>>),
 }
 
@@ -468,13 +468,13 @@ enum Destination<'e, 'a> {
 struct Unpacking<'e, 'a> {
     destinations: VecDeque<Destination<'e, 'a>>,
     declared: VecDeque<VarId>,
-    loans: Vec<MirLoan>,
+    loans: Vec<PlaceLoan>,
     location: SourceSpan,
 }
 
 /// The loan a reference to an element takes on the tuple at `root`.
-fn element_loan(root: &MirPlace, mutable: bool) -> MirLoan {
-    MirLoan {
+fn element_loan(root: &Place, mutable: bool) -> PlaceLoan {
+    PlaceLoan {
         place: root.clone(),
         mutable,
         interior: None,

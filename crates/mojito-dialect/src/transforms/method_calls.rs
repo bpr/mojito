@@ -45,7 +45,7 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::MirWitness;
+use mojito_ir::GetWitness;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_contract::{calls_bound_callee, method_witness};
 use mojito_symbol::symbol::is_trait_dispatch_symbol;
@@ -203,7 +203,7 @@ pub fn method_call_witness(
     params: &ExportContext,
     call: CallMethodOp,
     declarations: &Declarations,
-) -> Result<Option<MirWitness>> {
+) -> Result<Option<GetWitness>> {
     let Some(gap) = call.gap(ctx) else {
         return Ok(None);
     };
@@ -234,7 +234,7 @@ pub fn method_call_witness(
 pub fn call_witness(
     ctx: &mut Context,
     call: CallMethodOp,
-    witness: &MirWitness,
+    witness: &GetWitness,
     declarations: &Declarations,
 ) -> Result<()> {
     let op = call.get_operation();

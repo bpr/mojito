@@ -25,7 +25,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_ir::{Const, MirParamArg, MirWitness};
+use mojito_ir::{CallParamArg, Const, GetWitness};
 use mojito_types::param_expr::{ParamExpr, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
@@ -87,10 +87,10 @@ pub enum AttrPart {
     /// The compile-time arguments bound to a function symbol or a contract.
     TypeArgs(Vec<TyArg>),
     /// A call's compile-time arguments by the declaration each binds.
-    ParamArgs(Vec<MirParamArg>),
+    ParamArgs(Vec<CallParamArg>),
     /// The parameters a call's contract declares.
     ParamDecls(Vec<ParamDecl>),
-    Witness(MirWitness),
+    Witness(GetWitness),
 }
 
 /// The ops whose `index` is a variant's, upstream's `pop.variant` family.

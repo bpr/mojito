@@ -5,12 +5,12 @@
 //!
 //! `lit.try`'s regions are upstream's, in its storage order: 0 `try`, 1
 //! `else`, 2 `finally`, then one `except` region per handler. A
-//! `kgen.generator`'s `lit.try` holds its `finally` until
-//! `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) copies it
-//! before each exit of the other parts and leaves one `hlcf.unreachable`
-//! block, which is all a `kgen.func`'s holds. The parser always builds an
-//! `else`; a MIR `try` without one crosses with upstream's stub, which
-//! passes its arguments through ([`crate::import`]).
+//! `kgen.generator`'s `lit.try` holds its `finally` until `lower-semantic-cf`
+//! ([`crate::transforms::lower_semantic_cf`]) copies it before each exit of
+//! the other parts and leaves one `hlcf.unreachable` block, which is all a
+//! `kgen.func`'s holds. The parser always builds an `else`; a `try` without
+//! one is built with upstream's stub, which passes its arguments through
+//! ([`crate::import`]).
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
@@ -352,9 +352,9 @@ impl Verify for TryRaiseOp {
 /// holds.
 ///
 /// Upstream's takes the raise flag (`emitRaise` builds `lit.error_return
-/// %true`, which `LowerLIT` makes `hlcf.return %true`); MIR's leaves the
-/// flag implicit, so this one takes no operand, and sits only in a
-/// generator whose signature throws.
+/// %true`, which `LowerLIT` makes `hlcf.return %true`); Mojito leaves the flag
+/// implicit, so this one takes no operand, and sits only in a generator whose
+/// signature throws.
 #[pliron_op(
     name = "lit.error_return",
     format,

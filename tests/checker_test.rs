@@ -297,9 +297,9 @@ fn checked_boundary_keys_template_source_provenance_by_occurrence() {
     let checked = checked_source_with_std(source, "provenance.mojo")
         .expect("check")
         .into_checked();
-    // The check types the template once: its `comptime for` stays in the
-    // body for the elaborator to unroll, so its `x` is one declaration and
-    // no instance of `outer` is declared above MIR.
+    // The check types the template once: its `comptime for` stays in the body
+    // for the elaborator to unroll, so its `x` is one declaration and no
+    // instance of `outer` is declared above the elaborator.
     assert!(
         checked
             .tables()
@@ -1564,12 +1564,12 @@ fn generic_call_sites_record_their_resolved_instantiations() {
 
 #[test]
 fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
-    // A bracket argument solved to a closed value is compile-time data on
-    // the call, as Mojo's parameter attribute is: the checked call carries
-    // it as an attribute, so MIR lowers no code for it. An argument over the
-    // caller's binder is open and stays a value node. A struct
-    // construction, or a tuple holding one, is no closed value: it is the
-    // application of its `__init__` the elaborator evaluates.
+    // A bracket argument solved to a closed value is compile-time data on the
+    // call, as Mojo's parameter attribute is: the checked call carries it as
+    // an attribute, so the emitter lowers no code for it. An argument over the
+    // caller's binder is open and stays a value node. A struct construction,
+    // or a tuple holding one, is no closed value: it is the application of its
+    // `__init__` the elaborator evaluates.
     let source = "@fieldwise_init\nstruct Q(ImplicitlyCopyable):\n    var a: Int\n\ndef tup[p: Tuple[Int, Q]]():\n    print(p[0])\n\ndef one[q: Q]():\n    print(q.a)\n\ndef s[n: Int]():\n    print(n)\n\ndef f[n: Int]():\n    s[n]()\n\ndef main():\n    tup[(1, Q(8))]()\n    one[Q(8)]()\n    s[1 + 2]()\n    f[2]()\n";
     let checked = checked_with_std(source).expect("check");
     let is_value = |arguments: &[mojito::checked::CheckedParamArg]| {

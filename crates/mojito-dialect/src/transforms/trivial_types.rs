@@ -1,10 +1,10 @@
 //! Which types' values are SSA values upstream: those a copy of which is
 //! the value itself.
 //!
-//! Upstream's parser loads a register-passable trivial value into an SSA
-//! value and keeps any other in memory, so its passes merge, fold, and
-//! forward any result they meet. MIR holds a value of any type in a
-//! register, so a pass here asks whether a result's type is one of those
+//! Upstream's parser loads a register-passable trivial value into an SSA value
+//! and keeps any other in memory, so its passes merge, fold, and forward any
+//! result they meet. A value of any type is an op's result here, so a pass
+//! here asks whether a result's type is one of those
 //! (`Declarations::copy_is_identity`).
 
 use std::cell::RefCell;
@@ -56,7 +56,7 @@ impl TrivialTypes {
         &self.params
     }
 
-    /// The MIR type `ty` stands for.
+    /// The [`Ty`] `ty` stands for.
     pub fn export(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
         export_type(ctx, &self.params, ty)
     }

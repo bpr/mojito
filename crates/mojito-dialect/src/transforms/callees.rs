@@ -28,7 +28,7 @@ use pliron::{input_err, input_err_noloc};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::MirWitness;
+use mojito_ir::GetWitness;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_order::{BottomUp, bottom_up};
 use mojito_ir::inline_cost::FreshSplice;
@@ -50,8 +50,8 @@ use crate::types::ExportContext;
 /// when a pass first asks for it.
 ///
 /// A function of the module's imported package, which only a generator's
-/// module has, is not among them, nor is one MIR does not declare. The
-/// default names no function.
+/// module has, is not among them, nor is an undeclared one. The default names
+/// no function.
 #[derive(Default)]
 pub struct Callees {
     functions: HashMap<String, (Ptr<Operation>, OnceCell<Option<Callee>>)>,
@@ -78,9 +78,9 @@ impl Callees {
         Ok(callee.get_or_init(|| read).as_ref())
     }
 
-    /// Answer the function op `op` too, by the MIR symbol it carries, unless
-    /// a function op already answers it: a package callee a pass added
-    /// to the module ([`PackageCallees::body`]).
+    /// Answer the function op `op` too, by the symbol it carries, unless a
+    /// function op already answers it: a package callee a pass added to the
+    /// module ([`PackageCallees::body`]).
     ///
     /// # Errors
     ///
@@ -276,11 +276,11 @@ pub enum PackageCycles {
 pub struct PackageCallee {
     /// Its `kgen.generator`, at the module's end.
     pub op: Ptr<Operation>,
-    /// MIR's count of its registers, which its own run left past the
-    /// registers it names: a splice numbers the caller's values past it.
+    /// The count of its registers, which its own run left past the registers
+    /// it names: a splice numbers the caller's values past it.
     pub registers: u32,
-    /// The records of the splices its own run made, over its values
-    /// (`MirFunction::fresh_splices`), which its price reads.
+    /// The records of the splices its own run made, over its values, which its
+    /// price reads.
     pub fresh: Vec<FreshSplice<Value>>,
 }
 
@@ -339,9 +339,8 @@ pub(crate) fn deinit_receiver(
         .flatten()
 }
 
-/// Whether the calls reading `value` pass it by address, as MIR's
-/// `addressed_registers_in` reads its register: some call reads it, and
-/// each passes the address of the value its parameter takes.
+/// Whether the calls reading `value` pass it by address: some call reads it,
+/// and each passes the address of the value its parameter takes.
 ///
 /// # Errors
 ///
@@ -379,7 +378,7 @@ pub(crate) fn passed_by_address(
 pub fn witness_signature(
     ctx: &Context,
     declarations: &Declarations,
-    witness: &MirWitness,
+    witness: &GetWitness,
 ) -> Result<Option<TypeHandle>> {
     declarations
         .witness_requirement(&witness.trait_name, &witness.requirement)
@@ -431,8 +430,8 @@ pub(crate) struct PackageCallees<'a> {
     pass: &'static str,
     follows: fn(&FunctionDeclaration, &Declarations) -> bool,
     cycles: PackageCycles,
-    /// Each callee asked for, by MIR symbol, with its import's index when
-    /// the pass reads its body.
+    /// Each callee asked for, by symbol, with its import's index when the pass
+    /// reads its body.
     read: HashMap<String, Option<usize>>,
     imported: Vec<PackageCallee>,
     /// The removals of each callee [`Self::prepare`] was asked for.

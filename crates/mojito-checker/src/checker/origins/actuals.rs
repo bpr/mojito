@@ -1420,9 +1420,9 @@ fn sig_origin_self_rooted(origin: &mojito_types::origin::SigOrigin) -> bool {
     }
 }
 
-/// Whether `expression` evaluates to a fresh owned value of its own, the
-/// root a borrow of its field materializes: the checker-side mirror of
-/// MIR's `Node::is_fresh_temporary` for the roots a field chain can have.
+/// Whether `expression` evaluates to a fresh owned value of its own, the root
+/// a borrow of its field materializes: the checker-side mirror of the
+/// emitter's fresh temporaries for the roots a field chain can have.
 const fn is_fresh_temporary(expression: &Expr) -> bool {
     matches!(
         expression.kind,

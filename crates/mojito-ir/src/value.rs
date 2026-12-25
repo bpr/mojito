@@ -22,7 +22,7 @@ pub struct Reg(pub u32);
 /// does, so a call's slot holds neither `value` nor `expr`, and a pack
 /// element's holds its index's `expr` alone.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirParamArg {
+pub struct CallParamArg {
     pub name: Option<String>,
     /// A subscript's compile-time index register, which is also the
     /// subscript's index operand; absent at every other site.
@@ -34,7 +34,7 @@ pub struct MirParamArg {
     pub expr: Option<mojito_types::param_expr::ParamExpr>,
 }
 
-impl MirParamArg {
+impl CallParamArg {
     /// The index in `decls` of the declared parameter this argument names.
     pub fn declaration_index(&self, decls: &[ParamDecl]) -> Option<usize> {
         let name = self.name.as_deref()?;
@@ -56,7 +56,7 @@ impl MirParamArg {
 pub fn witness_arguments(
     contract: &[ParamDecl],
     decls: &[ParamDecl],
-    arguments: &mut [MirParamArg],
+    arguments: &mut [CallParamArg],
 ) {
     let contract = ParamDecl::argument_view(contract);
     let decls = ParamDecl::argument_view(decls);
@@ -73,11 +73,11 @@ pub fn witness_arguments(
 
 /// Checked non-nominal dispatch for an index or slice instruction.
 ///
-/// A missing `MirSubscriptCall` is never an invitation for the VM to inspect
-/// the runtime value and guess semantics: lowering records the exact
+/// A missing accessor call is never an invitation for the VM to inspect the
+/// runtime value and guess semantics: lowering records the exact
 /// compiler/runtime storage family selected by the checked base type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MirIntrinsicSubscript {
+pub enum IntrinsicSubscript {
     /// Compiler-private heterogeneous Tuple/RuntimePack storage, or the
     /// element references of a `!lit.ref.pack`.
     TupleStorage,
@@ -86,7 +86,7 @@ pub enum MirIntrinsicSubscript {
     ComptimeList,
 }
 
-impl MirIntrinsicSubscript {
+impl IntrinsicSubscript {
     /// The storage a subscript no accessor serves on a `ty` reads.
     pub fn of(ty: &Ty) -> Option<Self> {
         match ty.kind() {
@@ -118,14 +118,13 @@ pub enum Const {
     Bool(bool),
     Str(String),
     Function(SymbolRef),
-    /// A generic function's instance at the compile-time arguments its
-    /// value's bracket bound, in declaration order (`twice[4]`,
-    /// `ident[Point]`): upstream's symbol reference to a specialization. The
-    /// elaborator names the instance, so concrete MIR holds none. A static
-    /// of a parametric struct (`P[Int].st`, `Self.gst[3]`) also names the
-    /// struct instance it is a member of, in the reader's binder scope, as
-    /// upstream's reference names the struct's specialization and the
-    /// method's together.
+    /// A generic function's instance at the compile-time arguments its value's
+    /// bracket bound, in declaration order (`twice[4]`, `ident[Point]`):
+    /// upstream's symbol reference to a specialization. The elaborator names
+    /// the instance, so concrete ops hold none. A static of a parametric
+    /// struct (`P[Int].st`, `Self.gst[3]`) also names the struct instance it
+    /// is a member of, in the reader's binder scope, as upstream's reference
+    /// names the struct's specialization and the method's together.
     FunctionInstance {
         function: SymbolRef,
         arguments: Vec<TyArg>,
@@ -134,10 +133,10 @@ pub enum Const {
     /// A `DType` value.
     Dtype(mojito_ast::ast::Dtype),
     None,
-    /// A parameter expression read as a runtime value (`Ts.length`,
-    /// `len(Ts)`, `Ts.contains[X]()`): upstream's `kgen.param.constant` with
-    /// a symbolic attribute. A generator carries it and the elaborator folds
-    /// it under the instance's bindings; concrete MIR has none.
+    /// A parameter expression read as a runtime value (`Ts.length`, `len(Ts)`,
+    /// `Ts.contains[X]()`): upstream's `kgen.param.constant` with a symbolic
+    /// attribute. A generator carries it and the elaborator folds it under the
+    /// instance's bindings; concrete ops have none.
     Param(mojito_types::param_expr::ParamExpr),
     /// A closed typed value read as a runtime value: upstream's
     /// `kgen.param.constant` over a constant attribute. The elaborator folds
@@ -179,8 +178,9 @@ impl Const {
         }
     }
 
-    /// The element a closed `index` attribute constant names (`array.get`'s,
-    /// `array.replace`'s); `None` for a parameter constant.
+    /// The element a closed `index` attribute constant names
+    /// (`pop.array_get`'s, `pop.array_replace`'s); `None` for a parameter
+    /// constant.
     pub const fn index_attribute(&self) -> Option<i64> {
         match self {
             Self::Int(index) | Self::Value(CtValue::Index(index) | CtValue::Int(index)) => {
@@ -190,8 +190,8 @@ impl Const {
         }
     }
 
-    /// The LLVM intrinsic a closed `llvm.intrinsic` name constant names,
-    /// when it is one in the table.
+    /// The LLVM intrinsic a closed `pop.call_llvm_intrinsic` name constant
+    /// names, when it is one in the table.
     pub fn llvm_intrinsic(&self) -> Option<mojito_types::llvm_intrinsic::LlvmIntrinsic> {
         match self {
             Self::Value(mojito_types::ct::CtValue::KgenString(name)) => {
@@ -316,16 +316,6 @@ impl Const {
     }
 }
 
-/// The callee of a `MirInstr::Call` — a function/struct-constructor/builtin name.
-/// (Resolution to a concrete target happens in the backend's assembler.)
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct FuncRef(pub SymbolRef);
-impl FuncRef {
-    pub fn named(name: &str) -> Self {
-        Self(SymbolRef::new(name))
-    }
-}
-
 /// A raising instruction's error contract and its raise edge.
 ///
 /// Upstream's throwing `lit.call` returns an `i1` error flag as its result
@@ -387,20 +377,20 @@ impl ErrorSlot {
 /// [`Callee::resolve`](crate::call_contract::Callee::resolve) finds the
 /// requirement through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirRefinedBound {
+pub struct RefinedBound {
     pub traits: Vec<String>,
 }
 
-impl MirRefinedBound {
+impl RefinedBound {
     /// The boxed record of a checked contract's `refined_bound`.
     pub fn boxed(traits: Vec<String>) -> Box<Self> {
         Box::new(Self { traits })
     }
 }
 
-/// The callee of a `MirInstr::CallParam`: upstream's
-/// `#kgen.get_witness<T, @Trait, "name">`, the entry `requirement` of the
-/// table recording `ty`'s conformance to `trait_name`.
+/// The callee of a `kgen.call_param`: upstream's `#kgen.get_witness<T, @Trait,
+/// "name">`, the entry `requirement` of the table recording `ty`'s conformance
+/// to `trait_name`.
 ///
 /// `ty` is the receiver's type through any reference, a type parameter, an
 /// associated projection, or a pack element while the call is generic;
@@ -409,31 +399,31 @@ impl MirRefinedBound {
 /// the requirement's dispatch symbol (`__trait_dispatch.name$ov$…`), which
 /// names it among the trait's overloads as upstream's witness name does.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirWitness {
+pub struct GetWitness {
     pub ty: Ty,
     pub trait_name: String,
     pub requirement: SymbolRef,
 }
 
-impl MirWitness {
+impl GetWitness {
     /// The requirement's source name ([`mojito_symbol::symbol::requirement_method`]).
     pub fn method(&self) -> &str {
         mojito_symbol::symbol::requirement_method(&self.requirement)
     }
 }
 
-/// The adaptation a `MirInstr::MethodCall` applies to its concrete result.
+/// The adaptation a `mojito.call_method` applies to its concrete result.
 ///
 /// `kind` is the checked adaptation and `constructor` the `__copyinit__` the
-/// copy it performs runs, as on `MirInstr::CopyValue`: none while the
-/// result's type records no such member.
+/// copy it performs runs, as on a `mojito.value_copy`: none while the result's
+/// type records no such member.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirResultAdapter {
+pub struct ResultAdapter {
     pub kind: mojito_checked::checked::CheckedResultAdapter,
     pub constructor: Option<SymbolRef>,
 }
 
-impl MirResultAdapter {
+impl ResultAdapter {
     /// The adapter the checked contract `kind` selects, its constructor not
     /// yet named.
     pub fn new(kind: mojito_checked::checked::CheckedResultAdapter) -> Box<Self> {

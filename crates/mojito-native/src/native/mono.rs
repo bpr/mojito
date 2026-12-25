@@ -35,7 +35,7 @@ use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_ir::{Const, MirClosureCapture};
+use mojito_ir::{ClosureCapture, Const};
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
 use mojito_symbol::symbol::InstanceArg;
@@ -440,7 +440,7 @@ pub(in crate::native) struct Specializer<'a> {
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
     /// The environment of each lifted body closed over in the instance being
     /// built.
-    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
+    closure_captures: HashMap<String, Vec<ClosureCapture>>,
     /// The bindings of the instance being specialized: an erased body
     /// forwarding its own binder as a callee's type argument
     /// (`hash[Self.H](key)`), or building a value argument from its own
@@ -497,7 +497,7 @@ enum InstanceState {
 #[derive(Default)]
 struct FunctionFrame {
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
+    closure_captures: HashMap<String, Vec<ClosureCapture>>,
     enclosing: Bindings,
 }
 

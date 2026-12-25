@@ -9,7 +9,6 @@ pub use mojito_dialect as dialect;
 pub use mojito_emit as emit;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
-pub use mojito_mir::mir;
 pub use mojito_module::module;
 pub use mojito_module::package as module_package;
 pub use mojito_native::native;

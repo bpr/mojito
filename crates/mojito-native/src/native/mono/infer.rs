@@ -7,9 +7,9 @@ use super::*;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// A call's receiver as [`Specializer::infer_call`] reads it: the facts
-/// a call holds, never its caller's body, so a call over MIR registers and
-/// a `kgen.call` over Pliron values bind alike.
+/// A call's receiver as [`Specializer::infer_call`] reads it: the facts a call
+/// holds, never its caller's body, so a call over registers and a `kgen.call`
+/// over Pliron values bind alike.
 #[derive(Clone)]
 pub(in crate::native) struct CallReceiver {
     /// The receiver operand's type.
@@ -48,7 +48,7 @@ impl Specializer<'_> {
         owner: &str,
         target: &str,
         receiver: Option<&CallReceiver>,
-        param_args: &[mojito_ir::MirParamArg],
+        param_args: &[mojito_ir::CallParamArg],
         instantiated: &[TyArg],
         scope: Option<&Bindings>,
         static_receiver: Option<&Ty>,

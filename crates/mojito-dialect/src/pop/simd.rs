@@ -1,20 +1,18 @@
 //! Upstream POP's SIMD vector ops (`POPOps.td`).
 //!
-//! They are `pop.simd.splat`, `pop.cast`, `pop.bitcast`,
-//! `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`,
-//! `pop.simd.insertelement`, `pop.simd.reduce_and`, and
-//! `pop.simd.reduce_or`, spelled with `_` for an inner `.` as Pliron's op
-//! names are identifiers (`pop.simd_splat`). Each takes and yields
-//! `!kgen.simd` lanes, as MIR's SIMD instructions take their vectors'
-//! storage. Upstream declares each `Pure`; each declares its MIR core
-//! row's effects ([`MemoryEffectsInterface`]), a lane read, a lane write,
-//! and a shuffle `MAY_TRAP` as MIR's rows keep a lane bound check.
+//! They are `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`,
+//! `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`,
+//! `pop.simd.reduce_and`, and `pop.simd.reduce_or`, spelled with `_` for an
+//! inner `.` as Pliron's op names are identifiers (`pop.simd_splat`). Each
+//! takes and yields `!kgen.simd` lanes. Upstream declares each `Pure`; here a
+//! lane read, a lane write, and a shuffle may trap
+//! ([`MemoryEffectsInterface`]), on a lane out of bounds.
 //!
 //! A width or dtype a template's parameter leaves open is judged by the
-//! instance that closes it, unless upstream's rule compares the two slots
-//! as they are spelled (a cast's widths, a shuffle's dtypes, a select's
-//! mask width). The family has no gap: each MIR form is the upstream op of
-//! its name, its operands upstream's types.
+//! instance that closes it, unless upstream's rule compares the two slots as
+//! they are spelled (a cast's widths, a shuffle's dtypes, a select's mask
+//! width). The family has no gap: each op is the upstream op of its name, its
+//! operands upstream's types.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -33,6 +31,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
@@ -57,8 +56,7 @@ pliron::dict_key!(
     "mask"
 );
 
-/// `pop.simd.splat`: its `!kgen.scalar` operand in every lane of its
-/// result. MIR's `simd.make` of one element.
+/// `pop.simd.splat`: its `!kgen.scalar` operand in every lane of its result.
 #[pliron_op(
     name = "pop.simd_splat",
     format,
@@ -120,8 +118,8 @@ impl Verify for SplatOp {
     }
 }
 
-/// `pop.cast`: its operand's lanes converted to its result's dtype, under
-/// its `fastmathFlags`. MIR's `simd.cast`.
+/// `pop.cast`: its operand's lanes converted to its result's dtype, under its
+/// `fastmathFlags`.
 #[pliron_op(
     name = "pop.cast",
     format,
@@ -184,8 +182,7 @@ impl Verify for CastOp {
     }
 }
 
-/// `pop.bitcast`: its operand's bits read as its result type. MIR's
-/// `simd.bitcast`.
+/// `pop.bitcast`: its operand's bits read as its result type.
 #[pliron_op(
     name = "pop.bitcast",
     format,
@@ -233,8 +230,7 @@ impl Verify for BitcastOp {
 }
 
 /// `pop.simd.shuffle`: result lane `i` is lane `mask[i]` of its first
-/// operand's lanes followed by its second's. MIR's two-operand
-/// `simd.shuffle`.
+/// operand's lanes followed by its second's.
 #[pliron_op(
     name = "pop.simd_shuffle",
     format,
@@ -339,8 +335,8 @@ impl Verify for ShuffleOp {
     }
 }
 
-/// `pop.simd.select`: lane `i` of its operand 1 where lane `i` of its
-/// `bool` operand 0 is set, else of its operand 2. MIR's `simd.select`.
+/// `pop.simd.select`: lane `i` of its operand 1 where lane `i` of its `bool`
+/// operand 0 is set, else of its operand 2.
 #[pliron_op(
     name = "pop.simd_select",
     format,
@@ -404,8 +400,8 @@ impl Verify for SimdSelectOp {
     }
 }
 
-/// `pop.simd.extractelement`: lane `position` of its vector, a
-/// `!kgen.scalar` of its dtype. MIR's `simd.extract`.
+/// `pop.simd.extractelement`: lane `position` of its vector, a `!kgen.scalar`
+/// of its dtype.
 #[pliron_op(
     name = "pop.simd_extractelement",
     format,
@@ -460,7 +456,7 @@ impl Verify for ExtractElementOp {
 }
 
 /// `pop.simd.insertelement`: its vector operand 0 with lane `position`
-/// (operand 2) replaced by its scalar operand 1. MIR's `simd.insert`.
+/// (operand 2) replaced by its scalar operand 1.
 #[pliron_op(
     name = "pop.simd_insertelement",
     format,
@@ -583,7 +579,7 @@ macro_rules! reduce_op {
             }
         }
 
-        simd_effects!($op, "simd.reduce");
+        simd_effects!($op, Effects::PURE);
 
         /// The reduction of one lane is that lane.
         #[op_interface_impl]
@@ -605,42 +601,42 @@ macro_rules! reduce_op {
     };
 }
 
-/// Declare `$op`'s effects, its core row `$mnemonic`'s.
+/// Declare `$op`'s effects, `$effects`.
 macro_rules! simd_effects {
-    ($op:ident, $mnemonic:literal) => {
+    ($op:ident, $effects:expr) => {
         #[op_interface_impl]
         impl MemoryEffectsInterface for $op {
-            fn core_mnemonic(&self) -> &'static str {
-                $mnemonic
+            fn effects(&self, _ctx: &Context) -> Effects {
+                $effects
             }
         }
 
         #[op_interface_impl]
         impl SideEffects for $op {
-            fn has_side_effects(&self, _ctx: &Context) -> bool {
-                side_effects(self.effects())
+            fn has_side_effects(&self, ctx: &Context) -> bool {
+                side_effects(self.effects(ctx))
             }
         }
     };
 }
 
-simd_effects!(SplatOp, "simd.make");
-simd_effects!(CastOp, "simd.cast");
-simd_effects!(BitcastOp, "simd.bitcast");
-simd_effects!(ShuffleOp, "simd.shuffle");
-simd_effects!(SimdSelectOp, "simd.select");
-simd_effects!(ExtractElementOp, "simd.extract");
-simd_effects!(InsertElementOp, "simd.insert");
+simd_effects!(SplatOp, Effects::PURE);
+simd_effects!(CastOp, Effects::PURE);
+simd_effects!(BitcastOp, Effects::PURE);
+simd_effects!(ShuffleOp, Effects::MAY_TRAP);
+simd_effects!(SimdSelectOp, Effects::PURE);
+simd_effects!(ExtractElementOp, Effects::MAY_TRAP);
+simd_effects!(InsertElementOp, Effects::MAY_TRAP);
 
 reduce_op!(
     /// `pop.simd.reduce_and`: the bitwise and of a vector's lanes, every
-    /// `bool` lane set. MIR's `simd.reduce and`.
+    /// `bool` lane set.
     ReduceAndOp,
     "pop.simd_reduce_and"
 );
 reduce_op!(
-    /// `pop.simd.reduce_or`: the bitwise or of a vector's lanes, some
-    /// `bool` lane set. MIR's `simd.reduce or`.
+    /// `pop.simd.reduce_or`: the bitwise or of a vector's lanes, some `bool`
+    /// lane set.
     ReduceOrOp,
     "pop.simd_reduce_or"
 );

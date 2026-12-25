@@ -20,9 +20,9 @@
 //! path reaches an exit, so a live set without it is unreached, which a
 //! join takes the other side over.
 //!
-//! The rules here read no MIR instruction: the dialects' `CheckLifetimes`
-//! reads its bodies' stores, roots, and owned values ([`StoredParts`],
-//! [`RootRules`]) and lays them out through one [`ValueSet`].
+//! The rules here read no op: the dialects' `CheckLifetimes` reads its bodies'
+//! stores, roots, and owned values ([`StoredParts`], [`RootRules`]) and lays
+//! them out through one [`ValueSet`].
 
 use crate::move_lattice::field_needs_drop;
 use crate::place::OwnedStep;

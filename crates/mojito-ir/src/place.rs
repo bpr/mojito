@@ -50,29 +50,29 @@ pub enum Proj {
     /// Payload of a checked `Variant` alternative.  The tag is static; runtime
     /// navigation traps if the active alternative differs.
     Variant(mojito_types::types::VariantIndex),
-    /// `rebind[Dest](place)`: the same storage addressed at `Dest`, the
-    /// step's `projection_tys` entry, as upstream's reference `rebind`
-    /// applies `kgen.rebind` to the pointer it returns. Storage, ownership,
-    /// and execution read through it ([`MirPlace::storage`]); the elaborator
-    /// judges and erases it, so concrete MIR never holds one.
+    /// `rebind[Dest](place)`: the same storage addressed at `Dest`, the step's
+    /// `projection_tys` entry, as upstream's reference `rebind` applies
+    /// `kgen.rebind` to the pointer it returns. Storage, ownership, and
+    /// execution read through it ([`Place::storage`]); the elaborator judges
+    /// and erases it, so concrete ops never hold one.
     Rebind,
-    /// Upstream's `lit.ref.struct.ger` at an index: the field of a struct
-    /// that is still a parameter, or at an index that is (a `comptime for`
-    /// variable), which `reflect[T].field_ref[idx](s)` designates. Its type
-    /// is the step's `projection_tys` entry, dependent on the index; the
-    /// elaborator closes it to [`Proj::Field`] per instance, so concrete MIR
-    /// never holds one.
+    /// Upstream's `lit.ref.struct.ger` at an index: the field of a struct that
+    /// is still a parameter, or at an index that is (a `comptime for`
+    /// variable), which `reflect[T].field_ref[idx](s)` designates. Its type is
+    /// the step's `projection_tys` entry, dependent on the index; the
+    /// elaborator closes it to [`Proj::Field`] per instance, so concrete ops
+    /// never hold one.
     FieldAt(mojito_types::param_expr::ParamExpr),
 }
 
 /// A writable location: a root variable plus a chain of projections
 /// (`p.items[i].x` = root `p`, proj `[Field("items"), Index(i), Field("x")]`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MirPlace {
+pub struct Place {
     pub root: VarId,
-    /// Checked type of the root slot before projections. `None` is permitted only
-    /// for compatibility HIR built without a `CheckedProgram`; production MIR
-    /// verification rejects it.
+    /// Checked type of the root slot before projections. `None` is permitted
+    /// only for compatibility HIR built without a `CheckedProgram`; the
+    /// emitter types every place it builds.
     pub root_ty: Option<Ty>,
     pub proj: Vec<Proj>,
     /// Result type after each corresponding projection in `proj`.
@@ -84,7 +84,7 @@ pub struct MirPlace {
     pub through: Option<VarId>,
 }
 
-impl MirPlace {
+impl Place {
     pub fn root(root: VarId, ty: Option<Ty>) -> Self {
         Self {
             root,
@@ -112,10 +112,6 @@ impl MirPlace {
             self.project(Proj::Rebind, dest.clone());
         }
         self
-    }
-
-    pub const fn is_typed(&self) -> bool {
-        self.root_ty.is_some() && self.ty.is_some() && self.proj.len() == self.projection_tys.len()
     }
 
     /// The type of the storage this place designates: its own, else its
@@ -186,7 +182,7 @@ impl MirPlace {
     }
 }
 
-/// One step of the path to an owned part of a slot ([`MirPlace::owned_path`]):
+/// One step of the path to an owned part of a slot ([`Place::owned_path`]):
 /// a field, or an element of compiler-private tuple storage.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OwnedStep {
@@ -195,14 +191,14 @@ pub enum OwnedStep {
 }
 
 /// Canonical, runtime-erased identity of an interior storage generation after
-/// stable checker owners have been mapped to MIR slots.
+/// stable checker owners have been mapped to slots.
 ///
 /// `Interior` path segments are invalidation domains; ordinary field/index
 /// segments retain field sensitivity.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
-pub struct MirInteriorOrigin {
+pub struct InteriorOrigin {
     pub root: VarId,
     pub path: Vec<OriginSeg>,
 }
@@ -221,34 +217,34 @@ pub struct MirInteriorOrigin {
 /// `ref` binding's slot holds one for its whole life: upstream's `ref`
 /// binding names an origin rather than borrowing exclusively.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MirLoan {
-    pub place: MirPlace,
+pub struct PlaceLoan {
+    pub place: Place,
     pub mutable: bool,
-    pub interior: Option<MirInteriorOrigin>,
+    pub interior: Option<InteriorOrigin>,
     pub shared: bool,
     pub setup: bool,
 }
 
-/// One captured place of a `MirInstr::MakeClosure`: a reference to it,
-/// which the lifted body takes as a leading reference parameter.
+/// One captured place of a `mojito.closure_make`: a reference to it, which the
+/// lifted body takes as a leading reference parameter.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MirClosureCapture {
-    pub place: MirPlace,
+pub struct ClosureCapture {
+    pub place: Place,
 }
 
 /// A static access to owner storage performed by a callable environment while
 /// executing a call. Origin paths deliberately retain abstract indices; the VM
 /// never interprets this metadata.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirCaptureAccess {
+pub struct CapturedAccess {
     pub root: VarId,
     pub path: Vec<OriginSeg>,
     pub access: mojito_types::origin::CaptureAccess,
 }
 
-/// The label of a `MirInstr::Loop`: upstream's string attribute, spelled
-/// as a number. Labels need not be unique; a labeled `break`/`continue`
-/// targets the nearest enclosing loop carrying it.
+/// The label of an `hlcf.loop`: upstream's string attribute, spelled as a
+/// number. Labels need not be unique; a labeled `break`/`continue` targets the
+/// nearest enclosing loop carrying it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LoopLabel(pub u32);
 
@@ -269,24 +265,23 @@ impl LoopLabel {
     pub const PARAM_FOR_OUTER: Self = Self(u32::MAX - 1);
 }
 
-/// The label of a `MirInstr::Try`: `LowerSemanticCF`'s `try<N>`, spelled
-/// as a number. A `MirTerm::TryRaise` carrying it raises to the nearest
-/// enclosing `try` carrying it whose body holds the raise.
+/// The label of a `lit.try`: `LowerSemanticCF`'s `try<N>`, spelled as a
+/// number. A `lit.try_raise` carrying it raises to the nearest enclosing `try`
+/// carrying it whose body holds the raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TryLabel(pub u32);
 
 /// The executable capability a `MakeRef` of the complete typed `place`
 /// produces.
 ///
-/// A projection through an existing capability preserves that
-/// capability's permission; borrowing ordinary storage creates a new handle
-/// with the requested permission (mutable for legacy unchecked HIR).
-/// `binds_root` says whether the root slot is a `ref` binding
-/// (MIR's `MirFunction::binds_reference`): only then is a reference-typed root
-/// an existing capability, as upstream decides from the declaration; any
+/// A projection through an existing capability preserves that capability's
+/// permission; borrowing ordinary storage creates a new handle with the
+/// requested permission (mutable for legacy unchecked HIR). `binds_root` says
+/// whether the root slot is a `ref` binding: only then is a reference-typed
+/// root an existing capability, as upstream decides from the declaration; any
 /// other root is ordinary storage, a reference value among them.
-pub fn mir_place_handle_ty(
-    place: &MirPlace,
+pub fn place_handle_ty(
+    place: &Place,
     binds_root: bool,
     requested: Option<Mutability>,
 ) -> Option<Ty> {
@@ -329,13 +324,13 @@ pub fn mir_place_handle_ty(
 /// Whether the storage `place` designates holds a reference that a read
 /// goes through and a borrow forwards.
 ///
-/// It is MIR's form of the checker's `place_reference_storage`, decided
-/// from the binding as upstream decides it: a whole root holds one when it
-/// is a `ref` binding (`binds_root`, upstream's `!lit.ref` binding) and the
-/// place designates its slot, of reference type, rather than the referent
-/// read through it. No member or element holds one by declaration: a
-/// `!lit.ref` field holds a reference value.
-pub fn place_holds_reference(place: &MirPlace, binds_root: bool) -> bool {
+/// It is the emitted form of the checker's `place_reference_storage`, decided
+/// from the binding as upstream decides it: a whole root holds one when it is
+/// a `ref` binding (`binds_root`, upstream's `!lit.ref` binding) and the place
+/// designates its slot, of reference type, rather than the referent read
+/// through it. No member or element holds one by declaration: a `!lit.ref`
+/// field holds a reference value.
+pub fn place_holds_reference(place: &Place, binds_root: bool) -> bool {
     binds_root
         && place.proj.is_empty()
         && place
@@ -350,7 +345,7 @@ pub fn place_holds_reference(place: &MirPlace, binds_root: bool) -> bool {
 /// holds as a `ref` binding ([`place_holds_reference`]), which a call
 /// forwards rather than addresses again.
 #[must_use]
-pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
+pub fn place_value_ty(place: &Place, binds_root: bool) -> Option<&Ty> {
     let ty = place.ty.as_ref()?;
     Some(match ty.kind() {
         TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
@@ -358,12 +353,12 @@ pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
     })
 }
 
-/// How a `ref` binding lends the reference it holds ([`stored_handle`]):
-/// a `ref.make` of `place`, the binding's slot reached through itself,
+/// How a `ref` binding lends the reference it holds ([`stored_handle`]): a
+/// `mojito.ref_make` of `place`, the binding's slot reached through itself,
 /// typed `handle` is the binding's own handle.
 #[derive(Clone, Debug)]
 pub struct StoredHandle {
-    pub place: MirPlace,
+    pub place: Place,
     pub handle: Ty,
 }
 
@@ -376,7 +371,7 @@ pub struct StoredHandle {
 /// alias's read forms it, and lends its own handle as mutable as
 /// `mutability`.
 pub fn stored_handle(
-    place: &MirPlace,
+    place: &Place,
     binds_root: bool,
     mutability: Mutability,
 ) -> Option<StoredHandle> {
@@ -385,7 +380,7 @@ pub fn stored_handle(
     }
     let mut handle_place = place.clone();
     handle_place.through = place.through.or(Some(place.root));
-    let handle = mir_place_handle_ty(&handle_place, binds_root, Some(mutability))?;
+    let handle = place_handle_ty(&handle_place, binds_root, Some(mutability))?;
     Some(StoredHandle {
         place: handle_place,
         handle,
@@ -395,8 +390,8 @@ pub fn stored_handle(
 /// The type of the mutable reference a `deinit` call consumes `place`,
 /// of type `ty`, through; `binds_root` says whether its root is a `ref`
 /// binding.
-pub fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
-    mir_place_handle_ty(place, binds_root, Some(Mutability::Mutable)).unwrap_or_else(|| {
+pub fn consumed_place_handle(place: &Place, binds_root: bool, ty: Ty) -> Ty {
+    place_handle_ty(place, binds_root, Some(Mutability::Mutable)).unwrap_or_else(|| {
         TyKind::Ref(RefTy {
             referent: ty,
             origin: Origin::Untracked { mutable: true },
@@ -409,4 +404,4 @@ pub fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
 
 /// A place's types are shared handles, so a place is its two lists and a
 /// few words.
-const _: () = assert!(std::mem::size_of::<MirPlace>() <= 80);
+const _: () = assert!(std::mem::size_of::<Place>() <= 80);

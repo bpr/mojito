@@ -1,7 +1,7 @@
 mod module_ops;
 
 use mojito::ct::CtValue;
-use mojito::dialect::export::mir_ordered_ops;
+use mojito::dialect::export::ordered_ops;
 use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::Context;
@@ -50,7 +50,7 @@ fn nested_bodies_named(ctx: &Context, module: ModuleOp) -> usize {
     let names = module_ops::names(ctx, module);
     module_ops::functions(ctx, module)
         .into_iter()
-        .flat_map(|(_, function)| mir_ordered_ops(ctx, function))
+        .flat_map(|(_, function)| ordered_ops(ctx, function))
         .filter_map(|op| Operation::get_op::<CallOp>(op, ctx)?.callee(ctx))
         .filter(|callee| callee.symbol == "g" || callee.symbol == "apply")
         .flat_map(|callee| {

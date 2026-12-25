@@ -37,7 +37,7 @@ use mojito_ir::origin_loans::{
     reference_loan_mutable, reference_origin_places,
 };
 use mojito_ir::slots::CALL_REF_SLOT;
-use mojito_ir::{MirLoan, MirPlace, Proj};
+use mojito_ir::{Place, PlaceLoan, Proj};
 use mojito_types::origin::{OriginPlace, OwnerId, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
@@ -132,7 +132,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (call, node): (&HirExpr, &CheckedExpr),
         step: &ReflectedFieldStep,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(argument) = call.children.first() else {
             return self.refuse("reference.address");
         };
@@ -183,7 +183,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         expression: &HirExpr,
         (setup, written): (bool, bool),
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some((reference, call)) = self.read_reference(expression) else {
             return self.refuse("place.reference_result");
         };
@@ -212,7 +212,7 @@ impl<'a> Emitter<'a> {
         (call, node): (&HirExpr, &CheckedExpr),
         (reference, handle): (&RefTy, Value),
         (setup, written, awaited): (bool, bool, bool),
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let setup = setup || awaited;
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
@@ -237,8 +237,8 @@ impl<'a> Emitter<'a> {
             let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, None) else {
                 continue;
             };
-            loans.push(MirLoan {
-                place: MirPlace::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
+            loans.push(PlaceLoan {
+                place: Place::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
                 mutable: reference_loan_mutable(&reference.mutability, written),
                 interior: interior_path(&canonical),
                 shared,
@@ -272,8 +272,8 @@ impl<'a> Emitter<'a> {
             && let Some(receiver) = receiver
             && !loans.iter().any(|loan| loan.place.root == receiver.root)
         {
-            loans.push(MirLoan {
-                place: MirPlace::root(receiver.root, self.slot_tys.get(&receiver.root).cloned()),
+            loans.push(PlaceLoan {
+                place: Place::root(receiver.root, self.slot_tys.get(&receiver.root).cloned()),
                 mutable: false,
                 interior: None,
                 shared: false,
@@ -287,7 +287,7 @@ impl<'a> Emitter<'a> {
         if awaited {
             self.begin_awaited_setup_read(ctx, node.id);
         }
-        let mut place = MirPlace::root(slot, Some(storage_ty));
+        let mut place = Place::root(slot, Some(storage_ty));
         place.ty = Some(reference.referent.clone());
         place.through = Some(slot);
         Ok(place)
@@ -433,10 +433,10 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .find(|(_, place)| place.root == canonical.root)
                 .map_or_else(
-                    || MirPlace::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
+                    || Place::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
                     |(_, place)| place.clone(),
                 );
-            loans.push(MirLoan {
+            loans.push(PlaceLoan {
                 place,
                 mutable,
                 interior: interior_path(&canonical),

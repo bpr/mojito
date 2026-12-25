@@ -32,7 +32,7 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_hir::hir::HirExpr;
-use mojito_ir::MirParamArg;
+use mojito_ir::CallParamArg;
 use mojito_ir::call_bindings::reads_receiver_by_value;
 use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
 use mojito_ir::call_defaults::DefaultBindings;
@@ -583,7 +583,7 @@ impl<'a> Emitter<'a> {
                 if argument.operand.is_some() && argument.operand == index_location {
                     passed = Some((position, declaration));
                 }
-                arguments.push(MirParamArg {
+                arguments.push(CallParamArg {
                     name: name.clone(),
                     value: None,
                     expr: None,

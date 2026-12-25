@@ -1,11 +1,11 @@
 //! Upstream LIT's function metadata, `#lit.fn_origin_metadata`
-//! (`LITAttrs.td`): a function type's captured origins, with the
-//! reference contracts and loan transfers MIR keeps beside them.
+//! (`LITAttrs.td`): a function type's captured origins, with the reference
+//! contracts and loan transfers Mojito keeps beside them.
 //!
-//! Upstream's metadata holds `numImplicitOriginDecls`, `captureOrigins`,
-//! and the access promises (`definesInteriorOrigins`,
-//! `nestedOriginAccess`, `accessSets`). MIR keeps the captures as
-//! upstream does; the rest of [`FnOriginMetadata`] is MIR's own:
+//! Upstream's metadata holds `numImplicitOriginDecls`, `captureOrigins`, and
+//! the access promises (`definesInteriorOrigins`, `nestedOriginAccess`,
+//! `accessSets`). The captures are upstream's; the rest of
+//! [`FnOriginMetadata`] is Mojito's own:
 //!
 //! - A `ref` argument's or result's contract ([`PayloadRefSig`]) names
 //!   argument slots, where upstream types the argument `!lit.ref<T, o>`
@@ -33,7 +33,7 @@ use crate::types::{ExportContext, PayloadAddressSpace, export_type, import_type}
 /// One contract origin's node in a Pliron context.
 pub type SigKey = Uniqued<SigPayload>;
 
-/// `#lit.fn_origin_metadata`: the captures, with MIR's reference contracts
+/// `#lit.fn_origin_metadata`: the captures, with Mojito's reference contracts
 /// and loan transfers.
 #[format(
     "`<` $environment `, [` vec($ref_args, CharSpace(`,`)) `], ` $ref_result `, [` vec($transfers, CharSpace(`,`)) `]>`"
@@ -206,8 +206,8 @@ pub struct PayloadRefSig {
     pub address_space: PayloadAddressSpace,
 }
 
-/// A contract's mutability ([`SigMutability`]). A `Bool` binder is named
-/// by its declared index, as MIR names it.
+/// A contract's mutability ([`SigMutability`]). A `Bool` binder is named by
+/// its declared index.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadSigMutability {
@@ -268,9 +268,9 @@ impl PayloadTransfer {
     }
 }
 
-/// A contract origin ([`SigOrigin`]), one variant per form MIR keeps
-/// apart. Its roots name argument slots, where upstream's name the
-/// function's origin declarations.
+/// A contract origin ([`SigOrigin`]), one variant per form Mojito keeps apart.
+/// Its roots name argument slots, where upstream's name the function's origin
+/// declarations.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum SigPayload {

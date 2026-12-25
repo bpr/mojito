@@ -2,9 +2,8 @@
 //!
 //! It is the value's `def[...]` type at the arguments the check solved, as
 //! upstream's `#kgen.bind_params` instantiates a generator's signature. The
-//! call's op carries it, so the emitter derives it
-//! here ([`call_instantiation`]), and MIR's verifier derives it again to
-//! check what a call carries.
+//! call's op carries it, so the emitter derives it here
+//! ([`call_instantiation`]), and the elaborator again where it binds one.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -102,13 +101,13 @@ pub fn instantiate_generic_callable_contract(
 
 /// Ensure each symbolic dependent index is owned by an explicit enclosing
 /// value-parameter binder, and that every parameter expression a type carries
-/// may cross into MIR at all.
+/// may cross into the ops at all.
 ///
-/// This permits generic MIR to remain symbolic
-/// while rejecting a misspelled or escaped index name, an out-of-range or
-/// mistyped signature slot, and an unknown or unbound parameter before
-/// wildcard compatibility could hide it. The binders in `enclosing`, which
-/// the declaration owning the body declares, bind too.
+/// This permits generic ops to remain symbolic while rejecting a misspelled or
+/// escaped index name, an out-of-range or mistyped signature slot, and an
+/// unknown or unbound parameter before wildcard compatibility could hide it.
+/// The binders in `enclosing`, which the declaration owning the body declares,
+/// bind too.
 pub fn validate_dependent_bindings_in<S: BuildHasher>(
     ty: &Ty,
     enclosing: &HashSet<String, S>,
@@ -130,9 +129,9 @@ pub fn validate_dependent_bindings_in<S: BuildHasher>(
         }
         let finding = match expr.kind() {
             ParamKind::Hole { .. } => {
-                Some("an unknown or unbound parameter cannot cross into MIR".to_string())
+                Some("an unknown or unbound parameter cannot be emitted".to_string())
             }
-            ParamKind::Unsolved => Some("an unsolved parameter cannot cross into MIR".to_string()),
+            ParamKind::Unsolved => Some("an unsolved parameter cannot be emitted".to_string()),
             ParamKind::IndexRef { depth, index } => {
                 let slot = frames
                     .len()

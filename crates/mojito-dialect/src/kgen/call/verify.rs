@@ -46,7 +46,7 @@ use mojito_ir::call_contract::{
 use mojito_ir::call_defaults::replace_abstract_self;
 use mojito_ir::callable_contract::instantiate_generic_callable_contract;
 use mojito_ir::type_facts::types_compatible;
-use mojito_ir::{MirParamArg, MirWitness};
+use mojito_ir::{CallParamArg, GetWitness};
 use mojito_symbol::symbol::{
     callable_contract_target, callable_requirement_target, is_overload_of,
     is_trait_dispatch_symbol, requirement_method, split_method_symbol,
@@ -458,7 +458,7 @@ impl<'a> Call<'a> {
         let mut supplied = vec![false; decls.len()];
         for index in named
             .iter()
-            .filter_map(|argument: &MirParamArg| argument.declaration_index(decls))
+            .filter_map(|argument: &CallParamArg| argument.declaration_index(decls))
         {
             if std::mem::replace(&mut supplied[index], true) && !is_pack(&decls[index]) {
                 return self.refuse(&format!(
@@ -879,7 +879,7 @@ impl CallUses<'_> {
         let Some(call) = Call::of(self.ctx, self.params, &op, &callee.witness_name) else {
             return Ok(());
         };
-        let MirWitness {
+        let GetWitness {
             trait_name,
             requirement,
             ..

@@ -1,24 +1,22 @@
 //! The gaps of the variant ops.
 //!
 //! - `mojito.variant_tag` ([`VariantTagOp`]) is the active case's index an
-//!   `enum`'s storage reads. An `enum`'s storage is the intrinsic
-//!   `Variant` whose `get_discriminant()` MIR lowers to `variant.tag`.
-//!   Upstream's storage is a library struct beside an explicit
-//!   `__EnumTag[n]` field, which its `get_discriminant` reads through a
-//!   `kgen.struct.gep` and a `pop.load`, so no upstream op reads a
-//!   `!kgen.variant` value's discriminant (R1408).
+//!   `enum`'s storage reads. An `enum`'s storage is the intrinsic `Variant`
+//!   whose `get_discriminant()` it is. Upstream's storage is a library struct
+//!   beside an explicit `__EnumTag[n]` field, which its `get_discriminant`
+//!   reads through a `kgen.struct.gep` and a `pop.load`, so no upstream op
+//!   reads a `!kgen.variant` value's discriminant (R1408).
 //! - `mojito.variant_take` ([`VariantTakeOp`]) moves a payload out of a
-//!   consumed variant register, MIR's `variant.take`. Upstream's
-//!   `_VariantStorage.unwrap` takes it from the storage's memory, a
-//!   `pop.load` through `pop.variant.bitcast`.
-//! - `mojito.variant_copy` ([`VariantCopyOp`]) is a fresh variant holding
-//!   a copy of its operand's payload, MIR's `variant.copy`. Upstream's
+//!   consumed variant register. Upstream's `_VariantStorage.unwrap` takes it
+//!   from the storage's memory, a `pop.load` through `pop.variant.bitcast`.
+//! - `mojito.variant_copy` ([`VariantCopyOp`]) is a fresh variant holding a
+//!   copy of its operand's payload. Upstream's
 //!   `_DefaultVariantStorage.__init__(copy=)` stores the discriminant and
 //!   copies the payload in place through `pop.variant.bitcast`.
 //! - `mojito_constructor` ([`ATTR_KEY_MOJITO_CONSTRUCTOR`]) is the member a
-//!   `kgen.variant_create` or a `mojito.variant_copy` runs over the
-//!   payload, MIR's `constructor`. Upstream runs it on the storage's
-//!   memory, and its `kgen.variant.create` moves by bits.
+//!   `kgen.variant_create` or a `mojito.variant_copy` runs over the payload.
+//!   Upstream runs it on the storage's memory, and its `kgen.variant.create`
+//!   moves by bits.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -35,7 +33,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::{EffectRule, Effects, core_op};
+use mojito_ir::effects::Effects;
 use mojito_types::types::Ty;
 
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -79,13 +77,9 @@ pub fn constructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> 
         .cloned()
 }
 
-/// What `op`, standing for the MIR form `mnemonic` whose core row's
-/// effects follow from its constructor, may do: the row's effects, and a
-/// call when it names a constructor.
-pub fn constructor_effects(ctx: &Context, op: Ptr<Operation>, mnemonic: &str) -> Effects {
-    let Some(EffectRule::Constructor(effects)) = core_op(mnemonic).map(|row| row.effects) else {
-        return Effects::ANY;
-    };
+/// What `op`, which may name a constructor, may do: `effects`, and a call
+/// besides when it names one.
+pub fn constructor_effects(ctx: &Context, op: Ptr<Operation>, effects: Effects) -> Effects {
     if constructor(ctx, op).is_some() {
         effects.with(Effects::CALLS)
     } else {
@@ -93,8 +87,8 @@ pub fn constructor_effects(ctx: &Context, op: Ptr<Operation>, mnemonic: &str) ->
     }
 }
 
-/// `mojito.variant_tag`: the index of the case the `!kgen.variant`
-/// operand holds, an `Int`, as MIR's `variant.tag` reads it.
+/// `mojito.variant_tag`: the index of the case the `!kgen.variant` operand
+/// holds, an `Int`.
 #[pliron_op(
     name = "mojito.variant_tag",
     format,
@@ -117,20 +111,19 @@ impl VariantTagOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantTagOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "variant.tag"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for VariantTagOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// VT1 and VT2, MIR's rule: the operand is a `!kgen.variant` and the result
-/// an `Int`.
+/// VT1 and VT2: the operand is a `!kgen.variant` and the result an `Int`.
 impl Verify for VariantTagOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let operand = self.get_operand(ctx).get_type(ctx);
@@ -185,20 +178,20 @@ impl VariantTakeOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for VariantTakeOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "variant.take"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::READS.with(Effects::WRITES)
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for VariantTakeOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 
-/// VK1 to VK4, MIR's rule: the operand is a `!kgen.variant`, and a known
-/// index is in bounds and selects the result's type.
+/// VK1 to VK4: the operand is a `!kgen.variant`, and a known index is in
+/// bounds and selects the result's type.
 impl Verify for VariantTakeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let variant = self.get_operand(ctx).get_type(ctx);
@@ -225,8 +218,7 @@ pub struct VariantCopyOp;
 
 impl VariantCopyOp {
     /// A copy of `variant`, which holds alternative `index`, its payload
-    /// copied by `copied_by`, the `__copyinit__` MIR names, typed
-    /// `result`.
+    /// copied by `copied_by`, the `__copyinit__` it names, typed `result`.
     pub fn new(
         ctx: &mut Context,
         variant: Value,
@@ -245,15 +237,17 @@ impl VariantCopyOp {
         gep_index(ctx, self.get_operation())
     }
 
-    /// The `__copyinit__` that copies the payload, when MIR names one.
+    /// The `__copyinit__` that copies the payload, when the op names one.
     pub fn constructor(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
         constructor(ctx, self.get_operation())
     }
+}
 
-    /// What the copy may do, by MIR's `variant.copy` core row: it reads,
-    /// and calls the constructor it names.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        constructor_effects(ctx, self.get_operation(), "variant.copy")
+/// The copy reads, and calls the constructor it names.
+#[op_interface_impl]
+impl MemoryEffectsInterface for VariantCopyOp {
+    fn effects(&self, ctx: &Context) -> Effects {
+        constructor_effects(ctx, self.get_operation(), Effects::READS)
     }
 }
 
@@ -264,8 +258,8 @@ impl SideEffects for VariantCopyOp {
     }
 }
 
-/// VY1 to VY3, MIR's rule: the operand is a `!kgen.variant`, a known index
-/// is in bounds, and the copy is of the operand's type.
+/// VY1 to VY3: the operand is a `!kgen.variant`, a known index is in bounds,
+/// and the copy is of the operand's type.
 impl Verify for VariantCopyOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let variant = self.get_operand(ctx).get_type(ctx);

@@ -1,18 +1,18 @@
 //! The seal: the checked tables composed from the check's emitted nodes.
 //!
 //! Each emitted node holds the op its syntax gave it at allocation and the
-//! facts the check set on it afterwards. The seal composes the two into the
-//! op upstream's emitter would have left final: a call's parameters
-//! regrouped as its binder laid them out, a subscript's key and a type
-//! value's type from their facts, a loop's iteration protocol, a
-//! destructuring's per-element extraction, and an augmented store's
-//! in-place call from its operands' facts, a store's write effects, a declaration's symbol and signature from
+//! facts the check set on it afterwards. The seal composes the two into the op
+//! upstream's emitter would have left final: a call's parameters regrouped as
+//! its binder laid them out, a subscript's key and a type value's type from
+//! their facts, a loop's iteration protocol, a destructuring's per-element
+//! extraction, and an augmented store's in-place call from its operands'
+//! facts, a store's write effects, a declaration's symbol and signature from
 //! its sites, a `match`'s and a `case`'s plan, and the check's desugars
-//! spliced into every body. A spelled sugar's position holds its
-//! construction. Nodes are numbered post-order, each operand before the op
-//! that names it, in the order [`CheckedOp::map_operands`] visits them, and
-//! a node reached twice is sealed twice: HIR, MIR, and the package read the
-//! ids in that order.
+//! spliced into every body. A spelled sugar's position holds its construction.
+//! Nodes are numbered post-order, each operand before the op that names it, in
+//! the order [`CheckedOp::map_operands`] visits them, and a node reached twice
+//! is sealed twice: the HIR, the ops, and the package read the ids in that
+//! order.
 
 use super::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedStmt, Unsealed, substituted};
 use crate::checked::{

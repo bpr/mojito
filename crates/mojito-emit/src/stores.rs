@@ -18,7 +18,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{Const, MirPlace, place_holds_reference, place_value_ty};
+use mojito_ir::{Const, Place, place_holds_reference, place_value_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 
@@ -66,7 +66,7 @@ pub struct OpenSetter<'e, 'n> {
 /// once for both accessors, and the place the receiver was read from.
 pub struct SubscriptDLValue {
     receiver: Value,
-    place: Option<MirPlace>,
+    place: Option<Place>,
     indexes: Vec<(CheckedNodeId, CheckedCallArgumentSource, Value, Held)>,
 }
 
@@ -282,7 +282,7 @@ impl<'a> Emitter<'a> {
         (target, node): (&HirExpr, &CheckedExpr),
         lvalue: &SubscriptDLValue,
         (getter, element): (&CheckedCallContract, &Ty),
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let (written, sources) = self.adapted_indexes(ctx, target, lvalue, (getter, None))?;
         let shape = self.accessor_shape(target, (node, getter), &sources)?;
         let call = AccessorCall {
@@ -304,7 +304,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.call_result_slot(ctx, current, (reg, element))?;
-        Ok(MirPlace::root(slot, Some(element.clone())))
+        Ok(Place::root(slot, Some(element.clone())))
     }
 
     /// Store `element` back into `lvalue`, subscript `target`'s, whose core
@@ -319,7 +319,7 @@ impl<'a> Emitter<'a> {
         (target, node): (&HirExpr, &CheckedExpr),
         lvalue: &SubscriptDLValue,
         (getter, setter): (&CheckedCallContract, &CheckedCallContract),
-        element: &MirPlace,
+        element: &Place,
     ) -> Result<(), EmitError> {
         let (object, ..) = self.subscript_operands(node)?;
         let Some(object) = child(target, object) else {
@@ -412,7 +412,7 @@ impl<'a> Emitter<'a> {
         (target, node): (&HirExpr, &CheckedExpr),
         plan: &CheckedSubscriptStore,
         written: bool,
-    ) -> Result<MirPlace, EmitError> {
+    ) -> Result<Place, EmitError> {
         let Some(reference) = node
             .op
             .selected_call()
@@ -675,7 +675,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let held = self.call_result_slot(ctx, value, (reg, &ty))?;
-        let place = MirPlace::root(held, Some(ty));
+        let place = Place::root(held, Some(ty));
         self.receiver_of_place(ctx, &place, (&location, node), Some(Mutability::Immutable))
     }
 
@@ -1010,7 +1010,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         operand: &HirExpr,
         (first, source): (Option<&CheckedCallContract>, CheckedCallArgumentSource),
-    ) -> Result<(Value, MirPlace), EmitError> {
+    ) -> Result<(Value, Place), EmitError> {
         let Some(node) = self.tables.expression(operand.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -1044,7 +1044,7 @@ impl<'a> Emitter<'a> {
     pub fn reload(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let binds_root = self.ref_bindings.contains(&place.root);
@@ -1246,7 +1246,7 @@ impl<'a> Emitter<'a> {
 /// call-result slot, or a destructured one, which no slot holds.
 #[derive(Clone, Copy)]
 enum StoredElement<'p> {
-    Slot(&'p MirPlace),
+    Slot(&'p Place),
     Value(Value),
 }
 
@@ -1259,8 +1259,8 @@ enum Held {
     No,
     Reference,
     Loaded,
-    Place(MirPlace),
-    Collected(MirPlace),
+    Place(Place),
+    Collected(Place),
 }
 
 /// How mutable a reference to the place of an index typed `ty` `contract`

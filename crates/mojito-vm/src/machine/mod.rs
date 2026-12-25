@@ -5,12 +5,12 @@
 //! `kgen.func` ops, into `load.rs`'s frames, blocks, and region ops), and
 //! reads no IR once a program is loaded.
 //!
-//! A register holds the bytes of its MIR type's layout in its frame's
-//! register block, and an op reads it through its static type, never a
-//! runtime tag. An op no corpus program or library body spells is
-//! `RuntimeError::Unsupported("vm: <op>")` when control reaches it. The
-//! one engine runs programs and the elaborator's compile-time
-//! applications alike. See `docs/symbol-map.md`.
+//! A register holds the bytes of its type's layout in its frame's register
+//! block, and an op reads it through its static type, never a runtime tag. An
+//! op no corpus program or library body spells is
+//! `RuntimeError::Unsupported("vm: <op>")` when control reaches it. The one
+//! engine runs programs and the elaborator's compile-time applications alike.
+//! See `docs/symbol-map.md`.
 
 mod access;
 mod comptime;
@@ -65,10 +65,10 @@ pub struct VmBackend {
     texts: HashMap<Vec<u8>, u64>,
     /// The libc callees' descriptors, streams, `errno`, and environment.
     host: host::Host,
-    /// The type each heap and compile-time allocation was made to hold,
-    /// by allocation id: the element its `mjrt_alloc` result points at,
-    /// or the value `store_to_mem` or a compile-time argument stored. A
-    /// frozen pointer reads the allocation at it.
+    /// The type each heap and compile-time allocation was made to hold, by
+    /// allocation id: the element its `mjrt_alloc` result points at, or the
+    /// value `mojito.store_to_mem` or a compile-time argument stored. A frozen
+    /// pointer reads the allocation at it.
     held: HashMap<u64, mojito_types::types::Ty>,
     /// The fuel a compile-time evaluation running on the engine has left,
     /// `None` at run time.
@@ -760,10 +760,10 @@ impl VmBackend {
         Ok(true)
     }
 
-    /// The function `call.indirect` through the callable in `callee`
-    /// calls, and what binds each of its parameter slots: its `out self`
-    /// when it is an initializer, the address each environment entry
-    /// holds, then each operand, as the callee binds it.
+    /// The function `kgen.call_indirect` through the callable in `callee`
+    /// calls, and what binds each of its parameter slots: its `out self` when
+    /// it is an initializer, the address each environment entry holds, then
+    /// each operand, as the callee binds it.
     fn indirect(
         &self,
         loaded: &LoadedProgram,
@@ -1278,16 +1278,16 @@ fn copy(registers: &mut Block, src: Slot, dest: Slot) -> Result<(), RuntimeError
     Ok(())
 }
 
-/// Whether `op` computes over a register holding no value in some byte,
-/// in which case its results now hold none and it must not run, as LLVM's
-/// poison propagates through an operation instead of trapping: optimized
-/// MIR computes speculatively (an `Optional`'s payload selected before the
-/// loop tests it, a raising call's result added to before the raise is
-/// tested). A use whose undefined operand is undefined behavior natively
-/// traps instead: an integer division by an undefined divisor, an access
-/// through an undefined address, and an undefined operand of a heap or
-/// host call. An op that only moves a value (a copy, an extraction, an
-/// assembly, a store, a call's operand) carries its init mask.
+/// Whether `op` computes over a register holding no value in some byte, in
+/// which case its results now hold none and it must not run, as LLVM's poison
+/// propagates through an operation instead of trapping: optimized ops compute
+/// speculatively (an `Optional`'s payload selected before the loop tests it, a
+/// raising call's result added to before the raise is tested). A use whose
+/// undefined operand is undefined behavior natively traps instead: an integer
+/// division by an undefined divisor, an access through an undefined address,
+/// and an undefined operand of a heap or host call. An op that only moves a
+/// value (a copy, an extraction, an assembly, a store, a call's operand)
+/// carries its init mask.
 fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
     let held = |slot: Slot| registers.holds(slot);
     let lanes = |slots: &[LaneSlot]| slots.iter().all(|lane| held(lane.lanes()));

@@ -82,7 +82,7 @@ impl Specializer<'_> {
         owner: &str,
         receiver: &CallReceiver,
         site: MethodCallSite<'_>,
-        param_args: &mut [mojito_ir::MirParamArg],
+        param_args: &mut [mojito_ir::CallParamArg],
         instantiated: &[TyArg],
     ) -> Result<Option<ResolvedMethod>, MonoError> {
         // A borrowed receiver dispatches on its referent.

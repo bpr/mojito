@@ -1,4 +1,5 @@
-//! The lane ops: `simd.*`, `llvm.intrinsic`, `builtin.cast`, and
+//! The lane ops: `pop.simd_*`, `pop.call_llvm_intrinsic`,
+//! `pop.cast_to_builtin`, `pop.cast_from_builtin`, and
 //! `is_run_in_comptime_interpreter`, decoded when a function loads and run
 //! over the register block's bytes at the native layout.
 //!
@@ -18,7 +19,7 @@ use mojito_types::mlir::{Lane, SimdReduction};
 use mojito_types::types::{LaneMask, Ty, TyKind};
 
 impl Loader<'_> {
-    /// `simd.make` of `elements` into `dest`: one element per lane, or
+    /// `pop.simd_splat` of `elements` into `dest`: one element per lane, or
     /// one element in every lane.
     pub(super) fn decode_splat(
         &self,
@@ -44,7 +45,7 @@ impl Loader<'_> {
         Ok(Op::Splat { elements, dest })
     }
 
-    /// `simd.cast` of `value` into `dest`, lane by lane.
+    /// `pop.cast` of `value` into `dest`, lane by lane.
     pub(super) fn decode_simd_cast(
         &self,
         dest: Reg,
@@ -56,7 +57,7 @@ impl Loader<'_> {
         Ok(Op::Cast { a, dest })
     }
 
-    /// `simd.bitcast` of `value` into `dest`, which hold as many bits.
+    /// `pop.bitcast` of `value` into `dest`, which hold as many bits.
     pub(super) fn decode_simd_bitcast(
         &self,
         dest: Reg,
@@ -75,7 +76,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `simd.shuffle` into `dest` of the lanes of `sources`, laid end to
+    /// `pop.simd_shuffle` into `dest` of the lanes of `sources`, laid end to
     /// end, by the closed `mask`.
     pub(super) fn decode_shuffle(
         &self,
@@ -106,7 +107,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `simd.select` into `dest` of `[mask, on_true, on_false]`, by the
+    /// `pop.simd_select` into `dest` of `[mask, on_true, on_false]`, by the
     /// `bool` vector `mask`.
     pub(super) fn decode_lane_select(
         &self,
@@ -126,7 +127,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `simd.extract` of lane `index` of `value` into `dest`.
+    /// `pop.simd_extractelement` of lane `index` of `value` into `dest`.
     pub(super) fn decode_lane_extract(
         &self,
         dest: Reg,
@@ -141,7 +142,8 @@ impl Loader<'_> {
         })
     }
 
-    /// `simd.insert` of `element` at lane `index` of `value` into `dest`.
+    /// `pop.simd_insertelement` of `element` at lane `index` of `value` into
+    /// `dest`.
     pub(super) fn decode_lane_insert(
         &self,
         dest: Reg,
@@ -166,7 +168,7 @@ impl Loader<'_> {
         })
     }
 
-    /// `simd.reduce` by `op` of the integer or `bool` vector `value` into
+    /// `pop.simd_reduce_*` by `op` of the integer or `bool` vector `value` into
     /// `dest`.
     pub(super) fn decode_reduce(
         &self,
@@ -186,8 +188,8 @@ impl Loader<'_> {
         })
     }
 
-    /// `llvm.intrinsic` over `args` of the intrinsic the name constant
-    /// `intrinsic` names, its result into `dest`.
+    /// `pop.call_llvm_intrinsic` over `args` of the intrinsic the name
+    /// constant `intrinsic` names, its result into `dest`.
     pub(super) fn decode_intrinsic(
         &self,
         dest: Option<Reg>,
@@ -405,7 +407,7 @@ const fn bits(shape: Shape) -> usize {
     shape.width * shape.dtype.bit_width() as usize
 }
 
-/// `simd.make`: each element's one lane, the vector's own dtype, in its
+/// `pop.simd_splat`: each element's one lane, the vector's own dtype, in its
 /// lane, or one element's in every lane.
 fn splat(registers: &mut Block, elements: &[LaneSlot], dest: LaneSlot) -> Result<(), RuntimeError> {
     let lanes = elements
@@ -433,7 +435,7 @@ fn splat(registers: &mut Block, elements: &[LaneSlot], dest: LaneSlot) -> Result
     Ok(())
 }
 
-/// `simd.shuffle`: lane `i` is lane `mask[i]` of the sources' lanes laid
+/// `pop.simd_shuffle`: lane `i` is lane `mask[i]` of the sources' lanes laid
 /// end to end.
 fn shuffle(
     registers: &mut Block,
@@ -460,8 +462,8 @@ fn shuffle(
     Ok(())
 }
 
-/// `llvm.intrinsic`: the shared evaluator over the operands' lanes, each
-/// result vector written into its part of the result register.
+/// `pop.call_llvm_intrinsic`: the shared evaluator over the operands' lanes,
+/// each result vector written into its part of the result register.
 fn intrinsic_call(
     registers: &mut Block,
     intrinsic: LlvmIntrinsic,

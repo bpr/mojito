@@ -328,7 +328,7 @@ impl KgenToLlvm<'_> {
         let arguments = &site.operands.arguments;
         if arguments.len() != value_count {
             return Err(site.refuse(format!(
-                "the call of `{}`, which passes {} of its {value_count} arguments, where MIR writes every omitted one into the call",
+                "the call of `{}`, which passes {} of its {value_count} arguments, where the emitter writes every omitted one into the call",
                 shape.callee,
                 arguments.len()
             )));
@@ -520,8 +520,8 @@ struct CallShape<'a> {
 /// result parameter's lowering.
 type ResultStorage<'a> = (Value, &'a LowerTy);
 
-/// A call op being converted: the op, its caller's MIR symbol, and its
-/// operands and results.
+/// A call op being converted: the op, its caller's symbol, and its operands
+/// and results.
 struct Site {
     op: Ptr<Operation>,
     loc: Location,

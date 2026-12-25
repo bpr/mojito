@@ -82,7 +82,7 @@ impl ModuleSymbols {
                 let Some(name) = structure.symbol(ctx) else {
                     return input_err!(
                         structure.loc(ctx),
-                        "a `lit.struct_decl` carries its MIR symbol"
+                        "a `lit.struct_decl` carries its symbol"
                     );
                 };
                 symbols.structs.push((name, structure));
@@ -425,8 +425,7 @@ fn replace_function(
 }
 
 /// Rewrite the function `constant` holds when it is a function constant,
-/// MIR's `Const::Function` or `Const::FunctionInstance`, and `replace`
-/// answers one.
+/// `Const::Function` or `Const::FunctionInstance`, and `replace` answers one.
 fn replace_constant(
     ctx: &Context,
     constant: ParamConstantOp,

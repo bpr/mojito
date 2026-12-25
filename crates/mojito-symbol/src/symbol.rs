@@ -2,7 +2,7 @@
 //!
 //! This module is the **single owner** of the `$ov$` signature-qualified name
 //! scheme that overload resolution lowers to. The checker records a resolved
-//! callee per call span, the MIR names each overloaded `def`/method, and the VM
+//! callee per call span, the names each overloaded `def`/method, and the VM
 //! looks both up — all three must agree on the exact spelling, so none of them
 //! may assemble or inspect these strings directly. A new hand-built overload
 //! symbol elsewhere in `src/` is a bug (`tests/symbol_test.rs` scans for it).
@@ -211,8 +211,9 @@ pub fn requirement_method(requirement: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Deterministic MIR identity for a concrete generic instance. Origins have
-/// already been erased from `arguments` and therefore cannot split ABI identity.
+/// Deterministic identity for a concrete generic instance. Origins have
+/// already been erased from `arguments` and therefore cannot split ABI
+/// identity.
 ///
 /// An argument spelling longer than [`INSTANCE_SPELLING_LIMIT`] is replaced
 /// by its digest (`W$mono$H…`), so a nested instance — whose spelling holds
@@ -324,8 +325,8 @@ impl TypeKey {
         &self.0
     }
 
-    /// Mangle a checker-resolved type, a declaration's registered parameter
-    /// or the one a call selected, so checker-recorded callees name real MIR
+    /// Mangle a checker-resolved type, a declaration's registered parameter or
+    /// the one a call selected, so checker-recorded callees name real
     /// functions.
     pub fn from_ty(ty: &Ty) -> Self {
         Self(sanitize(&ty_raw(ty, None)))
@@ -794,8 +795,9 @@ pub trait OverloadLookup {
     /// Whether free function `name` is overloaded and defines arity `arity`.
     fn function_is_overloaded(&self, name: &str, arity: usize) -> bool;
 
-    /// Whether `name` denotes any linked free-function declaration. MIR uses
-    /// this to distinguish a function value from a non-local runtime name.
+    /// Whether `name` denotes any linked free-function declaration. The
+    /// emitter uses this to distinguish a function value from a non-local
+    /// runtime name.
     fn is_function(&self, name: &str) -> bool;
 
     /// Whether method `source_name` (`Type.method`) is overloaded and defines
@@ -1322,9 +1324,9 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
     // Canonicalize the enclosing struct type to `Self` however it is spelled
     // (`Self`, `Pair`, or `List[Self.T]` inside `List`), so a same-arity
     // overload's self-typed parameter has one key and the checker-recorded
-    // callee names the real MIR function. Origins erase from callable identity, so a `sep:
-    // StringSpan` parameter inside `StringSpan` is `Self` whatever origin tail
-    // the receiver carries.
+    // callee names the real function. Origins erase from callable identity, so
+    // a `sep: StringSpan` parameter inside `StringSpan` is `Self` whatever
+    // origin tail the receiver carries.
     if self_ty.is_some_and(|self_ty| {
         self_ty == ty
             || mojito_types::types::erase_origin_arguments(self_ty)
@@ -1439,7 +1441,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
             name.to_string()
         }
         // A struct type spells as its annotation does (`Point`, `Pair$Int`) —
-        // no `Struct$` marker, so the MIR definition name matches.
+        // no `Struct$` marker, so the definition name matches.
         struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
             let mut s = encode_identifier(name);
             for arg in args {

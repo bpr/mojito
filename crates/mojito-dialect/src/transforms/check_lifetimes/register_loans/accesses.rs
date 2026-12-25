@@ -1,10 +1,8 @@
-//! What drop elaboration's liveness reads of each op standing for a MIR
-//! instruction, beside its register-loan step.
+//! What drop elaboration's liveness reads of each op, beside its register-loan
+//! step.
 //!
-//! That is the slots and places it reads (MIR's `instruction_uses`), the
-//! slot it defines whole, the slots it moves out or tears down, and
-//! whether it consumes the places it reads, as MIR's `effects` reads the
-//! instruction.
+//! That is the slots and places it reads, the slot it defines whole, the slots
+//! it moves out or tears down, and whether it consumes the places it reads.
 
 use std::ops::Range;
 
@@ -26,15 +24,14 @@ use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::slot::RefMakeOp;
 use crate::transforms::callees::deinit_receiver;
 
-/// What drop liveness reads of one op, MIR's reading of the instruction
-/// it stands for. An op standing for none reads, defines, and ends
+/// What drop liveness reads of one op. A place's step reads, defines, and ends
 /// nothing.
 #[derive(Default)]
 pub struct OpAccesses {
-    /// The slots and places it reads, in MIR's order.
+    /// The slots and places it reads, in source order.
     pub used: Vec<Used>,
-    /// Whether it is a store into a place, MIR's `place.store`, whose one
-    /// place's owned part it defines.
+    /// Whether it is a store into a place, whose one place's owned part it
+    /// defines.
     pub store: bool,
     /// Whether it consumes the places it reads: a move out of a place, a
     /// place's death, or a place marked destroyed.
@@ -46,13 +43,13 @@ pub struct OpAccesses {
     pub rewrite: Option<VarId>,
     /// The slot a mark of its whole value initializes.
     pub marked_whole: Option<VarId>,
-    /// The slot it defines whole, MIR's `var.def`.
+    /// The slot it defines whole.
     pub def: Option<VarId>,
     /// For an in-place definition: the value it binds.
     pub in_place: Option<Value>,
     /// The slot it tears down: a death of a slot, or its end.
     pub teardown: Option<VarId>,
-    /// The slots it moves out or ends whole, MIR's `vars_moved`.
+    /// The slots it moves out or ends whole.
     pub moved: Vec<VarId>,
 }
 
@@ -79,8 +76,7 @@ pub struct PlaceUse {
 }
 
 impl StepReader<'_> {
-    /// What drop liveness reads of `op`, an op standing for a MIR
-    /// instruction.
+    /// What drop liveness reads of `op`.
     pub(super) fn accesses(&self, op: Ptr<Operation>) -> Result<OpAccesses> {
         let ctx = self.ctx;
         let body = self.body;

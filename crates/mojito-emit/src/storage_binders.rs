@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use mojito_dialect::attr_type_replacer::Replacement;
-use mojito_ir::value::{Const, MirParamArg};
+use mojito_ir::value::{CallParamArg, Const};
 use mojito_types::param_expr::{
     ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamRef,
 };
@@ -92,7 +92,7 @@ impl StorageBinders {
         };
     }
 
-    pub fn move_param_arg(&self, arg: &mut MirParamArg) {
+    pub fn move_param_arg(&self, arg: &mut CallParamArg) {
         if let Some(expr) = &mut arg.expr {
             *expr = self.moved_expr(expr);
         }
@@ -236,7 +236,7 @@ impl Replacement for StorageBinders {
         Ok(())
     }
 
-    fn param_arg(&self, arg: &mut MirParamArg) -> Result<(), ParamError> {
+    fn param_arg(&self, arg: &mut CallParamArg) -> Result<(), ParamError> {
         self.move_param_arg(arg);
         Ok(())
     }

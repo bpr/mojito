@@ -4,16 +4,15 @@
 //! `kgen.extern_generator` a signature whose body is elsewhere, and
 //! `kgen.func` a concrete body the elaborator leaves.
 //!
-//! A generator and an extern generator carry upstream's
-//! `funcTypeGenerator` (the `!kgen.generator` over a `!kgen.func` the
-//! signature is outside the body), `functionType` (the `builtin.function`
-//! the body's entry block has), and `inlineLevel` (an `i32` holding
-//! upstream's `InlineLevel`). A `kgen.func` carries no `functionType`: its
-//! `funcTypeGenerator` is a `!kgen.generator` of no input parameters over
-//! the `!kgen.func` of its entry block's form, as upstream's elaborator
-//! builds it ([`concrete_signature`]). Pliron's symbol names are
-//! identifiers, so `sym_name` is a legalized one and the MIR symbol is the
-//! `mojito_symbol` string beside it.
+//! A generator and an extern generator carry upstream's `funcTypeGenerator`
+//! (the `!kgen.generator` over a `!kgen.func` the signature is outside the
+//! body), `functionType` (the `builtin.function` the body's entry block has),
+//! and `inlineLevel` (an `i32` holding upstream's `InlineLevel`). A
+//! `kgen.func` carries no `functionType`: its `funcTypeGenerator` is a
+//! `!kgen.generator` of no input parameters over the `!kgen.func` of its entry
+//! block's form, as upstream's elaborator builds it ([`concrete_signature`]).
+//! Pliron's symbol names are identifiers, so `sym_name` is a legalized one and
+//! the symbol is the `mojito_symbol` string beside it.
 //!
 //! A generator and a `kgen.func` are upstream's `KGEN::FunctionLike`
 //! ([`FunctionLikeInterface`]), whose verifier checks every control-flow
@@ -249,8 +248,8 @@ impl FuncOp {
         self.get_body(ctx, 0)
     }
 
-    /// The generator type of the function's source declaration, which a
-    /// call of it is typed by; `None` when MIR declares none.
+    /// The generator type of the function's source declaration, which a call
+    /// of it is typed by; `None` when it has none.
     pub fn declared(&self, ctx: &Context) -> Option<TypeHandle> {
         self.get_operation()
             .deref(ctx)
@@ -408,8 +407,8 @@ impl Verify for FuncOp {
     }
 }
 
-/// What a generator, an extern generator, and a `kgen.func` carry: the
-/// MIR symbol, the `!kgen.generator` signature, and the inline level.
+/// What a generator, an extern generator, and a `kgen.func` carry: the symbol,
+/// the `!kgen.generator` signature, and the inline level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub symbol: String,
@@ -422,7 +421,7 @@ impl Signature {
     pub fn of(ctx: &Context, op: Ptr<Operation>) -> Result<Self> {
         let op = op.deref(ctx);
         let Some(symbol) = op.attributes.get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL) else {
-            return verify_err!(op.loc(), "a generator carries its MIR symbol");
+            return verify_err!(op.loc(), "a generator carries its symbol");
         };
         let Some(func_type_generator) =
             op.attributes.get::<TypeAttr>(&ATTR_KEY_FUNC_TYPE_GENERATOR)
@@ -451,8 +450,8 @@ impl Signature {
             .set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
     }
 
-    /// Set the slots every function op shares to the signature: the MIR
-    /// symbol, `funcTypeGenerator`, and `inlineLevel`.
+    /// Set the slots every function op shares to the signature: the symbol,
+    /// `funcTypeGenerator`, and `inlineLevel`.
     pub(crate) fn set_slots(&self, ctx: &Context, op: Ptr<Operation>) {
         let level = IntegerAttr::new(
             IntegerType::get(ctx, 32, Signedness::Signless),

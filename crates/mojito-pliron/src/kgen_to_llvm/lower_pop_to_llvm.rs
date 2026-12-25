@@ -10,11 +10,10 @@
 //! value lowers by the [`ScalarTy`] of its operands, computing the lanes
 //! the VM computes ([`arith`]):
 //!
-//! - the lane ops, `pop.cmp`, and the `index` ops, MIR's `binary`,
-//!   `unary -`, and `pop` forms, under the fast-math flags a `pop.add`,
-//!   `pop.sub`, `pop.mul`, or `pop.fma` carries;
-//! - `mojito.not`, the condition `xor` true, as MIR's `unary not`;
-//! - `pop.cast`, a lane converted as MIR's `simd.cast` converts it;
+//! - the lane ops, `pop.cmp`, and the `index` ops, under the fast-math flags a
+//!   `pop.add`, `pop.sub`, `pop.mul`, or `pop.fma` carries;
+//! - `mojito.not`, the condition `xor` true;
+//! - `pop.cast`, a lane converted;
 //! - the `pop.simd` ops, `pop.bitcast`, and a lane op, `pop.cmp`,
 //!   `pop.neg`, `mojito.not`, or `pop.cast` over a multi-lane
 //!   `!kgen.simd` ([`simd`]): a multi-lane value is its storage's address, so its
@@ -245,35 +244,34 @@ impl DialectConversion for PopToLlvm<'_> {
     }
 }
 
-/// What a scalar op computes, as the MIR form it stands for.
+/// What a scalar op computes.
 #[derive(Clone, Copy)]
 pub(super) enum Form {
-    /// MIR's `binary` of the operator: a lane op or an `index` op.
+    /// The binary operator: a lane op or an `index` op.
     Binary(InfixOp),
     /// A compare under its predicate: `pop.cmp` or `index.cmp`.
     Compare,
-    /// MIR's `pop` of the op.
+    /// The `pop` op.
     Lane(PopOp),
-    /// `pop.neg`, MIR's `unary -`.
+    /// `pop.neg`.
     Neg,
-    /// `mojito.not`, MIR's `unary not`.
+    /// `mojito.not`.
     Not,
-    /// `pop.cast`, MIR's `simd.cast`.
+    /// `pop.cast`.
     Cast,
-    /// `pop.simd_splat`, MIR's `simd.make` of one element.
+    /// `pop.simd_splat`.
     Splat,
-    /// `pop.bitcast`, MIR's `simd.bitcast`.
+    /// `pop.bitcast`.
     Bitcast,
-    /// `pop.simd_shuffle`, MIR's `simd.shuffle`.
+    /// `pop.simd_shuffle`.
     Shuffle,
-    /// `pop.simd_select`, MIR's `simd.select`.
+    /// `pop.simd_select`.
     SimdSelect,
-    /// `pop.simd_extractelement`, MIR's `simd.extract`.
+    /// `pop.simd_extractelement`.
     Extract,
-    /// `pop.simd_insertelement`, MIR's `simd.insert`.
+    /// `pop.simd_insertelement`.
     Insert,
-    /// `pop.simd_reduce_and` or `_or`, MIR's `simd.reduce` of the
-    /// bitwise operator.
+    /// `pop.simd_reduce_and` or `_or`.
     Reduce(InfixOp),
     Select,
     /// An op whose result is its operand, of one LLVM type.
@@ -291,7 +289,7 @@ pub(super) enum Form {
     /// A non-atomic `pop.store`.
     Store,
     ArrayGep,
-    /// `pop.variant_bitcast`, MIR's `pop.variant.bitcast`.
+    /// `pop.variant_bitcast`.
     VariantBitcast,
     Offset,
     PointerToIndex,

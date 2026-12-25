@@ -42,7 +42,7 @@ pub type CallableDefaultKey = Uniqued<CallableDefaultPayload>;
 pub type ArgDefaultKey = Uniqued<ArgDefaultPayload>;
 
 /// `#kgen.pog_list<[pogs] {bodyConstraints}>`. A function's argument list
-/// holds no constraints. `origVariadicConvention` has no MIR field: MIR
+/// holds no constraints. `origVariadicConvention` has no field here: Mojito
 /// keeps no collector's convention.
 #[format("`<[` vec($pogs, CharSpace(`,`)) `] {` vec($body_constraints, CharSpace(`,`)) `}>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -97,8 +97,8 @@ pub enum VariadicKind {
 pub enum PogDefault {
     /// No default.
     Absent,
-    /// A function argument's default, whose value MIR's function type does
-    /// not keep: only that it has one.
+    /// A function argument's default, whose value a function type does not
+    /// keep: only that it has one.
     Elided,
     /// A value parameter's default expression.
     Value(ParamKey),
@@ -112,9 +112,9 @@ pub enum PogDefault {
 
 /// One `where` constraint of a generator's body, with its declaration.
 ///
-/// Upstream's list holds the constraints alone; MIR holds each on the
-/// parameter declaration that states it, or on the function for its own
-/// `where` clauses.
+/// Upstream's list holds the constraints alone; the declaration holds each on
+/// the parameter that states it, or on the function for its own `where`
+/// clauses.
 #[format("`<` $decl `, ` $constraint `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct BodyConstraint {
@@ -134,8 +134,8 @@ pub enum ConstraintOwner {
 }
 
 /// A structured `where` constraint ([`GenericConstraint`]). Upstream's
-/// `#kgen.constraint` holds an `i1` parameter expression, a location, and
-/// an optional message; MIR keeps the proposition's structure.
+/// `#kgen.constraint` holds an `i1` parameter expression, a location, and an
+/// optional message; Mojito keeps the proposition's structure.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum ConstraintPayload {
@@ -232,9 +232,9 @@ pub enum CallableDefaultPayload {
 /// A function argument's default ([`CheckedConst`]).
 ///
 /// It is a folded literal, an `@implicit` conversion of one, or the
-/// compile-time application of the function MIR lowers the default
-/// expression as. Upstream's pog holds the folded default's typed
-/// attribute, or the expression's.
+/// compile-time application of the function the emitter lowers the default
+/// expression as. Upstream's pog holds the folded default's typed attribute,
+/// or the expression's.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum ArgDefaultPayload {

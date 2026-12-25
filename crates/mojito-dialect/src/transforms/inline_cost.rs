@@ -2,9 +2,8 @@
 //! `kgen.generator`: upstream's `KGEN::getNumOperations`
 //! (`InliningUtils.cpp`), calibrated against the pin.
 //!
-//! It walks a body's ops and asks `mojito_ir::inline_cost` the price
-//! of each MIR fact they stand for. Each MIR fact the price reads has an
-//! op-level reading:
+//! It walks a body's ops and asks `mojito_ir::inline_cost` the price of each
+//! fact they state. Each fact the price reads has an op-level reading:
 //!
 //! - a register the body reads is a value with a use;
 //! - a `kgen.source_loc`'s tuple, and a `mojito.field_get` of it, is
@@ -113,8 +112,8 @@ use crate::rewriter::{arguments, error_slots, operands, region_block, region_blo
 /// # Errors
 ///
 /// An op that is no function op, a function the module's callees do not
-/// declare, a call op no MIR instruction stands for, and a type or
-/// constant export refuses.
+/// declare, a call op of another dialect, and a type or constant export
+/// refuses.
 pub fn inline_cost(
     ctx: &Context,
     function: Ptr<Operation>,
@@ -652,8 +651,7 @@ impl<'a> Pricing<'a> {
     }
 
     /// Each operand the call `op` passes to an owned (`var`) parameter,
-    /// receiver, or keyword collector, as `mir::owned_operands` reads its
-    /// MIR call; none for any other op.
+    /// receiver, or keyword collector; none for any other op.
     fn owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
         let ctx = self.ctx;
         let dynamic = Operation::get_op_dyn(op, ctx);
@@ -859,7 +857,7 @@ impl<'a> Pricing<'a> {
         Ok(())
     }
 
-    /// The MIR type `ty` stands for.
+    /// The [`Ty`] `ty` stands for.
     fn export(&self, ty: TypeHandle) -> Result<Ty> {
         if let Some(exported) = self.exported.borrow().get(&ty) {
             return Ok(exported.clone());

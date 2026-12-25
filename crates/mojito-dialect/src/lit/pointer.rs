@@ -2,9 +2,8 @@
 //! `lit.ref_to_pointer`: the `!kgen.pointer` a `!lit.ref` is, as
 //! `LowerLIT` exposes a reference's address.
 //!
-//! MIR's `pointer.convert` from a reference to its pointer is this op;
-//! its other forms are the `mojito.pointer_convert` gap
-//! ([`crate::mojito::memory`]).
+//! The conversion of a reference to its pointer is this op; the others are the
+//! `mojito.pointer_convert` gap ([`crate::mojito::memory`]).
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -28,6 +27,7 @@ use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
 use crate::pop::memory::accessible_as;
 use crate::types::read;
+use mojito_ir::effects::Effects;
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.
 #[pliron_op(
@@ -52,15 +52,15 @@ impl RefToPointerOp {
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for RefToPointerOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pointer.convert"
+    fn effects(&self, _ctx: &Context) -> Effects {
+        Effects::PURE
     }
 }
 
 #[op_interface_impl]
 impl SideEffects for RefToPointerOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
     }
 }
 

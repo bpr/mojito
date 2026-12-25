@@ -2,17 +2,16 @@
 //! under one directory, which every phase of an importer reads.
 //!
 //! A record holds the declaration's lowered part — the checked struct and
-//! function declarations it lowers to, as MIR and the backends consume
+//! function declarations it lowers to, as the emitter and the backends consume
 //! them, and its callables' effect summaries — followed by its checker
-//! residue: what of the checker's table rows for the declaration the
-//! lowered part does not say, which only the check reads, and which the
-//! check joins with the lowered part when it decodes the residue. The
-//! lowered part holds no path-stamped syntax, so it decodes once per
-//! process, the first time any phase looks one of its names up; the residue
-//! holds expressions stamped with the path an importer reached the module
-//! by, so each compilation decodes it itself. As upstream's importer reads
-//! each declaration of a package from one op, no phase reads a second copy
-//! of a declaration.
+//! residue: what of the checker's table rows for the declaration the lowered
+//! part does not say, which only the check reads, and which the check joins
+//! with the lowered part when it decodes the residue. The lowered part holds
+//! no path-stamped syntax, so it decodes once per process, the first time any
+//! phase looks one of its names up; the residue holds expressions stamped with
+//! the path an importer reached the module by, so each compilation decodes it
+//! itself. As upstream's importer reads each declaration of a package from one
+//! op, no phase reads a second copy of a declaration.
 //!
 //! The lowered part also holds the one exact value of the declaration's
 //! own integer constant, which the residue does not repeat, and names each

@@ -78,8 +78,8 @@ from.
 (`print::parse_module`), checks its version, verifies it as above and by
 `verify-parameters`, checks that each value is named, and reads what it
 declares from its own ops (`export::export_declarations`). A module that
-links a package is refused. No MIR is built. Text that begins with `mojito-mir ` is format 1 and is refused
-by name, with how to upgrade it.
+links a package is refused. Text that begins with `mojito-mir ` is format 1 and
+is refused by name, with how to upgrade it.
 
 `run_artifact` then lowers a body that keeps its slots with `lower-lit`,
 elaborates from the entry roots, cloning the generators of the module it

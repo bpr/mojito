@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// A program's symbols, by name, and the uses a walk finds of them: MLIR's
-/// `SymbolTable` over a program's MIR or its dialects' ops.
+/// `SymbolTable` over a program's ops.
 pub struct SymbolTable<'t> {
     names: HashSet<&'t str>,
     /// Bit `n` is set when some name is `n` bytes long, bit 127 for every

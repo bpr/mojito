@@ -30,13 +30,11 @@ remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
 that every pass up to the elaborator runs on in place, and an imported
 package's bodies are such ops in the package's own context, cloned into a
-program that reaches them. MIR is no program's form, and no op is built from
-it: `mojito-mir` keeps the names the dialects took over, until the
-`waist-w4c-retire` track of the roadmap deletes it. The
+program that reaches them. `mojito-ir` holds the values an op holds and the
+rules the emitter and the passes read. The
 serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
-elaborates as `run` does. Nothing prints MIR, and an artifact of the old
-MIR text is refused.
+elaborates as `run` does.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
 below `CheckedProgram`, from the native lowering upward. The arrangement here
@@ -52,11 +50,11 @@ Read these documents before changing behavior:
 - `docs/grammar.md` and `docs/frontend.md` — accepted syntax and parser design.
 - `docs/roadmap.md` — current direction, pending work, and task lifecycle policy.
 - `docs/parametric-mir-plan.md` — the staged plan toward Mojo's pipeline
-  order (parametric MIR, one elaborator), behind the roadmap's `pmir` track.
+  order (parametric generators, one elaborator), behind the roadmap's `pmir` track.
 - `docs/non-goals.md` — what we have decided not to do, and what would reopen it.
 - `docs/native-abi.md` — the normative native target/layout/runtime-ABI
   contract; owned in code by `crates/mojito-native-core` (target/layout/
-  rt_abi, below the MIR waist) plus `crates/mojito-native` (mono/mangle,
+  rt_abi, below the dialects) plus `crates/mojito-native` (mono/mangle,
   above it) and implemented by the `crates/mojito-runtime` workspace member.
 
 Do not copy the feature inventory into this file. Update `docs/features.md` when
@@ -77,25 +75,23 @@ mojito-ast         AST + structural call binding (call.rs) + lang-item table
 mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
 mojito-symbol      callable identity / overload + specialization mangling
 mojito-checked     the CheckedProgram semantic handoff + the program's
-                   declarations (below MIR and the dialects)
+                   declarations (below the dialects)
 mojito-lexer       tokenization
 mojito-parser      parsing
 mojito-module      linking + bundled stdlib root
 mojito-hir         checked-AST region-tree lowering
-mojito-native-core native target/layout/rt_abi (below the MIR waist)
+mojito-native-core native target/layout/rt_abi (below the dialects)
 mojito-checker     semantic checking (+ explicit_destroy)
-mojito-ir          the values an op holds, below MIR and the dialects
-                   (registers, constants, places, locations, core rows),
+mojito-ir          the values an op holds, below the dialects
+                   (registers, constants, places, locations, effects),
                    and the ownership, call, inlining, and folding rules
-                   both crates' passes read (declares nothing)
-mojito-mir         the MIR instructions and their verifier, which no pass
-                   builds a program in (no lowering, no text)
+                   the emitter and the passes read (declares nothing)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)
 mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
-                   HIR (upstream's IREmitter); no MIR
+                   HIR (upstream's IREmitter)
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)
@@ -153,13 +149,13 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    declaration metadata, rather than rediscovering language rules from AST
    syntax. The VM and the native backend both run the
    elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
-   no concrete MIR program is built. Moving the waist further
+   there is no other concrete form. Moving the waist further
    is a staged decision recorded in `docs/pliron-future.md` and
    `docs/pliron-backend-pivot-plan.md`, never an incidental consequence of
    another change.
 6. `crates/mojito-ast/src/call.rs` owns structural call binding and
    `crates/mojito-symbol/src/symbol.rs` owns callable identity. Do not
-   duplicate either policy in the checker, MIR, or VM.
+   duplicate either policy in the checker, the emitter, or the VM.
 7. Preserve source/module provenance on every AST and lowered location.
 
 ## Working Practices
@@ -321,7 +317,7 @@ run.
 ## Test and Fixture Ownership
 
 Integration tests are grouped by phase: lexer, parser, checker, comptime, HIR,
-MIR, ownership, drops, VM, modules, symbols, compiler driver, and self-hosted
+emission, dialects, ownership, drops, VM, modules, symbols, compiler driver, and self-hosted
 stdlib. `tests/evaluator_test.rs` is a historical filename; it exercises the
 compiler-and-VM execution path.
 
@@ -359,14 +355,14 @@ the shape of upstream's `Mojo/test/mojo-parser`: a Mojo program with
 `# CHECK` lines matched against its ops at the point of the pipeline its
 `# RUN:` line names, run by `tests/emission_test.rs`
 (`tests/emission/README.md`). A new assertion on emitted or lowered ops is a
-case there, never an assertion on `MirInstr`. A Rust test that asks what
+case there, never a Rust assertion on an op. A Rust test that asks what
 functions a program defines or calls reads its module through
 `tests/module_ops/mod.rs`.
 
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for
 snippet programs that keep executable statements at module scope): the VM
-runs concrete MIR only, and no test seam runs a checked program without
+runs the elaborator's `kgen.func` ops only, and no test seam runs a checked program without
 the elaborator. The raw phase functions (`link`/`parse` → `elaborate` →
 `check_program` → `emission::emit_declared_program`) are for phase tests only, and
 a std-linked checker test checks through `Compiler::check_source`, against

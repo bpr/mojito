@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The `mojito-mir` crate and the facade's `mojito::mir` are deleted (R3510).
+  The values an op holds are in `mojito-ir` without MIR's prefix: `MirPlace`
+  is `Place`, `MirLoc` is `OpLoc`, and so on. Each op declares its own
+  effects (`mojito_dialect::effects::MemoryEffectsInterface`), where the
+  table `CORE_OPS` named them by MIR's mnemonics, and `DialectOp::form` is
+  gone.
+
+- The roadmap entries R586, R1261, R1423, R1958, R2080, R2132, R2677, and
+  R3125 are closed: the ops the emitter builds already do what each asked.
+
 - No crate but the root facade depends on `mojito-mir`: the elaborator, the VM,
   and the LLVM backend name what they read at `mojito-ir` and
   `mojito-checked`. `mir::struct_field_index` is

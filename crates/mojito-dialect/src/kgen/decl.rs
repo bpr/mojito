@@ -1,31 +1,31 @@
-//! A MIR function declaration as its generator's signature.
+//! A function declaration as its generator's signature.
 //!
 //! The declaration crosses as upstream's slots wherever one holds it:
 //!
 //! - `funcTypeGenerator`, a `!kgen.generator` of its `param_decls` over the
-//!   `!kgen.func` of its signature ([`super::func`]). A method's receiver
-//!   is the function's first input, named `self` and typed
-//!   `kgen.param<Self>`, as upstream's method signature holds it. Each
-//!   argument default is its pog's default ([`PogDefault::Argument`]), and
-//!   an optional argument whose value MIR keeps elsewhere (a defaulted
-//!   trait requirement's) an elided one ([`PogDefault::Elided`]); each
-//!   collector's convention its input's, and a `ref` result the effects'
-//!   `refresult`. A struct member's `where` clauses are the generator's
-//!   function-level body constraints ([`ConstraintOwner::Function`]).
-//!   A declaration passing its result in memory (`byref_result`) returns
-//!   `None` and takes the result as its last input, an implicit one named
-//!   [`BYREF_RESULT`] of convention `byref_result` after any `__error__`,
-//!   as upstream's `out` argument is; Mojito types it by the result
-//!   itself, as it types `__error__` by the error.
+//!   `!kgen.func` of its signature ([`super::func`]). A method's receiver is
+//!   the function's first input, named `self` and typed `kgen.param<Self>`, as
+//!   upstream's method signature holds it. Each argument default is its pog's
+//!   default ([`PogDefault::Argument`]), and an optional argument whose value
+//!   the declaration keeps elsewhere (a defaulted trait requirement's) an
+//!   elided one ([`PogDefault::Elided`]); each collector's convention its
+//!   input's, and a `ref` result the effects' `refresult`. A struct member's
+//!   `where` clauses are the generator's function-level body constraints
+//!   ([`ConstraintOwner::Function`]). A declaration passing its result in
+//!   memory (`byref_result`) returns `None` and takes the result as its last
+//!   input, an implicit one named [`BYREF_RESULT`] of convention
+//!   `byref_result` after any `__error__`, as upstream's `out` argument is;
+//!   Mojito types it by the result itself, as it types `__error__` by the
+//!   error.
 //! - `inlineLevel`, upstream's `InlineLevel` number.
 //!
 //! What has no upstream slot is the `mojito.fn_decl` gap ([`FnDeclAttr`]).
-//! Fields MIR derives are derived again on export, and import refuses a
-//! declaration whose fields break the derivation, by name, so a round trip
-//! is exact: `ref_params` is the `mut`/`ref` conventions, and `variadic_index` the `keyword_only` a positional
-//! collector always sets (the parameter count when the collector trails
-//! every parameter, which the function type spells as no keyword-only
-//! argument).
+//! Derived fields are derived again on export, and import refuses a
+//! declaration whose fields break the derivation, by name, so a round trip is
+//! exact: `ref_params` is the `mut`/`ref` conventions, and `variadic_index`
+//! the `keyword_only` a positional collector always sets (the parameter count
+//! when the collector trails every parameter, which the function type spells
+//! as no keyword-only argument).
 
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;

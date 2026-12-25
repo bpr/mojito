@@ -193,14 +193,14 @@ impl Checker {
     }
 
     /// Record a run-time call `expr` of a builtin callable whose every
-    /// argument is a compile-time value as the parameter value its folded
-    /// body denotes over them, as upstream's parser folds such a call where
-    /// it builds it (`foldInlineBuiltinFunction`): the call is a constant,
-    /// never instantiated, so the body's `comptime assert`, which the fold
-    /// drops, is not judged (`checked[-1](1)`). A call with a run-time
-    /// argument (`checked[-1](x)`) stays a call, which the instance judges,
-    /// and so does one whose value is of a numeric literal type
-    /// (`(12).__neg__()`), whose recorded value MIR does not materialize.
+    /// argument is a compile-time value as the parameter value its folded body
+    /// denotes over them, as upstream's parser folds such a call where it
+    /// builds it (`foldInlineBuiltinFunction`): the call is a constant, never
+    /// instantiated, so the body's `comptime assert`, which the fold drops, is
+    /// not judged (`checked[-1](1)`). A call with a run-time argument
+    /// (`checked[-1](x)`) stays a call, which the instance judges, and so does
+    /// one whose value is of a numeric literal type (`(12).__neg__()`), whose
+    /// recorded value the emitter does not materialize.
     pub(super) fn record_folded_builtin_call(&self, expr: &Expr) {
         if !self.crosses_to_runtime() {
             return;

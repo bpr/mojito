@@ -9,7 +9,7 @@ The most important design choice is to share the expensive front end. A source
 file should be discovered, read, lexed, and parsed once. That one lossless
 snapshot should serve formatting, lint rules, fixes, diagnostics, and future
 editor support. Syntax-only tooling must not link modules, elaborate comptime
-code, build HIR or MIR, or initialize a backend.
+code, build HIR or ops, or initialize a backend.
 
 ## What to borrow from Ruff
 

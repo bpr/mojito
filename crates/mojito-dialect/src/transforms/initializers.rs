@@ -23,12 +23,12 @@ use pliron::value::Value;
 use mojito_ir::call_bindings::addressed_operand;
 use mojito_ir::construction::{InitializerConstruction, initializer_construction};
 use mojito_ir::consumes::is_destroy_requirement;
-use mojito_ir::{MirWitness, Reg};
+use mojito_ir::{GetWitness, Reg};
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
-use crate::export::{mir_ordered_ops, value_register};
+use crate::export::{ordered_ops, value_register};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
@@ -43,7 +43,7 @@ use crate::types::{ExportContext, export_type, import_ty_args, import_type};
 /// An initializer witness call as a fold reads it, its registers and types
 /// as the body holds them ([`fold_site`]).
 pub struct FoldSite {
-    pub witness: MirWitness,
+    pub witness: GetWitness,
     /// The result's register and type.
     pub dest: (Reg, Ty),
     /// Each operand's register and type.
@@ -62,7 +62,7 @@ pub fn initializer_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallPara
     })
 }
 
-/// The witness the initializer witness `call` calls, as MIR holds it.
+/// The witness the initializer witness `call` calls.
 ///
 /// # Errors
 ///
@@ -71,7 +71,7 @@ pub fn called_witness(
     ctx: &Context,
     params: &ExportContext,
     call: CallParamOp,
-) -> Result<MirWitness> {
+) -> Result<GetWitness> {
     let Some(witness) = call.callee(ctx) else {
         return input_err_noloc!("an initializer witness call without its witness");
     };
@@ -111,14 +111,13 @@ pub fn fold_site(ctx: &Context, params: &ExportContext, call: CallParamOp) -> Re
 /// Fold each initializer witness call whose type is closed into that type's
 /// construction ([`initializer_construction`]).
 ///
-/// The calls are those of the instance `instance`, in MIR's order, each
-/// witness's type closed by the instance's own replacement. Each
-/// construction stands before its call at the call's location, the value
-/// standing for the call's result keeping its name and span, and the call
-/// is erased. The read of an addressed `copy=` source is named after the
-/// register `next` counts, which it advances. Returns `false`, leaving the
-/// instance part-folded, when a closed type cannot be constructed, which
-/// keeps the call.
+/// The calls are those of the instance `instance`, in source order, each
+/// witness's type closed by the instance's own replacement. Each construction
+/// stands before its call at the call's location, the value standing for the
+/// call's result keeping its name and span, and the call is erased. The read
+/// of an addressed `copy=` source is named after the register `next` counts,
+/// which it advances. Returns `false`, leaving the instance part-folded, when
+/// a closed type cannot be constructed, which keeps the call.
 ///
 /// # Errors
 ///
@@ -131,7 +130,7 @@ pub fn construct_initializers(
     declarations: &Declarations,
     next: &mut u32,
 ) -> Result<bool> {
-    let calls: Vec<CallParamOp> = mir_ordered_ops(ctx, instance)
+    let calls: Vec<CallParamOp> = ordered_ops(ctx, instance)
         .into_iter()
         .filter_map(|op| initializer_witness(ctx, op))
         .collect();

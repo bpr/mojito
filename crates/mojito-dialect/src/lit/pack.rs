@@ -2,12 +2,11 @@
 //! and `lit.ref.pack.concat`, spelled `lit.ref_pack_create` and
 //! `lit.ref_pack_concat`, as Pliron's op names are identifiers.
 //!
-//! A call builds the `!lit.ref.pack` of a `read` collector `*args: *Ts`
-//! from one reference per element (MIR's `lit.ref.pack.create`), and
-//! concatenates the packs of a collector it passes plain operands and
-//! unpacked packs together (MIR's `lit.ref.pack.concat`). `lower-lit`
-//! lowers them to `kgen.struct.create` and `kgen.struct.concat`, as
-//! `LowerLIT` does, so a body keeps them only until `lower-memory`.
+//! A call builds the `!lit.ref.pack` of a `read` collector `*args: *Ts` from
+//! one reference per element, and concatenates the packs of a collector it
+//! passes plain operands and unpacked packs together. `lower-lit` lowers them
+//! to `kgen.struct.create` and `kgen.struct.concat`, as `LowerLIT` does, so a
+//! body keeps them only until `lower-memory`.
 
 use pliron::builtin::op_interfaces::{NRegionsInterface, NResultsInterface, OneResultInterface};
 use pliron::common_traits::Verify;

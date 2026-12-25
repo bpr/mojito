@@ -301,9 +301,9 @@ fn top_level_then_main_entry() {
 
 #[test]
 fn boolean_short_circuit_skips_rhs() {
-    // The MIR lowers `and`/`or` to CFG blocks, so a side-effecting right operand is
-    // NOT evaluated when the left settles the result.
-    // `loud()` prints; its absence from the output proves the skip.
+    // The emitter lowers `and`/`or` to an `hlcf.if`, so a side-effecting right
+    // operand is NOT evaluated when the left settles the result. `loud()`
+    // prints; its absence from the output proves the skip.
     let src = "def loud() -> Bool:\n    print(\"called\")\n    return True\n\ndef main():\n    var a: Bool = False and loud()\n    print(a)\n    var b: Bool = True or loud()\n    print(b)\n    if False and loud():\n        print(\"nope\")\n    print(\"done\")\n";
     assert_eq!(parity(src), "False\nTrue\ndone\n");
 
@@ -317,9 +317,8 @@ fn boolean_short_circuit_skips_rhs() {
 
 #[test]
 fn literal_coercion_at_binding_sites() {
-    // An int literal materializes to the annotated/parameter type — the one place
-    // the untyped MIR used to diverge. Now the MIR carries the annotation and the
-    // VM applies the checked binding coercion.
+    // An int literal materializes to the annotated/parameter type — which the
+    // emitted constant takes. The VM applies the checked binding coercion.
     assert_eq!(parity("var f: Float64 = 3\nprint(f)\n"), "3.0\n");
     assert_eq!(parity("var u: UInt = 0\nu = u + 1\nprint(u)\n"), "1\n");
     // Int literal into a Float64 parameter, then float arithmetic.
@@ -1869,7 +1868,7 @@ fn inferred_bound_generic_applications_monomorphize_end_to_end() {
 
 #[test]
 fn inferred_polymorphic_recursion_is_rejected() {
-    // Every reachable instantiation is elaborated below MIR, so a
+    // Every reachable instantiation is elaborated before it runs, so a
     // polymorphic recursion that never closes is a rejection, never an
     // execution.
     let src = "def wrap[T: Copyable & Movable](x: T, depth: Int) -> Int:\n    if depth <= 0:\n        return 0\n    return wrap([x.copy()], depth - 1)\n\ndef main():\n    print(wrap(1, 3))\n";

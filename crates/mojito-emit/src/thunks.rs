@@ -25,7 +25,7 @@ use mojito_dialect::mojito::constant::StoreToMemOp;
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, VarId};
-use mojito_ir::MirPlace;
+use mojito_ir::Place;
 use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -236,11 +236,11 @@ impl Emitter<'_> {
     }
 
     /// The place of hidden slot `var`.
-    pub fn hidden_place(&self, var: VarId) -> Result<MirPlace, EmitError> {
+    pub fn hidden_place(&self, var: VarId) -> Result<Place, EmitError> {
         let Some(ty) = self.slot_tys.get(&var).cloned() else {
             return self.refuse("slot.untyped");
         };
-        let mut place = MirPlace::root(var, Some(ty.clone()));
+        let mut place = Place::root(var, Some(ty.clone()));
         if self.runtime_aliases.contains(&var)
             && let TyKind::Ref(reference) = ty.kind()
         {

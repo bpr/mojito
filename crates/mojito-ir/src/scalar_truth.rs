@@ -1,24 +1,25 @@
 //! What a scalar's truth test lowers to: the `__bool__` body it stands for.
 //!
-//! `scalar.cast` to `Bool` is the truthiness test the emitter emits for a
-//! numeric scalar, a numeric literal, or a `Bool`, where upstream's IR
-//! generation calls the operand's `@always_inline("builtin")` `__bool__`
-//! and inlines it on the spot, so `LowerLIT`'s output holds only that body.
-//! The dialects' `lower-lit` writes it by this rule ([`truth_lowering`]):
+//! `mojito.scalar_truth` to `Bool` is the truthiness test the emitter emits
+//! for a numeric scalar, a numeric literal, or a `Bool`, where upstream's IR
+//! generation calls the operand's `@always_inline("builtin")` `__bool__` and
+//! inlines it on the spot, so `LowerLIT`'s output holds only that body. The
+//! dialects' `lower-lit` writes it by this rule ([`truth_lowering`]):
 //! `SIMD.__bool__`'s `pop.cmp ne` of the operand's storage (or of a
-//! `!kgen.simd` operand itself) against `Self(0)`'s, a `binary ne`, and
-//! the `Bool` built from the mask (a width-one `pop.simd.reduce_or` is the
-//! mask itself); a literal's test, which upstream folds at compile time,
-//! as its `const`; and a `Bool`'s, whose `__bool__` returns `self`, as the
-//! value itself.
+//! `!kgen.simd` operand itself) against `Self(0)`'s, a `pop.cmp ne`, and the
+//! `Bool` built from the mask (a width-one `pop.simd.reduce_or` is the mask
+//! itself); a literal's test, which upstream folds at compile time, as its
+//! `kgen.param_constant`; and a `Bool`'s, whose `__bool__` returns `self`, as the value
+//! itself.
 //!
 //! A `Scalar[dtype]` of a symbolic `dtype` compares against `Self(0)` as
-//! `SIMD.__init__(IntLiteral)` writes it, `#pop.int_literal_convert<0>` at
-//! the operand's storage, a `literal.materialize` each instance folds.
+//! `SIMD.__init__(IntLiteral)` writes it, `#pop.int_literal_convert<0>` at the
+//! operand's storage, a `mojito.literal_materialize` each instance folds.
 //!
 //! A literal of a symbolic value, whose `IntLiteral.__bool__` is a
-//! `#pop<int_literal_cmp>` expression MIR has no form for, stays for the
-//! elaborator's instances. Concrete verification refuses `scalar.cast`.
+//! `#pop<int_literal_cmp>` expression no op has a form for, stays for the
+//! elaborator's instances. Concrete verification refuses
+//! `mojito.scalar_truth`.
 
 use crate::fold::ct_const;
 use crate::value::Const;

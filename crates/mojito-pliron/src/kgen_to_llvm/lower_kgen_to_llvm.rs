@@ -12,16 +12,15 @@
 //! - A `kgen.func` becomes an `llvm.func` of the native ABI's signature
 //!   ([`native_signature`]). Its linkage is internal unless the compile
 //!   exports it (upstream's `getLinkageKind`), and its inline level is
-//!   `alwaysinline` or `noinline` as upstream's `convertInlineLevel` sets
-//!   it. Its body
-//!   moves into the new function, whose entry block takes the physical
-//!   arguments: the readers of each old argument take the value its
-//!   parameter binding (`mir::parameter_bindings`) gives. A value-bound
-//!   one is its physical argument (loaded when a scalar passes by
-//!   reference), or an `llvm.undef` empty struct when it is zero-sized and
-//!   none carries it, as `dropEmptyStructArguments` materializes it; an
-//!   address-bound one is its incoming pointer, a by-value scalar spilled
-//!   to an alloca, or one-byte entry storage when none carries it.
+//!   `alwaysinline` or `noinline` as upstream's `convertInlineLevel` sets it.
+//!   Its body moves into the new function, whose entry block takes the
+//!   physical arguments: the readers of each old argument take the value its
+//!   parameter binding ([`mojito_ir::call_bindings`]) gives. A value-bound one
+//!   is its physical argument (loaded when a scalar passes by reference), or
+//!   an `llvm.undef` empty struct when it is zero-sized and none carries it,
+//!   as `dropEmptyStructArguments` materializes it; an address-bound one is
+//!   its incoming pointer, a by-value scalar spilled to an alloca, or one-byte
+//!   entry storage when none carries it.
 //! - `hlcf.return` becomes `llvm.return`: of its operand cast to the
 //!   function's result type, or of nothing once it copies an aggregate
 //!   result into the prepended sret pointer, or writes a raising
@@ -136,9 +135,9 @@ use crate::{PlironError, PlironErrorKind};
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "lower-kgen-to-llvm";
 
-/// `lower-kgen-to-llvm` by the module's type converter `converter`,
-/// exporting the functions whose MIR symbols `exported` names, as
-/// upstream's compile marks the symbols it exports.
+/// `lower-kgen-to-llvm` by the module's type converter `converter`, exporting
+/// the functions whose symbols `exported` names, as upstream's compile marks
+/// the symbols it exports.
 pub struct LowerKgenToLlvmPass {
     converter: Rc<TypeConverter>,
     exported: Vec<String>,
@@ -224,9 +223,9 @@ impl Pass for LowerKgenToLlvmPass {
 /// fields.
 const TYPED_ERROR_FIELDS: &str = "R2093";
 
-/// What a function's conversion needs of its signature: its MIR symbol,
-/// its native signature, how its body binds each parameter, how its
-/// result lowers, and its inline level.
+/// What a function's conversion needs of its signature: its symbol, its native
+/// signature, how its body binds each parameter, how its result lowers, and
+/// its inline level.
 struct FunctionAbi {
     symbol: String,
     signature: FnSignature,
@@ -263,7 +262,7 @@ impl FunctionAbi {
                 })
             })
             .collect();
-        let lower = |ty: &Ty| converter.lower_mir(&symbol, ty);
+        let lower = |ty: &Ty| converter.lower_ty(&symbol, ty);
         let native = native_signature(
             ctx,
             &symbol,
@@ -296,14 +295,14 @@ impl FunctionAbi {
 struct KgenToLlvm<'a> {
     converter: &'a TypeConverter,
     exported: &'a [String],
-    /// Each function's ABI, by its MIR symbol.
+    /// Each function's ABI, by its symbol.
     abis: HashMap<String, FunctionAbi>,
-    /// The MIR symbol of each `kgen.func`, until it converts, and of each
+    /// The symbol of each `kgen.func`, until it converts, and of each
     /// `llvm.func` one converted to.
     symbols: HashMap<Ptr<Operation>, String>,
-    /// The error slot of each converted function holding one, by its MIR
-    /// symbol: the value `mojito.body`'s `error_slot` names, recorded
-    /// before the conversion erases the attribute with its `kgen.func`.
+    /// The error slot of each converted function holding one, by its symbol:
+    /// the value `mojito.body`'s `error_slot` names, recorded before the
+    /// conversion erases the attribute with its `kgen.func`.
     error_slots: HashMap<String, Value>,
     /// The static strings the converted ops address, in first-interning
     /// order, the global of each named by its position ([`string_name`]).

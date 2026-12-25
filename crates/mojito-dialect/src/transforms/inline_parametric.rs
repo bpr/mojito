@@ -63,16 +63,15 @@
 //! splice but for a rule not ported ([`Unported`]): a callee's removed
 //! arguments.
 //!
-//! The module's own generators alone are walked. A callee the module does
-//! not define is read across the package seam ([`PackageSeam`]) as its own
-//! finish staged it at the running pass, under the package-callee rule
-//! (`PackageCallees::body`): added to the module when the walk first
-//! reaches it, with MIR's count of its registers and the records of the
-//! splices its own run made, and erased when the run ends. A module holding
-//! one package body a finish runs the pipeline over
-//! ([`SeamCaller::PackageBody`]) records its package callees' removed
-//! parameters after a splice too, and the run
-//! gives the records and counts its stage carries
+//! The module's own generators alone are walked. A callee the module does not
+//! define is read across the package seam ([`PackageSeam`]) as its own finish
+//! staged it at the running pass, under the package-callee rule
+//! (`PackageCallees::body`): added to the module when the walk first reaches
+//! it, with the count of its registers and the records of the splices its own
+//! run made, and erased when the run ends. A module holding one package body a
+//! finish runs the pipeline over ([`SeamCaller::PackageBody`]) records its
+//! package callees' removed parameters after a splice too, and the run gives
+//! the records and counts its stage carries
 //! ([`InlineParametricRun::fresh_registers`],
 //! [`InlineParametricRun::registers`]).
 
@@ -106,7 +105,7 @@ use mojito_ir::splice::scoped_declaration;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::TyArg;
 
-use crate::export::{body_removals, mir_ordered_ops};
+use crate::export::{body_removals, ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::import::param_id as record_param;
@@ -228,8 +227,8 @@ pub struct InlineParametricRun {
     /// is named after the same register, which a copy of the generator, a
     /// package body's stage, still holds.
     pub fresh_registers: HashMap<String, Vec<FreshSplice<Reg>>>,
-    /// MIR's count of the registers of each generator the run spliced into,
-    /// by its symbol: a caller's splice of it numbers its values past it.
+    /// The count of the registers of each generator the run spliced into, by
+    /// its symbol: a caller's splice of it numbers its values past it.
     pub registers: HashMap<String, u32>,
 }
 
@@ -283,7 +282,7 @@ struct Walk<'a> {
     params: ExportContext,
     types: TrivialTypes,
     callees: Callees,
-    /// MIR's count of each rewritten function's registers, by row: every
+    /// The count of each rewritten function's registers, by row: every
     /// register its splices made, even one they dropped.
     registers: HashMap<usize, u32>,
     /// The records of the splices the run made into each row, in splice
@@ -716,7 +715,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// MIR's count of the registers of the callee `read` ([`Self::registers`]
+    /// The count of the registers of the callee `read` ([`Self::registers`]
     /// for a program function, its own run's count for a package callee).
     fn callee_registers(&mut self, ctx: &Context, read: Readable) -> u32 {
         match read {
@@ -832,9 +831,9 @@ impl<'a> Walk<'a> {
             .then_some(row)
     }
 
-    /// MIR's count of the registers of the function at `row`: what the run
-    /// left it, or, for one the run has not rewritten, the bound its values
-    /// name, which the import makes MIR's count.
+    /// The count of the registers of the function at `row`: what the run left
+    /// it, or, for one the run has not rewritten, the bound its values name,
+    /// which is its count.
     fn registers(&mut self, ctx: &Context, row: usize) -> u32 {
         let function = self.graph.functions[row].1;
         *self
@@ -843,9 +842,9 @@ impl<'a> Walk<'a> {
             .or_insert_with(|| named_register_bound(ctx, function).unwrap_or(0))
     }
 
-    /// Make each resolved `mojito.call_method` of the function op `function`
-    /// a direct call, in MIR's order ([`mir_ordered_ops`]),
-    /// after a splice: one naming a declared method taking its receiver
+    /// Make each resolved `mojito.call_method` of the function op `function` a
+    /// direct call, in source order ([`ordered_ops`]), after a splice: one
+    /// naming a declared method taking its receiver
     /// ([`directly_called_method`]) the `kgen.call` of its method, typed by
     /// its declaration ([`call_resolved_method`]), and one through a trait
     /// bound the `kgen.call_param` of its witness ([`call_witness`]). The
@@ -863,7 +862,7 @@ impl<'a> Walk<'a> {
             FoldAdaptor::new(&self.types, &self.callees, &constants),
             *next,
         );
-        let calls: Vec<CallMethodOp> = mir_ordered_ops(ctx, function)
+        let calls: Vec<CallMethodOp> = ordered_ops(ctx, function)
             .into_iter()
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();

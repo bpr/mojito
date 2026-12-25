@@ -101,7 +101,7 @@ impl<'a> Specializer<'a> {
         if !self.functions.contains_key(entry) {
             return Err(self.error(
                 None,
-                format!("entry function `{entry}` (not found in the MIR program)"),
+                format!("entry function `{entry}` (not found in the program)"),
             ));
         }
         if decl.is_some_and(|decl| decl.argument_binders().next().is_some()) {
@@ -1180,7 +1180,7 @@ impl<'a> Specializer<'a> {
         let declaration = self.declarations.get(function).ok_or_else(|| {
             self.error(
                 Some(template),
-                format!("compile-time application of `{function}`, which has no MIR declaration"),
+                format!("compile-time application of `{function}`, which has no declaration"),
             )
         })?;
         let result_ty = declaration.ret_ty.clone();

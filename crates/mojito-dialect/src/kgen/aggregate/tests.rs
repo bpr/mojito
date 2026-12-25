@@ -12,7 +12,7 @@ use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 
-/// Each op declares its core row's effects, or any where it has none, and
+/// Each op declares its effects, or any where it has none, and
 /// none is kept when nothing reads it; a field read through a reference
 /// reads.
 #[test]

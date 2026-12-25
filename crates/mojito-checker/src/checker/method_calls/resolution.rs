@@ -810,8 +810,8 @@ impl Checker {
             ..
         } = call;
         // `x.copy()` on a built-in copyable value (`Bool`, a tuple, or a
-        // variant) is `Copyable.copy` with no callee: the copy
-        // is the value read itself, and MIR lowers it as one.
+        // variant) is `Copyable.copy` with no callee: the copy is the value
+        // read itself, and the emitter lowers it as one.
         if method == "copy"
             && args.is_empty()
             && kwargs.is_empty()

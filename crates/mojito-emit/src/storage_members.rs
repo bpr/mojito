@@ -20,7 +20,7 @@ use mojito_checked::checked::CheckedDef;
 use mojito_checked::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_hir::hir::{Cfg, VarId};
-use mojito_ir::{MirPlace, UseMode, mir_place_handle_ty};
+use mojito_ir::{Place, UseMode, place_handle_ty};
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 
 use crate::closure_analysis::{CaptureSlots, ForwardedArgument, forwarded_reference};
@@ -134,11 +134,11 @@ impl Emitter<'_> {
         let mut operands = Vec::with_capacity(call.arguments.len());
         for (slot, (ty, forwarded)) in call.arguments.iter().enumerate() {
             let slot = slot as VarId;
-            let place = MirPlace::root(slot, Some(ty.clone()));
+            let place = Place::root(slot, Some(ty.clone()));
             operands.push(match forwarded {
                 ForwardedArgument::Owned => self.take_slot(ctx, slot, ty, UseMode::Forward)?,
                 ForwardedArgument::Address(mutability) => {
-                    let handle = mir_place_handle_ty(&place, false, Some(mutability.clone()))
+                    let handle = place_handle_ty(&place, false, Some(mutability.clone()))
                         .unwrap_or_else(Ty::error);
                     self.lend_place(ctx, &place, &handle)?
                 }

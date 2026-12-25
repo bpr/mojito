@@ -35,7 +35,7 @@ use mojito_dialect::pop::simd::{
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{Const, MirPlace, mir_place_handle_ty};
+use mojito_ir::{Const, Place, place_handle_ty};
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -594,8 +594,8 @@ impl Emitter<'_> {
         slot: VarId,
         (location, ty): (&SourceSpan, &Ty),
     ) -> Result<Value, EmitError> {
-        let place = MirPlace::root(slot, self.slot_tys.get(&slot).cloned());
-        let Some(handle) = mir_place_handle_ty(&place, false, Some(Mutability::Immutable)) else {
+        let place = Place::root(slot, self.slot_tys.get(&slot).cloned());
+        let Some(handle) = place_handle_ty(&place, false, Some(Mutability::Immutable)) else {
             return self.refuse("expr.untyped");
         };
         let handle = self.place_reference(ctx, &place, &handle, (location, slot))?;

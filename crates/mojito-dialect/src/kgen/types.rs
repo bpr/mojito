@@ -1,5 +1,6 @@
 //! Upstream KGEN's types (`KGENTypes.td`), each holding every field its
-//! MIR kind holds. [`crate::types`] maps them to and from `TyKind`.
+//! [`TyKind`](mojito_types::types::TyKind) holds. [`crate::types`] maps them
+//! to and from `TyKind`.
 
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
@@ -156,9 +157,9 @@ pub struct StructType(pub Vec<TypeHandle>);
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct VariantType(pub Vec<TypeHandle>);
 
-/// `!kgen.param<attr>`: the type a type-valued parameter expression
-/// denotes. Upstream holds one typed attribute; [`ParamTypeBody`] names
-/// the forms MIR keeps apart.
+/// `!kgen.param<attr>`: the type a type-valued parameter expression denotes.
+/// Upstream holds one typed attribute; [`ParamTypeBody`] names the forms
+/// Mojito keeps apart.
 #[pliron_type(
     name = "kgen.param",
     format = "`<` $0 `>`",

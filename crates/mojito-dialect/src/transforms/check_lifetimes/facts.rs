@@ -1,13 +1,11 @@
-//! What the lifetime scan reads of one body beside its ops: each slot's
-//! name, the places each op reads, writes, moves, or defines, the body's
-//! per-function facts, read once from the ops the parametric import makes
-//! (MIR's `MoveContext` and `place_uses`), and its interior origins
-//! ([`InteriorFacts`]).
+//! What the lifetime scan reads of one body beside its ops: each slot's name,
+//! the places each op reads, writes, moves, or defines, the body's
+//! per-function facts, read once from the emitted ops, and its interior
+//! origins ([`InteriorFacts`]).
 //!
-//! A place is read as its key path straight off its steps
-//! ([`place_keys`]), as upstream's `CheckLifetimes` reads its access
-//! paths. A span is the span of the value standing for the register MIR
-//! reports at.
+//! A place is read as its key path straight off its steps ([`place_keys`]), as
+//! upstream's `CheckLifetimes` reads its access paths. A span is that of the
+//! value the check reports at.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,7 +29,7 @@ use mojito_types::types::TyKind;
 use super::interior::InteriorFacts;
 use super::region_walk::{known_terminator, region_op};
 use super::register_ends::RegisterEnds;
-use crate::export::{mir_ordered_ops, slot_values};
+use crate::export::{ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
@@ -53,7 +51,7 @@ use crate::rewriter::{named_values, operands, region_blocks};
 use crate::transforms::callees::{deinit_receiver, passed_by_address};
 use crate::transforms::trivial_types::TrivialTypes;
 
-/// A slot, by its index in MIR's slot order.
+/// A slot, by its index in slot order.
 pub(super) type VarId = u32;
 
 /// How an op touches a place: a whole-value read (using the subtree), or a
@@ -65,8 +63,8 @@ pub(super) enum Touch {
     Write { parent: Vec<Key> },
 }
 
-/// A place an op reads or structurally touches, with the span of the
-/// value MIR reports it at.
+/// A place an op reads or structurally touches, with the span of the value it
+/// is reported at.
 pub(super) struct Use {
     pub(super) root: VarId,
     pub(super) path: Vec<Key>,
@@ -85,7 +83,7 @@ pub(super) enum Effect {
 /// What the moves scan reads of one op.
 #[derive(Default)]
 pub(super) struct OpFacts {
-    /// The places it reads or writes, in MIR's order, each checked against
+    /// The places it reads or writes, in source order, each checked against
     /// the state reaching it.
     pub(super) uses: Vec<Use>,
     pub(super) effect: Option<Effect>,
@@ -125,8 +123,8 @@ pub(super) struct MoveFacts {
     /// How many slots are parameters.
     pub(super) params: usize,
     pub(super) ops: HashMap<Ptr<Operation>, OpFacts>,
-    /// Each op that moves a part out of its place, in MIR's order, with
-    /// the place and the span of its transfer.
+    /// Each op that moves a part out of its place, in source order, with the
+    /// place and the span of its transfer.
     pub(super) consumers: Vec<(VarId, Vec<Key>, SourceSpan)>,
     /// The function's `mut` and `ref` parameters, whose storage is the
     /// caller's.
@@ -265,7 +263,7 @@ impl MoveFacts {
             interior: None,
             registers: RegisterFacts::default(),
         };
-        let ordered = mir_ordered_ops(ctx, function);
+        let ordered = ordered_ops(ctx, function);
         let mut body = Body::new(ctx, &slots, reader);
         body.checks = reading == Reading::Check;
         let context = body.context(&ordered, signature, &mut facts)?;
@@ -295,11 +293,11 @@ impl MoveFacts {
     }
 }
 
-/// A body's slots: each one's source name and whether it binds a
-/// reference, by its index in MIR's slot order, and what the readers of
-/// its places and spans read beside them.
+/// A body's slots: each one's source name and whether it binds a reference, by
+/// its index in slot order, and what the readers of its places and spans read
+/// beside them.
 pub(super) struct Slots {
-    /// The generator's MIR symbol.
+    /// The generator's symbol.
     pub(super) symbol: String,
     pub(super) names: Vec<String>,
     /// Each slot value, by the slot it is.
@@ -310,8 +308,8 @@ pub(super) struct Slots {
     pub(super) params: usize,
     /// The function's entry block.
     pub(super) entry: Ptr<BasicBlock>,
-    /// The span of the value standing for MIR's register 0, which MIR
-    /// reports a mark or a place's drop at.
+    /// The span of the value named `r0`, which a mark or a place's drop is
+    /// reported at.
     pub(super) register_zero: SourceSpan,
 }
 
@@ -458,9 +456,8 @@ impl<'a> Body<'a> {
     }
 
     /// The root slot of the place `reference` reaches, and the path of the
-    /// owned part it names directly in that slot, as MIR's
-    /// `MirPlace::owned_path` reads it: fields and closed elements, at
-    /// least one; `None` past any other step.
+    /// owned part it names directly in that slot: fields and closed elements,
+    /// at least one; `None` past any other step.
     pub(super) fn owned_path(&self, reference: Value) -> Result<(VarId, Option<Vec<OwnedStep>>)> {
         let ctx = self.ctx;
         let mut steps = Some(Vec::new());
@@ -496,9 +493,8 @@ impl<'a> Body<'a> {
     }
 
     /// The root slot of the place `reference` reaches and the owned steps
-    /// leading it from that slot, as MIR's `DropValues::access` reads its
-    /// place: its fields and closed elements up to its first other step,
-    /// a rebind included.
+    /// leading it from that slot: its fields and closed elements up to its
+    /// first other step, a rebind included.
     pub(super) fn leading_steps(&self, reference: Value) -> Result<(VarId, Vec<OwnedStep>)> {
         let ctx = self.ctx;
         let mut steps = Vec::new();
@@ -529,7 +525,7 @@ impl<'a> Body<'a> {
     }
 
     /// The index operands of the steps leading to the place `reference`
-    /// reaches, from its root out, as MIR's `index_regs` lists a place's.
+    /// reaches, from its root out.
     pub(super) fn index_operands(&self, reference: Value) -> Vec<Value> {
         let ctx = self.ctx;
         let mut indices = Vec::new();
@@ -566,7 +562,7 @@ impl<'a> Body<'a> {
             .transpose()
     }
 
-    /// The span MIR reports a use of the register `value` stands for at.
+    /// The span a use of `value` is reported at.
     pub(super) fn span(&self, value: Value) -> Result<SourceSpan> {
         value_span(self.ctx, value)
     }
@@ -590,7 +586,7 @@ impl<'a> Body<'a> {
 
     /// The storage a call operand `value` addresses: the place of the
     /// `mojito.ref_make` it is, when every call reading it passes it by
-    /// address, as MIR's `operand_addresses` reads its register.
+    /// address.
     pub(super) fn addressed(&self, value: Value) -> Result<Option<LoanPlace>> {
         let ctx = self.ctx;
         let Some(make) = value
@@ -605,11 +601,11 @@ impl<'a> Body<'a> {
         self.made(make).map(Some)
     }
 
-    /// The slots `op` ends by moving them, MIR's `vars_moved`: a slot's
-    /// move, a `deinit` parameter's or pack's end before the exit, a
-    /// `deinit`-receiver call's whole receiver, a whole slot marked
-    /// destroyed, and a move of a slot's whole value not reached through a
-    /// reference, through rebinds that name the same storage.
+    /// The slots `op` ends by moving them: a slot's move, a `deinit`
+    /// parameter's or pack's end before the exit, a `deinit`-receiver call's
+    /// whole receiver, a whole slot marked destroyed, and a move of a slot's
+    /// whole value not reached through a reference, through rebinds that name
+    /// the same storage.
     pub(super) fn moved_slots(&self, op: Ptr<Operation>) -> Result<Vec<VarId>> {
         let ctx = self.ctx;
         let reference = || op.deref(ctx).get_operand(0);
@@ -640,8 +636,7 @@ impl<'a> Body<'a> {
         Ok(Vec::new())
     }
 
-    /// The slot `op` defines whole, MIR's `var_def`: a `lit.ref.store`
-    /// into a slot.
+    /// The slot `op` defines whole: a `lit.ref.store` into a slot.
     pub(super) fn defined_slot(&self, op: Ptr<Operation>) -> Result<Option<VarId>> {
         let ctx = self.ctx;
         if Operation::is_op::<RefStoreOp>(op, ctx)
@@ -660,8 +655,8 @@ impl<'a> Body<'a> {
         )
     }
 
-    /// The body's [`Handles`] and its caller aliases (into `facts`), read
-    /// off `ordered`, its ops in MIR's order.
+    /// The body's [`Handles`] and its caller aliases (into `facts`), read off
+    /// `ordered`, its ops in source order.
     fn context(
         &self,
         ordered: &[Ptr<Operation>],
@@ -733,8 +728,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// What `op` reads, writes, moves, and defines, as MIR's `place_uses`
-    /// and `apply_effects` read the instruction it stands for.
+    /// What `op` reads, writes, moves, and defines.
     fn op_facts(&self, op: Ptr<Operation>, context: &Handles, refills: bool) -> Result<Facts> {
         let ctx = self.ctx;
         let mut facts = OpFacts::default();
@@ -894,8 +888,8 @@ impl<'a> Body<'a> {
         Ok(Facts { facts, consumed })
     }
 
-    /// A place's destruction, by a mark or a drop: it reads the place, at
-    /// MIR's register 0, and moves it out.
+    /// A place's destruction, by a mark or a drop: it reads the place, at the
+    /// span of `r0`, and moves it out.
     fn destroyed(&self, reference: Value, facts: &mut OpFacts) -> Result<()> {
         let (root, path) = self.place_keys(reference)?;
         facts.widens_hole = true;
@@ -919,8 +913,7 @@ impl<'a> Body<'a> {
     }
 }
 
-/// The span of `value`, the empty span when it has none, as MIR's
-/// `use_span` reads a register's.
+/// The span of `value`, the empty span when it has none.
 pub(super) fn value_span(ctx: &Context, value: Value) -> Result<SourceSpan> {
     Ok(location_span(ctx, &value_location(ctx, value))?
         .map_or_else(|| SourceSpan::new(None, (0, 0)), |(span, _)| span))
@@ -961,9 +954,9 @@ pub(super) const fn through(place: &PlaceAttr) -> Option<VarId> {
     }
 }
 
-/// The values `op` takes as call operands, as MIR's `move_context` counts
-/// them: a direct or indirect call's arguments, a method or witness call's
-/// receiver and arguments, and an array's or a reference pack's elements.
+/// The values `op` takes as call operands: a direct or indirect call's
+/// arguments, a method or witness call's receiver and arguments, and an
+/// array's or a reference pack's elements.
 fn call_operand_values(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
     if Operation::is_op::<ArrayCreateOp>(op, ctx) || Operation::is_op::<RefPackCreateOp>(op, ctx) {
         return operands(ctx, op);

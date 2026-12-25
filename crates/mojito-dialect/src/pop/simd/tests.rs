@@ -13,7 +13,7 @@ use super::{export_mask, import_mask};
 use crate::effects::tests::case_declares;
 use crate::types::ExportContext;
 
-/// Each op declares its core row's effects, and none is kept when nothing
+/// Each op declares its effects, and none is kept when nothing
 /// reads it.
 #[test]
 fn each_op_declares_its_effects() {

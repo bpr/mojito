@@ -27,7 +27,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ir::instantiation::Instantiation;
-use mojito_ir::{Const, MirParamArg};
+use mojito_ir::{CallParamArg, Const};
 use mojito_types::param_expr::{ParamError, ParamRef};
 use mojito_types::types::{
     FieldIndex, IndexAttr, ParamDecl, Ty, TyArg, VariantIndex, settle_symbolic_cast_pointers,
@@ -80,7 +80,7 @@ pub trait Replacement {
     /// The binder a `comptime for` declares.
     fn binder(&self, binder: &mut ParamRef) -> std::result::Result<(), ParamError>;
     fn ty_arg(&self, arg: &mut TyArg) -> std::result::Result<(), ParamError>;
-    fn param_arg(&self, arg: &mut MirParamArg) -> std::result::Result<(), ParamError>;
+    fn param_arg(&self, arg: &mut CallParamArg) -> std::result::Result<(), ParamError>;
     /// The parameters a call's contract declares.
     fn param_decls(&self, _: &mut [ParamDecl]) {}
 }
@@ -118,7 +118,7 @@ impl Replacement for Instantiation<'_> {
         self.instantiate_ty_arg(arg)
     }
 
-    fn param_arg(&self, arg: &mut MirParamArg) -> std::result::Result<(), ParamError> {
+    fn param_arg(&self, arg: &mut CallParamArg) -> std::result::Result<(), ParamError> {
         self.instantiate_param_arg(arg)
     }
 }
@@ -229,7 +229,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         Ok(())
     }
 
-    /// Replace `value`'s type, as MIR's register types are.
+    /// Replace `value`'s type.
     fn value(&mut self, ctx: &Context, value: Value) -> Result<()> {
         let handle = value.get_type(ctx);
         let replaced = if let Some(&replaced) = self.values.get(&handle) {
@@ -317,14 +317,12 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         Ok(())
     }
 
-    /// Replace each constant `op` holds with its form gap, as MIR's
-    /// constant visit does; the keys the constants take. A
-    /// `kgen.param_constant`'s value is retyped by its replaced result
-    /// even when MIR's constant, which its register types, is unchanged,
-    /// as upstream's `AttrTypeReplacer` replaces a typed attribute's type
-    /// and the op's verifier requires. A variant op's index, or a
-    /// `kgen.struct_gep`'s (`indexed`), is no constant but MIR's variant
-    /// or field index.
+    /// Replace each constant `op` holds with its form gap; the keys the
+    /// constants take. A `kgen.param_constant`'s value is retyped by its
+    /// replaced result even when the constant is otherwise unchanged, as
+    /// upstream's `AttrTypeReplacer` replaces a typed attribute's type and the
+    /// op's verifier requires. A variant op's index, or a `kgen.struct_gep`'s
+    /// (`indexed`), is no constant but a variant or field index.
     fn constants(
         &mut self,
         ctx: &Context,
@@ -367,7 +365,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         Ok(keys)
     }
 
-    /// A `comptime if`'s conditions, each a constant MIR's walk visits.
+    /// A `comptime if`'s conditions, each a constant.
     fn conditions(
         &mut self,
         ctx: &Context,
@@ -396,7 +394,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         Ok(changed.then(|| Box::new(VecAttr::new(replaced)) as pliron::attribute::AttrObj))
     }
 
-    /// A variant op's index, as MIR's variant index visit replaces it.
+    /// A variant op's index.
     fn variant_index(
         &mut self,
         ctx: &Context,
@@ -422,9 +420,8 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         }
     }
 
-    /// A `kgen.struct_gep`'s index, as MIR's field index visit replaces it
-    /// (`IndexAttr::try_map_expr`): known once the replaced expression is
-    /// an integer.
+    /// A `kgen.struct_gep`'s index: known once the replaced expression is an
+    /// integer.
     fn field_index(
         &mut self,
         ctx: &Context,
@@ -638,7 +635,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         import_generator(ctx, &replaced, generator.body)
     }
 
-    /// Compile-time arguments, each replaced as MIR's type argument is.
+    /// Compile-time arguments, each replaced.
     fn ty_args(&mut self, ctx: &Context, args: &[PayloadTyArg]) -> Result<Vec<PayloadTyArg>> {
         let exported = export_ty_args(ctx, self.params, args)?;
         let mut replaced: Vec<TyArg> = Vec::with_capacity(exported.len());
@@ -655,8 +652,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         import_ty_args(ctx, &replaced)
     }
 
-    /// A call's parameter arguments, each expression replaced as MIR's
-    /// parameter argument is.
+    /// A call's parameter arguments, each expression replaced.
     fn param_args(
         &mut self,
         ctx: &Context,
@@ -668,7 +664,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                     return Ok(argument.clone());
                 };
                 let expr = export_key(ctx, self.params, key)?;
-                let mut visited = MirParamArg {
+                let mut visited = CallParamArg {
                     name: None,
                     value: None,
                     expr: Some(expr.clone()),

@@ -5,10 +5,10 @@ use mojito_ir::effects::Effects;
 
 use crate::effects::tests::case_declares;
 
-/// A division or remainder may trap, a resolved operator may do anything,
-/// and every other op is pure; only the resolved operator is kept when
-/// nothing reads it. A truth test declares no effects, as MIR's
-/// `scalar.cast` has no core row, and is dead when nothing reads it.
+/// A division or remainder may trap, a resolved operator may do anything, and
+/// every other op is pure; only the resolved operator is kept when nothing
+/// reads it. A truth test declares no effects, and is dead when nothing reads
+/// it.
 #[test]
 fn each_op_declares_its_effects() {
     case_declares("pop/scalar", |op| match op {

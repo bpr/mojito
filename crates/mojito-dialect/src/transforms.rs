@@ -174,8 +174,8 @@ impl Guard for OptimizedFunction {
     }
 }
 
-/// Upstream spells both of `eliminate-dead-symbols`' runs alike; the name
-/// here says which of the two MIR registers it is.
+/// Upstream spells both of `eliminate-dead-symbols`' runs alike; the name here
+/// says which of the two registers it is.
 const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
         name: automatic_inline::ALWAYS_INLINE_PASS_NAME,

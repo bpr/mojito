@@ -365,10 +365,10 @@ impl Checker {
             .unwrap_or(iter_ty)
     }
 
-    /// Resolve a loop's complete iterator protocol.  In particular, owned
-    /// iteration selects `__iter__(var self)` and never silently falls back to a
-    /// borrowed `__iter__`.  The selected symbols cross the checked boundary so
-    /// HIR/MIR/VM do not repeat overload selection. `receiver` is the
+    /// Resolve a loop's complete iterator protocol. In particular, owned
+    /// iteration selects `__iter__(var self)` and never silently falls back to
+    /// a borrowed `__iter__`. The selected symbols cross the checked boundary
+    /// so later phases do not repeat overload selection. `receiver` is the
     /// iterable expression the loop calls `__iter__` on, when there is one.
     pub(super) fn iteration_protocol(
         &self,

@@ -161,7 +161,7 @@ impl<'a> Placement<'a> {
     ///
     /// - Each op has one location, held once by the context
     ///   ([`LocationUniquer`]): its own, or its nearest located enclosing
-    ///   region op's, as a region's terminator has none in MIR; with
+    ///   region op's, as a region's terminator has none of its own; with
     ///   neither, the span of the first located value it defines, or, for a
     ///   return, of the value it returns; `?` otherwise. A location already
     ///   held once stays, and locates the ops its regions hold.

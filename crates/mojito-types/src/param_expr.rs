@@ -1886,7 +1886,7 @@ impl ParamContext {
 
     /// A typed hole. Reserved: no source construct produces one, a known
     /// parameter without a binding is its reference, and a hole is a boundary
-    /// error at executable facts, MIR, mangling, and the VM.
+    /// error at executable facts, the ops, mangling, and the VM.
     pub fn hole(&self, kind: HoleKind, meta: MetaTy) -> ParamExpr {
         let token = NEXT_HOLE.fetch_add(1, AtomicOrdering::Relaxed);
         self.make(meta, ParamKind::Hole { kind, token })
@@ -5099,18 +5099,18 @@ pub enum ParamKind {
     /// binder's reference in a template, or the list a substitution bound
     /// it to. Only the elaborator decides one.
     PackQuery { pack: ParamExpr, query: PackQuery },
-    /// A compile-time application of the callable symbol `function` to
-    /// `args`, in argument order: its compile-time parameters but its
-    /// origins first, in declared order, an origin's `mut=` binder among
-    /// them ([`crate::types::ParamDecl::instance_binders`]), as upstream's
-    /// application binds the whole list and origins are erased. It is never folded: two applications are
-    /// one node by structure, as the pin keeps `f(Int(7))` symbolic through
-    /// the check, so a type over one never matches the folded value. A
-    /// call of an `@always_inline("builtin")` callable whose body folds is
-    /// never one: the check builds it as that body's expression. KGEN's
-    /// layout reads (`get_sizeof`, `get_alignof`) and `current_target` are
-    /// applications of their own symbols. Only the elaborator below MIR
-    /// evaluates one, on first demand.
+    /// A compile-time application of the callable symbol `function` to `args`,
+    /// in argument order: its compile-time parameters but its origins first,
+    /// in declared order, an origin's `mut=` binder among them
+    /// ([`crate::types::ParamDecl::instance_binders`]), as upstream's
+    /// application binds the whole list and origins are erased. It is never
+    /// folded: two applications are one node by structure, as the pin keeps
+    /// `f(Int(7))` symbolic through the check, so a type over one never
+    /// matches the folded value. A call of an `@always_inline("builtin")`
+    /// callable whose body folds is never one: the check builds it as that
+    /// body's expression. KGEN's layout reads (`get_sizeof`, `get_alignof`)
+    /// and `current_target` are applications of their own symbols. Only the
+    /// elaborator evaluates one, on first demand.
     Apply {
         function: SymbolRef,
         args: Vec<ParamExpr>,
@@ -5154,11 +5154,11 @@ pub enum ParamKind {
         spelling: Spelling,
     },
     /// A slot inference has not solved yet, upstream's `?`: an annotation's
-    /// unbound `mut=` (`StringSpan` before its origin is known), or a
-    /// callee's `mut=` binder before its call decides it. It names no
-    /// binder, so it is never a declaration's own read, and two of one
-    /// meta-type are one node, as two [`crate::origin::Origin::Unbound`]
-    /// are. No emitted type holds one: it is a boundary error at MIR.
+    /// unbound `mut=` (`StringSpan` before its origin is known), or a callee's
+    /// `mut=` binder before its call decides it. It names no binder, so it is
+    /// never a declaration's own read, and two of one meta-type are one node,
+    /// as two [`crate::origin::Origin::Unbound`] are. No emitted type holds
+    /// one: it is a boundary error at emission.
     Unsolved,
     /// Reserved typed unknown/unbound state; see [`ParamContext::hole`].
     /// Its token is one process's, so no encoding carries one. It stays the
@@ -6275,7 +6275,7 @@ pub enum TypeNameForm {
 pub type TypeNamer<'a> = dyn Fn(&Ty, TypeNameForm) -> String + 'a;
 
 impl ReflectQuery {
-    /// The inverse of the `Display` spelling, which MIR text carries.
+    /// The inverse of the `Display` spelling, which an artifact carries.
     pub fn from_spelling(spelling: &str) -> Option<Self> {
         let bracketed = |prefix: &str, suffix: &str| {
             spelling

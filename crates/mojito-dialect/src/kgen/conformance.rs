@@ -3,15 +3,15 @@
 //! and the member satisfying it.
 //!
 //! Upstream nests them in the `kgen.struct.generator` `LowerLIT` makes of a
-//! `lit.struct.decl`; MIR's struct declaration holds both its declared
-//! form and its tables, so here they sit in the `lit.struct_decl`
-//! ([`crate::lit::structs`]). `traitSymbol` and a witness's requirement
-//! are MIR's strings, as a generator's `mojito_symbol` is. A table's
-//! `constraint` is the `mojito.conditions` gap ([`ConditionsAttr`]),
-//! present exactly when MIR synthesized an answer for the trait.
+//! `lit.struct.decl`; the struct declaration holds both its declared form and
+//! its tables, so here they sit in the `lit.struct_decl`
+//! ([`crate::lit::structs`]). `traitSymbol` and a witness's requirement are
+//! Mojito's strings, as a generator's `mojito_symbol` is. A table's
+//! `constraint` is the `mojito.conditions` gap ([`ConditionsAttr`]), present
+//! exactly when the declaration pass synthesized an answer for the trait.
 //!
 //! A trait declaration's parents are upstream's `#kgen.trait_symbols`
-//! ([`TraitSymbolsAttr`]), MIR's strings.
+//! ([`TraitSymbolsAttr`]), Mojito's strings.
 
 use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::{
@@ -65,8 +65,8 @@ pliron::dict_key!(
 pub struct ConformanceOp;
 
 impl ConformanceOp {
-    /// The table of `trait_name`, with `conditions` when MIR synthesized an
-    /// answer for it, its body empty.
+    /// The table of `trait_name`, with `conditions` when the declaration pass
+    /// synthesized an answer for it, its body empty.
     pub fn new(ctx: &mut Context, trait_name: &str, conditions: Option<ConditionsAttr>) -> Self {
         let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 1);
         let block = pliron::basic_block::BasicBlock::new(ctx, None, vec![]);
@@ -87,7 +87,8 @@ impl ConformanceOp {
         string(ctx, self.get_operation(), &ATTR_KEY_TRAIT_SYMBOL)
     }
 
-    /// The table's conditions, when MIR synthesized an answer.
+    /// The table's conditions, when the declaration pass synthesized an
+    /// answer.
     pub fn conditions(&self, ctx: &Context) -> Option<ConditionsAttr> {
         self.get_operation()
             .deref(ctx)
@@ -182,8 +183,8 @@ impl Verify for WitnessOp {
 }
 
 /// `#kgen.trait_symbols<[…]>`: a list of traits, a trait declaration's
-/// `immediateParents`. Upstream sorts the list by flattened name; MIR's
-/// `refines` keeps declaration order, which the list keeps.
+/// `immediateParents`. Upstream sorts the list by flattened name; the
+/// declaration's `refines` keeps declaration order, which the list keeps.
 #[pliron_attr(
     name = "kgen.trait_symbols",
     format = "`<[` vec($0, CharSpace(`,`)) `]>`",

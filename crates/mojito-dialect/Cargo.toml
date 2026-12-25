@@ -12,9 +12,9 @@ publish = false
 # parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
 # and `mojito-common` (the literals); the module round trip (R3048) adds
 # `mojito-checked` (declarations);
-# the move of the declarations below MIR (R3276) adds `mojito-symbol`, the
+# the move of the declarations below the dialects (R3276) adds `mojito-symbol`, the
 # symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); the move
-# of the ops' values below MIR (R3386) adds `mojito-ir`.
+# of the ops' values below them (R3386) adds `mojito-ir`.
 # `postcard` only checks, in tests, that a round trip keeps a value's
 # encoding.
 [dependencies]

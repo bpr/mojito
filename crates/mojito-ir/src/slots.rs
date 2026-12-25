@@ -32,11 +32,11 @@ pub const CALL_REF_SLOT: &str = "$call_ref_r";
 /// The prefix of a register-passable argument anchor's slot
 /// (`$arg_loan_r<N>`).
 ///
-/// A loan-carrying temporary a call reads in registers is stored there,
-/// named after the register holding it, holding its loans, and read back
-/// as the operand; a `lifetime.keep_alive` of the slot after the
-/// consuming statement keeps the storage it borrows live across the call.
-/// A temporary returned through memory anchors in its call-result slot.
+/// A loan-carrying temporary a call reads in registers is stored there, named
+/// after the register holding it, holding its loans, and read back as the
+/// operand; a `lit.ownership_use` of the slot after the consuming statement
+/// keeps the storage it borrows live across the call. A temporary returned
+/// through memory anchors in its call-result slot.
 pub const ARG_LOAN_SLOT: &str = "$arg_loan_r";
 
 /// The prefix of a materialized temporary's hidden slot (`$mat_r<N>`).

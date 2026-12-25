@@ -667,10 +667,9 @@ impl Collector<'_> {
         }
     }
 
-    /// The parameters of the function the expression of node `node` is
-    /// lifted to, among the binders `scope` declares: those its
-    /// application names, in argument order, as MIR declares the lifted
-    /// function's.
+    /// The parameters of the function the expression of node `node` is lifted
+    /// to, among the binders `scope` declares: those its application names, in
+    /// argument order.
     fn lifted_parameters(&self, node: CheckedNodeId, scope: &BinderScope) -> Vec<ParamDecl> {
         self.tables
             .expression(node)

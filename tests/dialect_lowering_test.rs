@@ -204,8 +204,7 @@ fn a_jit_entry_is_exported_through_the_dialects() {
 }
 
 /// A native compile through the dialects refuses a program it cannot lower
-/// whole, naming what it refuses, and never falls back to the MIR-to-LLVM
-/// lowering (decision 8), whose refusal of the program reads otherwise.
+/// whole, naming what it refuses, and lowers no part of it (decision 8).
 #[test]
 fn a_native_compile_through_the_dialects_refuses_by_name() {
     let Err(error) = compile_through_dialects(TYPED_ERROR_PROGRAM, &["main"]) else {

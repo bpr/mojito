@@ -15,17 +15,17 @@
 //! ([`ForwardScan::leave_op`]): the hooks drop elaboration's register-loan
 //! facts read ([`super::register_loans`]).
 //!
-//! The backward walk ([`walk_backward`]) is `DestructorInsertion`'s shape
-//! over the same regions: a terminator leaving a region op reads the set
-//! its frame holds for it, a loop is dry-run until its continue set is
-//! stable and then replayed once, and a `lit.try` walks its handlers and
-//! `else` before its body, a raise naming it keeping live what the handler
-//! it enters reads. A scan is also handed what drop elaboration's liveness
-//! reads ([`super::destructors`]): a terminator's own reads, a `lit.try`
-//! part's entry, a loop body's entry, a region op's defines and uses, and
-//! a region's arguments; and a recorder each block's live-in and live-out.
-//! A `lit.try`'s stub `else`, which MIR has no block for, is not walked:
-//! the body continues to the `try`'s live-out.
+//! The backward walk ([`walk_backward`]) is `DestructorInsertion`'s shape over
+//! the same regions: a terminator leaving a region op reads the set its frame
+//! holds for it, a loop is dry-run until its continue set is stable and then
+//! replayed once, and a `lit.try` walks its handlers and `else` before its
+//! body, a raise naming it keeping live what the handler it enters reads. A
+//! scan is also handed what drop elaboration's liveness reads
+//! ([`super::destructors`]): a terminator's own reads, a `lit.try` part's
+//! entry, a loop body's entry, a region op's defines and uses, and a region's
+//! arguments; and a recorder each block's live-in and live-out. A `lit.try`'s
+//! stub `else`, which stands for none, is not walked: the body continues to
+//! the `try`'s live-out.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};

@@ -11,9 +11,9 @@ use crate::hlcf::interfaces::op_name;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 
-/// Each slot op declares the effects of its core row: a `var.use` in each
-/// mode, `var.store`, `var.declare`, a place's `place.load`, `place.move`,
-/// and `place.store`, `ref.make`, `ref.read`, and `ref.write`.
+/// Each access declares its effects: a slot's use in each mode, its store and
+/// its declaration, a place's load, move, and store, `mojito.ref_make`, and a
+/// load and a store through a reference.
 #[test]
 fn each_access_declares_its_effects() {
     let mut accesses = 0;

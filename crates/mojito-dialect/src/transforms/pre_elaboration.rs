@@ -170,14 +170,14 @@ pub fn package_successors(
 /// package as the context has it loaded, and its call-graph passes read
 /// `bodies`.
 ///
-/// It records the stages the package seam reads, by pass index: the
-/// body after each `inline-parametric` when a pass changed it since the
-/// last stage, with the records of the run's splices into it and MIR's
-/// count of its registers; its removals after each `remove-unused-params`;
-/// and the clone the first run removing one of its arguments made, which
-/// that run hands over ([`SeamCaller::PackageBody`]). A last stage no
-/// later pass changed is the finished body. `eliminate-dead-symbols` has
-/// nothing to do: a body is finished only when a caller reaches it.
+/// It records the stages the package seam reads, by pass index: the body after
+/// each `inline-parametric` when a pass changed it since the last stage, with
+/// the records of the run's splices into it and the count of its registers;
+/// its removals after each `remove-unused-params`; and the clone the first run
+/// removing one of its arguments made, which that run hands over
+/// ([`SeamCaller::PackageBody`]). A last stage no later pass changed is the
+/// finished body. `eliminate-dead-symbols` has nothing to do: a body is
+/// finished only when a caller reaches it.
 ///
 /// In debug builds the module is verified after each pass. A pass's refusal,
 /// and a verifier finding, go to `findings`, naming the stage, and leave the
@@ -474,10 +474,10 @@ fn finish(
     })))
 }
 
-/// The generator `op` as `inline-parametric` left it, copied, with the
-/// records `fresh` of the run's splices into it, less the registers no value
-/// is named after since, and MIR's count of its registers: `registers`, the
-/// run's count when it spliced, or that of the registers it names.
+/// The generator `op` as `inline-parametric` left it, copied, with the records
+/// `fresh` of the run's splices into it, less the registers no value is named
+/// after since, and the count of its registers: `registers`, the run's count
+/// when it spliced, or that of the registers it names.
 fn staged_body(
     ctx: &mut Context,
     op: Ptr<Operation>,

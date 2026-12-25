@@ -10,7 +10,7 @@
 #![allow(dead_code, reason = "shared helpers; each target uses a subset")]
 
 use mojito::checked::CheckedProgram;
-use mojito::dialect::export::mir_ordered_ops;
+use mojito::dialect::export::ordered_ops;
 use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
 use mojito::dialect::kgen::ops::Signature;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
@@ -49,7 +49,7 @@ pub fn function(ctx: &Context, module: ModuleOp, name: &str) -> Ptr<Operation> {
 /// The callee of each `kgen.call` in `function`, its regions included, and
 /// how many arguments the call passes.
 pub fn callees(ctx: &Context, function: Ptr<Operation>) -> Vec<(String, usize)> {
-    mir_ordered_ops(ctx, function)
+    ordered_ops(ctx, function)
         .into_iter()
         .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
         .filter_map(|call| Some((call.callee(ctx)?.symbol, call.arguments(ctx).len())))

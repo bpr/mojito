@@ -1321,13 +1321,13 @@ impl Checker {
         })
     }
 
-    /// Evaluate a compile-time expression to the attribute a struct member,
-    /// a bracket argument, or a constant holds: its parameter expression
-    /// ([`Self::compile_dependent_ct_expr`]), folded, as upstream's sema
-    /// hands out the attribute itself. A closed value is its constant
+    /// Evaluate a compile-time expression to the attribute a struct member, a
+    /// bracket argument, or a constant holds: its parameter expression
+    /// ([`Self::compile_dependent_ct_expr`]), folded, as upstream's sema hands
+    /// out the attribute itself. A closed value is its constant
     /// ([`ParamExpr::as_constant`]). Member reads, parametric applications,
-    /// and type applications record what they denote at their spans, for
-    /// MIR to carry where a bracket argument is read as a value.
+    /// and type applications record what they denote at their spans, for the
+    /// emitter to carry where a bracket argument is read as a value.
     pub(super) fn fold_ct_expr(&self, expr: &Expr) -> Result<ParamExpr, TypeError> {
         self.fold_ct(expr, Recording::Record)
     }
@@ -1480,9 +1480,9 @@ impl Checker {
         typed
     }
 
-    /// A type comparison read as a value (`print(T == Int)`, `comptime b =
-    /// T == Int`, `show[T == Int]()`): one compile-time `Bool` parameter
-    /// value over type-valued operands, recorded at its span for MIR to
+    /// A type comparison read as a value (`print(T == Int)`, `comptime b = T
+    /// == Int`, `show[T == Int]()`): one compile-time `Bool` parameter value
+    /// over type-valued operands, recorded at its span for the emitter to
     /// read, as upstream's comparison of two types is. `None` when `expr`
     /// compares no type.
     pub(super) fn infer_type_comparison(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
@@ -2252,7 +2252,7 @@ impl Checker {
         match &expr.kind {
             _ if let Some(read) = self.display_read(expr) => read,
             // A parametric value's application, recorded for a bracket
-            // argument MIR reads as a value.
+            // argument the emitter reads as a value.
             _ if let Some(value) = self.parametric_value_application(expr) => {
                 let value = value?;
                 if record {
@@ -2476,7 +2476,7 @@ impl Checker {
             }
             // A type's value member (`T.K`, `A.K`, `B[4].K`): the member read
             // the elaborator answers per instance, recorded for a bracket
-            // argument MIR reads as a value.
+            // argument the emitter reads as a value.
             ExprKind::Member { object, field }
                 if let Some(member) = self.type_member_value(object, field) =>
             {

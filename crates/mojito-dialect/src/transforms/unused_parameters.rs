@@ -73,7 +73,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{export_type, read};
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_ir::MirParamArg;
+use mojito_ir::CallParamArg;
 use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::consumes::is_destroy_witness;
 use mojito_ir::parameter_reads::{
@@ -478,7 +478,7 @@ struct DirectCall {
     dropped: Option<Ty>,
     /// The type of the error it may raise.
     raises: Option<Ty>,
-    param_args: Vec<MirParamArg>,
+    param_args: Vec<CallParamArg>,
     param_decls: Vec<ParamDecl>,
     instantiated_args: Vec<TyArg>,
 }
@@ -634,16 +634,16 @@ impl DirectCall {
     }
 }
 
-/// The MIR types of a body's values, each exported once.
+/// The [`Ty`]s of a body's values, each exported once.
 struct ValueTypes<'c> {
     ctx: &'c Context,
     types: &'c TrivialTypes,
-    /// The MIR type each value type read so far stands for.
+    /// The [`Ty`] each value type read so far stands for.
     exported: HashMap<TypeHandle, Ty>,
 }
 
 impl ValueTypes<'_> {
-    /// The MIR type of `value`.
+    /// The [`Ty`] of `value`.
     fn value_ty(&mut self, value: Value) -> Result<Ty> {
         let handle = value.get_type(self.ctx);
         if let Some(ty) = self.exported.get(&handle) {

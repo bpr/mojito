@@ -47,7 +47,7 @@ use mojito_ir::call_shape::{CallShape, ShapedCallee};
 use mojito_ir::callable_contract::call_instantiation;
 use mojito_ir::instantiation::peel_refs;
 use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::{Const, MirPlace, Proj, UseMode};
+use mojito_ir::{Const, Place, Proj, UseMode};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
 use crate::calls::{
@@ -65,7 +65,7 @@ use crate::methods::Address;
 /// when it has one, and its type.
 struct ValueCallee {
     value: Value,
-    place: Option<MirPlace>,
+    place: Option<Place>,
     ty: Ty,
 }
 
@@ -126,7 +126,7 @@ impl Emitter<'_> {
         let Some(ty) = self.slot_tys.get(&slot).cloned() else {
             return self.refuse("callee.untyped");
         };
-        let place = MirPlace::root(slot, Some(ty.clone()));
+        let place = Place::root(slot, Some(ty.clone()));
         let value = if is_callable_bound(&ty) {
             self.bound_callee(ctx, &place, (&location, node))?
         } else if self.runtime_aliases.contains(&slot) {
@@ -218,7 +218,7 @@ impl Emitter<'_> {
         };
         let callee = if matches!(callee_node.op, CheckedOp::Lambda { .. }) {
             let slot = self.hold(ctx, value, &ty)?;
-            let place = MirPlace::root(slot, Some(ty.clone()));
+            let place = Place::root(slot, Some(ty.clone()));
             self.placed_callee(ctx, place, ty, (&location, node))?
         } else {
             ValueCallee {
@@ -281,7 +281,7 @@ impl Emitter<'_> {
     fn placed_callee(
         &mut self,
         ctx: &mut Context,
-        place: MirPlace,
+        place: Place,
         ty: Ty,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<ValueCallee, EmitError> {
@@ -306,7 +306,7 @@ impl Emitter<'_> {
     fn bound_callee(
         &mut self,
         ctx: &mut Context,
-        place: &MirPlace,
+        place: &Place,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<Value, EmitError> {
         self.place_receiver(ctx, place, (location, node), Some(Address::IMMUTABLE))

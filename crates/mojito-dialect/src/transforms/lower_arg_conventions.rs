@@ -111,9 +111,8 @@ impl Pass for LowerArgConventionsPass {
 /// Retype the `kgen.call` `call` by the `signature` of the instance it
 /// calls, giving it the result slot that signature takes.
 ///
-/// This is the caller's half of `LowerArgConventions` the elaborator runs
-/// at each call, as MIR's `pass_result_slots` rewrites a call by its
-/// concrete callee.
+/// This is the caller's half of `LowerArgConventions` the elaborator runs at
+/// each call.
 ///
 /// A call passing no slot to a callee that takes one passes a fresh
 /// `pop.stack_allocation`, whose value it loads after the call, past the

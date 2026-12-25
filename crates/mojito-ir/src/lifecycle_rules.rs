@@ -10,7 +10,7 @@
 //! as the constructor's compile-time arguments, which its declaration
 //! restates ([`constructor_call_arguments`]). One naming none that runs no
 //! code in any instance of its type is the value itself
-//! ([`forwards_trivially`]). A `var.use` that copies or moves runs its
+//! ([`forwards_trivially`]). A load of a slot that copies or moves runs its
 //! type's `__copyinit__` or `__moveinit__` ([`use_constructor_member`]),
 //! and a type recording no such member copies or moves the struct types
 //! its fields reach ([`relocated_types`]).
@@ -100,9 +100,9 @@ pub fn initializer_arguments(
 /// Which lifecycle site [`forwards_trivially`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleSite {
-    /// A `value.copy`.
+    /// A `mojito.value_copy`.
     Copy,
-    /// A `value.move`.
+    /// A `mojito.value_move`.
     Move,
 }
 
@@ -117,7 +117,7 @@ pub fn constructs_from_one_value(symbol: &str, declaration: &FunctionDeclaration
         && declaration.param_names.len() == 1
 }
 
-/// The lifecycle member a `var.use` in `mode` runs: `__copyinit__` for a
+/// The lifecycle member a load of a slot in `mode` runs: `__copyinit__` for a
 /// copy, `__moveinit__` for a move, none for a borrow or a forward.
 pub const fn use_constructor_member(mode: UseMode) -> Option<&'static str> {
     match mode {

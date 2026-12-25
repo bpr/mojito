@@ -1,47 +1,44 @@
 //! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, `pop`,
-//! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the MIR
-//! forms no upstream op names.
-//! The emitter builds a program's module in them, the passes up to the
-//! elaborator run on it in place, and the VM and the native lowering read
-//! the elaborator's output (`docs/architecture.md`). Their decisions:
-//! `docs/notes/hlcf-dialect.md`.
+//! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the forms no
+//! upstream op names. The emitter builds a program's module in them, the
+//! passes up to the elaborator run on it in place, and the VM and the native
+//! lowering read the elaborator's output (`docs/architecture.md`). Their
+//! decisions: `docs/notes/hlcf-dialect.md`.
 //!
 //! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
 //! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
-//! ([`lit::origin`]). MIR types cross as their upstream-named `kgen`, `lit`,
-//! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a
-//! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
+//! ([`lit::origin`]). Types cross as their upstream-named `kgen`, `lit`,
+//! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a callable
+//! type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
-//! A program is a `builtin.module` ([`import::GeneratorModule`]): each
-//! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), or
-//! in the concrete program a `kgen.func` ([`kgen::ops`]), its
-//! structured regions `hlcf` and `lit` region ops ([`hlcf`],
-//! [`lit::ops`]), its constants `kgen.param_constant` and its kin
-//! ([`kgen::constant`], [`mojito::constant`]), and its memory instructions
-//! `pop`, `kgen`, and `lit` memory ops ([`pop::memory`], [`kgen::memory`],
-//! [`lit::pointer`], [`mojito::memory`]) declaring their core rows' effects
-//! ([`effects`]), its aggregate instructions `kgen` struct ops
-//! ([`kgen::aggregate`], [`mojito::aggregate`]), and its scalar
-//! instructions `pop` and `index` ops ([`pop::scalar`], [`index`],
-//! [`mojito::scalar`]), its copies, moves, and drops `mojito` gaps
-//! ([`mojito::lifecycle`]), its array instructions `pop` array ops
-//! ([`pop::array`]), its rebinds and assertions `kgen` compile-time ops
-//! ([`kgen::comptime`]), and its SIMD instructions `pop` vector ops
-//! ([`pop::simd`]), with MIR spans as locations ([`location`]).
-//! [`export`] reads a module's declarations back.
-//! [`inventory`] lists every op with the tests of its rules, and [`print`]
-//! prints a module and reads one back. [`artifact`]
-//! writes and reads a program's serialized artifact, a module [`link`] has
-//! joined the package it names to.
-//! [`fold`] is what an op folds to, as upstream's ops declare it.
-//! [`package`] holds an imported package's bodies in a context of its own.
-//! [`transforms`] holds the passes that run over the concrete program's
-//! module before it lowers. [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
-//! `unrealized_conversion_cast` and the pass that removes it, which the
-//! lowering through the dialects (`docs/notes/dialect-lowering.md`) needs
-//! between its passes, [`mojito::trap`] the run-time check they write, and
-//! [`dialect_legality`] the legality check it runs after them, Pliron's
-//! own until a release carries it.
+//! A program is a `builtin.module` ([`import::GeneratorModule`]): each body a
+//! `kgen.generator` carrying its declaration ([`kgen::decl`]), or in the
+//! concrete program a `kgen.func` ([`kgen::ops`]), its structured regions
+//! `hlcf` and `lit` region ops ([`hlcf`], [`lit::ops`]), its constants
+//! `kgen.param_constant` and its kin ([`kgen::constant`],
+//! [`mojito::constant`]), and its memory instructions `pop`, `kgen`, and `lit`
+//! memory ops ([`pop::memory`], [`kgen::memory`], [`lit::pointer`],
+//! [`mojito::memory`]) declaring their effects ([`effects`]), its aggregate
+//! instructions `kgen` struct ops ([`kgen::aggregate`],
+//! [`mojito::aggregate`]), and its scalar instructions `pop` and `index` ops
+//! ([`pop::scalar`], [`index`], [`mojito::scalar`]), its copies, moves, and
+//! drops `mojito` gaps ([`mojito::lifecycle`]), its array instructions `pop`
+//! array ops ([`pop::array`]), its rebinds and assertions `kgen` compile-time
+//! ops ([`kgen::comptime`]), and its SIMD instructions `pop` vector ops
+//! ([`pop::simd`]), with source spans as locations ([`location`]). [`export`]
+//! reads a module's declarations back. [`inventory`] lists every op with the
+//! tests of its rules, and [`print`] prints a module and reads one back.
+//! [`artifact`] writes and reads a program's serialized artifact, a module
+//! [`link`] has joined the package it names to. [`fold`] is what an op folds
+//! to, as upstream's ops declare it. [`package`] holds an imported package's
+//! bodies in a context of its own. [`transforms`] holds the passes that run
+//! over the concrete program's module before it lowers. [`mojito::cast`] and
+//! [`reconcile_unrealized_casts`] are MLIR's `unrealized_conversion_cast` and
+//! the pass that removes it, which the lowering through the dialects
+//! (`docs/notes/dialect-lowering.md`) needs between its passes,
+//! [`mojito::trap`] the run-time check they write, and [`dialect_legality`]
+//! the legality check it runs after them, Pliron's own until a release carries
+//! it.
 //!
 //! The crate never depends on LLVM, so the default build holds it: the VM
 //! runs the elaborator's `kgen.func` ops.
@@ -102,7 +99,7 @@ pub const INDEX: &str = "index";
 /// Upstream's compile-time interpreter: the attributes of its memory model
 /// (`#interp.uninitmem`).
 pub const INTERP: &str = "interp";
-/// MIR forms with no upstream op. Each one is a gap the census in
+/// Forms with no upstream op. Each one is a gap the census in
 /// `docs/notes/hlcf-dialect.md` lists.
 pub const MOJITO: &str = "mojito";
 

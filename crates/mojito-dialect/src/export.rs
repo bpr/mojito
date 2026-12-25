@@ -8,9 +8,8 @@
 //! rebuilt from the declarations, as linking builds them.
 //!
 //! A value stands for the register its given name `r<N>` names
-//! ([`value_register`]), and the ops and values of a body are listed in the
-//! order MIR lists its instructions and registers ([`mir_ordered_ops`],
-//! [`defined_values`]).
+//! ([`value_register`]), and the ops and values of a body are listed in source
+//! order ([`ordered_ops`], [`defined_values`]).
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::TypeAttr;
@@ -30,7 +29,7 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::CollectorParams;
 use mojito_checked::declarations::Declarations;
 use mojito_checked::declarations::ImportedDeclarations;
-use mojito_ir::{MirPlace, Proj, Reg};
+use mojito_ir::{Place, Proj, Reg};
 use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::param_expr::ParamId;
 
@@ -189,13 +188,12 @@ pub fn body_removals(ctx: &Context, function: Ptr<Operation>) -> (Vec<u32>, Vec<
         })
 }
 
-/// The named values the ops of `block` define, at any depth, in the order
-/// MIR's `defined_registers` lists the registers they stand for.
+/// The named values the ops of `block` define, at any depth, in source order.
 ///
 /// Each op gives its results, a raising op's flag last; then the entry
 /// arguments of its regions; then the ops those regions hold, regions in
-/// MIR's order ([`mir_regions`]). A value named after no register, such as
-/// an argument of the `else` a `lit.try` does not have, is left out.
+/// source order ([`ordered_regions`]). A value named after no register, such
+/// as an argument of the `else` a `lit.try` does not have, is left out.
 pub fn defined_values(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     ops_defined_values(ctx, &ops)
@@ -209,20 +207,19 @@ pub fn ops_defined_values(ctx: &Context, ops: &[Ptr<Operation>]) -> Vec<Value> {
     values
 }
 
-/// The ops `op` holds, below it, in the order MIR lists the instructions
-/// they stand for.
+/// The ops `op` holds, below it, in source order.
 ///
-/// Each comes before the ops its regions hold, regions in MIR's order
-/// ([`mir_regions`]), as MIR's pre-order walk of a body visits them.
-pub fn mir_ordered_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
+/// Each comes before the ops its regions hold, regions in source order
+/// ([`ordered_regions`]).
+pub fn ordered_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     let mut ops = Vec::new();
-    push_mir_ordered_ops(ctx, op, &mut ops);
+    push_ordered_ops(ctx, op, &mut ops);
     ops
 }
 
-/// The binary operator the scalar op `op` applies, MIR's `binary`: a `pop`
-/// or `index` arithmetic, bitwise, or compare op, or a
-/// `mojito.operator_call`; `None` for any other op.
+/// The binary operator the scalar op `op` applies: a `pop` or `index`
+/// arithmetic, bitwise, or compare op, or a `mojito.operator_call`; `None` for
+/// any other op.
 pub fn binary_operator(ctx: &Context, op: Ptr<Operation>) -> Option<InfixOp> {
     match scalar_form(ctx, op)? {
         ScalarForm::Binary(operator) => Some(operator),
@@ -236,8 +233,7 @@ pub fn binary_operator(ctx: &Context, op: Ptr<Operation>) -> Option<InfixOp> {
     }
 }
 
-/// The prefix operator the scalar op `op` applies, MIR's `unary`; `None`
-/// for any other op.
+/// The prefix operator the scalar op `op` applies; `None` for any other op.
 pub fn prefix_operator(ctx: &Context, op: Ptr<Operation>) -> Option<PrefixOp> {
     match scalar_form(ctx, op)? {
         ScalarForm::Unary(operator) => Some(operator),
@@ -245,7 +241,7 @@ pub fn prefix_operator(ctx: &Context, op: Ptr<Operation>) -> Option<PrefixOp> {
     }
 }
 
-/// The MIR instruction a scalar op stands for.
+/// The op a scalar op stands for.
 #[derive(Debug, Clone, Copy)]
 pub enum ScalarForm {
     Binary(InfixOp),
@@ -328,7 +324,7 @@ pub(crate) fn chain_place(
     name: &str,
     reference: Value,
     place: &PlaceAttr,
-) -> Result<MirPlace> {
+) -> Result<Place> {
     let mut steps = Vec::new();
     let mut at = reference;
     let root = loop {
@@ -371,7 +367,7 @@ pub(crate) fn chain_place(
         OptionalType::Absent => Ok(None),
     };
     let (proj, projection_tys) = steps.into_iter().rev().unzip();
-    Ok(MirPlace {
+    Ok(Place {
         root,
         root_ty: optional(&place.root_ty)?,
         proj,
@@ -384,10 +380,10 @@ pub(crate) fn chain_place(
     })
 }
 
-/// The slots of the body `name` keeping them, whose entry block is
-/// `block`, in MIR's slot order, each with what its `mojito.slots` entry
-/// or its `mojito.var` keeps: its parameters' (`params`), its entry
-/// arguments, then each `lit.var.decl` at the block's head.
+/// The slots of the body `name` keeping them, whose entry block is `block`, in
+/// slot order, each with what its `mojito.slots` entry or its `mojito.var`
+/// keeps: its parameters' (`params`), its entry arguments, then each
+/// `lit.var.decl` at the block's head.
 ///
 /// # Errors
 ///
@@ -425,12 +421,14 @@ pub(crate) fn slot_values(
         .collect())
 }
 
-/// The regions of `op` in the order MIR lists its instruction's blocks
-/// (`instruction_regions_mut`): an `hlcf.if`'s `then`, its elifs'
+/// The regions of `op` in source order: an `hlcf.if`'s `then`, its elifs'
 /// condition and `then` regions, then its `else`; an `hlcf.match`'s cases,
-/// then its `else`; a `lit.try`'s body, its handlers, then its `else`.
-/// Every other op's regions keep their order.
-pub(crate) fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Region>> {
+/// then its `else`; a `lit.try`'s body, its handlers, then its `else`. Every
+/// other op's regions keep their order.
+pub(crate) fn ordered_regions(
+    ctx: &Context,
+    op: Ptr<Operation>,
+) -> Vec<Ptr<pliron::region::Region>> {
     let regions: Vec<_> = op.deref(ctx).regions().collect();
     if regions.is_empty() {
         return regions;
@@ -549,7 +547,7 @@ fn push_defined_values(ctx: &Context, ops: &[Ptr<Operation>], out: &mut Vec<Valu
             }
             _ => out.extend(results),
         }
-        let regions = mir_regions(ctx, op);
+        let regions = ordered_regions(ctx, op);
         for &region in &regions {
             if let Some(entry) = region.deref(ctx).get_head() {
                 out.extend(entry.deref(ctx).arguments());
@@ -565,15 +563,15 @@ fn push_defined_values(ctx: &Context, ops: &[Ptr<Operation>], out: &mut Vec<Valu
     }
 }
 
-/// Push the ops of [`mir_ordered_ops`] onto `out`.
-fn push_mir_ordered_ops(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<Ptr<Operation>>) {
-    for region in mir_regions(ctx, op) {
+/// Push the ops of [`ordered_ops`] onto `out`.
+fn push_ordered_ops(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<Ptr<Operation>>) {
+    for region in ordered_regions(ctx, op) {
         let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
         for block in blocks {
             let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
             for inner in ops {
                 out.push(inner);
-                push_mir_ordered_ops(ctx, inner, out);
+                push_ordered_ops(ctx, inner, out);
             }
         }
     }
@@ -606,7 +604,7 @@ mod tests {
     /// `try`'s handlers before its `else`, and a raising call's flag after
     /// its value.
     #[test]
-    fn defined_values_come_in_mir_order() {
+    fn defined_values_come_in_source_order() {
         for (case, registers) in [
             ("hlcf/if_elif", vec![3, 4, 5]),
             ("hlcf/match", vec![3, 1, 2]),

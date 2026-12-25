@@ -111,10 +111,10 @@ impl Checker {
 
     /// Check `comptime match subject:` with its `cases`: the subject is a
     /// compile-time value, each case compiles in compile-time mode to its
-    /// condition and bindings in a scope of its own, and its body is
-    /// checked there under what the condition proves, as a `comptime if`
-    /// arm is. The plan is recorded at the statement for the conditional
-    /// chain the elaborator below MIR decides.
+    /// condition and bindings in a scope of its own, and its body is checked
+    /// there under what the condition proves, as a `comptime if` arm is. The
+    /// plan is recorded at the statement for the conditional chain the
+    /// elaborator decides.
     pub(super) fn check_comptime_match(
         &mut self,
         stmt: &Stmt,

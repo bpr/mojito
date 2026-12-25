@@ -15,18 +15,18 @@
 //! The body is read as the pipeline leaves it after `lower-lit`, with each
 //! callee's removals at hand, as upstream's walk callees first rewrote each
 //! call of a generator it removed an argument from before it reached the
-//! caller: an operand a call passes for a callee's removed argument is no
-//! use, through a `kgen.call`, a resolved `mojito.call_method`, and a
-//! resolved `mojito.operator_call`, a removed receiver included. Nor is
-//! anything that only computed such an operand: the view erases each op
-//! whose results nothing reads once those operands are gone, each
-//! allocation only stored to, and each `hlcf.if` or `hlcf.loop` result
-//! nothing reads with the values its arms yield or its breaks carry for it,
-//! a left-out default's evaluation among them. A self-recursive call is
-//! assumed to remove the arguments it passes back at their own position,
-//! and the assumption narrows to those found unused until none drops out
-//! (`isRecursive`). A subscript read or store, which MIR reaches through
-//! its accessor or setter, holds no op here: the import refuses it.
+//! caller: an operand a call passes for a callee's removed argument is no use,
+//! through a `kgen.call`, a resolved `mojito.call_method`, and a resolved
+//! `mojito.operator_call`, a removed receiver included. Nor is anything that
+//! only computed such an operand: the view erases each op whose results
+//! nothing reads once those operands are gone, each allocation only stored to,
+//! and each `hlcf.if` or `hlcf.loop` result nothing reads with the values its
+//! arms yield or its breaks carry for it, a left-out default's evaluation
+//! among them. A self-recursive call is assumed to remove the arguments it
+//! passes back at their own position, and the assumption narrows to those
+//! found unused until none drops out (`isRecursive`). A subscript read or
+//! store, which the emitter makes a call of its accessor or setter, holds no
+//! op here.
 
 use std::collections::HashSet;
 
@@ -51,10 +51,9 @@ use mojito_ir::parameter_rules::argument_candidates;
 /// `RemoveUnusedParams` removes from the generator a direct call names.
 ///
 /// Each direct call of another callee passes no operand for the arguments
-/// `removals(callee)` names, the callee's declaration read from `callees`,
-/// and a copy whose type `types` says is its bits only computes its
-/// result. A function MIR does not declare, such as the module
-/// initializer, has none.
+/// `removals(callee)` names, the callee's declaration read from `callees`, and
+/// a copy whose type `types` says is its bits only computes its result. An
+/// undeclared function, such as the module initializer, has none.
 ///
 /// # Errors
 ///

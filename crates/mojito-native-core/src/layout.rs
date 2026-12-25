@@ -55,9 +55,9 @@ pub struct VariantLayout {
     pub payload_offset: u64,
 }
 
-/// Field types of every nominal struct in a `MirProgram`, keyed by the
-/// specialized struct name (MIR-level struct identity is the name; generic
-/// structs are already monomorphized below the waist).
+/// Field types of every nominal struct in a program, keyed by the specialized
+/// struct name (struct identity is the name; generic structs are already
+/// monomorphized below the waist).
 #[derive(Debug, Clone, Default)]
 pub struct StructFieldIndex {
     fields: HashMap<String, Vec<Ty>>,
@@ -155,7 +155,7 @@ impl LayoutCx<'_> {
             struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
                 let Some(fields) = self.structs.get(name) else {
                     return Err(LayoutError::Unsupported(format!(
-                        "struct '{name}' has no MIR declaration to lay out"
+                        "struct '{name}' has no declaration to lay out"
                     )));
                 };
                 Ok(self.struct_layout(fields)?.layout)
