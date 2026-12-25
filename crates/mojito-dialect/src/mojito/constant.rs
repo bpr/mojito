@@ -38,6 +38,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
 use mojito_ir::SourcePoint;
 use mojito_ir::effects::Effects;
@@ -382,8 +383,10 @@ impl Verify for LiteralMaterializeOp {
 /// Whether `ty` is a numeric literal's type: the `IntLiteral` and
 /// `FloatLiteral` structs, or their attributes' `!pop` types.
 fn is_numeric_literal(ctx: &Context, ty: TypeHandle) -> bool {
-    read::<StructType>(ctx, ty)
-        .is_some_and(|literal| matches!(literal.symbol.as_str(), "IntLiteral" | "FloatLiteral"))
-        || read::<IntLiteralType>(ctx, ty).is_some()
+    read::<StructType>(ctx, ty).is_some_and(|literal| {
+        [LangItem::IntLiteral, LangItem::FloatLiteral]
+            .iter()
+            .any(|item| literal.symbol == item.linked())
+    }) || read::<IntLiteralType>(ctx, ty).is_some()
         || read::<FloatLiteralType>(ctx, ty).is_some()
 }

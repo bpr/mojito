@@ -2188,7 +2188,7 @@ assets/extensions/ok/union_writable_default.mojo	main	exe-differential	sanitized
 assets/extensions/ownership_ok/interior_view_consume_before_mutation.mojo	main	exe-differential	sanitized
 assets/extensions/ownership_ok/interior_view_drop_after_mutation.mojo	main	exe-differential	sanitized
 assets/runtime_error/abort_arm_reads_live_values.mojo	main,__toplevel__	error-differential	category=Abort
-assets/runtime_error/allocation_use_after_dealloc.mojo	main,__toplevel__	error-differential	category=PointerUseAfterFree
+assets/runtime_error/allocation_use_after_dealloc.mojo	main,__toplevel__	undefined	vm-category=PointerUseAfterFree
 assets/runtime_error/debug_assert_safe_mode_fails.mojo	main,__toplevel__	error-differential	category=Abort
 assets/runtime_error/file_open_invalid_mode.mojo	main,__toplevel__	error-differential	category=UnhandledError
 assets/runtime_error/file_open_missing.mojo	main,__toplevel__	error-differential	category=UnhandledError

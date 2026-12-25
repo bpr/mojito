@@ -20,7 +20,8 @@
 use crate::layout::{LayoutCx, lane_layout};
 use mojito_ast::ast::Dtype;
 use mojito_types::ct::{CtLane, CtValue};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::origin::Origin;
+use mojito_types::types::{Ty, TyArg, TyKind};
 
 /// The bytes of a materialized value and the addresses they still need.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -130,6 +131,7 @@ impl Image {
                     Target::Memory {
                         image: memory,
                         align: element_layout.align,
+                        borrowed: borrows(kind),
                     },
                     at.wrapping_mul(element_layout.size as i64),
                     cx,
@@ -361,9 +363,14 @@ pub enum Target {
     Text(Vec<u8>),
     /// The code of the function with this symbol.
     Function(String),
-    /// A fresh allocation of `align` holding the image: a frozen pointer's
-    /// memory, which the program owns.
-    Memory { image: Image, align: u64 },
+    /// Memory of `align` holding the image, a frozen pointer's: a fresh
+    /// allocation the program owns and frees, or, when `borrowed`, memory
+    /// it only views and never frees.
+    Memory {
+        image: Image,
+        align: u64,
+        borrowed: bool,
+    },
     /// Fresh compile-time memory holding the image, of `align`: a frozen
     /// `#lit.store_to_mem` reference's referent, never freed.
     Comptime { image: Image, align: u64 },
@@ -460,6 +467,22 @@ fn fit_lane(lane: &CtLane, dtype: Dtype) -> Option<CtLane> {
     }
 }
 
+/// Whether a pointer of type `kind` views memory another value owns: a
+/// `Pointer` whose origin names that value's storage, as a `StringSpan`'s or
+/// a `Span`'s does. A container's own storage pointer is untracked.
+const fn borrows(kind: &TyKind) -> bool {
+    match kind {
+        TyKind::Struct(_, args) => match args.as_slice() {
+            [_, _, TyArg::Origin(origin, _), ..] => !matches!(
+                origin,
+                Origin::Untracked { .. } | Origin::UnsafeAny { .. } | Origin::Unbound
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// The bytes a frozen pointer's memory holds when every slot is an
 /// initialized `UInt8` lane, as a string literal's are.
 fn frozen_bytes(slots: &[Option<CtValue>]) -> Option<Vec<u8>> {
@@ -480,7 +503,7 @@ mod tests {
     use super::*;
     use crate::layout::StructFieldIndex;
     use crate::target::{NativeTarget, Triple};
-    use mojito_types::origin::{Mutability, Origin};
+    use mojito_types::origin::Mutability;
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{AddressSpaceSlot, kgen_simd_ty};
 
@@ -566,11 +589,13 @@ mod tests {
             let Target::Memory {
                 image: memory,
                 align,
+                borrowed,
             } = &relocation.target
             else {
                 panic!("fresh memory");
             };
             assert_eq!(*align, 8);
+            assert!(*borrowed);
             assert_eq!(&memory.bytes[..8], &4i64.to_le_bytes());
             assert!(!memory.init[8]);
             let byte = |b: u8| {
@@ -590,6 +615,30 @@ mod tests {
             )
             .unwrap();
             assert_eq!(text.relocations[0].target, Target::Text(b"hi".to_vec()));
+        });
+    }
+
+    #[test]
+    fn an_untracked_pointer_owns_its_memory() {
+        let owned = Ty::pointer(
+            Ty::int(),
+            Origin::Untracked { mutable: true },
+            &Mutability::Mutable,
+            AddressSpaceSlot::GENERIC,
+        );
+        with_cx(&[], |cx| {
+            let storage = CtValue::Pointer {
+                memory: Some(vec![Some(CtValue::Int(4))]),
+                offset: 0,
+            };
+            let image = materialize(cx, &storage, &owned).unwrap();
+            assert!(matches!(
+                image.relocations[0].target,
+                Target::Memory {
+                    borrowed: false,
+                    ..
+                }
+            ));
         });
     }
 

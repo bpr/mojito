@@ -24,7 +24,7 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 2_178;
+const DIALECT_RUNS: usize = 2_207;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
@@ -35,13 +35,7 @@ const REFUSALS: &[(&str, &str)] = &[];
 /// Each fixture that lowers but runs other than its parity row pins, with
 /// the open roadmap entry that owns the difference. A fixture that runs as
 /// its row pins fails the sweep until its row is deleted.
-const DIVERGENCES: &[(&str, &str)] = &[
-    // Neither native path checks a dereference no `pop.offset` computes.
-    (
-        "assets/runtime_error/allocation_use_after_dealloc.mojo",
-        "R2896",
-    ),
-];
+const DIVERGENCES: &[(&str, &str)] = &[];
 
 #[test]
 fn the_parity_manifest_runs_through_the_dialects() {

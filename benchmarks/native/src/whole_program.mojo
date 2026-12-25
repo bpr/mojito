@@ -48,7 +48,7 @@ def build_inventory(count: Int, salt: Int) -> List[Item]:
     while i < count:
         items.append(Item(make_name(i + salt), 5 + i % 9, price_for(i + salt)))
         i += 1
-    return items
+    return items^
 
 def main():
     var ledger: Ledger = Ledger(0, 0, 0)
@@ -75,7 +75,7 @@ def main():
 
         for j in range(len(items)):
             grand_total += items[j].total()
-            name_bytes += len(items[j].name)
+            name_bytes += items[j].name.byte_length()
             if items[j].name.find("7"):
                 sevens += 1
         round_no += 1

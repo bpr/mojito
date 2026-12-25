@@ -3702,8 +3702,9 @@ over which the op folds to the referent.
 
 A `Const::Value` carries these values across the verified waist. The VM and
 Pliron both store the shared materializer's image
-(`mojito_native_core::materialize`), allocating a frozen pointer's memory fresh
-at each materialization, with its initialized slots written at the checked
+(`mojito_native_core::materialize`), allocating the frozen memory a container
+owns fresh at each materialization (Pliron puts the memory a view borrows,
+its pointer's origin tracked, in one private global), with its initialized slots written at the checked
 element type, and a nested string as its static form. CTFE call arguments use
 the same VM thaw path before execution. Nominal collections retain their memory
 and layout rather than rerunning their constructors. The checker owns the

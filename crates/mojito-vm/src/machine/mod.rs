@@ -862,7 +862,7 @@ impl VmBackend {
                         .ok_or_else(|| RuntimeError::NotCallable(name.clone()))?;
                     self.code_address(index)
                 }
-                Target::Memory { image, align } => {
+                Target::Memory { image, align, .. } => {
                     self.fresh(image, *align, AllocationKind::Heap, loaded)?
                 }
                 Target::Comptime { image, align } => {

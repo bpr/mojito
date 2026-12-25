@@ -1419,6 +1419,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A native program no longer leaks the text of a compile-time `StaticString`
+  at each read: it is one global, as at the pin, where each read allocated a
+  copy nothing freed (R1647). `String(i)` leaked twice a call, so a program
+  that converted some 8,000 integers stopped with "allocation failed".
+
+- `scripts/instantiation-report` reads the elaborator's counters again, and
+  `benchmarks/instantiation.tsv` is refreshed: 16% fewer concrete
+  instructions than on 2026-12-08.
+
 - A view converted from another view at a call (`first(m)`, where `m` is a
   mutable `Span` and `first` takes an immutable one) keeps the storage both
   name alive until the call ends. The list was freed before the call read it.

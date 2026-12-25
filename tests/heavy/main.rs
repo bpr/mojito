@@ -49,6 +49,10 @@ const UNDEFINED_RUNS: &[&str] = &[
     // `ASSERT` mode skips the arity assert, and the native read finds
     // whatever the stack holds.
     "simd_element_list_too_few",
+    // A read of a freed allocation through a plain `p[]`: the pin and the
+    // native code check nothing (`docs/non-goals.md`), and the read finds
+    // whatever the allocator left.
+    "allocation_use_after_dealloc",
     // A take through an origin-bearing pointer leaves the owner to destroy
     // the moved-out `String` again: the pin runs it to exit 0, and the
     // native run reads and frees whatever the allocator holds.
@@ -465,11 +469,11 @@ fn parity_exe_manifest_and_differential() {
     if !focused {
         assert!(
             differential == 2178,
-            "exe-differential coverage must cover the complete runnable inventory: {differential} != 862"
+            "exe-differential coverage must cover the complete runnable inventory: {differential} != 2178"
         );
         assert!(
-            errors == 30,
-            "error-differential coverage must cover every runnable runtime-error fixture: {errors} != 30"
+            errors == 29,
+            "error-differential coverage must cover every runnable runtime-error fixture: {errors} != 29"
         );
         assert!(
             excluded == 0,

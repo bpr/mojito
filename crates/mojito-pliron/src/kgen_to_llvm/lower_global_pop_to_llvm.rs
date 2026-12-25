@@ -30,9 +30,11 @@
 //!
 //! Each address an image holds is a relocation: interned text
 //! (`mjstr_<n>`), compile-time memory a frozen `#lit.store_to_mem`
-//! addresses (`mjcomptime_<n>`, writable), or a frozen pointer's memory,
-//! which the program owns: a fresh `mjrt_alloc` its own image is written
-//! into, stored over the slot after the copy. A constant image's symbols
+//! addresses (`mjcomptime_<n>`, writable), or a frozen pointer's memory.
+//! Memory a pointer borrows, as a `StaticString`'s text, is compile-time
+//! memory too, shared by content; memory the program owns, and so frees, is
+//! a fresh `mjrt_alloc` its own image is written into, stored over the slot
+//! after the copy. A constant image's symbols
 //! are `mjconst_<n>` globals, deduplicated by content. Each name skips
 //! the symbols the module already holds, the static messages
 //! `lower-kgen-to-llvm` interns among them. A function value's address is
@@ -215,6 +217,23 @@ impl DialectConversion for GlobalPopToLlvm<'_> {
     }
 }
 
+/// Whether a global can hold what `target` addresses: not memory the
+/// program owns, nor borrowed memory whose own image addresses any or an
+/// address past a symbol's start.
+fn has_symbol(target: &Target) -> bool {
+    let Target::Memory {
+        image, borrowed, ..
+    } = target
+    else {
+        return true;
+    };
+    *borrowed
+        && image
+            .relocations
+            .iter()
+            .all(|relocation| relocation.addend == 0 && has_symbol(&relocation.target))
+}
+
 /// Whether an op under `root` is one `lower-pop-to-llvm` gives a check that
 /// traps ([`traps`]).
 fn holds_trap(ctx: &Context, converter: &TypeConverter, root: Ptr<Operation>) -> bool {
@@ -235,6 +254,9 @@ fn holds_trap(ctx: &Context, converter: &TypeConverter, root: Ptr<Operation>) ->
 /// by which the pool deduplicates it.
 type ImageKey = (Vec<u8>, Vec<(u64, Identifier)>, u64);
 
+/// A method of [`ConstantPool`] that makes a global of an image.
+type InternImage = fn(&mut ConstantPool, &mut Context, StaticImage<'_>, u64) -> Result<Identifier>;
+
 /// The module's constant pool: the globals the pass interns, each named
 /// past the symbols the module already holds, appended once the
 /// conversion ends.
@@ -243,6 +265,7 @@ struct ConstantPool {
     next: HashMap<&'static str, usize>,
     strings: HashMap<Vec<u8>, Identifier>,
     images: HashMap<ImageKey, Identifier>,
+    borrowed: HashMap<ImageKey, Identifier>,
     globals: Vec<GlobalOp>,
 }
 
@@ -267,6 +290,7 @@ impl ConstantPool {
             next: HashMap::new(),
             strings: HashMap::new(),
             images: HashMap::new(),
+            borrowed: HashMap::new(),
             globals: Vec::new(),
         }
     }
@@ -314,6 +338,23 @@ impl ConstantPool {
         let name = self.fresh("mjcomptime")?;
         self.globals
             .push(image_global(ctx, name.clone(), image, align));
+        Ok(name)
+    }
+
+    /// The compile-time memory holding `image`, which the program's views
+    /// borrow, one per distinct image and alignment.
+    fn borrowed_image(
+        &mut self,
+        ctx: &mut Context,
+        image: StaticImage<'_>,
+        align: u64,
+    ) -> Result<Identifier> {
+        let key = (image.bytes.to_vec(), image.relocations.to_vec(), align);
+        if let Some(name) = self.borrowed.get(&key) {
+            return Ok(name.clone());
+        }
+        let name = self.comptime_image(ctx, image, align)?;
+        self.borrowed.insert(key, name.clone());
         Ok(name)
     }
 
@@ -430,7 +471,7 @@ impl Site<'_, '_> {
                 self.refuse(ctx, &format!("whose element does not lay out ({error})"))
             })?
             .align;
-        let symbol = self.image_symbol(ctx, &image, align, true)?;
+        let symbol = self.image_symbol(ctx, &image, align, ConstantPool::intern_image)?;
         let address = self.address_of(ctx, symbol);
         match self.converter.lower(ctx, &self.function, result)? {
             LowerTy::Scalar(ScalarTy::Ptr(space)) => Ok(self.in_space(ctx, address, space)),
@@ -457,7 +498,7 @@ impl Site<'_, '_> {
         let mut patched = Vec::new();
         for relocation in &image.relocations {
             match &relocation.target {
-                Target::Memory { .. } => patched.push(relocation),
+                target if !has_symbol(target) => patched.push(relocation),
                 _ if relocation.addend != 0 => patched.push(relocation),
                 target => fixed.push((relocation.offset, self.relocation_symbol(ctx, target)?)),
             }
@@ -489,7 +530,7 @@ impl Site<'_, '_> {
     /// owns.
     fn relocation_address(&mut self, ctx: &mut Context, relocation: &Relocation) -> Result<Value> {
         let base = match &relocation.target {
-            Target::Memory { image, align } => {
+            Target::Memory { image, align, .. } if !has_symbol(&relocation.target) => {
                 let size = integer(ctx, self.rewriter, &self.loc, 64, image.bytes.len() as u64);
                 let alignment = integer(ctx, self.rewriter, &self.loc, 64, *align);
                 let call = CallOp::new(
@@ -519,15 +560,14 @@ impl Site<'_, '_> {
         })
     }
 
-    /// The global holding `image` with every address a symbol's: a
-    /// constant, or compile-time memory the program may write. An address
-    /// past a symbol's start has no such form.
+    /// The global `intern` makes of `image`, with every address a
+    /// symbol's. An address past a symbol's start has no such form.
     fn image_symbol(
         &mut self,
         ctx: &mut Context,
         image: &Image,
         align: u64,
-        constant: bool,
+        intern: InternImage,
     ) -> Result<Identifier> {
         let mut relocations = Vec::with_capacity(image.relocations.len());
         for relocation in &image.relocations {
@@ -542,20 +582,22 @@ impl Site<'_, '_> {
             relocations: &relocations,
             pointer_size: self.converter.layout().target.triple.pointer_size(),
         };
-        if constant {
-            self.pool.intern_image(ctx, image, align)
-        } else {
-            self.pool.comptime_image(ctx, image, align)
-        }
+        intern(self.pool, ctx, image, align)
     }
 
     /// The symbol a relocation's target is: interned text, the `invoke`
     /// thunk of a function's value, or the global holding compile-time
-    /// memory. Owned memory is a fresh allocation, never a symbol.
+    /// or borrowed memory. Owned memory is a fresh allocation, never a
+    /// symbol.
     fn relocation_symbol(&mut self, ctx: &mut Context, target: &Target) -> Result<Identifier> {
         match target {
             Target::Text(bytes) => self.pool.intern_string(ctx, bytes),
-            Target::Comptime { image, align } => self.image_symbol(ctx, image, *align, false),
+            Target::Comptime { image, align } => {
+                self.image_symbol(ctx, image, *align, ConstantPool::comptime_image)
+            }
+            Target::Memory { image, align, .. } if has_symbol(target) => {
+                self.image_symbol(ctx, image, *align, ConstantPool::borrowed_image)
+            }
             Target::Function(symbol) => {
                 let thunk = self.thunks.borrow_mut().ensure(ctx, symbol, 0)?;
                 thunk.map_or_else(

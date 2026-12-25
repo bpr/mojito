@@ -1006,7 +1006,7 @@ assets/type_error/mlir_pop_array_dynamic_index.mojo	compile-reject	agree	error: 
 assets/type_error/mlir_pop_array_gep_index_operand.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got '!lit.struct<@std::@builtin::@int_literal::@IntLiteral<:!pop.int_literal 0>>'
 assets/type_error/mlir_pop_array_gep_non_array_pointer.mojo	compile-reject	agree	error: unable to infer result type from MLIR operation 'pop.array.gep'
 assets/type_error/mlir_pop_array_gep_operand_count.mojo	compile-reject	agree	error: 'pop.array.gep' op expected 2 operands, but found 1
-assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: MLIR verification error: 'pop.array.gep' op failed to verify that pointer to array element type
+assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: 'pop.array.gep' op failed to verify that pointer to array element type
 assets/type_error/mlir_pop_array_get_element_mismatch.mojo	compile-reject	agree	error: 'pop.array.get' op failed to verify that value type matches array element type
 assets/type_error/mlir_pop_array_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 3
 assets/type_error/mlir_pop_array_instance_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 4

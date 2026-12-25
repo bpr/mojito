@@ -1006,6 +1006,34 @@ def main():
     );
 }
 
+/// The text a `StaticString` parameter views is one global, not a fresh
+/// allocation at each read: `String(i)`'s digits come from one, so a loop
+/// past the runtime's allocation table runs.
+#[test]
+fn a_view_constant_allocates_nothing() {
+    let src = "\
+def main():
+    var total = 0
+    for i in range(20000):
+        total += String(i).byte_length()
+    print(total)
+";
+    let mut module = native_compile(src, &["main"]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("view-constant");
+    module
+        .write_executable(&exe, OptLevel::O0, DebugInfo::Lines)
+        .unwrap_or_else(|error| panic!("executable emission: {error}"));
+    let run = std::process::Command::new(&exe)
+        .env("MOJITO_RT_DBG_POINTERS", "1")
+        .output()
+        .expect("executable runs");
+    let log = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "executable must exit 0");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "88890\n");
+    assert!(!log.contains("mjrt alloc "), "{log}");
+}
+
 /// String literals intern into private `mjstr_<n>` constant-pool globals on
 /// use — deduplicated by content in deterministic first-use order — and the
 /// literal-only `+` folds at compile time (fold-only literals never emit a

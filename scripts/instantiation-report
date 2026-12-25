@@ -7,7 +7,7 @@ Usage: scripts/instantiation-report [--bin PATH] [--jobs N] [--out PATH]
 Runs `BIN run --timings FILE` on every `assets/ok/*.mojo` and
 `benchmarks/compile/*.mojo` fixture (only commands that elaborate report the
 counters, so each fixture is executed, with stdin from /dev/null) and writes
-one TSV row per fixture with the nine `elaborate.*` size counters (the
+one TSV row per fixture with the elaborator's nine size counters (the
 concrete program's, and the reached generators' templates' and instances',
 in instructions and in blocks), then a
 `total` row summing the elaborated fixtures. The committed baseline is
@@ -60,7 +60,7 @@ COUNTERS = (
     "generator_blocks",
     "generator_instance_blocks",
 )
-COUNTER_PATH = re.compile(r"(?:^|\.)elaborate\.(" + "|".join(COUNTERS) + r")$")
+COUNTER_PATH = re.compile(r"(?:^|\.)(" + "|".join(COUNTERS) + r")$")
 INPUTS = ("assets/ok/*.mojo", "benchmarks/compile/*.mojo")
 TIMEOUT_SECONDS = 120
 SCRUBBED_ENV = ("MOJITO_STD_PACKAGE", "MOJITO_TIMING_NOTES")

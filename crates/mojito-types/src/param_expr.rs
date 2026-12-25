@@ -7662,7 +7662,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                     write!(f, "._as_ui8()")?;
                 }
                 (ParamOp::DtypeFromUi8, [operand]) => {
-                    write!(f, "DType._from_ui8(")?;
+                    write!(f, "{}._from_ui8(", LangItem::DType.name())?;
                     write_expr(f, operand, 0)?;
                     write!(f, ")")?;
                 }

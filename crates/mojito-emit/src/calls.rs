@@ -465,7 +465,7 @@ impl Emitter<'_> {
             && node.op.callable_target().is_none()
             && let Some(source) = child(expression, keyword.value)
         {
-            return self.copy_construction(ctx, (expression, node), name, (source, keyword));
+            return self.copy_construction(ctx, (expression, node), (source, keyword));
         }
         self.refuse_call_shapes(node, result.as_ref())?;
         let target = match node.op.callable_target() {
@@ -1384,7 +1384,7 @@ impl Emitter<'_> {
         self.constant(ctx, node, &zero).map(Some)
     }
 
-    /// The `copy=` construction `node` of struct `name` over `source`: the
+    /// The `copy=` construction `node` of its type over `source`: the
     /// source's place read, or its immutable reference when the check binds it
     /// by address, then the struct's copy, a `mojito.value_copy` naming its
     /// `__copyinit__` of the value read through the reference, which is
@@ -1399,7 +1399,6 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        name: &str,
         (source, keyword): (&HirExpr, &CheckedKwArg),
     ) -> Result<Value, EmitError> {
         let Some(ty) = node.ty.clone() else {
@@ -1430,7 +1429,7 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         if ty.is_pointer() {
-            if by_address || !place_ty.is_pointer() || !name.ends_with("Pointer") {
+            if by_address || !place_ty.is_pointer() {
                 return self.refuse("call.copy_pointer");
             }
             let op = pointer_conversion(ctx, read, handle);

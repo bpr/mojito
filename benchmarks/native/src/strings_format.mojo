@@ -6,7 +6,7 @@ def main() raises:
     var i: Int = 0
     while i < 9000:
         var s: String = String("row-") + String(i) + ":" + String(i * i % 97)
-        total_len += len(s)
+        total_len += s.byte_length()
         if s.find("7"):
             finds += 1
         i += 1
@@ -18,7 +18,7 @@ def main() raises:
         var parts = csv.split(",")
         pieces_total += len(parts)
         for p in parts:
-            total_len += len(p)
+            total_len += p.byte_length()
         r += 1
 
     var sample: String = String("sample:")

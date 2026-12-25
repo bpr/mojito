@@ -329,7 +329,9 @@ oracle; MIR stays the pre-elaboration handoff.
      row goes. Since R3250 the lowering reads the elaborator's module, and
      it refused one more, `template_method_callable_parameter` (found by
      R3251's corpus lane), until R3330 ported `lower-arg-conventions`'
-     loads at a `kgen.call_indirect`, so 2,173 run.
+     loads at a `kgen.call_indirect`, so 2,173 run. Since 2026-12-25 all
+     2,207 rows run: the pin leaves that fixture's run undefined, so its
+     row is `undefined` (`docs/non-goals.md`), and both lists are empty.
 
 ## Exit criteria
 

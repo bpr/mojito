@@ -295,7 +295,11 @@ fn pliron_dist_abi_mismatched_runtime_is_rejected() {
     assert!(!compile.status.success());
     let stderr = String::from_utf8_lossy(&compile.stderr);
     assert!(
-        stderr.contains("ABI version 999") && stderr.contains("requires 7"),
+        stderr.contains("ABI version 999")
+            && stderr.contains(&format!(
+                "requires {}",
+                mojito::native::rt_abi::MJRT_ABI_VERSION
+            )),
         "stderr: {stderr}"
     );
 }

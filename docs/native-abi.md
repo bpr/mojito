@@ -478,9 +478,9 @@ escape: prefix `mj_`, then per byte — `[A-Za-z0-9]` passes through, `_` become
 Reserved namespaces, all outside the `mj_` image: the wrapper `main`, the
 runtime family `mjrt_*` (the `mojito-runtime` exports), and the
 constant-pool families `mjstr_*` (interned text), `mjconst_*` (a
-materialized constant's image), and `mjcomptime_*` (a frozen reference's
-compile-time memory), all private
-linkage — never exported from produced objects.
+materialized constant's image), and `mjcomptime_*` (compile-time memory: a
+frozen reference's, or what a view such as a `StaticString` borrows), all
+private linkage — never exported from produced objects.
 
 The only other foreign symbols generated code references are the libc
 callees of `mojito_types::ffi::CALLEES` behind the `pop.external_call` builtin

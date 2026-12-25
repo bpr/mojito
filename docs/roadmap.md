@@ -449,34 +449,6 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2896 The native backend never checks a dereference of a raw
-  pointer that no `pop.offset` computes**
-
-  `p[]` reads its pointee through `lit.ref.from_pointer`, a
-  `mojito.converted_pointer` from the pointer to a reference. The native
-  backend's `guard-pointer-offsets`
-  (`crates/mojito-pliron/src/kgen_to_llvm/guard_pointer_offsets.rs`)
-  checks a pointer against its allocation registry only at a use of an
-  address derived from a `pop.offset`, so that read is never checked,
-  where the VM checks every access.
-  - Probe: `run --backend pliron` on
-    `assets/runtime_error/allocation_use_after_dealloc.mojo` prints `1`,
-    where the VM traps "use after Pointer deallocation" and
-    `conformance/pliron-parity.tsv` records `error-differential`.
-  - Lever: make a `mojito.converted_pointer` from a pointer to a reference
-    a root of its own beside `offset_root`, the pointer it converts being
-    the base its uses check.
-  - Probe: the fixture is the one row of `DIVERGENCES` in
-    `tests/heavy/dialect_path.rs`; delete it when the fixture traps
-    through the dialects.
-  - An address carried out of its region (a loop argument, an `if`
-    result) or returned is not followed either, since a stale one carried
-    but never accessed must not trap. A `pop.offset` over it, or a `select`
-    the canonicalizer made of it, is checked.
-  - Found while landing R2894 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2434 A reference the emitter forms over a place drops the place's
   address space**
 
@@ -923,29 +895,6 @@ change that needs a new `MJRT_ABI_VERSION`.
   and at the pin, while the native backend reports "unsupported string value
   in register".
   - Found while landing R421 (2026-10-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1647 Natively, a frozen pointer is a fresh heap allocation at
-  every read**
-
-  A `StaticString` parameter read in a loop allocates its bytes once per
-  iteration natively and never frees them, where the pin addresses one
-  constant global.
-  - The shared materializer (`mojito-native-core/src/materialize.rs`)
-    images a frozen `CtValue::Pointer` nested in an aggregate as
-    `Target::Memory`, which `store_image`
-    (`mojito-pliron/src/kgen_to_llvm/lower_global_pop_to_llvm.rs`)
-    allocates with `mjrt_alloc` and writes, at every materialization.
-  - The pin holds a static-origin view's memory as a `const_global`
-    (`#interp.memory_handle<…, const_global>` in its diagnostics), with a
-    trailing NUL byte that Mojito's frozen bytes lack.
-  - Lever: emit an immutable frozen allocation as one private constant
-    global per distinct allocation, and address it.
-  - Probe: `for _ in range(3): total += s.byte_length()` in `def f[s:
-    StaticString]() -> Int`, whose `--emit ll` calls `mjrt_alloc` inside
-    the loop body, with no free.
-  - Found while landing R1641 (2026-10-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

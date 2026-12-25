@@ -703,3 +703,21 @@ bound's one requirement as `f(x)` does.
 - No corpus fixture or bundled library function spells one (2026-12-21).
 - Spelling that runs: `f(x)`.
 - Reopen when a fixture or library body spells the requirement's name.
+
+### The native backend does not check a plain `p[]` of a freed pointer
+
+`p[]` with no offset reads its pointee through a pointer the native code
+never looks up in the allocation registry, so a use after free there is
+undefined natively, as at the pin, which checks no access at all (R2896).
+The VM checks every access and traps. The native check covers only an
+address a `pop.offset` computes (`guard-pointer-offsets`).
+
+- Checking the reference `p[]` makes tripled the checks in a program and
+  ran the `benchmarks/native` program `alloc_pointer` 7 times slower and
+  `collections_many` 4 times slower (2026-12-25), for a check upstream
+  does not make.
+- `assets/runtime_error/allocation_use_after_dealloc.mojo` is therefore one
+  of the heavy sweep's `UNDEFINED_RUNS`: it compiles natively and is not run.
+- An address a region carries out (a loop argument, an `if` result) or a
+  function returns is not followed either.
+- Reopen when a registry lookup costs little enough to run at every access.
