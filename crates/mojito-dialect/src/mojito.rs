@@ -260,7 +260,7 @@ pub struct TryErrorSlotsAttr(pub Vec<PayloadErrorSlot>);
 /// The body reads its signature from the generator, as upstream's does,
 /// and so does a MIR body, from its declaration (`mir::Signature`). The register
 /// count is not kept: a body counts one past the highest register it names
-/// (`mir::register_bound`), and only a value carries a register's type and
+/// ([`crate::rewriter::named_register_bound`]), and only a value carries a register's type and
 /// span, as in MLIR.
 #[pliron_attr(
     name = "mojito.body",

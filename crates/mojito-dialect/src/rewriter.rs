@@ -2,13 +2,13 @@
 //! `PatternRewriter`, and the questions every pattern asks of an op.
 //!
 //! A rewrite applies at once, as upstream's does. A value or op it makes is
-//! in the form of the function it is made in: in a module the round trip
-//! reads ([`crate::import::import_concrete_program`]), each value is named
+//! in the form of the function it is made in: in a module in the
+//! emitter's form ([`crate::import`]), each value is named
 //! after its register and each op's location fuses its own with one per
 //! result; in one placed for the lowering
 //! ([`crate::lowering_detail::place_for_lowering`]), no value is named but
 //! the error slots ([`error_slots`]) and an op has one location. The
-//! elaborator's generators are placed as they are imported but keep their
+//! elaborator's generators are placed as the elaborator takes them but keep their
 //! names ([`crate::lowering_detail::Placement`]): a value made there is
 //! named, and an op made at a placed op takes its one location.
 
@@ -79,7 +79,7 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// Whether the function's values are named after their registers, as
-    /// in a module the round trip reads.
+    /// in a module in the emitter's form.
     pub const fn names_values(&self) -> bool {
         self.next_register.is_some()
     }
@@ -432,7 +432,7 @@ impl<'a> PatternRewriter<'a> {
         values: Vec<Value>,
     ) -> Ptr<Operation> {
         let made = new_op::<T>(ctx, Vec::new(), values, 0).get_operation();
-        // The round trip gives a terminator no location.
+        // The emitter's form gives a terminator no location.
         if self.next_register.is_none() {
             let location = op.deref(ctx).loc().clone();
             made.deref_mut(ctx).set_loc(location);
@@ -492,16 +492,16 @@ impl<'a> PatternRewriter<'a> {
 ///
 /// It is one past the highest register a value of `function` is named
 /// after, or an error slot it names is; `None` in a module whose values
-/// have no names, or for a function with no value. A body's error slot stands for upstream's `byref_error` argument, a
-/// value of the function op whether or not an op still defines its
-/// register, so it is counted as MIR's `register_bound` counts it.
+/// have no names, or for a function with no value. A body's error slot
+/// stands for upstream's `byref_error` argument, a value of the function op
+/// whether or not an op still defines its register, so it counts.
 pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {
     let registers: Vec<u32> = named_values(ctx, function)
         .into_iter()
         .map(|(reg, _)| reg)
         .collect();
-    // A module placed for the lowering names the error slots alone. One the
-    // round trip reads leaves unnamed only what stands for no register:
+    // A module placed for the lowering names the error slots alone. One in the
+    // emitter's form leaves unnamed only what stands for no register:
     // the arguments of an `else` a `try` does not have.
     let slots = error_slot_registers(ctx, function);
     let named = registers.iter().any(|reg| !slots.contains(reg));

@@ -1,47 +1,22 @@
-//! The dialect round trip (`docs/notes/hlcf-dialect.md`, decision 6) on
-//! whole programs compiled through `Compiler`: each program's
-//! `elaborated_mir` imports into the dialects, verifies, exports, and
-//! disassembles to the same text, its hash kept across a clone. The
-//! lowered concrete program crosses the same way, each body a `kgen.func`.
+//! Whole programs compiled through `Compiler` and read as the ops they
+//! are: what a run through the elaborator's `kgen.func` ops prints, what
+//! the elaborator makes of a program's generators, and how a program's
+//! module reads the package it links. A claim about one op is a case of
+//! `tests/dialect_verifier/`, and one about a pass a case of
+//! `tests/dialect_passes/`.
 
 use std::path::Path;
 
-use mojito::Compiler;
+use mojito::dialect::export::export_declarations;
 use mojito::dialect::import::STD_PACKAGE;
-use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip, round_trip_concrete};
+use mojito::dialect::kgen::module::entry_roots;
+use mojito::dialect::types::ExportContext;
+use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
+use mojito::native::mono::MonoError;
+use mojito::native::target::NativeTarget;
+use mojito::{Compiler, ModuleStage};
 
-fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
-    let compiled = Compiler::default()
-        .compile_path(Path::new(path))
-        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let program = compiled.elaborated_mir();
-    let imported = program.declarations.imported.clone();
-    round_trip(program, &|span| compiled.source_point(span), &|name| {
-        imported.clone().filter(|_| name == STD_PACKAGE)
-    })
-}
-
-/// `concrete`, the program elaborated from `path`, admitted as concrete
-/// and run through `lower_memory`.
-fn lower_concrete(path: &str, concrete: &mojito::FinishedProgram) -> mojito::mir::LoweredMir {
-    let concrete = mojito::mir::ConcreteMir::verified(concrete.program.clone())
-        .unwrap_or_else(|findings| panic!("{path} is concrete: {findings:?}"));
-    mojito::mir::lower_memory(concrete)
-        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"))
-}
-
-/// The program the lowering through the dialects imports: the concrete
-/// program before its final passes, after `lower_memory`.
-fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
-    let compiled = Compiler::default()
-        .compile_path(Path::new(path))
-        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let concrete = compiled
-        .concrete_before_final_passes()
-        .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-    let lowered = lower_concrete(path, concrete);
-    round_trip_concrete(&lowered, &|span| compiled.source_point(span))
-}
+mod module_ops;
 
 /// What a run prints, writes to standard error, and binds, or the error it
 /// stops with.
@@ -194,30 +169,6 @@ fn a_call_through_a_generic_allocation_runs_through_the_dialects() {
     }
 }
 
-#[test]
-fn the_empty_program_round_trips_concrete() {
-    let trip = concrete_round_trip_path("benchmarks/compile/empty.mojo").unwrap();
-    assert_eq!(trip.ops, 5, "the module, two `kgen.func`s, and two returns");
-}
-
-#[test]
-fn a_program_that_prints_round_trips_concrete() {
-    concrete_round_trip_path("assets/ok/hello_world.mojo").unwrap();
-}
-
-/// The program the import reads still holds its `kgen.source_loc` ops, their
-/// call-site chains built: `debug_assert`'s, and `call_location`'s at
-/// several counts.
-#[test]
-fn a_program_holding_source_locations_round_trips_concrete() {
-    for path in [
-        "assets/ok/debug_assert_default_mode.mojo",
-        "assets/ok/reflection_source_location.mojo",
-    ] {
-        concrete_round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-}
-
 /// Each generator placed before it is elaborated
 /// (`GeneratorModule::of_module`) clones into instances that lower as those
 /// placed after elaboration do: the same ops, each at the same one
@@ -261,760 +212,8 @@ fn generators_placed_before_elaboration_lower_as_placed_after_it() {
     }
 }
 
-/// A concrete body bitcasts `index` lanes (`SIMD.to_bits` over
-/// `DType.int`), which upstream's `pop.bitcast` admits.
-#[test]
-fn a_concrete_index_bitcast_round_trips() {
-    concrete_round_trip_path("assets/ok/comptime_hash.mojo").unwrap();
-}
-
-/// A concrete body addresses a `ParameterList`'s elements and a static
-/// tuple through upstream's `pop.global_constant`.
-#[test]
-fn a_concrete_global_constant_round_trips() {
-    for path in [
-        "assets/ok/static_tuple.mojo",
-        "assets/ok/global_constant_variadic_to_array.mojo",
-    ] {
-        concrete_round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-}
-
-#[test]
-fn the_empty_program_round_trips() {
-    let trip = round_trip_path("benchmarks/compile/empty.mojo").unwrap();
-    assert_eq!(trip.ops, 5, "the module, two generators, and two returns");
-}
-
-#[test]
-fn a_program_whose_own_declarations_are_main_alone_round_trips() {
-    round_trip_path("assets/ok/origin_delegated_call_with_arguments.mojo").unwrap();
-}
-
-/// With every form `elaborated_mir` holds registered, a program that
-/// prints, whose library bodies hold atomics, round-trips whole.
-#[test]
-fn a_program_that_prints_round_trips_whole() {
-    round_trip_path("assets/ok/hello_world.mojo").unwrap();
-}
-
-/// A program's own struct declarations cross whole: with its bodies,
-/// function declarations, and traits set aside, each fixture
-/// round-trips byte-exact, its explicit-destroy obligation, conformances,
-/// and witness tables included.
-#[test]
-fn a_programs_struct_declarations_round_trip() {
-    for path in [
-        "assets/ok/explicit_destroy_raise_edges.mojo",
-        "assets/ok/application_struct_parameter.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        assert!(!program.declarations.structs.is_empty(), "{path}");
-        program.functions.clear();
-        program.declarations.functions.clear();
-        program.declarations.traits.clear();
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-}
-
-/// A program's own trait declarations cross whole: with its bodies,
-/// function declarations, and structs set aside, each fixture round-trips
-/// byte-exact, its parents, its requirements' defaults, those a defaulted
-/// requirement's body declares, and a requirement's own parameters
-/// included.
-#[test]
-fn a_programs_trait_declarations_round_trip() {
-    for path in [
-        "assets/ok/trait_default_parameter_defaults.mojo",
-        "assets/ok/trait_requirement_default_reads_self.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        assert!(!program.declarations.traits.is_empty(), "{path}");
-        program.functions.clear();
-        program.declarations.functions.clear();
-        program.declarations.structs.clear();
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-}
-
-/// A program's calls cross whole: each body cut to its calls and region
-/// ops (`registered_part`), beside the program's declarations, round-trips
-/// byte-exact, its raising calls' error regions, indirect calls, and
-/// method calls included.
-#[test]
-fn a_programs_calls_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-
-    for path in [
-        "assets/ok/explicit_destroy_raise_edges.mojo",
-        "assets/ok/callable_error_type_inference.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-        }
-        let calls = program
-            .functions
-            .iter()
-            .flat_map(|(_, function)| mojito::mir::nested_instructions(&function.body))
-            .filter(|instruction| {
-                matches!(
-                    instruction,
-                    MirInstr::Call { .. }
-                        | MirInstr::CallIndirect { .. }
-                        | MirInstr::MethodCall { .. }
-                        | MirInstr::CallParam { .. }
-                )
-            })
-            .count();
-        assert!(calls > 0, "{path} holds calls");
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-}
-
-/// A call through a trait bound crosses as upstream's `kgen.call_param`
-/// of a `#kgen.get_witness`, the witness naming the receiver's type, the
-/// trait declaring the requirement, and the requirement, and the program
-/// round-trips whole.
-#[test]
-fn a_programs_witness_calls_round_trip() {
-    use mojito::mir::MirInstr;
-
-    let path = "assets/ok/bound_operator_requirement_call.mojo";
-    let compiled = Compiler::default()
-        .compile_path(Path::new(path))
-        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let program = compiled.elaborated_mir();
-    let witnesses = program
-        .functions
-        .iter()
-        .flat_map(|(_, function)| mojito::mir::nested_instructions(&function.body))
-        .filter(|instruction| matches!(instruction, MirInstr::CallParam { .. }))
-        .count();
-    assert!(witnesses > 0, "{path} calls through a bound");
-    round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-}
-
-/// A program's constants cross whole: each body cut to its registered
-/// part (its calls, region ops, and constant ops), beside the program's
-/// declarations, round-trips byte-exact, its source locations, interpreter
-/// tests, literal materializations, and stores to compile-time memory
-/// included.
-#[test]
-fn a_programs_constants_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::text::instruction_mnemonic;
-
-    let mut mnemonics = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/reflection_source_location.mojo",
-        "assets/ok/comptime_application_argument.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            mnemonics.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .map(instruction_mnemonic),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for mnemonic in [
-        "const",
-        "literal.materialize",
-        "store_to_mem",
-        "is_run_in_comptime_interpreter",
-        "kgen.source_loc",
-    ] {
-        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
-    }
-}
-
-/// A program's memory ops cross whole: each body cut to its registered
-/// part (its calls, region ops, constants, and memory ops), beside the
-/// program's declarations, round-trips byte-exact, its loads through a
-/// reference and a `Pointer`, element addresses, bitcasts, and each kind
-/// of pointer conversion included.
-#[test]
-fn a_programs_memory_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::text::instruction_mnemonic;
-
-    let mut mnemonics = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/span_pointer_construction.mojo",
-        "assets/ok/allocation_tracked_unsafe_ptr.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            mnemonics.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .map(instruction_mnemonic),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for mnemonic in [
-        "pop.stack_allocation",
-        "pop.load",
-        "pop.store",
-        "kgen.struct.gep",
-        "array.gep",
-        "pointer.bitcast",
-        "pointer.convert",
-    ] {
-        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
-    }
-}
-
-/// A program's aggregate ops cross whole: each body cut to its registered
-/// part (its calls, region ops, constants, memory ops, and aggregate ops),
-/// beside the program's declarations, round-trips byte-exact, its
-/// reference-pack concatenations, indirect loads, element reads, field
-/// reads, and closures included.
-#[test]
-fn a_programs_aggregate_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::text::instruction_mnemonic;
-
-    let mut mnemonics = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/pack_concat_call.mojo",
-        "assets/ok/bit_count_ops.mojo",
-        "assets/ok/generic_def_bracket_function_value.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            mnemonics.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .map(instruction_mnemonic),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for mnemonic in [
-        "struct.create",
-        "struct.extract",
-        "field.get",
-        "kgen.struct.concat",
-        "kgen.struct.load_indirect",
-        "closure.make",
-    ] {
-        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
-    }
-}
-
-/// A program's scalar ops round-trip through `pop`, `index`, and the
-/// `mojito` gaps: operators over lanes and over `index`, a resolved
-/// operator, `pop` ops, builtin casts, and selects included.
-#[test]
-fn a_programs_scalar_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::text::instruction_mnemonic;
-
-    let mut mnemonics = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/reflected_comparisons.mojo",
-        "assets/ok/if_to_select.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            mnemonics.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .map(instruction_mnemonic),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for mnemonic in ["binary", "unary", "pop", "builtin.cast", "select"] {
-        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
-    }
-}
-
-/// A program's copies, moves, and drops round-trip through the `mojito`
-/// lifecycle gaps, each a site whose member only an instance decides, as
-/// drop elaboration leaves no named one, and the program holds no named
-/// one. The unnamed drop is the `T` an array initializer copies into
-/// `pop.array.repeat` (`mlir_pop_array_generic_element`).
-#[test]
-fn a_programs_lifecycle_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/explicit_transfer_convention.mojo",
-        "assets/ok/mlir_pop_array_generic_element.mojo",
-        "assets/ok/pointer_to_tuple_element.mojo",
-        "assets/ok/tstring_template_served.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::CopyValue { constructor, .. } => {
-                            Some(("value.copy", constructor.is_some()))
-                        }
-                        MirInstr::MoveValue { constructor, .. } => {
-                            Some(("value.move", constructor.is_some()))
-                        }
-                        MirInstr::Drop { destructor, .. } => {
-                            Some(("drop.reg", destructor.is_some()))
-                        }
-                        _ => None,
-                    }),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for form in [
-        ("value.copy", false),
-        ("value.move", false),
-        ("drop.reg", false),
-    ] {
-        assert!(forms.contains(&form), "{form:?}");
-    }
-    assert!(forms.iter().all(|(_, named)| !named), "{forms:?}");
-}
-
-/// With the lifecycle ops, a program whose bodies copy and drop values
-/// round-trips whole.
-#[test]
-fn a_program_that_copies_and_drops_round_trips_whole() {
-    round_trip_path("assets/ok/invert_operator.mojo").unwrap();
-}
-
-/// A program's subscripts are calls of their accessors, as upstream's
-/// `a[i]` and `a[i] = v` are `kgen.call`s of `__getitem__` and
-/// `__setitem__`: no body holds a subscript instruction, and every
-/// registered part round-trips.
-#[test]
-fn a_programs_subscripts_import_as_calls() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/bool_declared_members.mojo",
-        "assets/ok/nominal_string_indexing.mojo",
-        "assets/ok/forwarded_parameter_instances.mojo",
-        "assets/ok/subscript_store_value_before_keyword_index.mojo",
-        "assets/ok/list_methods_growth.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            for instruction in mojito::mir::nested_instructions(&function.body) {
-                match instruction {
-                    MirInstr::Index { .. }
-                    | MirInstr::MultiIndex { .. }
-                    | MirInstr::MultiSet { .. } => {
-                        panic!("{path}: `{name}` holds a subscript instruction")
-                    }
-                    MirInstr::Call { func, .. } => {
-                        let symbol = func.0.as_str();
-                        if symbol.contains(".__getitem__") {
-                            forms.insert("__getitem__");
-                        } else if symbol.contains(".__setitem__") {
-                            forms.insert("__setitem__");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for accessor in ["__getitem__", "__setitem__"] {
-        assert!(forms.contains(accessor), "no call of a `{accessor}`");
-    }
-}
-
-/// A program whose bodies read and store a dictionary by subscript, each
-/// a call of its accessor, round-trips whole.
-#[test]
-fn a_program_that_subscripts_a_dictionary_round_trips_whole() {
-    round_trip_path("assets/ok/optional_dict_keys.mojo").unwrap();
-}
-
-/// A program's array ops round-trip through the `pop` array ops: arrays
-/// created for a collector's `*xs`, repeated, read, and rebuilt at an
-/// element, at a known size and at a parameter size an instance closes.
-#[test]
-fn a_programs_array_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/mlir_pop_array_ops.mojo",
-        "assets/ok/mlir_pop_array_generic_element.mojo",
-        "assets/ok/mlir_pop_array_lifecycle_element.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::MakeArray { .. } => Some("array.create"),
-                        MirInstr::ArrayRepeat { .. } => Some("array.repeat"),
-                        MirInstr::ArrayGet { .. } => Some("array.get"),
-                        MirInstr::ArrayReplace { .. } => Some("array.replace"),
-                        _ => None,
-                    }),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for form in ["array.create", "array.repeat", "array.get", "array.replace"] {
-        assert!(forms.contains(&form), "{form}");
-    }
-}
-
-/// With the array ops, a program that repeats, reads, and rebuilds an
-/// array of a generic element round-trips whole.
-#[test]
-fn a_program_that_rebuilds_an_array_round_trips_whole() {
-    round_trip_path("assets/ok/mlir_pop_array_generic_element.mojo").unwrap();
-}
-
-/// A program's compile-time ops round-trip through `kgen.rebind`,
-/// `kgen.param_assert`, and `kgen.call_param` of an initializer's
-/// witness: rebinds, assertions with a string, a `StaticString`, and a
-/// `String` message, and constructions of a type parameter, through its
-/// copy initializer, of a pack element, and of a reflected field's type.
-#[test]
-fn a_programs_comptime_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/scalar_default_construction.mojo",
-        "assets/ok/type_param_copy_construction.mojo",
-        "assets/ok/pack_element_default_construction.mojo",
-        "assets/ok/reflection_field_type_construction.mojo",
-        "assets/ok/comptime_assert_static_string_message.mojo",
-        "assets/ok/comptime_assert_judged_per_instance.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::Rebind { .. } => Some("value.rebind"),
-                        MirInstr::ComptimeAssert { message: None, .. } => {
-                            Some("comptime.assert without a message")
-                        }
-                        MirInstr::ComptimeAssert {
-                            message: Some(mojito::mir::Const::Param(_)),
-                            ..
-                        } => Some("comptime.assert of a message parameter"),
-                        MirInstr::ComptimeAssert { .. } => Some("comptime.assert"),
-                        MirInstr::CallParam {
-                            recv: None, args, ..
-                        } if !args.is_empty() => Some("call.param of the copy initializer"),
-                        MirInstr::CallParam {
-                            recv: None, callee, ..
-                        } => Some(match callee.ty.kind() {
-                            mojito::types::TyKind::Param { .. } => {
-                                "call.param of a type parameter's initializer"
-                            }
-                            _ => "call.param of a type expression's initializer",
-                        }),
-                        _ => None,
-                    }),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for form in [
-        "value.rebind",
-        "comptime.assert",
-        "comptime.assert of a message parameter",
-        "call.param of a type parameter's initializer",
-        "call.param of the copy initializer",
-        "call.param of a type expression's initializer",
-    ] {
-        assert!(forms.contains(&form), "{form}: {forms:?}");
-    }
-}
-
-/// With the compile-time ops, a program that default-constructs a type
-/// parameter, and one asserting with a `StaticString` message, round-trip
-/// whole.
-#[test]
-fn programs_that_construct_and_assert_round_trip_whole() {
-    round_trip_path("assets/ok/scalar_default_construction.mojo").unwrap();
-    round_trip_path("assets/ok/comptime_assert_static_string_message.mojo").unwrap();
-}
-
-/// A program's SIMD ops round-trip through their `pop` vector ops: a
-/// splat, casts with and without fast-math flags, a bitcast, shuffles of
-/// a known mask and of a template's, lane selects, lane reads and writes,
-/// and both reductions.
-#[test]
-fn a_programs_simd_ops_round_trip() {
-    use mojito::dialect::inventory::registered_part;
-    use mojito::mir::MirInstr;
-    use mojito::types::LaneMask;
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/simd_shuffle.mojo",
-        "assets/ok/simd_shuffle_two_operand.mojo",
-        "assets/ok/simd_bool_masks.mojo",
-        "assets/ok/simd_lane_write.mojo",
-        "assets/ok/simd_lane_dynamic.mojo",
-        "assets/ok/memory_bitcast.mojo",
-        "assets/ok/simd_methods.mojo",
-        "assets/ok/mlir_simd_lane_ops.mojo",
-        "assets/ok/mlir_pop_simd_shuffle.mojo",
-        "assets/ok/mlir_pop_max_min_bool_casts.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let mut program = compiled.elaborated_mir().clone();
-        for (name, function) in &mut program.functions {
-            *function = registered_part(name, function, &mut program.declarations)
-                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::MakeSimd { .. } => Some("simd.make"),
-                        MirInstr::SimdCast {
-                            fastmath: Some(_), ..
-                        } => Some("simd.cast with fast-math flags"),
-                        MirInstr::SimdCast { .. } => Some("simd.cast"),
-                        MirInstr::SimdBitcast { .. } => Some("simd.bitcast"),
-                        MirInstr::SimdShuffle {
-                            mask: LaneMask::Known(_),
-                            ..
-                        } => Some("simd.shuffle of a known mask"),
-                        MirInstr::SimdShuffle { .. } => Some("simd.shuffle of a template's mask"),
-                        MirInstr::SimdSelect { .. } => Some("simd.select"),
-                        MirInstr::SimdExtract { .. } => Some("simd.extract"),
-                        MirInstr::SimdInsert { .. } => Some("simd.insert"),
-                        MirInstr::SimdReduce { op, .. } if op.mnemonic() == "and" => {
-                            Some("simd.reduce and")
-                        }
-                        MirInstr::SimdReduce { .. } => Some("simd.reduce or"),
-                        _ => None,
-                    }),
-            );
-        }
-        let imported = program.declarations.imported.clone();
-        round_trip(&program, &|span| compiled.source_point(span), &|name| {
-            imported.clone().filter(|_| name == STD_PACKAGE)
-        })
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for form in [
-        "simd.make",
-        "simd.cast",
-        "simd.cast with fast-math flags",
-        "simd.bitcast",
-        "simd.shuffle of a known mask",
-        "simd.shuffle of a template's mask",
-        "simd.select",
-        "simd.extract",
-        "simd.insert",
-        "simd.reduce and",
-        "simd.reduce or",
-    ] {
-        assert!(forms.contains(&form), "{form}: {forms:?}");
-    }
-}
-
-/// With the SIMD ops, a program that shuffles two vectors, and one that
-/// selects and reduces `bool` masks, round-trip whole.
-#[test]
-fn programs_that_shuffle_and_select_round_trip_whole() {
-    round_trip_path("assets/ok/simd_shuffle_two_operand.mojo").unwrap();
-    round_trip_path("assets/ok/simd_bool_masks.mojo").unwrap();
-}
-
-/// A program's atomics, external calls, and LLVM intrinsic calls
-/// round-trip through their `pop` ops: fences and read-modify-writes at a
-/// template's ordering, external calls with a result and `void` ones,
-/// and intrinsic calls named by a template's expression or a closed
-/// string, spreading a pack or not, with a result or none.
-#[test]
-fn a_programs_foreign_ops_round_trip() {
-    use mojito::mir::{Const, MirInstr};
-
-    let mut forms = std::collections::BTreeSet::new();
-    for path in [
-        "assets/ok/atomic_byte_view.mojo",
-        "assets/ok/external_call_write_stdout.mojo",
-        "assets/ok/llvm_intrinsic.mojo",
-        "assets/ok/llvm_intrinsic_shuffles.mojo",
-        "assets/ok/kgen_string_intrinsic_name.mojo",
-    ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let program = compiled.elaborated_mir();
-        for function in program.functions.iter().map(|(_, function)| function) {
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::Atomic { op, .. } => Some(format!("atomic {}", op.name())),
-                        MirInstr::ExternalCall { dest: None, .. } => {
-                            Some("void external_call".to_string())
-                        }
-                        MirInstr::ExternalCall { .. } => Some("external_call".to_string()),
-                        MirInstr::CallLlvmIntrinsic {
-                            dest,
-                            intrinsic,
-                            spread,
-                            ..
-                        } => Some(format!(
-                            "llvm.intrinsic named by {}{}{}",
-                            if matches!(intrinsic, Const::Param(_)) {
-                                "an expression"
-                            } else {
-                                "a string"
-                            },
-                            if spread.is_some() { ", spread" } else { "" },
-                            if dest.is_none() { ", no result" } else { "" }
-                        )),
-                        _ => None,
-                    }),
-            );
-        }
-        round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    }
-    for form in [
-        "atomic pop.fence",
-        "atomic pop.atomic.rmw",
-        "external_call",
-        "void external_call",
-        "llvm.intrinsic named by an expression, spread",
-        "llvm.intrinsic named by an expression, spread, no result",
-        "llvm.intrinsic named by a string",
-    ] {
-        assert!(forms.contains(form), "{form}: {forms:?}");
-    }
-}
-
-/// A reflected field-name list read at the `Array` it materializes as
-/// round-trips with its value typed at the `Array`: a closed list of
-/// names in `main`, and a symbolic `field_names()` in a generic body.
-#[test]
-fn programs_that_materialize_a_field_name_list_round_trip_whole() {
-    round_trip_path("assets/ok/bracket_capitalized_display_element.mojo").unwrap();
-    round_trip_path("assets/ok/reflection_field_name_materialize.mojo").unwrap();
-}
-
-/// `path`'s elaborated MIR imported into a fresh context, unverified, with
-/// the package it links.
-fn imported_module(
+/// `path`'s module as the elaborator reads it, with the package it links.
+fn elaborable_module(
     path: &str,
 ) -> (
     mojito::dialect::pliron::context::Context,
@@ -1024,14 +223,10 @@ fn imported_module(
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let program = compiled.elaborated_mir();
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
-    let module = mojito::dialect::import::import_program(&mut ctx, program, &|span| {
-        compiled.source_point(span)
-    })
-    .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
-    (ctx, module, program.declarations.imported.clone())
+    let (ctx, module) = compiled
+        .module_at(ModuleStage::Elaborable)
+        .unwrap_or_else(|error| panic!("{path} reaches the elaborator: {error}"));
+    (ctx, module, compiled.declarations().imported.clone())
 }
 
 /// Every op beneath `op`, itself included, in order.
@@ -1067,8 +262,7 @@ fn symbol_uses(
 }
 
 /// A callee the program's linked package defines is typed by the
-/// generator that package's declaration signs, as MIR's verifier reads it
-/// through `MirDeclarations::imported`: a `kgen.call` of a `std` function
+/// generator that package's declaration signs: a `kgen.call` of a `std` function
 /// whose signature names another type is refused.
 #[test]
 fn a_linked_callee_unlike_its_package_declaration_is_refused() {
@@ -1079,7 +273,7 @@ fn a_linked_callee_unlike_its_package_declaration_is_refused() {
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::{Operation, verify_operation};
 
-    let (ctx, module, package) = imported_module("assets/ok/hello_world.mojo");
+    let (ctx, module, package) = elaborable_module("assets/ok/hello_world.mojo");
     assert!(package.is_some());
     verify_operation(module.get_operation(), &ctx).unwrap();
     symbol_uses(&ctx, module, package.as_ref()).unwrap();
@@ -1130,7 +324,7 @@ fn a_linked_callee_unlike_its_package_declaration_is_refused() {
 }
 
 /// A struct the program's linked package declares is judged by that
-/// declaration, as MIR's `verify_struct_creation` judges it: a
+/// declaration: a
 /// `kgen.struct_create` of `std`'s `Error` passing two operands, or an
 /// operand of another type, is refused.
 #[test]
@@ -1146,7 +340,7 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
         (1, "`kgen.struct_create`'s operand 0 is a"),
     ] {
         let (mut ctx, module, package) =
-            imported_module("assets/ok/explicit_destroy_raise_edges.mojo");
+            elaborable_module("assets/ok/explicit_destroy_raise_edges.mojo");
         verify_operation(module.get_operation(), &ctx).unwrap();
         symbol_uses(&ctx, module, package.as_ref()).unwrap();
         let create = every_op(&ctx, module.get_operation())
@@ -1176,15 +370,16 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
     }
 }
 
-/// A module imported for the lowering keeps one location per op, and names
+/// A module placed for the lowering keeps one location per op, and names
 /// nothing but error slots, through the inliner and every pass after it.
 /// `simplify-cf`, in the inliner's function pipeline, removes a `with`'s
 /// `lit.try` once its body can no longer raise into it; the slot that `try`
 /// named then loses its name too, so no later pass reads the function as one
-/// the round trip reads, which would fuse the locations of what it makes and
+/// not yet placed, which would fuse the locations of what it makes and
 /// leave spliced ops unlocated.
 #[test]
 fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
+    use mojito::dialect::lowering_detail::place_for_lowering;
     use mojito::dialect::pliron::common_traits::Named;
     use mojito::dialect::pliron::context::{Context, Ptr};
     use mojito::dialect::pliron::linked_list::ContainsLinkedList;
@@ -1222,16 +417,14 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let concrete = compiled
-        .concrete_before_final_passes()
+    let (mut ctx, elaborated) = compiled
+        .elaborate_generators()
         .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-    let lowered = lower_concrete(path, concrete);
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
+    let module = elaborated.module;
     let locate = |span: &_| compiled.source_point(span);
-    let module = import_for_lowering(&mut ctx, &lowered, &locate)
-        .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
-    let roots: Vec<String> = concrete.entries.values().cloned().collect();
+    place_for_lowering(&mut ctx, module, &locate, &locate)
+        .unwrap_or_else(|error| panic!("{path} places: {}", error.err));
+    let roots: Vec<String> = elaborated.entries.values().cloned().collect();
     let mut analyses = AnalysisManager::default();
     for pass in compiled.concrete_pipeline().final_body_passes() {
         let registered = pass_named(pass).unwrap_or_else(|| panic!("the dialects hold `{pass}`"));
@@ -1244,46 +437,37 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The package bodies `path`'s elaboration could reach from `roots`,
-/// each cloned into the program's module of generators when first
-/// reached, as upstream materializes a package's generator on its first
-/// use: the module verifies, and it exports to the program with those
-/// bodies joined to it.
-fn materializes_on_demand(
-    path: &str,
-    roots: impl FnOnce(&mojito::mir::MirProgram) -> Vec<String>,
-) -> usize {
-    use mojito::dialect::export::export_program;
+/// The package bodies `path`'s elaboration could reach from `roots`, given
+/// the names of the program's own functions, each cloned into the program's
+/// module of generators when first reached, as upstream materializes a
+/// package's generator on its first use: the module verifies with those
+/// bodies joined to it, and holds each. Returns how many it reached.
+fn materializes_on_demand(path: &str, roots: impl FnOnce(Vec<String>) -> Vec<String>) -> usize {
     use mojito::dialect::import::GeneratorModule;
     use mojito::dialect::kgen::call::FuncSymbolAttr;
-    use mojito::dialect::pliron::context::Context;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::verify_operation;
     use mojito::dialect::pliron::printable::Printable;
-    use mojito::dialect::types::ExportContext;
-    use mojito::mir::text::disassemble;
-    use mojito::param_expr::ParamContext;
 
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let program = compiled.elaborated_mir();
     let bodies = &compiled.imported_package().expect("links std").bodies;
-    let imported = program.declarations.imported.clone();
-    let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
+    let declarations = compiled.declarations();
+    let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
+    let own = module_ops::names(&ctx, module);
     let locate = |span: &_| compiled.source_point(span);
-    let mut module = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
+    let mut generators =
+        GeneratorModule::of_module(&ctx, module, declarations, &locate, None).unwrap();
     let mut reached = Vec::new();
-    let mut work = roots(program);
+    let mut work = roots(own.clone());
     let mut seen = std::collections::HashSet::new();
     while let Some(name) = work.pop() {
         if !seen.insert(name.clone()) {
             continue;
         }
-        let known = module.function(&name).is_some();
-        let Some(op) = module
+        let known = generators.function(&name).is_some();
+        let Some(op) = generators
             .materialize(&mut ctx, bodies, &name)
             .unwrap_or_else(|error| panic!("`{name}` materializes: {}", error.err))
         else {
@@ -1300,49 +484,25 @@ fn materializes_on_demand(
             }
         }
     }
-    let module = module.module();
     verify_operation(module.get_operation(), &ctx)
         .unwrap_or_else(|error| panic!("{path}'s module verifies: {}", error.disp(&ctx)));
-    symbol_uses(&ctx, module, imported.as_ref()).unwrap();
-    let exported = export_program(
-        &ctx,
-        &ExportContext::from(ParamContext::new()),
-        module,
-        &packages,
-    )
-    .unwrap_or_else(|error| panic!("{path}'s module exports: {}", error.err));
-    // Export declares a package body's generator as the program's own.
-    let mut joined = program.clone();
-    joined.declarations = exported.declarations.clone();
-    for name in &reached {
-        joined
-            .functions
-            .push((name.clone(), bodies.export(name).unwrap().unwrap()));
-    }
-    assert_eq!(
-        disassemble(&exported).unwrap(),
-        disassemble(&joined).unwrap()
-    );
+    symbol_uses(&ctx, module, declarations.imported.as_ref()).unwrap();
+    let joined: Vec<String> = own.into_iter().chain(reached.iter().cloned()).collect();
+    assert_eq!(module_ops::names(&ctx, module), joined);
     reached.len()
 }
 
-/// Each package body a program's own bodies reach imports into its
-/// module on first use.
+/// Each package body a program's own bodies reach joins its module on
+/// first use.
 #[test]
 fn a_programs_package_bodies_materialize_on_demand() {
-    let reached = materializes_on_demand("assets/ok/hello_world.mojo", |program| {
-        program
-            .functions
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect()
-    });
+    let reached = materializes_on_demand("assets/ok/hello_world.mojo", |own| own);
     assert!(reached > 0);
 }
 
 /// A `_REMOVED_ARG` clone a package body's finish made, which reads its
 /// struct's parameters by the declaration the package registered for it,
-/// imports beside the bodies it reaches.
+/// materializes beside the bodies it reaches.
 #[test]
 fn a_package_clone_materializes_beside_its_callees() {
     let reached = materializes_on_demand("assets/ok/hello_world.mojo", |_| {
@@ -1356,17 +516,15 @@ fn a_package_clone_materializes_beside_its_callees() {
 #[test]
 fn a_package_body_materializes_once() {
     use mojito::dialect::import::GeneratorModule;
-    use mojito::dialect::pliron::context::Context;
 
     let compiled = Compiler::default()
         .compile_path(Path::new("assets/ok/hello_world.mojo"))
         .unwrap();
-    let program = compiled.elaborated_mir();
     let bodies = &compiled.imported_package().unwrap().bodies;
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
+    let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
     let locate = |span: &_| compiled.source_point(span);
-    let mut module = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
+    let mut module =
+        GeneratorModule::of_module(&ctx, module, compiled.declarations(), &locate, None).unwrap();
     let main = module.function("main").expect("the program's own body");
     assert_eq!(
         module.materialize(&mut ctx, bodies, "main").unwrap(),
@@ -1396,64 +554,47 @@ struct ElaboratedInstances {
     main_callees: Vec<String>,
 }
 
-/// The lowered concrete `program` imported into `ctx` and placed for the
-/// lowering, as a pass port's MIR oracle compares it, its locations and
-/// sites placed by `locate`.
-fn import_for_lowering(
-    ctx: &mut mojito::dialect::pliron::context::Context,
-    program: &mojito::mir::LoweredMir,
-    locate: mojito::dialect::location::Locate<'_>,
-) -> mojito::dialect::pliron::result::Result<mojito::dialect::pliron::builtin::ops::ModuleOp> {
-    let module = mojito::dialect::import::import_concrete_program(ctx, program, locate)?;
-    mojito::dialect::lowering_detail::place_for_lowering(ctx, module, locate, locate)?;
-    Ok(module)
-}
-
-fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedInstances {
-    use mojito::dialect::export::{ExportedItem, export_items};
-    use mojito::dialect::pliron::context::Context;
-    use mojito::dialect::types::ExportContext;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-    use mojito::param_expr::ParamContext;
-
-    let program = compiled.elaborated_mir();
-    let bodies = compiled.imported_package().map(|package| &package.bodies);
-    let entries = mojito::mir::entry_roots(program);
+/// `compiled` elaborated from its entry roots, its module as the passes
+/// before the elaborator leave it, each refusal recorded, with the context
+/// holding the instances.
+fn elaborate(
+    compiled: &mojito::compiler::CompiledProgram,
+) -> Result<(mojito::dialect::pliron::context::Context, Elaborated), MonoError> {
+    let (mut ctx, module) = compiled
+        .module_at(ModuleStage::Elaborable)
+        .unwrap_or_else(|error| panic!("the program reaches the elaborator: {error}"));
+    let declarations =
+        export_declarations(&ctx, &ExportContext::default(), module, &|_| None).unwrap();
+    let entries = entry_roots(&ctx, module);
     let target = NativeTarget::host();
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
-    let locate = |span: &_| compiled.source_point(span);
-    let elaborated = elaborate(
+    let elaborated = elaborate_module(
         &mut ctx,
-        &locate,
-        program,
-        bodies,
+        &|span| compiled.source_point(span),
+        None,
+        (module, &declarations),
+        compiled.imported_package().map(|package| &package.bodies),
         &entries,
         ElaboratorOptions {
             target: target.as_ref(),
             optimize_interpreter: false,
         },
-    )
-    .expect("the elaborator elaborates");
-    let mut main_callees = Vec::new();
-    let mut accepted = Vec::new();
-    export_items(
-        &ctx,
-        &ExportContext::from(ParamContext::new()),
-        elaborated.module,
-        |item| {
-            if let ExportedItem::Body { name, function, .. } = item {
-                if name == "main" {
-                    main_callees = direct_callees(&function);
-                }
-                accepted.push(name);
-            }
-        },
-    )
-    .unwrap();
+    )?;
+    Ok((ctx, elaborated))
+}
+
+fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedInstances {
+    let (ctx, elaborated) = elaborate(compiled).expect("the elaborator elaborates");
+    let functions = module_ops::functions(&ctx, elaborated.module);
+    let main_callees = functions
+        .iter()
+        .find(|(name, _)| name == "main")
+        .map(|(_, main)| module_ops::callees(&ctx, *main))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(callee, _)| callee)
+        .collect();
     ElaboratedInstances {
-        accepted,
+        accepted: functions.into_iter().map(|(name, _)| name).collect(),
         refused: elaborated
             .refusals
             .iter()
@@ -1461,17 +602,6 @@ fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
             .collect(),
         main_callees,
     }
-}
-
-/// The callees of `function`'s direct calls, in order.
-fn direct_callees(function: &mojito::mir::MirFunction) -> Vec<String> {
-    mojito::mir::nested_instructions(&function.body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            mojito::mir::MirInstr::Call { func, .. } => Some(func.0.as_str().to_string()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn elaborate_path_instances(path: &str) -> ElaboratedInstances {
@@ -1593,7 +723,7 @@ fn elaborates_destroy_witnesses() {
 }
 
 /// A destroy of `Variant` storage naming no destructor is destroyed by its
-/// parts (`mir::destroy_storage_by_parts`): its storage read and each
+/// parts (`Instantiation::destroy_by_parts`): its storage read and each
 /// payload whose destroy runs code destroyed under its tag, through the
 /// payload's destructor. The program elaborates whole, each `set` instance
 /// accepted, and no corpus instance holding one is refused for it.
@@ -1798,10 +928,6 @@ fn elaborates_rebinds() {
 /// elaboration in the pin's words.
 #[test]
 fn elaborating_fails_a_rebind_whose_types_disagree() {
-    use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-
     for path in [
         "assets/type_error/rebind_generic_body_mismatch.mojo",
         "assets/type_error/rebind_method_instance_mismatch.mojo",
@@ -1810,24 +936,7 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
         let compiled = Compiler::default()
             .compile_path(Path::new(path))
             .unwrap_or_else(|error| panic!("{path} checks: {error}"));
-        let program = compiled.elaborated_mir();
-        let bodies = compiled.imported_package().map(|package| &package.bodies);
-        let entries = mojito::mir::entry_roots(program);
-        let target = NativeTarget::host();
-        let mut ctx = Context::new();
-        mojito::dialect::register(&mut ctx).unwrap();
-        let locate = |span: &_| compiled.source_point(span);
-        let Err(error) = elaborate(
-            &mut ctx,
-            &locate,
-            program,
-            bodies,
-            &entries,
-            ElaboratorOptions {
-                target: target.as_ref(),
-                optimize_interpreter: false,
-            },
-        ) else {
+        let Err(error) = elaborate(&compiled) else {
             panic!("{path} elaborates");
         };
         assert!(
@@ -1913,10 +1022,6 @@ fn elaborating_fails_a_lane_gather() {
 /// The elaborator gives no whole program for the one at `path`, its error
 /// holding the fixture's `# expect:` substring.
 fn assert_elaboration_fails_as_pinned(path: &str) {
-    use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-
     let source = std::fs::read_to_string(path).expect("the fixture reads");
     let expected = source
         .lines()
@@ -1925,25 +1030,7 @@ fn assert_elaboration_fails_as_pinned(path: &str) {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} checks: {error}"));
-    let program = compiled.elaborated_mir();
-    let bodies = compiled.imported_package().map(|package| &package.bodies);
-    let entries = mojito::mir::entry_roots(program);
-    let target = NativeTarget::host();
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
-    let locate = |span: &_| compiled.source_point(span);
-    let Err(error) = elaborate(
-        &mut ctx,
-        &locate,
-        program,
-        bodies,
-        &entries,
-        ElaboratorOptions {
-            target: target.as_ref(),
-            optimize_interpreter: false,
-        },
-    )
-    .and_then(Elaborated::whole) else {
+    let Err(error) = elaborate(&compiled).and_then(|(_, elaborated)| elaborated.whole()) else {
         panic!("{path} elaborates");
     };
     assert!(error.to_string().contains(expected), "{path}: {error}");
@@ -2008,33 +1095,12 @@ fn elaborating_takes_a_comptime_ifs_arm() {
 /// Each refusal the elaborator makes of `compiled`, by its construct's
 /// name, with its detail.
 fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'static str, String)> {
-    use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-
-    let program = compiled.elaborated_mir();
-    let bodies = compiled.imported_package().map(|package| &package.bodies);
-    let entries = mojito::mir::entry_roots(program);
-    let target = NativeTarget::host();
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
-    let locate = |span: &_| compiled.source_point(span);
-    elaborate(
-        &mut ctx,
-        &locate,
-        program,
-        bodies,
-        &entries,
-        ElaboratorOptions {
-            target: target.as_ref(),
-            optimize_interpreter: false,
-        },
-    )
-    .expect("the elaborator elaborates")
-    .refusals
-    .into_iter()
-    .map(|refusal| (refusal.construct.name(), refusal.detail))
-    .collect()
+    let (_, elaborated) = elaborate(compiled).expect("the elaborator elaborates");
+    elaborated
+        .refusals
+        .into_iter()
+        .map(|refusal| (refusal.construct.name(), refusal.detail))
+        .collect()
 }
 
 /// The constructs W1.19 closed, none of which the elaborator refuses any
@@ -2518,14 +1584,10 @@ fn a_generator_module_reads_its_linked_packages_structs() {
     let compiled = Compiler::default()
         .compile_path(Path::new("assets/ok/hello_world.mojo"))
         .expect("hello_world compiles");
-    let program = compiled.lit_lowered_mir();
-    let mut ctx = mojito::dialect::pliron::context::Context::new();
-    mojito::dialect::register(&mut ctx).unwrap();
-    let module = mojito::dialect::import::import_program(&mut ctx, program, &|_| None)
-        .unwrap_or_else(|error| panic!("hello_world imports: {}", error.err));
+    let (ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
     assert!(
-        !program
-            .declarations
+        !compiled
+            .declarations()
             .structs
             .iter()
             .any(|s| s.name == "__module$std$string$String")
@@ -2548,6 +1610,7 @@ fn a_generator_module_reads_its_linked_packages_structs() {
 /// context has loaded one.
 #[test]
 fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
+    use mojito::dialect::pliron::builtin::ops::ModuleOp;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::pass::{Analysis, AnalysisManager};
     use mojito::dialect::transforms::trivial_types::TrivialTypes;
@@ -2556,21 +1619,14 @@ fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
         .compile_path(Path::new("assets/ok/hello_world.mojo"))
         .expect("hello_world compiles");
     let imported = compiled
-        .lit_lowered_mir()
-        .declarations
+        .declarations()
         .imported
         .clone()
         .expect("hello_world links std");
     let mut ctx = mojito::dialect::pliron::context::Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
     mojito::dialect::kgen::module::load_package(&mut ctx, STD_PACKAGE, imported);
-    let program = mojito::mir::MirProgram {
-        functions: Vec::new(),
-        declarations: mojito::mir::MirDeclarations::default(),
-        invariant_errors: Vec::new(),
-    };
-    let module = mojito::dialect::import::import_program(&mut ctx, &program, &|_| None)
-        .unwrap_or_else(|error| panic!("the empty program imports: {}", error.err));
+    let module = ModuleOp::new(&mut ctx, "main".try_into().unwrap());
     let types = TrivialTypes::compute(
         module.get_operation(),
         &ctx,

@@ -396,6 +396,5 @@ folds the operators over it (R840);
 - `docs/architecture.md`: the pipeline gains its pre-elaboration stage at
   the seam's landing.
 - `docs/performance.md`: each pass records its corpus numbers.
-- `docs/mir-text-format.md`: the `@always_inline` attribute.
 - `docs/features.md`: only where a program's behavior is visible, which for
   an optimization pass should be nowhere.

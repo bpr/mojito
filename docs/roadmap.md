@@ -123,7 +123,7 @@ the `pmir` track, staged in
     assets/ok/span_mutable_converts_to_immutable_view.mojo` fails at
     elaboration for `first(m)` and `V(Span(xs))`, and runs with
     `MOJITO_PRE_ELABORATION=0` (2026-12-16), so it never reaches the
-    concrete dialect round trip. The `var s: Span[...ImmOrigin...] = m`
+    elaborator. The `var s: Span[...ImmOrigin...] = m`
     conversion survives.
   - Lever: find the pass (likely an inline or `canonicalize` fold that
     forwards the constructor's operand) that treats two `Span` instances
@@ -543,7 +543,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     Only a function type's `RefSig` carries a space.
   - Lever: carry each `ref` parameter's and the result's
     `AddressSpaceSlot` from the checker into `FunctionDeclaration` and
-    `MirFunction`, with a MIR text schema bump and mono substitution.
+    `MirFunction`, with mono substitution.
     `module_env.rs::declare_function`, the call operands, closure thunks,
     and the `calls.rs` contract ABI then read it.
   - Depends on R2434 (a caller's register must carry the space it passes).
@@ -996,17 +996,20 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `dialect`.
 
 Step 2 of `docs/pliron-future.md`: Pliron dialects shaped like upstream's
-`hlcf`, `kgen`, `lit`, and `pop`, built from `CompiledProgram::elaborated_mir`
-as a shadow beside MIR and checked by round trip. The plan is
+`hlcf`, `kgen`, `lit`, and `pop`, built as a shadow beside MIR and checked by
+round trip until the emitter built them (R3286) and R3508 deleted the round
+trip. The plan is
 `/home/bpr/claude/plans/mojito/hlcf-dialect-plan.md`. The decisions and exit
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect`, a required dependency since R3256.
 
-The round trip needs only that MIR crosses and comes back unchanged. Where
-MIR's shape differs from upstream's, a dialect session carries the
-difference as a `mojito` op, type, or attribute and lists it in the note's
-§Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
-never this one, unless the round trip cannot pass without it.
+Where the ops' shape differs from upstream's, they carry the difference as a
+`mojito` op, type, or attribute, listed in the note's §Gaps. An entry that
+closes a gap goes on the `mojo-shape` track, never this one.
+
+An entry's counts credited to `dialect_census` were taken over the corpus by
+a tool R3508 deleted, on the date they carry. Count an op again with
+`mojito emit-dialect` over `assets/ok`.
 
 Step 2's exit criteria 1 and 2 are met: every `assets/ok` fixture
 round-trips (R3111), and every op names a malformed-op test (R3183).
@@ -1293,7 +1296,7 @@ MIR lowering is deleted. Since R3499 (2026-12-23) a program's own bodies stay
 in the module the emitter built until they run, and since R3500
 (2026-12-24) a package's bodies are ops in the package's own context. Since
 R3504 (2026-12-24) an artifact is written and read as ops. MIR is left in the
-elaborator's constants (R3501) and as what tests and `emit-dialect` read.
+elaborator's constants (R3501).
 These entries take it out of the pipeline, and the `waist-w4c-retire` track
 deletes it. The `waist` track's intro holds the stage's rules.
 
@@ -1346,32 +1349,13 @@ program defines or calls reads its module (`tests/module_ops/mod.rs`).
 Track: `waist-w4c-retire`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, the end of its third part,
-after `waist-w4c` and `waist-w4c-tests`: the crate and the import and export
-are deleted. What the emitter kept to match the MIR
-lowering's text went with R3505 (2026-12-23), and the declaration pass and
-the closure analysis are the emitter's since R3506 (2026-12-23). The `waist`
-track's intro holds the stage's rules.
-
-- [ ] **R3508 The MIR text and the round trips through the dialects are kept
-  for tests alone**
-
-  Slice W4.11j of `docs/pliron-backend-pivot-plan.md`. No command writes
-  MIR text and nothing reads it.
-  - Its writer is `crates/mojito-mir/src/mir/text`. Its tests are
-    `tests/mir_disassembler_test.rs`, `tests/mir_text_schema_test.rs`, and
-    `tests/snapshots/mir/`, and its document is `docs/mir-text-format.md`.
-  - The round trips are `crates/mojito-dialect/src/round_trip.rs`,
-    `tests/heavy/round_trip.rs`, and their tests in
-    `tests/dialect_test.rs`. `measure.rs` and `inventory.rs` beside the first
-    hold 14 tests more over MIR.
-  - `examples/dialect_census.rs` and `examples/elaborate_census.rs` read
-    both.
-  - Port what tests an op to the pass goldens or an op's own tests, and
-    delete the rest.
-  - Done when nothing outside `mojito-mir` prints MIR.
-  - Depends on R3504, and on R3513, R3515, R3516, and R3520,
-    after which no other test reads MIR.
-  - Model: Opus, Not Planned.
+after `waist-w4c` and `waist-w4c-tests`: the crate and the import are
+deleted. Nothing prints MIR since R3508 (2026-12-24), which deleted its
+text, the round trips through the dialects, and the export of a body to it.
+What the emitter kept to match the MIR lowering's text went with R3505
+(2026-12-23), and the declaration pass and the closure analysis are the
+emitter's since R3506 (2026-12-23). The `waist` track's intro holds the
+stage's rules.
 
 - [ ] **R3509 The native backend and the VM still name MIR's types**
 
@@ -1384,16 +1368,19 @@ track's intro holds the stage's rules.
     of `mir/{by_type_drops, call_addresses, core, symbols}.rs`.
   - `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lists
     MIR instructions. List ops.
-  - Done when only the import and the export depend on `mojito-mir`.
+  - Done when only the import depends on `mojito-mir`.
   - Depends on R3501, R3504.
   - Model: Opus, Not Planned.
 
-- [ ] **R3510 `mojito-mir`, the import, and the export have no user**
+- [ ] **R3510 `mojito-mir` and the import of its instructions have no user**
 
   Slice W4.11l of `docs/pliron-backend-pivot-plan.md`, the last of W4.11.
-  - Delete the crate, `mojito_dialect::{import, export}` but for the
-    helpers over ops their users keep (`value_register`,
-    `mir_ordered_ops`, `register_name`), and the facade's `mojito::mir`.
+  - Delete the crate, what `mojito_dialect::import` holds but
+    `GeneratorModule` and the helpers over ops its users keep
+    (`register_name`), and the facade's `mojito::mir`. What `export` holds is
+    over ops alone since R3508.
+  - `mir::verify` has no caller since R3508 but `types_agree`, which
+    `native/mono/rebind.rs` reads.
   - `lowering_detail::place_for_lowering` goes too, once each op is written
     at its own location.
   - Take MIR out of `docs/architecture.md`, `docs/symbol-map.md`, and the
@@ -4895,7 +4882,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `ct::FuncSymbolRef` has no receiver: it needs one, as
     `Const::FunctionInstance` holds (`static_value_receiver`), mapped
     through `Const::of_parameter_value`, the specialization encoding's
-    `C` code, the MIR text records, and `substitute_func_ref`.
+    `C` code, and `substitute_func_ref`.
   - Probe: the program above, with `def run[f: def() thin -> Int]() ->
     Int: return f()`; the pin prints `5`.
   - Probe: the same static as a callable default (`f: def() thin -> Int
@@ -5695,7 +5682,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`ParamContext::infix(Eq, …)`), where upstream folds `x == True` to
     `x` and `x == False` to `not x` for a `Bool` operand.
   - The fold reaches every residual `Eq` over a `Bool`, so it is a
-    sites-first change (diagnostics, MIR text, mangling).
+    sites-first change (diagnostics, mangling).
   - Relates to R1718.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -6205,7 +6192,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `struct S[policy: InlineLevel]` is rejected, where the pin decides the
   level per instance and runs the program.
   - The declaration's `InlineLevel` holds only a closed level; it needs a
-    parameter-expression form that MIR text and the package carry.
+    parameter-expression form that the package carries.
   - The elaborator then decides each instance's level, and
     `inline-parametric` treats an undecided level as `automatic`.
   - Found while landing R913 (2026-10-14).
@@ -11433,8 +11420,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Once a subscript's index is an attribute (R3099), no compile-time
   argument holds a run-time register, so the field and everything that
   carries it are dead weight beside upstream's attribute-only call.
-  - Delete `MirParamArg::value` and the MIR text's `value:` key (bump the
-    minor version; the reader keeps reading older text).
+  - Delete `MirParamArg::value`.
   - Delete `matched_parameter_arguments` (`mir/ir.rs`),
     `bind_explicit_value_arguments` (`mono/unify.rs`), and the verifier's
     register checks in `verify_param_arguments`.
@@ -11577,7 +11563,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   whose `linked` column is the bare name link unqualified, while upstream
   names every declaration by its module (`std.collections.list.List`).
   - They cannot qualify yet because a type's `Display` is both its identity
-    text (specialization symbols, reflection, MIR text) and its diagnostic
+    text (specialization symbols, reflection) and its diagnostic
     spelling, so a qualified row prints its linked name in every message.
   - `String` qualified only by teaching each reader both spellings
     (`types::is_stdlib_string_struct`); repeating that per row is the
@@ -11603,8 +11589,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   constructor call, where upstream's subscript is a call whose operands are
   plain values.
   - Collapse it to `Reg` in `MultiIndex`/`MultiSet` `args` and `kwargs`
-    and in the text format's `index(...)` argument (a MIR text bump), about
-    100 matches.
+    argument, about 100 matches.
   - Pliron's `SubscriptActual` has one variant too, and
     `unused_params::Operand` keeps an `Option<Reg>` that no operand leaves
     empty; both collapse with it.
@@ -11620,8 +11605,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   or past the body's variable count.
   - Mostly in register types and a subscript call's reference result
     type.
-  - The MIR text spells them `$v<n>` as though they were variables, and
-    the package's bytecode carries them as bare numbers under
+  - The package's bytecode carries them as bare numbers under
     `origin::encoding_packaged_owners`, the one place an `OwnerId`
     encodes.
   - Upstream's types name SSA values or origin parameters, never a
@@ -11692,13 +11676,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     and `Checker::infer_unbound_pack_construction` go.
   - That arm is the last producer of `tuple.make`, which concrete MIR no
     longer admits: with it gone, remove `MirInstr::MakeTuple`, its name in
-    each backend's verifier-bypass arm, and its text form (bump the MIR text version), and
+    each backend's verifier-bypass arm, and
     rewrite the `tuple.make` lines of the `inline-parametric` and
     `check-lifetimes` pass cases as `struct.create`.
   - Audit the remaining owned-collector cases of `TyKind::VariadicPack`
     (checker indexing and iteration, `mojito-emit/src/exprs.rs`'s `VariadicStorage`,
     `mono/spread.rs`, `mono/infer.rs`). If `VariadicStorage` loses its last
-    producer, remove it and bump the MIR text version.
+    producer, remove it.
   - Since R2832, concrete verification refuses a call-less `index.get` and
     neither backend runs one, so a `TupleStorage` or `VariadicStorage`
     read that the emitter still emits (`index_expr`, `instruction.rs`'s
@@ -13032,7 +13016,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `Ty::generator_params` and `ParamContext::bind_params`'s
     `generator_shape` (`mojito-types/src/param_expr.rs`) view a
     `GenericFunc` as a generator for `#kgen.bind_params`.
-  - Conversions (`generator_converts`), the MIR text, and the native
+  - Conversions (`generator_converts`) and the native
     layout (R1706) each have their own `GenericFunc` arm.
   - Folding the two is a contract change across types, checker, and MIR
     text. Split it on planning if it outgrows one session.
@@ -13466,7 +13450,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     answers it from the target's `opaque_plugin` payload, else the default
     list, so on every `NativeTarget` it is the default list.
   - `KgenTarget` (`mojito-types/src/ct.rs`) gains an optional
-    `opaque_plugin`, a MIR text and package format bump.
+    `opaque_plugin`, a package format bump.
   - Probe: `assets/ok/std_plugin_hooks.mojo` keeps printing the pin's
     output.
   - Depends on R1695, R1696, R1700, R1697, R1701, and R223 (`downcast`).
@@ -13804,7 +13788,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   function value of a thin body carries no environment, but each consumer
   still models one.
   - Drop `MirInstr::MakeClosure::captures` and `MirClosureCapture`
-    (`mir/ir.rs`), its MIR text field, and the analyses that read it
+    (`mir/ir.rs`) and the analyses that read it
     (`loans`, `moves`, `interior`, `scan`, `register_ends`,
     `verify/places.rs`).
   - Drop the captured-place splice of a devirtualized call
@@ -13839,8 +13823,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2677 `MirInstr::StoreRef` outlives its last producer**
 
   Since R2668 no lowering emits `place.store_ref`, and upstream has no such op: its `lit.ref.store` of a reference into a `!lit.ref` field is a plain `place.store`.
-  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, `lower-memory`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
-  - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, `docs/mir-text-format.md`, and `docs/notes/pliron-stage4.md`.
+  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
+  - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, and `docs/notes/pliron-stage4.md`.
   - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
   - Depends on R2668.
   - Model: Opus, Planned.
@@ -14006,32 +13990,9 @@ follow-ups the landed producer stages filed come last.
     removed arguments (`f$REMOVED$ARG`): upstream's clone drops the unused
     parameters too, and its callers' `instantiated_args` with them.
   - With it go `MirFunction::removed_params` and
-    `callee_removed_params`, their text fields (a MIR schema bump), and
-    their `mojito.body` fields.
+    `callee_removed_params`, and their `mojito.body` fields.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3106 `mir::verify` does not check that every register a body
-  reads is defined**
-
-  Only the dialect census's SSA check (`examples/dialect_census.rs`,
-  `ScopeWalk`) and the dialect import's refusal
-  (`crates/mojito-dialect/src/import.rs`) find a use of a register no
-  dominating instruction defines, so a pass that leaves one passes the
-  verifier.
-  - Move the census's `regions_with_args` into `mir/ir.rs` as
-    `instruction_regions_with_args`, and add `verify/defined.rs`, called
-    from `verify_function`.
-  - Sites-first: the census reports none since R3101, so the sites are
-    the hand-built MIR the corpus cannot reach, which `scripts/smoke
-    --suites` lists.
-  - The import refusal then names the rule, not this entry.
-  - Add a negative test beside `verify/defined.rs`: a read of a register
-    nothing defines, and one before its instruction.
-  - Found while landing R3101 (2026-12-12).
-  - Depends on R3105.
-  - Plan: `R3101-a-package-body-s-call-keeps-plan.md` §S6.
-  - Model: Opus, Planned.
 
 - [ ] **R3103 The elaborator keeps reducing a call per instance though
   every direct call names its callee's clone**
@@ -14142,7 +14103,7 @@ follow-ups the landed producer stages filed come last.
     `TrivialRegisterPassable` too.
   - The pack-element assumption scan in `comptime_validation.rs` folds
     into the refined type.
-  - Needs a MIR text and package format bump.
+  - Needs a package format bump.
   - Found while landing R1365 (2026-10-27).
   - Probe: the dialect carries the bound as `refined_bound` on
     `mojito.call_method` (`docs/notes/hlcf-dialect.md` §Gaps).
@@ -14431,7 +14392,7 @@ follow-ups the landed producer stages filed come last.
   by-address passing from its convention and the `ref_params` mask
   (`by_address`, `crates/mojito-mir/src/mir/call_addresses.rs`).
   - Lever: add `Origin::Implicit { depth, index }` (printed
-    `*[depth,index]`) to the types, MIR text, and the `lit` dialect; type
+    `*[depth,index]`) to the types and the `lit` dialect; type
     the `read` (by address today) and `mut` arguments and receivers over
     it; make `by_address` read the type; delete
     `FunctionDeclaration::ref_params` and the package's copy.
@@ -14529,7 +14490,7 @@ follow-ups the landed producer stages filed come last.
     `ArgConvention`. The check resolves it where it builds a declaration
     and a function type, judging `RegisterPassableTrivial` as
     `MirDeclarations::copy_is_identity` does.
-  - Lever: `kgen.func` carries it as it is, and MIR text spells it
+  - Lever: `kgen.func` carries it as it is, and its text spells it
     (`imm`, `imm_mem`, …).
   - Keep `by_address`'s verdicts in this slice: R3175 makes it read the
     resolved convention.
@@ -15261,8 +15222,8 @@ follow-ups the landed producer stages filed come last.
     twice (`Interior<Interior<Binder(1), "bytes">, "bytes">`) where its
     region yields `Interior<Binder(2), "bytes">`: `os_path_functions.mojo`
     and `match_sequence_star_sequence_pattern.mojo` (`"element"` there).
-    The double projection is absent from `elaborated_mir`. The edge
-    erases origins, so the round trip no longer shows it (2026-12-17).
+    The double projection is absent before the elaborator. The edge
+    erases origins, so no check shows it (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15438,7 +15399,7 @@ follow-ups the landed producer stages filed come last.
   `mojito.drop_reg` (`docs/notes/hlcf-dialect.md`, §Lifecycle).
   - Probe: 278 `value.copy`s in 149 fixtures, 398 `value.move`s in 199,
     and 9 `drop.reg`s in 8, in the own bodies of `assets/ok` and
-    `benchmarks/compile` (`CompiledProgram::elaborated_mir`).
+    `benchmarks/compile`, as the elaborator reads them.
   - Probe: 103 of the moves are of a type an application decides
     (`type_sequence[Bool, Int]` in
     `assets/ok/always_inline_nodebug_collectors.mojo`), and 3 of a
@@ -15447,10 +15408,10 @@ follow-ups the landed producer stages filed come last.
     18 drops.
   - Lever: emit the witness call, as R3087 does for a method call through
     a bound, and delete the three gap ops.
-  - Probe: `a_programs_lifecycle_ops_round_trip` (`tests/dialect_test.rs`)
-    asserts each unnamed form round-trips; the unnamed `drop.reg` is
+  - Probe: the clean cases of the three ops are under
+    `tests/dialect_verifier/mojito/`; the unnamed `drop.reg` is
     `A.__init__`'s `T` in `assets/ok/mlir_pop_array_generic_element.mojo`.
-    Deleting the gap ops rewrites that test.
+    Deleting the gap ops deletes the cases.
   - Lever: `Deinitable.__deinit__`'s requirement
     (`TraitDeclaration::deinitializer`), its witness call
     (`mir::destroy_witness_call`), and its fold
@@ -15515,8 +15476,6 @@ follow-ups the landed producer stages filed come last.
     inliner's subscript arms in `direct_call`; the analyses' subscript
     accesses; `verify/subscripts.rs`; and the dialect inventory's
     subscript rows.
-  - Bump the MIR text schema, and keep the reader reading older
-    `index.*` text as the `call.method` it denotes.
   - Find what reaches `index_expr` with no contract
     (`intrinsic_index_dispatch`). If no program spells it, reject it in
     the checker and record it in `docs/non-goals.md`.
@@ -15540,7 +15499,7 @@ follow-ups the landed producer stages filed come last.
   `lower-lit` no longer leaves a `pointer.destroy` in a lowered body
   (R3118), but the emitter still emits one, and the elaborator still
   makes one transiently inside each instance.
-  - Probe: `rg "PointerStorageDestroy" crates/mojito-emit/src crates/mojito-mir/src/mir/lower_memory.rs crates/mojito-mir/src/mir/by_type_drops.rs`
+  - Probe: `rg "PointerStorageDestroy" crates/mojito-emit/src crates/mojito-mir/src/mir/by_type_drops.rs`
     finds the four producers: the discard of
     `__get_address_as_owned_value`, an assignment through a handle, a
     parametric slot's drop, and the elaborator's by-type expansion.
@@ -15666,8 +15625,8 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3148 A raising MIR body allocates its own error slot, where
   upstream's callee writes the caller's `byref_error` argument**
 
-  `lower_memory::lower_function` allocates a raising body's error slot,
-  and the VM copies the error out at `error.return`
+  `lower-lit` (`transforms/lower_lit_types.rs`) allocates a raising body's
+  error slot, and the VM copies the error out at `error.return`
   (`crates/mojito-vm/src/vm/machine/load.rs`, `machine/mod.rs`), where
   upstream synthesizes a trailing `ByRefError` argument
   (`Signatures.cpp:2717`) that the callee writes into.
@@ -17287,19 +17246,18 @@ Track: `tooling`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3076 A compile keeps the checked tree and every earlier MIR copy
-  alive while the program runs**
+- [ ] **R3076 A compile keeps the checked tree alive while the program
+  runs**
 
-  `CompiledProgram` holds the checked program, parametric MIR, elaborated
-  MIR, the joined copies, and the concrete program (`src/compiler.rs`), and
-  `run_program` runs the VM with all of them alive (`src/main.rs`).
-  - `elaborated_mir` starts from a full clone of the parametric MIR.
+  `CompiledProgram` holds the checked program beside its module
+  (`src/compiler.rs`), and `run_program` runs the VM with it alive
+  (`src/main.rs`). It holds no MIR since R3508.
   - After lowering, only declaration facts are read from the checked
     program: warnings, overloads, constants, and conformances
     (`src/package.rs`). Its body tables (`CheckedTables`) are not.
   - Probe: `stdlib_heavy.mojo` peaks at 181 MB warm, but its own program is
-    9 functions, so the elaborator's output sets that peak, not these
-    copies. The saving grows with the program's own size. Measure it on
+    9 functions, so the elaborator's output sets that peak, not the
+    tree. The saving grows with the program's own size. Measure it on
     the largest `assets/ok` fixture before and after.
   - Lever: split `CheckedProgram` into declaration facts that stay and body
     tables that drop after lowering, and give each stage its input by value
@@ -17353,8 +17311,8 @@ lines. The rest needs semantic extraction, not line moves.
   since R685 stopped a `Dict` lookup from replacing its `value` generation,
   yet the flag still rides through `mojito-checked`, MIR's
   `InvalidateInteriors`, the text format, and the interior analysis.
-  - Delete the flag end to end, with the MIR text minor and package format
-    bumps that removing a required field needs.
+  - Delete the flag end to end, with the package format bump that removing a
+    required field needs.
   - Found while landing R685 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.

@@ -1643,7 +1643,7 @@ waited only on R3330, since landed, which owned the one refusal.
 ### Reproducing
 
 These are the commands as they ran before R3257 deleted the `lowering`
-comparison.
+comparison and R3508 the script and its example.
 
 ```sh
 export LLVM_SYS_231_PREFIX="$(scripts/llvm-prefix)"

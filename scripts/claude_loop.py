@@ -50,7 +50,7 @@ created, except new files at the repository root (plan files, prompts,
 
 After each executed task the loop runs `scripts/smoke --suites`, a run of a
 corpus cross-section on both backends plus a compile of every test target and
-the MIR pass, MIR snapshot, and Pliron backend suites, which takes about two
+the dialect pass, emission, and Pliron backend suites, which takes about two
 minutes, against a baseline
 taken before the first task, so a task answers only for the failures it adds.
 A task that adds one gets its own session resumed with the report to repair it
@@ -337,11 +337,11 @@ def build_prompt(task: Task, mode: str, has_plan: bool | None = None,
         "rule allows them), or search the code for every construct that "
         "reaches the rule, and write the sites down. Then fix them. Sites "
         "discovered one session at a time are how residue outgrows the work.\n"
-        "\nBreakage is not residue: if the change makes an existing test, MIR "
+        "\nBreakage is not residue: if the change makes an existing test, "
         "pass case, snapshot, golden, or fixture fail, fix the code or update "
         "that test as the change requires, in this task. After the task the "
         "loop runs `scripts/smoke --suites`, which compiles every test target "
-        "and runs the MIR pass, MIR snapshot, and Pliron backend suites, and "
+        "and runs the dialect pass, emission, and Pliron backend suites, and "
         "hands any new failure back to this session.\n"
         "\nResidues: the roadmap must shrink as work lands, so file causes, "
         "not shapes. For each shape the change leaves unhandled, name the "

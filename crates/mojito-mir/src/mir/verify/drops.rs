@@ -51,7 +51,7 @@ use super::{
     MirBlock, MirFunction, MirInstr, MirTerm, instruction_operand_regs, instruction_places,
     instruction_result_regs,
 };
-use crate::mir::text::instruction_mnemonic;
+use crate::mir::instruction_mnemonic;
 use crate::mir::{
     ErrorSlot, MirDeclarations, MirPlace, OperandAddresses, OwnedStep, Proj, Reg, RegionFrame,
     RegisterEnds, TryLabel, VarId, instruction_regions, instruction_slots, region_exit,

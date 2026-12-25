@@ -44,8 +44,8 @@ scripts/smoke --bless         # record the VM's output as each golden
 `--suites` adds what a session's own testing never reaches, about a minute
 more: `cargo check --tests` over the workspace, one failure per target whose
 tests do not compile, and each `suite <target>` line's root test target run
-whole, one failure per failing test (the dialect pass cases, the MIR text
-snapshots and schema, and the Pliron backend's own tests).
+whole, one failure per failing test (the dialect pass cases, the emission
+cases, and the Pliron backend's own tests).
 
 It exits 1 when a fixture fails and 2 when the build does, and keeps the
 report in `target/smoke/last.log`. `scripts/claude_loop.py` runs it with
@@ -143,7 +143,7 @@ Commands:
 | `run` | compile and execute on the register VM |
 | `emit-mir` | compile and print the program's artifact: its dialect module, verified and versioned (`docs/artifact-format.md`) |
 | `import-mojo` | check types and print the module the emitter builds, before `lower-semantic-cf` and `check-lifetimes`, after upstream's `kgen-translate -import-mojo`: plain dialect text linking `std`, for `opt`. A program whose ownership `check` refuses prints too. `exec` refuses it, since its drops are not elaborated |
-| `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
+| `emit-dialect` | compile as `emit-mir` does and print the module the elaborator reads, no package linked into it, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute an artifact: the dialect module `emit-mir` prints |
 | `opt` | run each `--pass NAME` in order, verifying after each, and print the result; no pass runs unasked. The input is dialect text (`emit-dialect`'s or `import-mojo`'s form, `tests/dialect_passes`) or an artifact, the dialect module `emit-mir` prints. An artifact prints as an artifact; `--emit-dialect` prints it as plain dialect text. An artifact whose bodies keep their slots needs `--pass lower-lit` before a later pass. `--pass elaborate-generators` elaborates the module and leaves `kgen.func`s, which a pass of the concrete pipeline reads and is refused without. A module that links `std` resolves through the bundled package, and `--link` declares the package's symbols in the module itself |

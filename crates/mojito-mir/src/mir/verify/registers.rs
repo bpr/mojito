@@ -1,9 +1,7 @@
 //! Register tables: a body keeps a register's span only while something
 //! defines the register, and its type only while something defines or
 //! reads it, as MLIR erases a value's location and type with the op that
-//! defines it. [`crate::mir::retire_unnamed_registers`] retires what an
-//! erasure leaves, through the same walk ([`stray_registers`]), so the
-//! rule and its fix cannot drift.
+//! defines it.
 
 use crate::mir::{MirFunction, stray_registers};
 

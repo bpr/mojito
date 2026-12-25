@@ -70,9 +70,9 @@ attributes hold comes from `attr_type_walker::attribute_parts`, upstream's
 `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
 (`Replacement`: a call's binding, or the move of a closure storage's
 binders), and the callees and lifecycle members a body runs from
-`transforms::callee_reads`. The dialects take from `mojito-mir` only what
-its seams import and export (`print`, `measure`, `inventory`, and the
-export of a package body a consumer inspects), which R3501 to R3510 delete. The root,
+`transforms::callee_reads`. The dialects take from `mojito-mir` only the
+instructions the elaborator's constants are imported from and the names it
+re-exports, which R3501 to R3510 delete. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. `mojito-emit` sits directly above `mojito-dialect` and
 depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
@@ -257,17 +257,8 @@ module. A consumer that inspects the ops takes the module itself:
 and with no ownership checked, and `CompiledProgram::module_at` the module at
 a `ModuleStage`: after `check-lifetimes` (`Lifetimes`), as the elaborator
 reads it (`Elaborable`), or elaborated and finished for the VM (`Concrete`).
-The cases of `tests/emission/` are matched against these. The MIR phases
-below are exports for a consumer that still reads MIR, each named by its
-accessor and each computed once:
-
-| Phase | Accessor | What it is | Who consumes it |
-|---|---|---|---|
-| Parametric MIR | `mir()` | The emitted program before `lower-semantic-cf`, exported from an emission of its own (`emission::exported_program`) and verified; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | The package build, tests |
-| Lit-lowered MIR | `lit_lowered_mir()` | The program's module after `check-lifetimes` and `lower-lit` (`dialect::transforms::pre_elaboration::{check_lit_pipeline, lower_lit_module}`), which erases the lifetime-only markers and lowers memory, exported; the dialects' shadow point | Examples and the heavy round trip |
-| Drop-elaborated MIR | `elaborated_mir()` | The program's module after the pre-elaboration pipeline (`dialect::transforms::pre_elaboration::run_pipeline`), or after `lower-lit` with the pipeline off, exported and re-verified; may still be generic, and its control flow is still structured (one block per region) | `emit-dialect` and tests; the elaborator reads the module itself (`CompiledProgram::elaborable_module`) |
-| Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
+The cases of `tests/emission/` are matched against these. Nothing exports
+the program to MIR.
 
 ### The Bundled Library Is An Imported Package
 
@@ -412,7 +403,7 @@ import (every compilation that links the bundled library):
   trait_declaration}` answer from the
   program's own declarations first, then the package's, so every phase
   looks a declaration up by name; only a consumer of the whole program
-  (the disassembler, through `MirDeclarations::materialized`) decodes them
+  (through `MirDeclarations::materialized`) decodes them
   all. The verifier checks the program's own declarations; the package's
   were verified when it was written.
 - **A module record** (`module::package::PackageModule`) is what linking
@@ -622,8 +613,8 @@ as a generator here either. A direct call of a generator that removed
 arguments names a clone without them, made on the ops
 (`GeneratorModule::without_removed_arguments`). `Compiler` runs it from the program's entry roots
 for each consumer, in that consumer's context: `run` elaborates each
-generator placed for the VM, a native compile places it for the lowering,
-and `concrete_mir()` caches one exported elaboration for inspection. A
+generator placed for the VM, and a native compile places it for the
+lowering. A
 body the elaborator refuses is `CompilerError::Elaborate`; there is no other
 execution path. The compiler refuses a program whose own bodies carry
 verifier findings (`CompilerError::Verify`), for every backend, and the elaborator refuses a
@@ -648,12 +639,11 @@ each exported function that declares no parameter, as upstream's
 parameter. A module with no root elaborates every generator declaring none,
 which only `opt` meets.
 
-`lower-memory` (`mir::lower_functions_memory`)
-opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
-`MANDATORY_PIPELINE`, so every pass after the elaborator reads lowered
+The elaborator's instances are lowered, their generators having been through
+`lower-lit`, so every pass after the elaborator reads lowered
 bodies, as upstream's passes after `LowerLIT` do, and so do the symbol
 passes after them. The lowered passes compare types
-as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-memory`
+as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-lit`
 bitcasts no address between two types that differ only in origins or in
 reading a `!lit.ref.pack` as its pointers, and the use census reads a
 `pointer.convert` as an address cast, as `LowerLIT` makes a reference
@@ -714,7 +704,7 @@ registers its concrete types pass differently, as upstream's
 and what the elaborator adds to an instance of a lowered body is lowered ops, as
 upstream's elaborator only ever sees lowered memory: a value it spills to
 pass by address lies in a `pop.stack_allocation` of its own, stored and
-converted to the reference the call passes (`mir::spill_to_allocation`),
+converted to the reference the call passes,
 and a reference it reads is a `pop.load`. So that instance is lowered MIR,
 and the elaborator fails one that keeps a slot. A body's `remove-unused-params`
 removals survive the lowering, since they name parameters, which its
@@ -969,9 +959,8 @@ bridge: the emitter builds its bodies in them as
 `kgen.generator` ops keeping their slots, which `check-lifetimes`,
 `lower-lit`, the pre-elaboration pipeline, and the elaborator run on in one
 module, and the elaborator's `kgen.func` ops are the concrete
-program the VM runs and the native lowering lowers; the shadow of
-`lit_lowered_mir` is imported, verified, and exported back to byte-equal
-MIR text ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
+program the VM runs and the native lowering lowers
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
 the backend as it exists. The stages of
 `docs/pliron-backend-pivot-plan.md`, which make the same dialects the waist,
 would supersede it, and only a landed stage does so. Every custom operation needs textual syntax, a
@@ -6202,19 +6191,7 @@ that every binder it names is in scope (the function's declaration, a
 method's struct, a generic callable signature enclosing the occurrence, or a
 contract binder spelled by the contract or witness request that holds it)
 and that every expression is well-kinded for its slot
-(`docs/notes/param-expr-attributes.md` §Register types). `verify_concrete` is for
-the MIR of an elaborated program, which only tests and `opt` over an old
-concrete program still build: it applies the same rules and then rejects what only
-parametric MIR may carry (`verify/concrete.rs`) — a symbolic type in any
-signature, slot, register, place, instruction, or declaration; a compile-time
-parameter a declaration or a call contract still declares; a parameter
-constant the elaborator left unanswered (a layout query among them); and a reference slot read as its handle,
-a whole-root `LoadPlace` of a slot typed `ref T` (`T` not itself a
-reference) whose register is a reference, or a `UseVar` copy of such a
-slot. A copy-reference result adapter survives elaboration
-only on a `__next__` step that returns a reference, where it copies the
-element out; the elaborator drops it from a step that returns the element.
-Structured control flow is checked in both modes: each region terminator
+(`docs/notes/param-expr-attributes.md` §Register types). Structured control flow is checked too: each region terminator
 sits in the region of the op it ends, with the op's result arity and types;
 a `break`/`continue` names an enclosing loop; a `comptime.for.break` or
 `continue` has a `comptime for` as its nearest loop and carries its
@@ -6233,8 +6210,7 @@ handler, and an unlabeled one sit in a raising function
 finding without one. Upstream's structured shape is the data model's:
 every region, the body included, is one `MirBlock` by its type, as
 `SizedRegion<1>` constrains an op upstream, so no finding guards it and a
-finding names its function alone (`MIR function 'f': …`). `verify_concrete` rejects every compile-time region
-op and its region terminators.
+finding names its function alone (`MIR function 'f': …`).
 The elaborator exports nothing to be checked. It verifies the ops it built:
 
 - `kgen-verifier` (`transforms/kgen_verifier.rs`), upstream's
@@ -6433,8 +6409,8 @@ an artifact it reads. Upstream's `simplifyParameters` is not ported (R3530),
 and it does not look at an origin's binder (R3068) or at an inflated
 function's declaration (R3531).
 
-`mir::verify` is the semantic verifier over MIR, of the exports a test or
-`emit-dialect` reads. From MIR plus
+`mir::verify` is the semantic verifier over MIR. No program is MIR, so only
+`mojito-mir`'s own tests run it, until R3510 deletes the crate. From MIR plus
 `MirDeclarations` alone it checks place completeness and projection
 consistency, register bounds and register-type completeness, store/binding/
 return/call-argument type consistency (through the checker's coercion
@@ -6880,8 +6856,8 @@ one. No conversion reads it (`types::coerces`), but an argument of a nominal
 type keeps it (`types::arguments_coerce`). `mir::filled_defaults` and
 the emitter bind a call through a value against that function
 (`mojito_ir::call_defaults::value_bindings`), and the fill then erases it from
-every type a body names (`types::EraseDefaults`), so no pass, dialect type, or
-MIR text holds one.
+every type a body names (`types::EraseDefaults`), so no pass, dialect type holds
+one.
 
 The type of a function taking `*args` holds the collector's element type and
 its convention (`FuncTy::{variadic, variadic_convention}`), as upstream's
@@ -7410,16 +7386,8 @@ though expressions have been flattened into temporaries.
 A register's span and type go with its value at every stage, as MLIR
 erases a value's location and type with the op defining it: a body keeps
 a span only for a register an entry or an instruction defines, and a
-type only for one something defines or reads. `mir::verify` refuses a
-stray entry (`verify/registers.rs`), and the seams every rewrite passes
-through retire one (`mir::retire_unnamed_registers`): the end of MIR
-lowering, `lower-lit`, each pass's application (`BodyPass::apply`,
-`BodiesPass::apply`, `CallGraphPass::apply`), a `_REMOVED_ARG` clone and
-its rewritten callers, and the elaborator's finished instance. A
-finished body's `n_regs` is one past the highest register it names
-(`mir::trim_registers`, run after `lower-lit` and at the end of the
-pre-elaboration pipeline on the program's and a package body's seam), so
-the count is derivable, as upstream's values are unnumbered.
+type only for one something defines or reads. Over the ops
+a value carries both, so the seams keep nothing apart from it.
 
 A `MirFunction` keeps no signature: its parameter types and
 conventions, its result, `returns_reference`, and its raising effect are
@@ -7521,7 +7489,7 @@ The lifetime scan, moves and interior origins in one walk, the check of
 loans of places, and drop elaboration run on the dialects,
 `dialect::transforms::check_lifetimes` (`crates/mojito-dialect`), upstream's
 `LowerLIT/CheckLifetimes.cpp`. It reads the `kgen.generator` module
-`import_parametric_program` makes of the emitter's output:
+the emitter built:
 
 - `check_lifetimes/region_walk.rs` is the forward walk (`walk_forward`,
   `ForwardScan`, `ForwardObserver`) over `hlcf.if`, `hlcf.loop`,
@@ -9536,7 +9504,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The pass's `--timings` counters are `dead_functions`,
   `dead_instructions`, and `dead_structs`. `emit-mir` and
-  `elaborated_mir` therefore omit every dead program function and
+  `emit-dialect` therefore omit every dead program function and
   struct.
 - **`canonicalize` runs next** (`transforms::canonicalize`,
   `crates/mojito-dialect/src/transforms/canonicalize.rs`, R779), upstream's `Canonicalizer` (MLIR's
@@ -9894,7 +9862,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `MirFunction::fresh_splices`, which `mem-2-reg` clears and which is not
   encoded, so a package callee read at its own first run
   (`PackageCallee::fresh`) brings its own. A record names registers the
-  body's count does not count (`register_bound`): nothing counts a body's
+  body's count does not count: nothing counts a body's
   registers while one lives. The dialects' `inline-parametric` keeps the
   same record, `FreshSplice<Value>`, pass-local over the values of the
   generators it rewrites (`InlineParametricRun::fresh`,
@@ -10743,8 +10711,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a finding too, and leaves the body unfinished. A program seam's
   finding or refusal is `CompilerError::Verify`. The emitted module is held to
   `verify-parameters` in debug builds before it is checked
-  (`compiler::debug_verified_parameters`). MIR's verifier reads neither it nor
-  a package body; `elaborated_mir()` verifies in every build.
+  (`compiler::debug_verified_parameters`).
 - **Pass tests.** `mojito_dialect::transforms::pass_named` looks a pass up
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
   analog, runs the named passes over a module in dialect text
@@ -11268,18 +11235,18 @@ another, as upstream's elaborator substitutes a generator body's types.
   elaborator's symbol passes open that second part
   (`mojito_dialect::transforms::finish::finish_concrete`, which
   `kgen_to_llvm::finish_staged` runs for the lowering and
-  `compiler::finish_elaborated` for `run`, `exec`, and `concrete_mir`).
-  `concrete_before_final_passes` exports the elaborator's ops before it.
+  `compiler::finish_elaborated` for `run`, `exec`, and
+  `CompiledProgram::module_at`).
 - **Recount.** Each `BodyPass` returns whether it changed the body,
   `false` being MLIR's `markAllAnalysesPreserved`. Once the program is
-  finished and exported, the driver recounts the `ElaborationCounts`
+  finished, the driver recounts the `ElaborationCounts`
   (`ElaborationCounts::recount`, from each generator's
   `GeneratorCount::instance_names`), so `concrete_instructions` measures
   what the backends receive. Every count walks regions
   (`MirFunction::instruction_count`/`block_count`): a region op counts as
   one instruction beside its regions' own.
 - **Callers.** `compiler::finish_elaborated` (`Compiler::execute_on`,
-  `CompiledProgram::concrete_mir`, and `artifact::run_artifact`) and
+  `CompiledProgram::module_at`, and `artifact::run_artifact`) and
   `kgen_to_llvm::finish_staged` (`mojito_pliron::compile_staged`).
   The compile-time applications the elaborator runs on the VM read the
   elaborator's unfolded fragments.
@@ -11371,20 +11338,17 @@ construction `struct.create`, so `lit.ref.pack.create` and a storage
 No drop has one either: the elaborator writes every drop as its parts'
 destructor calls (`mir::destroy_storage_by_parts`).
 
-Concrete verification (`verify/concrete.rs::require_core`) refuses an op
-with no row (`mir::core::instruction_row`), so `ConcreteMir::verified`
-never admits one. Pliron's lowering refuses an op no pass converted by
+Pliron's lowering refuses an op no pass converted by
 its own name (`kgen_to_llvm/legality.rs`), and the VM loads
 every op it does not run, a rowless one included, as `Op::Unsupported`,
-which traps only when control reaches it. Concrete verification also
-refuses an operand a
-core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
+which traps only when control reaches it. The
+ops' own verifiers hold their operands to these rules:
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
 `pop.offset` is its own `pop` op (`PopOp::Offset`). With the program's
-declarations, it refuses a `var.use copy`, `value.copy`, or
+declarations, `kgen::call::verify_symbol_uses` refuses a `var.use copy`, `value.copy`, or
 `variant.copy` naming no constructor of a value or payload whose copy
-runs code (`mir::core::copy_typing_violation`, `Typing::IdentityCopy`):
+runs code (`Typing::IdentityCopy`):
 a copy is a bit copy unless it names its `__copyinit__`, as upstream's
 `IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`), so
 neither backend copies a value by its type. A copy of `Variant` storage
@@ -11861,24 +11825,15 @@ management, calls, jumps, drops, and exception flow.
 This separation makes it possible to add another backend later without
 reimplementing every scalar/list/string/SIMD rule from scratch.
 
-### Textual MIR/VM assembly boundary
+### The Artifact Boundary
 
-The normative version-1 grammar, compatibility policy, canonical ordering, and
-serialization inventory live in [`mir-text-format.md`](mir-text-format.md).
 An artifact is written in format 2 (`docs/artifact-format.md`): the
 program's own module, its package linked into it, verified, carrying `mojito.artifact_version`, and printed
 once in a fresh context with its given names kept
 (`dialect::artifact::write_artifact`). `dialect::artifact::read_artifact`
 reads it back (parse, version, op, symbol, and parameter verifiers, then the
-declarations its ops carry). Format 1, MIR text, is retired (`docs/non-goals.md`): the rest
-of this section describes MIR's printed text, which `disassemble` writes
-for inspection and tests, and which nothing reads.
-
-`mir::text` owns the matching version constants, closed mnemonic vocabulary,
-and the canonical `disassemble` entry point. The printer rejects MIR invariant
-or verifier findings before emitting any text, serializes checked semantic
-metadata directly without AST or `Debug` reconstruction, and normalizes
-unordered tables through sorted borrowed views.
+declarations its ops carry). Format 1, MIR text, is retired
+(`docs/non-goals.md`), and nothing prints MIR.
 
 `artifact::run_artifact` composes the
 artifact reader
@@ -11890,38 +11845,21 @@ elaborator's `kgen.func` ops from its entry roots, finished with the
 optimizing pipeline, as a compiled source program is. It is not drop-elaborated or
 ownership-analyzed again. The composition lives in
 `src/artifact.rs`, beside rather than inside `Compiler`: the artifact path
-deliberately bypasses the source pipeline, and `mir::text` cannot host it
-without layering onto `backend`.
+deliberately bypasses the source pipeline.
 
-The compiler exposes a textual, flattened, versioned serialization of
-verified MIR and the metadata needed to execute it. The format is built for
-determinism and tooling rather than human reading — even trivial programs
-serialize to long artifacts. It must support:
-
-- deterministic printing suitable for review and golden tests (implemented)
-- parsing with source-located diagnostics (implemented for the full schema)
-- structural and semantic verification before execution (implemented)
-- lossless print/parse/print round trips (implemented; enforced byte-for-byte
-  per executable corpus fixture by the `roundtrip::*` group of
-  `tests/corpus_test.rs`)
-- disassembly of verified in-memory programs (implemented)
-- execution by the register VM without reconstructing source AST semantics
-  (implemented: `artifact::run_artifact` composes `read_artifact` with
-  the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`. The serialized program is
-  already drop-elaborated — re-running drop elaboration is unsound
-  because drop elaboration is not idempotent, and the pre-drop ownership
-  analysis has no meaning post-drop; verify-at-load is the consumer gate)
-- consumption by future native backends (Pliron and Cranelift first)
+The serialized program is already drop-elaborated: re-running drop
+elaboration is unsound because it is not idempotent, and the pre-drop
+ownership analysis has no meaning after it, so verification at load is the
+consumer's gate.
 
 `mojito emit-mir [FILE]` exposes the producer boundary for files or standard
 input. It prints only the post-drop artifact, in format 2, accepted by `mojito
 exec`, so the two commands compose directly in a pipe. Every shared runnable
-conformance case executes both from the cached compiler MIR and after textual
+conformance case executes both from the compiled program and after textual
 serialization/loading; output and observable bindings must agree.
 
-This is a Mojito format, not a generic interchange standard. The in-memory MIR
-remains authoritative; textual assembly is its stable inspection and artifact
-boundary. A compact binary encoding may later share the same schema.
+This is a Mojito format, not a generic interchange standard. A compact binary
+encoding may later share the same schema.
 
 ## Current And Future Pressure Points
 

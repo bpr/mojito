@@ -1,13 +1,13 @@
 //! The source texts a compiled program's `kgen.source_loc` sites are
 //! placed against.
 //!
-//! Each site reports its line, column, and file
-//! ([`crate::mir::resolve_source_locations`]). Only the driver holds the
-//! entry's in-memory text; every other file is read from disk when a site
-//! first names it.
+//! Each site reports its line, column, and file, which
+//! [`crate::dialect::transforms::resolve_source_locations`] folds it to. Only
+//! the driver holds the entry's in-memory text; every other file is read from
+//! disk when a site first names it.
 
 use crate::lexer::Lexer;
-use crate::mir::{MirFunction, SourcePoint, resolve_source_locations};
+use crate::mir::SourcePoint;
 use crate::token::{LineIndex, SourceSpan, Span, Token};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -30,18 +30,6 @@ impl SourceTexts {
             given: HashMap::from([(label, text)]),
             read: Mutex::default(),
         }
-    }
-
-    /// Resolve every `kgen.source_loc` of `functions` against these texts
-    /// ([`Self::locate`]): the indexes of the bodies that held one.
-    pub fn resolve(&self, functions: &mut [(String, MirFunction)]) -> Vec<usize> {
-        functions
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, (_, function))| {
-                resolve_source_locations(function, &|site| self.locate(site)).then_some(index)
-            })
-            .collect()
     }
 
     /// The point the site `site` reports, as the pin

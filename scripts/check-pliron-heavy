@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The memory-heavy Pliron corpus sweeps (tests/heavy/main.rs), run on their
 # own: the two generated manifests with their coverage ratchets, the
-# negative-ownership corpus check, the corpus-wide debug-correlation
-# premise, and the corpus round trip through the dialects.
+# negative-ownership corpus check, and the corpus-wide debug-correlation
+# premise.
 #
 # Deliberately NOT part of scripts/check-pliron: scripts/run-overnight-gates
 # runs it as its own step, after check-pliron. Each sweep compiles several

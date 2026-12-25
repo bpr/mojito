@@ -25,7 +25,7 @@ unsupported semantics fail cleanly instead of producing a wrong answer.
 - Close the architectural distance to Mojo's own implementation, in stages
   (`docs/architecture.md`)
 - Keep the register VM as the executable semantic oracle while adding a stable
-  textual MIR/VM assembly format and, later, native backends — Pliron and
+  textual artifact format and, later, native backends — Pliron and
   Cranelift first, with a possible C or C++ backend
 
 ## Status

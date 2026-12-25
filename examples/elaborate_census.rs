@@ -6,9 +6,8 @@
 //! ```
 //!
 //! Each `.mojo` file under the given paths (by default `assets/ok`) is
-//! compiled with `Compiler::default()`, and its `elaborated_mir` is
-//! elaborated from its entry roots over the generators `GeneratorModule`
-//! imports of it. Two columns are counted.
+//! compiled with `Compiler::default()`, and the module the elaborator reads
+//! of it is elaborated from its entry roots. Two columns are counted.
 //!
 //! - **What blocks the elaborator.** Each refusal is counted by its
 //!   construct: the instances it refuses, the fixtures it refuses one in,
@@ -35,9 +34,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
+use mojito::compiler::ModuleStage;
+use mojito::dialect::export::export_declarations;
 use mojito::dialect::import::GeneratorModule;
-use mojito::dialect::pliron::context::Context;
-use mojito::native::elaborate::{Construct, ElaboratorOptions, elaborate, generator_constructs};
+use mojito::dialect::kgen::module::entry_roots;
+use mojito::dialect::types::ExportContext;
+use mojito::native::elaborate::{
+    Construct, ElaboratorOptions, elaborate_module, generator_constructs,
+};
 use mojito::native::target::NativeTarget;
 
 fn main() -> ExitCode {
@@ -163,20 +167,24 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     let compiled = Compiler::default()
         .compile_path(path)
         .map_err(|error| format!("compile: {}", first_line(&error.to_string())))?;
-    let program = compiled.elaborated_mir();
-    if !program.invariant_errors.is_empty() {
-        return Err("compile: the program does not verify".into());
-    }
+    let elaborable = || {
+        compiled
+            .module_at(ModuleStage::Elaborable)
+            .map_err(|error| format!("compile: {}", first_line(&error.to_string())))
+    };
+    let (mut ctx, module) = elaborable()?;
+    let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
+        .map_err(|error| format!("declarations: {}", first_line(&error.err.to_string())))?;
     let bodies = compiled.imported_package().map(|package| &package.bodies);
-    let entries = mojito::mir::entry_roots(program);
+    let entries = entry_roots(&ctx, module);
     let target = NativeTarget::host();
     let locate = |span: &_| compiled.source_point(span);
 
-    let mut ctx = context()?;
-    let elaborated = elaborate(
+    let elaborated = elaborate_module(
         &mut ctx,
         &locate,
-        program,
+        None,
+        (module, &declarations),
         bodies,
         &entries,
         ElaboratorOptions {
@@ -237,9 +245,10 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
                 .map(|refusal| refusal.template.as_str()),
         )
         .collect();
-    let mut reach = context()?;
-    let mut generators = GeneratorModule::new(&mut reach, program, &locate)
-        .map_err(|error| format!("import: {}", first_line(&error.err.to_string())))?;
+    let (mut reach, module) = elaborable()?;
+    let mut generators =
+        GeneratorModule::of_module(&mut reach, module, &declarations, &locate, None)
+            .map_err(|error| format!("read: {}", first_line(&error.err.to_string())))?;
     for template in reached {
         let op = match bodies {
             Some(bodies) => generators.materialize(&mut reach, bodies, template),
@@ -258,12 +267,6 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         }
     }
     Ok(fixture)
-}
-
-fn context() -> Result<Context, String> {
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).map_err(|error| format!("register: {}", error.err))?;
-    Ok(ctx)
 }
 
 fn first_line(text: &str) -> String {

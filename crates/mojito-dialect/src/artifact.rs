@@ -24,7 +24,6 @@ use pliron::printable::Printable;
 use pliron::verify_err;
 
 use mojito_checked::declarations::Declarations;
-use mojito_mir::mir::text::MAGIC;
 
 use crate::export::export_declarations;
 use crate::kgen::call::verify_symbol_uses;
@@ -41,6 +40,9 @@ pliron::dict_key!(
     ATTR_KEY_MOJITO_ARTIFACT_VERSION,
     "mojito_artifact_version"
 );
+
+/// What an artifact of format 1, MIR text, begins with.
+const MIR_TEXT_MAGIC: &str = "mojito-mir";
 
 /// The artifact format's version, `(major, minor)`. Major 1 is MIR text.
 pub const ARTIFACT_VERSION: (u64, u64) = (2, 0);
@@ -129,7 +131,10 @@ pub fn read_artifact(
     input: &[u8],
     source_name: impl Into<String>,
 ) -> Result<ModuleArtifact, ArtifactError> {
-    if input.trim_ascii_start().starts_with(MAGIC.as_bytes()) {
+    if input
+        .trim_ascii_start()
+        .starts_with(MIR_TEXT_MAGIC.as_bytes())
+    {
         return Err(ArtifactError(format!(
             "{}: the artifact is MIR text (format 1), which is no longer read; emit it again \
              with `mojito emit-mir`",

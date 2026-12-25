@@ -36,7 +36,7 @@ pub use checked::{
 pub use checker::{Checker, check, check_program};
 pub use compiler::{
     CheckedSource, CompiledProgram, Compiler, CompilerError, Execution, ExecutionFailure,
-    FinishedProgram, ImportedSource, ModuleStage, finish_elaborated, validate_module_scope,
+    ImportedSource, ModuleStage, finish_elaborated, validate_module_scope,
 };
 pub use comptime::{ComptimeError, elaborate};
 pub use ct::CtValue;

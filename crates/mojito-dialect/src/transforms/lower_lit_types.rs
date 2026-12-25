@@ -4,8 +4,8 @@
 //! Upstream's type phase runs after the op phase
 //! ([`crate::transforms::lower_lit_ops`]) and lowers memory: each
 //! `lit.var.decl` becomes a `pop.stack_allocation` in place, and each
-//! access of it a `pop.load` or a `pop.store`. Over a module the parametric
-//! import made ([`crate::import::import_parametric_program`]) that is, per
+//! access of it a `pop.load` or a `pop.store`. Over the emitter's
+//! module that is, per
 //! function, a walk of its ops in MIR's order:
 //!
 //! 1. each slot gets its address ([`bind_slots`]): a parameter slot's is a

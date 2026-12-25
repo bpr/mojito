@@ -72,22 +72,12 @@ pub fn verify_function_in(
     errors
 }
 
-/// [`verify`] for elaborated MIR: the same structural rules, plus the
-/// rejection of every symbolic type, compile-time parameter, and
-/// erased-dispatch contract. Parametric MIR never passes this mode.
-pub fn verify_concrete(program: &MirProgram) -> Vec<String> {
-    let mut errors = verify(program);
-    verify_concrete_program(program, &mut errors);
-    errors
-}
-
 mod calls;
-mod concrete;
 mod drops;
 mod instr;
 mod intrinsics;
+mod lifetime_markers;
 mod loans;
-mod lowered;
 mod places;
 mod registers;
 mod regs;
@@ -98,15 +88,12 @@ mod types;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use calls::*;
-use concrete::verify_concrete_program;
-pub use concrete::{concrete_function_findings, laneless_simd_lane};
 use drops::{verify_register_destroys, verify_slot_ends};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use instr::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use intrinsics::*;
 use loans::verify_loan_instruction;
-pub use lowered::verify_lowered;
 use mojito_ir::type_facts::{
     ReferencePermission, contains_runtime_pack, indexed_place_element_types, reference_capability,
     storage_element_types,

@@ -1,28 +1,26 @@
-//! A MIR program into a `builtin.module` of the dialects' ops.
+//! A program's `builtin.module` of the dialects' ops, and MIR instructions
+//! as the ops of one of its bodies.
 //!
-//! Each body is a `kgen.generator`, in `functions` order, whose one block's
-//! arguments are the body's entry registers, given the names `r<N>` (MLIR's
-//! result names, which `IGNORE_LOC_NAMES` ignores, as it ignores
-//! locations). A declaration rides on its body's generator; one without a
-//! body is a `kgen.extern_generator` ([`crate::kgen::decl`]). Each trait
-//! declaration is a `lit.trait_decl`, in `traits` order
+//! The emitter defines each body in the module as a `kgen.generator`, whose
+//! one block's arguments are the body's entry registers, given the names
+//! `r<N>` (MLIR's result names, which `IGNORE_LOC_NAMES` ignores, as it
+//! ignores locations). A declaration rides on its body's generator; one
+//! without a body is a `kgen.extern_generator` ([`crate::kgen::decl`]).
+//! Each trait declaration is a `lit.trait_decl`, in `traits` order
 //! ([`crate::lit::traits`]), and then each struct declaration a
 //! `lit.struct_decl`, in `structs` order ([`crate::lit::structs`]), before
 //! the generators. An imported
 //! package crosses by reference: the module names it
-//! ([`LinkDependenciesAttr`]), and export reattaches it. Its bodies join
-//! the module one at a time, each when the elaboration first reaches it
-//! ([`GeneratorModule::materialize`]), a generator carrying the package's
-//! declaration. A fragment of ops, a block of a body without its
-//! terminator, imports before an op of the module the same way
-//! ([`GeneratorModule::import_ops`]), as the elaborator builds a construction
-//! in place of a constant.
+//! ([`LinkDependenciesAttr`]), and a reader of its declarations reattaches
+//! it. Its bodies join the module one at a time, each when the elaboration
+//! first reaches it ([`GeneratorModule::materialize`]), a generator
+//! carrying the package's declaration.
 //!
-//! The lowered concrete program crosses the same way, each body a
-//! `kgen.func` ([`import_concrete_program`]) whose signature is its entry
-//! block's form ([`concrete_signature`]), its declaration's signature
-//! beside it as `mojito_declaration`. It imports no package and declares
-//! no bodiless function.
+//! A fragment of MIR instructions, a block of a body without its
+//! terminator, imports before an op of the module
+//! ([`GeneratorModule::import_ops`]), as the elaborator builds a
+//! construction in place of a constant. The rest of this list says which op
+//! each instruction is.
 //!
 //! A region instruction is its `hlcf` or `lit` op, its regions imported in
 //! turn: a register its results or a region's arguments define is named
@@ -109,18 +107,16 @@
 //! attribute and its message a constant typed `!kgen.string`
 //! ([`crate::kgen::comptime`]).
 //!
-//! The registry ([`crate::inventory`]) refuses, by name, every form no op
-//! holds yet, worded for the shadow it is in ([`Shadow`]), and import
-//! refuses every shape export would not give back.
+//! A form no op holds is refused by its mnemonic, and so is a shape no op
+//! would give back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::{StringAttr, TypeAttr};
+use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
-use pliron::builtin::types::FunctionType;
 
 use crate::mojito::IndexType;
 use pliron::common_traits::Named;
@@ -138,13 +134,12 @@ use pliron::value::Value;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::Declarations;
-use mojito_common::token::SourceSpan;
 use mojito_ir::parameter_rules::declaration_without_arguments;
 use mojito_ir::{
     Const, ErrorSlot, MirCaptureAccess, MirPlace, MirRefinedBound, MirWitness, Proj, Raises, Reg,
 };
-use mojito_mir::mir::text::instruction_mnemonic;
-use mojito_mir::mir::{LoweredMir, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
+use mojito_mir::mir::instruction_mnemonic;
+use mojito_mir::mir::{MirBlock, MirFunction, MirInstr, MirTerm};
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
@@ -163,7 +158,6 @@ use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
-use crate::inventory::{Shadow, shadow_refusal};
 use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
@@ -172,11 +166,11 @@ use crate::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_const, import_constant,
 };
-use crate::kgen::decl::{import_declaration, undeclared_signature};
+use crate::kgen::decl::import_declaration;
 use crate::kgen::func::import_generator;
 use crate::kgen::memory::{GepIndex, StructGepOp};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
-use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature};
+use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{DeferredType, NoneType, PointerType};
@@ -210,14 +204,13 @@ use crate::mojito::loan::{
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp, ScalarTruthOp};
 use crate::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject,
-    PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr, StorageGetOp,
-    TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, referent, slot_type,
+    ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject, PayloadUseMode, PlaceAttr,
+    RefMakeOp, RefProjectOp, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr,
+    referent, slot_type,
 };
 use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
-    ATTR_KEY_MOJITO_SYMBOL, BodyAttr, CalleeArgs, CalleeParams, PayloadErrorSlot, PayloadParamId,
+    ATTR_KEY_MOJITO_FN_DECL, ATTR_KEY_MOJITO_SYMBOL, PayloadErrorSlot, PayloadParamId,
     TryErrorSlotsAttr,
 };
 use crate::package::PackageBodies;
@@ -254,60 +247,7 @@ pub const MODULE_NAME: &str = "main";
 /// the only package a compiled program links.
 pub const STD_PACKAGE: &str = "std";
 
-/// The module standing for `program` in `ctx`, its locations placed by
-/// `locate`. A form no op holds yet, and a shape export would not give
-/// back, are refused by name.
-///
-/// It holds the program's own bodies alone; [`GeneratorModule`] also
-/// takes its package's as they are reached.
-pub fn import_program(
-    ctx: &mut Context,
-    program: &MirProgram,
-    locate: Locate<'_>,
-) -> Result<ModuleOp> {
-    GeneratorModule::new(ctx, program, locate).map(|built| built.module())
-}
-
-/// The module standing for `program` before `lower-memory`.
-///
-/// It is [`import_program`]'s, but for a body keeping its variable slots:
-/// each parameter slot an argument of its generator's entry block, named
-/// in its `mojito.slots`, and each other slot a `lit.var.decl` at the
-/// block's head ([`crate::lit::var`]).
-///
-/// # Errors
-///
-/// Every refusal of [`import_program`] but a body's slots, and a body
-/// that does not name and type each slot, or whose error slot is one.
-pub fn import_parametric_program(
-    ctx: &mut Context,
-    program: &MirProgram,
-    locate: Locate<'_>,
-) -> Result<ModuleOp> {
-    let crossing = Crossing {
-        locate,
-        shadow: Shadow::Parametric,
-    };
-    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
-}
-
-/// The module standing for the lowered concrete `program`, its locations
-/// placed by `locate`.
-///
-/// Each body is a `kgen.func` ([`concrete_signature`]) carrying its source
-/// declaration's signature as `mojito_declaration` beside its
-/// `mojito.fn_decl`. A program importing a package or
-/// declaring a function without a body, which the elaborator never
-/// leaves, is refused, as is every form no op holds yet, by name.
-pub fn import_concrete_program(
-    ctx: &mut Context,
-    program: &LoweredMir,
-    locate: Locate<'_>,
-) -> Result<ModuleOp> {
-    import_concrete(ctx, program, locate)
-}
-
-/// A program's module of `kgen.generator` ops ([`import_program`]) that
+/// A program's module of `kgen.generator` ops that
 /// takes one more generator after it is built.
 ///
 /// Each body of the package it links is cloned to the module's end
@@ -320,33 +260,18 @@ pub fn import_concrete_program(
 pub struct GeneratorModule<'a> {
     module: ModuleOp,
     declarations: &'a Declarations,
-    crossing: Crossing<'a>,
+    locate: Locate<'a>,
     legalizer: Legaliser,
     callees: Callees<'a>,
     /// The function op each symbol names: a body's generator, or a
     /// bodiless declaration's `kgen.extern_generator`.
     symbols: HashMap<String, Ptr<Operation>>,
     /// Where each generator is placed as the module takes it
-    /// ([`Self::of_module`]); `None` keeps the round trip's form.
+    /// ([`Self::of_module`]); `None` keeps the emitter's form.
     placement: Option<Placement<'a>>,
 }
 
 impl<'a> GeneratorModule<'a> {
-    /// The module standing for `program`, its locations placed by
-    /// `locate`, holding the program's own generators, as
-    /// [`import_program`] builds it.
-    ///
-    /// # Errors
-    ///
-    /// Every refusal of [`import_program`].
-    pub fn new(ctx: &mut Context, program: &'a MirProgram, locate: Locate<'a>) -> Result<Self> {
-        let crossing = Crossing {
-            locate,
-            shadow: Shadow::Elaborated,
-        };
-        Self::build(ctx, program, crossing)
-    }
-
     /// The module of a program declaring `declarations`, holding their
     /// traits and structs and no function yet: the emitter defines each
     /// body in it ([`Self::define`]), then declares the rest
@@ -374,10 +299,7 @@ impl<'a> GeneratorModule<'a> {
         Ok(Self {
             module,
             declarations,
-            crossing: Crossing {
-                locate,
-                shadow: Shadow::Parametric,
-            },
+            locate,
             legalizer,
             callees: Callees {
                 declarations,
@@ -464,8 +386,8 @@ impl<'a> GeneratorModule<'a> {
     ///
     /// Upstream's elaborator clones generators in the form its lowering
     /// reads, so each instance cloned from one of these carries that form,
-    /// and the lowering places only the ops elaboration made in the round
-    /// trip's ([`crate::lowering_detail::place_for_lowering`]).
+    /// and the lowering places only the ops elaboration made in the
+    /// emitter's ([`crate::lowering_detail::place_for_lowering`]).
     ///
     /// # Errors
     ///
@@ -480,10 +402,7 @@ impl<'a> GeneratorModule<'a> {
         let mut built = Self {
             module,
             declarations,
-            crossing: Crossing {
-                locate,
-                shadow: Shadow::Elaborated,
-            },
+            locate,
             legalizer: Legaliser::default(),
             callees: Callees {
                 declarations,
@@ -673,50 +592,11 @@ impl<'a> GeneratorModule<'a> {
     ) -> Result<ImportedOps> {
         import_fragment(
             ctx,
-            (self.crossing, &mut self.callees),
+            (self.locate, &mut self.callees),
             (name, fragment),
             before,
             operands.clone(),
         )
-    }
-
-    /// The module standing for `program`, as `crossing` says: its traits,
-    /// its structs, a function op for each body, then one for each
-    /// declaration without a body. A body whose declaration only the package
-    /// holds carries that one, as a materialized one does
-    /// ([`Self::materialize`]).
-    fn build(ctx: &mut Context, program: &'a MirProgram, crossing: Crossing<'a>) -> Result<Self> {
-        if let Some(finding) = program.invariant_errors.first() {
-            return input_err_noloc!("a program with an invariant error does not cross: {finding}");
-        }
-        let declarations = &program.declarations;
-        let mut built = Self {
-            crossing,
-            ..Self::declaring(ctx, declarations, crossing.locate)?
-        };
-        let declared: HashMap<&str, &FunctionDeclaration> = declarations
-            .functions
-            .iter()
-            .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-            .collect();
-        for (name, function) in &program.functions {
-            let op = import_function(
-                ctx,
-                crossing,
-                &mut built.legalizer,
-                &mut built.callees,
-                name,
-                function,
-                declared
-                    .get(name.as_str())
-                    .copied()
-                    .or_else(|| declarations.function(name)),
-            )?;
-            op.insert_at_back(built.module.get_body(ctx, 0), ctx);
-            built.symbols.insert(name.clone(), op);
-        }
-        built.declare_bodiless(ctx)?;
-        Ok(built)
     }
 
     /// Place the function op `op` for the lowering when the module places
@@ -746,43 +626,7 @@ pub fn fragment_module(ctx: &mut Context, declarations: &Declarations) -> Result
     Ok(module)
 }
 
-/// Import the ops of `fragment`'s body as [`GeneratorModule::import_ops`]
-/// does, where no module is built.
-///
-/// The ops go before `before`, an op of the generator `name` of a module
-/// declaring `declarations`: a pass rewriting an instruction through
-/// MIR's rule imports what it makes.
-///
-/// # Errors
-///
-/// Every refusal of a body's import.
-pub fn import_instructions<S: std::hash::BuildHasher>(
-    ctx: &mut Context,
-    declarations: &Declarations,
-    (name, fragment): (&str, &MirFunction),
-    before: Ptr<Operation>,
-    operands: &HashMap<u32, Value, S>,
-) -> Result<ImportedOps> {
-    let unlocated = |_: &SourceSpan| None;
-    let crossing = Crossing {
-        locate: &unlocated,
-        shadow: Shadow::Elaborated,
-    };
-    let mut callees = Callees {
-        declarations,
-        signatures: HashMap::new(),
-    };
-    import_fragment(
-        ctx,
-        (crossing, &mut callees),
-        (name, fragment),
-        before,
-        operands.iter().map(|(&reg, &value)| (reg, value)).collect(),
-    )
-}
-
-/// The ops a fragment imported as ([`GeneratorModule::import_ops`],
-/// [`import_instructions`]).
+/// The ops a fragment imported as ([`GeneratorModule::import_ops`]).
 pub struct ImportedOps {
     /// The ops, in the fragment's order.
     pub ops: Vec<Ptr<Operation>>,
@@ -1201,52 +1045,12 @@ fn declare_types(
     Ok(())
 }
 
-/// How a program crosses: where `locate` places its spans and call sites,
-/// and the program it is.
-#[derive(Clone, Copy)]
-struct Crossing<'a> {
-    locate: Locate<'a>,
-    shadow: Shadow,
-}
-
-/// The module standing for the lowered concrete `program`.
-fn import_concrete(
-    ctx: &mut Context,
-    program: &LoweredMir,
-    locate: Locate<'_>,
-) -> Result<ModuleOp> {
-    if program.declarations.imported.is_some() {
-        return input_err_noloc!("a concrete program imports no package");
-    }
-    let bodies: HashSet<&str> = program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if let Some(declaration) = program
-        .declarations
-        .functions
-        .iter()
-        .find(|declaration| !bodies.contains(declaration.lowered_name.as_str()))
-    {
-        return input_err_noloc!(
-            "a concrete program declares `{}` without a body",
-            declaration.lowered_name
-        );
-    }
-    let crossing = Crossing {
-        locate,
-        shadow: Shadow::Concrete,
-    };
-    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
-}
-
 /// The ops of `fragment`'s body imported before `before`, each value named
 /// after the register it defines, the body's terminator left out; the
 /// fragment defines every register it reads, or `operands` gives its value.
 fn import_fragment(
     ctx: &mut Context,
-    (crossing, callees): (Crossing<'_>, &mut Callees<'_>),
+    (locate, callees): (Locate<'_>, &mut Callees<'_>),
     (name, fragment): (&str, &MirFunction),
     before: Ptr<Operation>,
     operands: HashMap<u32, Value>,
@@ -1255,7 +1059,7 @@ fn import_fragment(
     let mut body = BodyImport {
         name,
         function: fragment,
-        crossing,
+        locate,
         callees,
         values: operands,
         slots: Vec::new(),
@@ -1265,11 +1069,11 @@ fn import_fragment(
     for instruction in &fragment.body.instrs {
         let op = import_instruction(ctx, &mut body, instruction)?;
         for step in std::mem::take(&mut body.steps) {
-            locate_op(ctx, body.crossing.locate, step, instruction.loc.as_ref());
+            locate_op(ctx, body.locate, step, instruction.loc.as_ref());
             step.insert_before(ctx, before);
             ops.push(step);
         }
-        locate_op(ctx, body.crossing.locate, op, instruction.loc.as_ref());
+        locate_op(ctx, body.locate, op, instruction.loc.as_ref());
         op.insert_before(ctx, before);
         ops.push(op);
     }
@@ -1277,132 +1081,6 @@ fn import_fragment(
         ops,
         values: body.values,
     })
-}
-
-/// The function op standing for the body `function` named `name`,
-/// carrying `declaration` when MIR declares it: a `kgen.generator` in
-/// `lit_lowered_mir`'s shadow, a `kgen.func` in the concrete one.
-fn import_function(
-    ctx: &mut Context,
-    crossing: Crossing<'_>,
-    legalizer: &mut Legaliser,
-    callees: &mut Callees<'_>,
-    name: &str,
-    function: &MirFunction,
-    declaration: Option<&FunctionDeclaration>,
-) -> Result<Ptr<Operation>> {
-    let keeps_slots = crossing.shadow == Shadow::Parametric && keeps_slots(name, function)?;
-    if !keeps_slots {
-        refuse_unlowered(name, function)?;
-    }
-    refuse_miscounted_registers(name, function)?;
-    let body_signature = mojito_checked::declarations::Signature::of(declaration);
-    refuse_unsigned_slots(name, function, body_signature)?;
-    let error_slot = PayloadErrorSlot::import(function.error_slot);
-    if !keeps_slots && matches!(error_slot, PayloadErrorSlot::Var(_)) {
-        return input_err_noloc!("`{name}`'s error slot is a variable, `lower-memory`'s input");
-    }
-    let (signature, extra) = match declaration {
-        Some(declaration) => {
-            let (signature, extra) = import_declaration(ctx, declaration)?;
-            (signature, Some(extra))
-        }
-        None => (undeclared_signature(ctx, name)?, None),
-    };
-    let entry_types = if keeps_slots {
-        (0..function.n_params)
-            .map(|var| slot_type(ctx, &function.var_tys[&(var as u32)]))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        function
-            .entry_regs
-            .iter()
-            .map(|reg| register_type(ctx, name, function, *reg))
-            .collect::<Result<Vec<_>>>()?
-    };
-    let results = vec![import_type(ctx, &body_signature.ret_ty())?];
-    let function_type = FunctionType::get(ctx, entry_types, results).into();
-    let symbol = legalizer.legalise(name);
-    let (op, block) = match crossing.shadow {
-        Shadow::Elaborated | Shadow::Parametric => {
-            let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
-            (generator.get_operation(), generator.body(ctx))
-        }
-        Shadow::Concrete => {
-            let declared = extra.is_some().then_some(signature.func_type_generator);
-            let concrete = Signature {
-                func_type_generator: concrete_signature(
-                    ctx,
-                    name,
-                    declared,
-                    function_type,
-                    error_slot != PayloadErrorSlot::Absent,
-                )?,
-                ..signature.clone()
-            };
-            let func = FuncOp::new(ctx, symbol, &concrete)?;
-            if let Some(declared) = declared {
-                func.get_operation()
-                    .deref_mut(ctx)
-                    .attributes
-                    .set(ATTR_KEY_MOJITO_DECLARATION.clone(), TypeAttr::new(declared));
-            }
-            (func.get_operation(), func.body(ctx))
-        }
-    };
-    let mut body = BodyImport {
-        name,
-        function,
-        crossing,
-        callees,
-        values: HashMap::new(),
-        slots: Vec::new(),
-        steps: Vec::new(),
-    };
-    for (index, reg) in function.entry_regs.iter().enumerate() {
-        let argument = block.deref(ctx).get_argument(index);
-        body.define(ctx, *reg, argument)?;
-    }
-    let location = body.defining_location(ctx, &function.entry_regs);
-    block.deref_mut(ctx).set_loc(location);
-    if keeps_slots {
-        let params = declare_slots(ctx, &mut body, block)?;
-        if let PayloadErrorSlot::Var(var) = error_slot {
-            body.slot(var)?;
-        }
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_SLOTS.clone(), params);
-    }
-    import_block(ctx, &mut body, &function.body, block)?;
-    refuse_unnamed_registers(name, function, &body.values)?;
-    let body = BodyAttr {
-        error_slot,
-        removed_params: function.removed_params.iter().map(param_id).collect(),
-        callee_removed_params: function
-            .callee_removed_params
-            .iter()
-            .map(|(callee, params)| CalleeParams {
-                callee: callee.clone(),
-                params: params.iter().map(param_id).collect(),
-            })
-            .collect(),
-        removed_args: function.removed_args.clone(),
-        callee_removed_args: function
-            .callee_removed_args
-            .iter()
-            .map(|(callee, args)| CalleeArgs {
-                callee: callee.clone(),
-                args: args.clone(),
-            })
-            .collect(),
-    };
-    let attributes = &mut op.deref_mut(ctx).attributes;
-    attributes.set(ATTR_KEY_MOJITO_BODY.clone(), body);
-    if let Some(extra) = extra {
-        attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
-    }
-    Ok(op)
 }
 
 /// Refuse a body still holding what `lower-memory` and lowering remove,
@@ -1429,91 +1107,6 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Whether `function` keeps its variable slots, which a `kgen.generator`
-/// holds as `lit.var.decl`s and parameter slots ([`declare_slots`]): it
-/// has slots and binds no entry register. A body keeping them must type
-/// and name each slot, and name only its own slots as binding references.
-fn keeps_slots(name: &str, function: &MirFunction) -> Result<bool> {
-    if function.n_vars == 0 || !function.entry_regs.is_empty() {
-        return Ok(false);
-    }
-    let count = function.n_vars;
-    if function.n_params > count || function.var_names.len() != count {
-        return input_err_noloc!(
-            "`{name}` names {} of its {count} slots, {} of them parameters",
-            function.var_names.len(),
-            function.n_params
-        );
-    }
-    if (0..count).any(|var| !function.var_tys.contains_key(&(var as u32)))
-        || function.var_tys.len() != count
-        || function
-            .ref_bindings
-            .iter()
-            .any(|var| *var as usize >= count)
-    {
-        return input_err_noloc!("`{name}` types each of its {count} slots and no other");
-    }
-    if !function.fresh_splices.is_empty() {
-        return input_err_noloc!(
-            "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
-        );
-    }
-    Ok(true)
-}
-
-/// The slots of the body `body` imports, into its entry block `block`
-/// ([`crate::mojito::slot::declare_slots`]), held by `body`.
-fn declare_slots(
-    ctx: &mut Context,
-    body: &mut BodyImport<'_, '_>,
-    block: Ptr<BasicBlock>,
-) -> Result<SlotsAttr> {
-    let function = body.function;
-    let slots: Vec<(PayloadVar, &Ty)> = (0..function.n_vars)
-        .map(|slot| {
-            let var = PayloadVar {
-                name: function.var_names[slot].clone(),
-                ref_binding: function.ref_bindings.contains(&(slot as u32)),
-            };
-            (var, &function.var_tys[&(slot as u32)])
-        })
-        .collect();
-    let (values, params) =
-        crate::mojito::slot::declare_slots(ctx, block, &slots, function.n_params)?;
-    body.slots.extend(values);
-    Ok(params)
-}
-
-/// Refuse a body whose register count export, which counts the registers
-/// its values name, would not give back.
-fn refuse_miscounted_registers(name: &str, function: &MirFunction) -> Result<()> {
-    let bound = mojito_mir::mir::register_bound(function);
-    if function.n_regs != bound {
-        return input_err_noloc!(
-            "`{name}` counts {} registers where it names {bound}",
-            function.n_regs
-        );
-    }
-    Ok(())
-}
-
-/// Refuse a body whose parameter slots its generator's signature does not
-/// type ([`mojito_mir::mir::signature_findings`]): a declared body binds
-/// one slot per declared parameter, its receiver and collectors typed by
-/// its entry registers, and an undeclared one, whose generator signs no
-/// parameter, binds none.
-fn refuse_unsigned_slots(
-    name: &str,
-    function: &MirFunction,
-    signature: mojito_checked::declarations::Signature,
-) -> Result<()> {
-    match mojito_mir::mir::signature_findings(name, function, signature).first() {
-        Some(finding) => input_err_noloc!("`{name}`: {finding}"),
-        None => Ok(()),
-    }
 }
 
 /// The signature of each callee a program's calls name, built once.
@@ -1566,7 +1159,7 @@ impl Callees<'_> {
 struct BodyImport<'a, 'c> {
     name: &'a str,
     function: &'a MirFunction,
-    crossing: Crossing<'a>,
+    locate: Locate<'a>,
     callees: &'a mut Callees<'c>,
     values: HashMap<u32, Value>,
     /// Each slot's reference, by its `VarId`, in a body keeping its slots.
@@ -1577,9 +1170,13 @@ struct BodyImport<'a, 'c> {
 }
 
 impl BodyImport<'_, '_> {
-    /// Why `instruction` has no op in this body's shadow.
+    /// Why `instruction` does not import.
     fn refusal(&self, instruction: &MirInstr) -> String {
-        shadow_refusal(instruction, self.crossing.shadow)
+        format!(
+            "`{}`'s `{}` has no dialect op",
+            self.name,
+            instruction_mnemonic(instruction)
+        )
     }
 
     /// Record `value` as `reg`'s, which no other value defines, and name
@@ -1606,7 +1203,7 @@ impl BodyImport<'_, '_> {
         self.values.get(&reg.0).copied().map_or_else(
             || {
                 input_err_noloc!(
-                    "`{}` reads %r{}, which no instruction defines (R3106)",
+                    "`{}` reads %r{}, which no instruction defines",
                     self.name,
                     reg.0
                 )
@@ -1750,7 +1347,7 @@ impl BodyImport<'_, '_> {
             .iter()
             .map(|reg| self.function.spans.0.get(&reg.0))
             .collect();
-        arguments_location(ctx, self.crossing.locate, &spans)
+        arguments_location(ctx, self.locate, &spans)
     }
 }
 
@@ -1765,10 +1362,10 @@ fn import_block<'a>(
     for instruction in &block.instrs {
         let op = import_instruction(ctx, body, instruction)?;
         for step in std::mem::take(&mut body.steps) {
-            locate_op(ctx, body.crossing.locate, step, instruction.loc.as_ref());
+            locate_op(ctx, body.locate, step, instruction.loc.as_ref());
             step.insert_at_back(into, ctx);
         }
-        locate_op(ctx, body.crossing.locate, op, instruction.loc.as_ref());
+        locate_op(ctx, body.locate, op, instruction.loc.as_ref());
         op.insert_at_back(into, ctx);
     }
     let terminator = import_terminator(ctx, body, &block.term)?;
@@ -3250,11 +2847,11 @@ fn import_constant_instruction(
             let ty = register_type(ctx, body.name, body.function, *dest)?;
             let count = import_constant(ctx, inline_count, IndexType::get(ctx).into())?;
             // A site whose chain no inliner built is its register's span,
-            // which the round trip leaves to the op's location. MIR counts no
+            // which import leaves to the op's location. MIR counts no
             // frame inlining added: each beyond the first site is one, a
             // lower bound, since a `nodebug` splice put one site in place
             // of the chain, so the op folds no earlier than upstream's.
-            let sites = SourceSitesAttr::import(location, body.crossing.locate);
+            let sites = SourceSitesAttr::import(location, body.locate);
             let frames = location.len().saturating_sub(1) as u64;
             (
                 SourceLocOp::new(ctx, count, (sites, frames), ty).get_operation(),
@@ -3561,27 +3158,6 @@ fn terminator_op<T: Op>(ctx: &mut Context, operands: Vec<Value>) -> Ptr<Operatio
 /// Whether `block` only passes `args` on, as upstream's stub `else` does.
 fn is_pass_through(block: &MirBlock, args: &[Reg]) -> bool {
     block.instrs.is_empty() && matches!(&block.term, MirTerm::TryYield(values) if values == args)
-}
-
-/// Refuse a type or a span `function` keeps for a register no imported
-/// value defines, as an MLIR value alone carries its type and location.
-fn refuse_unnamed_registers(
-    name: &str,
-    function: &MirFunction,
-    values: &HashMap<u32, Value>,
-) -> Result<()> {
-    match function
-        .reg_types
-        .keys()
-        .chain(function.spans.0.keys())
-        .filter(|reg| !values.contains_key(reg))
-        .min()
-    {
-        Some(reg) => {
-            input_err_noloc!("`{name}` keeps the type or span of %r{reg}, which no value defines")
-        }
-        None => Ok(()),
-    }
 }
 
 /// The type register `reg` of `function` holds, which an entry register

@@ -54,11 +54,10 @@ use mojito_checked::package::{Package, PackageUnit, PackageView};
 use mojito_checked::unit::UnitProgram;
 use mojito_common::timing;
 use mojito_ir::inline_cost::FreshSplice;
-use mojito_mir::mir::{MirFunction, trim_registers};
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_types::param_expr::ParamId;
 
-use crate::export::{body_removals, export_body};
+use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::import::{GeneratorModule, STD_PACKAGE};
 use crate::kgen::module::{load_package, loaded_package};
@@ -293,16 +292,6 @@ impl PackageBodies {
     /// How many units have been emitted so far.
     pub fn units_lowered(&self) -> usize {
         self.locked(|_, bodies| bodies.table.borrow().units.len())
-    }
-
-    /// The finished body of `name` as MIR, for a consumer that inspects it,
-    /// finishing it on first use; `None` as [`Self::clone_into`].
-    ///
-    /// # Errors
-    ///
-    /// The body does not export, in words.
-    pub fn export(&self, name: &str) -> std::result::Result<Option<MirFunction>, String> {
-        self.locked(|held, bodies| bodies.export(held, name))
     }
 
     /// Run `read` with the package's context, under its lock.
@@ -567,17 +556,6 @@ impl<'a> HeldBodies<'a> {
     /// The finished generator of `name`, finishing it on first use.
     fn finished_generator(self, ctx: &mut Context, name: &str) -> Option<Ptr<Operation>> {
         self.read(ctx, name, |body| body.generator).flatten()
-    }
-
-    /// [`PackageBodies::export`].
-    fn export(
-        self,
-        ctx: &mut Context,
-        name: &str,
-    ) -> std::result::Result<Option<MirFunction>, String> {
-        self.finished_generator(ctx, name)
-            .map(|op| export(ctx, name, op))
-            .transpose()
     }
 
     /// `read` of the finished body of `name`, finishing it on first use.
@@ -1192,24 +1170,4 @@ fn copy_into(
         &mut IRRewriter::<DummyListener>::default(),
         map,
     )
-}
-
-/// The generator `op` of the body `name` as MIR, counting the registers it
-/// names and no more.
-fn export(
-    ctx: &Context,
-    name: &str,
-    op: Ptr<Operation>,
-) -> std::result::Result<MirFunction, String> {
-    export_body(ctx, &ExportContext::default(), op)
-        .map(|(_, mut function, _)| {
-            trim_registers(&mut function);
-            function
-        })
-        .map_err(|error| {
-            format!(
-                "the package body `{name}` does not export: {}",
-                error.disp(ctx)
-            )
-        })
 }

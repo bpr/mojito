@@ -189,11 +189,6 @@ name = "dialect_test"
 [[example]]
 name = "elaborate_census"
 
-# The dialect shadow's compile-time measurement (scripts/bench-pliron-dialect,
-# docs/notes/hlcf-dialect.md §Measurement).
-[[example]]
-name = "pliron_dialect"
-
 [[test]]
 name = "pliron_backend_test"
 required-features = ["backend-pliron"]

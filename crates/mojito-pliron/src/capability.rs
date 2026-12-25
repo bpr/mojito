@@ -1,12 +1,11 @@
 //! The generated native capability matrix (roadmap: native backend, Stage 5).
 //!
-//! Renders `conformance/pliron-capability.tsv`: one row per textual-MIR
+//! Renders `conformance/pliron-capability.tsv`: one row per MIR
 //! instruction mnemonic, one per checked-type constructor spelling, and one
 //! per exported runtime symbol. The instruction and type tables are
-//! maintained here and mechanically pinned against the canonical schema
-//! vocabulary ([`mojito_mir::mir::text::INSTRUCTION_MNEMONICS`],
-//! [`mojito_mir::mir::text::TYPE_SPELLINGS`]) — a new MIR instruction or type
-//! constructor fails the pin until it receives an explicit capability
+//! maintained here, the first mechanically pinned against the canonical
+//! mnemonics ([`mojito_mir::mir::INSTRUCTION_MNEMONICS`]) — a new MIR
+//! instruction fails the pin until it receives an explicit capability
 //! decision — while the runtime section derives directly from the `rt_abi`
 //! contract tables, `since` versions included.
 
@@ -19,7 +18,7 @@ pub fn matrix() -> String {
         "# Pliron native capability matrix (generated; schema-version 1).\n\
          # One row per capability subject:\n\
          #   section <TAB> subject <TAB> status <TAB> note\n\
-         # section: instruction (textual-MIR mnemonic) |\n\
+         # section: instruction (MIR mnemonic) |\n\
          #          type (checked-type constructor spelling) |\n\
          #          runtime (exported mojito-runtime symbol)\n\
          # status: supported | partial (the note states the lowered condition) |\n\
@@ -73,7 +72,7 @@ impl CapabilityStatus {
 }
 
 /// Per-instruction capability, in
-/// [`mojito_mir::mir::text::INSTRUCTION_MNEMONICS`] order (pinned by the
+/// [`mojito_mir::mir::INSTRUCTION_MNEMONICS`] order (pinned by the
 /// module tests).
 ///
 /// `partial` rows state the lowered condition; a `supported` row may still
@@ -507,8 +506,7 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
 ];
 
-/// Per-type-constructor capability, in [`mojito_mir::mir::text::TYPE_SPELLINGS`]
-/// order (pinned by the module tests).
+/// Per-type-constructor capability.
 pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         ScalarKind::Int.name(),
@@ -650,7 +648,7 @@ fn push_row(out: &mut String, section: &str, subject: &str, status: CapabilitySt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_mir::mir::text::{INSTRUCTION_MNEMONICS, TYPE_SPELLINGS};
+    use mojito_mir::mir::INSTRUCTION_MNEMONICS;
 
     /// A new MIR instruction must receive an explicit capability decision.
     #[test]
@@ -662,21 +660,6 @@ mod tests {
         assert_eq!(
             subjects, INSTRUCTION_MNEMONICS,
             "instruction capability rows must match the canonical mnemonic \
-             inventory exactly (same members, same order)"
-        );
-    }
-
-    /// A new checked-type constructor must receive an explicit capability
-    /// decision.
-    #[test]
-    fn pliron_type_capabilities_cover_the_type_vocabulary() {
-        let subjects: Vec<&str> = TYPE_CAPABILITIES
-            .iter()
-            .map(|(subject, _, _)| *subject)
-            .collect();
-        assert_eq!(
-            subjects, TYPE_SPELLINGS,
-            "type capability rows must match the canonical spelling \
              inventory exactly (same members, same order)"
         );
     }

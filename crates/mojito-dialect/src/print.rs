@@ -29,22 +29,6 @@ use pliron::operation::Operation;
 use pliron::parsable::parse_from_str;
 use pliron::printable::Printable;
 
-use mojito_mir::mir::MirProgram;
-
-use crate::location::Locate;
-use crate::round_trip::{RoundTripError, context, import, own_package, verify};
-
-/// The canonical text of `program`'s verified module, its locations placed
-/// by `locate`. A form no op holds yet refuses; a module a verifier rejects
-/// is invalid.
-pub fn module_text(program: &MirProgram, locate: Locate<'_>) -> Result<String, RoundTripError> {
-    let mut ctx = context()?;
-    let module = import(&mut ctx, program, locate)?;
-    verify(&ctx, module, &own_package(program))?;
-    canonical_text(&ctx, module)
-        .map_err(|error| RoundTripError::Invalid(error.disp(&ctx).to_string()))
-}
-
 /// The canonical text of `module`: its given names erased, then a clone
 /// into a fresh context printed there.
 ///

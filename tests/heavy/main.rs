@@ -17,9 +17,8 @@
 //!
 //! What lives here is exactly the sweeps: the two generated manifests
 //! (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
-//! their coverage ratchets, the negative-ownership corpus check, the
-//! corpus-wide debug-correlation premise, and the corpus round trip through
-//! the dialects (`round_trip.rs`).
+//! their coverage ratchets, the negative-ownership corpus check, and the
+//! corpus-wide debug-correlation premise.
 //! Everything else about the backend stays in
 //! `tests/pliron_backend_test.rs` and `tests/pliron_debug_test.rs`.
 
@@ -33,7 +32,7 @@ use mojito::{CompiledProgram, Compiler, CompilerError, RuntimeError};
 use native::{CompileOptions, DebugInfo, OptLevel, TrapCategory};
 
 mod dialect_path;
-mod round_trip;
+
 #[path = "../pliron_support/mod.rs"]
 mod support;
 

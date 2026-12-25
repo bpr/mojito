@@ -39,7 +39,7 @@ pub(super) fn verify_subscript_instruction(
             errors.push(format!(
                 "{prefix}: keeps the subscript `{}`{}, which the emitter names as the call of \
                  its accessor",
-                crate::mir::text::instruction_mnemonic(instruction),
+                crate::mir::instruction_mnemonic(instruction),
                 crate::mir::instruction_subscript_call(instruction)
                     .map_or_else(String::new, |call| format!(" of `{}`", call.target))
             ));

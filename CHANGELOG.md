@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- MIR has no text and no program: `mojito::mir::text`,
+  `mir::{ConcreteMir, LoweredMir, lower_memory}`,
+  `mir::verify::verify_concrete`, `CompiledProgram::{mir, lit_lowered_mir,
+  elaborated_mir, concrete_mir, concrete_before_final_passes}`,
+  `FinishedProgram`, `PackageBodies::export`, `native::elaborate::elaborate`,
+  and the round trips through the dialects are gone. Read a program's module
+  with `CompiledProgram::module_at`. `mojito emit-dialect` prints the module
+  the elaborator reads, where it printed one imported from MIR, so a
+  terminator now carries its location (R3508).
+
 - `mojito opt --pass check-lifetimes` reports a violation at the use it is
   about, where it reported at the module. The tests of the `hlcf` ops and of
   the passes over the dialects are dialect text under

@@ -1,19 +1,17 @@
 //! The detail the lowering to LLVM reads, placed on a module of `kgen.func`
-//! ops whose locations and names are the round trip's ([`crate::import`]).
+//! ops whose locations and names are the emitter's ([`crate::import`]).
 //!
 //! An upstream op carries one location from the parser, and a value no
-//! name. Mojito's generators cross from MIR in the round trip's form, each
+//! name. Mojito's generators leave the emitter in a form of its own, each
 //! op's location fusing its own location with one span per result, and
 //! each value named after its register. The elaborator places each
-//! generator once, as it imports it ([`Placement`]), so the instances it
+//! generator once, as it takes it ([`Placement`]), so the instances it
 //! clones carry one location per op, as upstream's elaborator clones
 //! generators already in the form its lowering reads; their values keep
 //! the names the elaborator counts registers by. [`place_for_lowering`]
 //! gives such a module the rest of the form the lowering reads, before
 //! the final passes run over it: it places what the elaborator made in
-//! the round trip's form, and unnames the values. W4.11 of
-//! `docs/pliron-backend-pivot-plan.md`, which retires the import of
-//! generators, deletes it.
+//! the emitter's form, and unnames the values.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::ATTR_KEY_GIVEN_NAMES;
@@ -45,7 +43,7 @@ use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
 use crate::rewriter::{arguments, results};
 
 /// Give each `kgen.func` of `module` the detail the lowering to LLVM
-/// reads, which an MLIR op has, from the round trip's.
+/// reads, which an MLIR op has, from the emitter's.
 ///
 /// Each function is placed ([`Placement::place`]), and no value keeps a
 /// name but the error slots, the function's and each `lit.try` handler's,
@@ -59,8 +57,8 @@ use crate::rewriter::{arguments, results};
 ///
 /// # Errors
 ///
-/// An op whose location is neither `?`, one held once, nor the round
-/// trip's fusion of its own location and its results' spans.
+/// An op whose location is neither `?`, one held once, nor the
+/// emitter's fusion of its own location and its results' spans.
 pub fn place_for_lowering(
     ctx: &mut Context,
     module: ModuleOp,
@@ -181,8 +179,8 @@ impl<'a> Placement<'a> {
     ///
     /// # Errors
     ///
-    /// An op whose location is neither `?`, one held once, nor the round
-    /// trip's fusion of its own location and its results' spans.
+    /// An op whose location is neither `?`, one held once, nor the
+    /// emitter's fusion of its own location and its results' spans.
     pub fn place(&self, ctx: &Context, function: Ptr<Operation>) -> Result<()> {
         self.run(ctx, function, None)
     }
@@ -205,8 +203,8 @@ impl<'a> Placement<'a> {
     }
 }
 
-/// What [`Placement::place`] gives one function, read from the round
-/// trip's form before any of it is changed: a returned value's span is its
+/// What [`Placement::place`] gives one function, read from the
+/// emitter's form before any of it is changed: a returned value's span is its
 /// defining op's.
 #[derive(Default)]
 struct Placed<'s> {
@@ -471,5 +469,83 @@ fn unname_values(ctx: &Context, slots: &HSet<u32>, values: Vec<Value>) {
         if !value_register(ctx, value).is_ok_and(|reg| slots.contains(&reg)) {
             value.set_name(ctx, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pliron::common_traits::Named;
+    use pliron::op::Op;
+    use pliron::operation::verify_operation;
+    use pliron::printable::Printable;
+
+    use super::*;
+    use crate::print::parse_module;
+
+    /// `f(x)`, which raises, with its error slot `r1` allocated at the
+    /// span 1 and a slot `r2` whose span alone is known.
+    const RAISING: &str = r#"
+builtin.module @main
+{
+  ^block1v1():
+    kgen.func () [] [builtin_sym_name: builtin.identifier f, mojito_symbol: builtin.string "f", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(mojito.index ) -> (mojito.index )>, <[Unspelled], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_body: mojito.body <Some(1), [], [], [], []>]: <() -> ()>
+    {
+      ^block2v1(r0_v0: mojito.index ) !0:
+        r1_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <mojito.index , Known(0)>)> !1;
+        r2_v2 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <mojito.index , Known(0)>)> !2;
+        hlcf.return r0_v0
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[fused<mojito.span <0, 1, Absent>>["a.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!1 = @[fused[fused<mojito.span <1, 2, Absent>>["a.mojo": line: 0, column: 0], fused<mojito.span <3, 4, Absent>>["a.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!2 = @[fused[?, fused<mojito.span <5, 6, Absent>>["a.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+"#;
+
+    /// Placing a module for the lowering gives each op one location, its
+    /// own or its result's, and names no value but the error slot.
+    #[test]
+    fn placing_for_the_lowering_gives_one_location_per_op_and_names_the_error_slot() {
+        let ctx = &mut Context::new();
+        crate::register(ctx).unwrap();
+        let module = parse_module(ctx, RAISING)
+            .and_then(|module| {
+                verify_operation(module.get_operation(), ctx)?;
+                Ok(module)
+            })
+            .unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
+        place_for_lowering(ctx, module, &|_| None, &|_| None).unwrap();
+        let func = module
+            .get_body(ctx, 0)
+            .deref(ctx)
+            .iter(ctx)
+            .find_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+            .unwrap();
+        let body = func.body(ctx);
+        assert!(body.deref(ctx).loc().is_unknown());
+        assert_eq!(body.deref(ctx).get_argument(0).given_name(ctx), None);
+        let held: Vec<_> = body
+            .deref(ctx)
+            .iter(ctx)
+            .map(|op| {
+                let op = op.deref(ctx);
+                let start = location_span(ctx, op.loc()).unwrap().unwrap().0.span.0;
+                let names: Vec<_> = op
+                    .results()
+                    .map(|result| result.given_name(ctx).map(|name| name.to_string()))
+                    .collect();
+                (start, names)
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (1, vec![Some("r1".to_string())]),
+                (5, vec![None]),
+                (0, vec![])
+            ],
+            "the op's own span, its result's, and the returned value's"
+        );
     }
 }

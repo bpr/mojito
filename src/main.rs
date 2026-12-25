@@ -1,3 +1,5 @@
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::verify_operation;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::{
     BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, lex,
@@ -562,15 +564,17 @@ fn stage_import_mojo(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     }
 }
 
-/// `emit-dialect`: compile source like `emit-mir`, import its elaborated
-/// MIR into the Pliron dialects, verify, and print the module.
+/// `emit-dialect`: compile source like `emit-mir` and print the module the
+/// elaborator reads, no imported package linked into it.
 fn stage_emit_dialect(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let compiler = cli.compiler(cli.backend);
     let result = compile_input(&compiler, file).and_then(|compiled| {
-        mojito::dialect::print::module_text(compiled.elaborated_mir(), &|span| {
-            compiled.source_point(span)
-        })
-        .map_err(|error| error.to_string())
+        let (ctx, module) = compiled
+            .module_at(mojito::compiler::ModuleStage::Elaborable)
+            .map_err(|error| error.to_string())?;
+        verify_operation(module.get_operation(), &ctx)
+            .map_err(|error| error.disp(&ctx).to_string())?;
+        mojito::dialect::print::canonical_text(&ctx, module).map_err(|error| error.to_string())
     });
     match result {
         Ok(text) => {

@@ -8,6 +8,15 @@ criteria, and the slices. The `dialect` track of
 [`docs/roadmap.md`](../roadmap.md) schedules the slices; the census tables
 R3045 produced are in §Census.
 
+The shadow has ended. The emitter builds a program's ops (R3286), and R3508
+(2026-12-24) deleted what checked them against MIR: `round_trip`, `measure`,
+`examples/{dialect_census,pliron_dialect}.rs`,
+`scripts/bench-pliron-dialect`, the heavy sweeps, and
+`CompiledProgram::{lit_lowered_mir, elaborated_mir, concrete_mir}`. What
+follows names them as they were, and a commit before R3508 holds them
+(`git show caec47ddb:<path>`). An op's rules are tested by its cases under
+`tests/dialect_verifier/`.
+
 Code anchor: `crates/mojito-dialect` (`register`, `DIALECTS`), a required,
 LLVM-free dependency of the root since R3256 (2026-12-19), re-exported as
 `mojito::dialect`.
@@ -382,7 +391,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   program function names the function's clone (R1263), and a call of a
   package generator, from the program or another package body, names the
   package's clone (R3101), so neither passes an operand for a removed
-  argument. The verifier does not check this yet (R3106).
+  argument. Over ops, Pliron's `verify_operation` checks it.
 - The round trip cannot import such a register as a Pliron value. On
   2026-12-12, after R3101, the whole-program round trip passes on 2,084
   of the 2,085 counted fixtures. The one refusal,
@@ -1277,7 +1286,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
 - **Refusals before text.** Import refuses an invariant error, a
   slot-form body (`lower-memory`'s input) but through
   `import_parametric_program` (R3264), unbound calls or uncleaned splices, an operand no
-  instruction defines (R3106), a register count other than one past the
+  instruction defines, a register count other than one past the
   highest register the body names, and a type or span of a register no
   value defines (R3121).
 

@@ -309,7 +309,7 @@ Near-term work:
 - improve diagnostics and source spans
 - expand trait and generic support
 - document the architecture in `docs/architecture.md`
-- add more VM disassembly/introspection tools
+- add more VM introspection tools
 - keep growing fixture coverage from real Mojo examples
 
 Longer-term possible directions:

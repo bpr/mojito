@@ -12,6 +12,7 @@ use std::path::Path;
 const MINIMAL: &[u8] = include_bytes!("snapshots/artifacts/minimal.mlir");
 const CONTROL_FLOW: &[u8] = include_bytes!("snapshots/artifacts/control_flow.mlir");
 const METADATA: &[u8] = include_bytes!("snapshots/artifacts/metadata.mlir");
+const SIMD_DECLARATION: &[u8] = include_bytes!("snapshots/artifacts/simd_declaration.mlir");
 const EXEC_PRINT: &[u8] = include_bytes!("snapshots/artifacts/exec_print.mlir");
 
 /// The canonical inspection snapshots define neither `__toplevel__` nor
@@ -22,6 +23,7 @@ fn canonical_snapshots_execute_to_empty_output() {
         ("minimal.mlir", MINIMAL),
         ("control_flow.mlir", CONTROL_FLOW),
         ("metadata.mlir", METADATA),
+        ("simd_declaration.mlir", SIMD_DECLARATION),
     ] {
         let execution = run_artifact(source, name, BackendKind::Vm).expect("execute artifact");
         assert_eq!(execution.output, "", "{name}");
@@ -77,7 +79,7 @@ fn artifact_execution_matches_direct_execution() {
 /// MIR text, the format before the dialects' module, is refused by name.
 #[test]
 fn a_mir_text_artifact_is_refused() {
-    let source = include_bytes!("snapshots/mir/minimal.mir");
+    let source = b"mojito-mir 1.291\nartifact {\n}\n";
     match run_artifact(source, "minimal.mir", BackendKind::Vm) {
         Err(ArtifactRunError::Read(message)) => {
             assert!(message.contains("MIR text (format 1)"), "{message}");

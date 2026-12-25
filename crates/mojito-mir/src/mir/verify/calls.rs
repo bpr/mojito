@@ -980,7 +980,7 @@ pub(super) fn verify_function(
     }
     verify_slot_ends(name, function, declarations, errors);
     verify_register_destroys(name, function, declarations, errors);
-    super::lowered::verify_lifetime_markers(name, function, errors);
+    super::lifetime_markers::verify_lifetime_markers(name, function, errors);
     let context = RegionContext {
         signature,
         regions: vec![RegionKind::Function],

@@ -10,13 +10,13 @@ use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::dialect::transforms::verify_parameters;
 use crate::emit::{Declared, EmittedProgram, declare_program};
 use crate::error::{OwnershipError, ParseError, TypeError};
-use crate::mir::{MirDeclarations, MirProgram};
+use crate::mir::MirDeclarations;
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
 };
-use crate::native::elaborate::{Elaborated, Placing, concrete_program, concrete_sizes};
-use crate::native::mono::{ElaborationCounts, MonoError, MonoErrorKind};
+use crate::native::elaborate::{Elaborated, Placing, concrete_sizes};
+use crate::native::mono::{MonoError, MonoErrorKind};
 use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
@@ -31,7 +31,7 @@ use std::fmt;
 use crate::locations::SourceTexts;
 use crate::package::ImportedPackage;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 /// A program that has passed linking, comptime elaboration, semantic checking,
 /// and ownership analysis and is therefore ready for any backend.
 ///
@@ -40,12 +40,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 /// passes left before the elaborator, and the elaborator, on it in place, as
 /// upstream's pass manager runs over one module. A second one emits the
 /// program again.
-///
-/// The MIR it answers is what a consumer inspects, no backend's input, each
-/// form exported once, on first use: parametric MIR ([`Self::mir`]),
-/// drop-elaborated MIR ([`Self::elaborated_mir`], drops inserted,
-/// lifetime-only markers erased, and the pre-elaboration pipeline run), and
-/// the concrete program the elaborator builds ([`Self::concrete_mir`]).
 #[derive(Debug)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
@@ -58,14 +52,6 @@ pub struct CompiledProgram {
     /// The module `check-lifetimes` left, until a consumer takes it
     /// ([`Self::checked_module`]).
     module: Mutex<Option<ProgramModule>>,
-    /// The emitted program, exported.
-    mir: OnceLock<MirProgram>,
-    /// The program after drop elaboration and `lower-lit`, exported.
-    lit_lowered: OnceLock<MirProgram>,
-    elaborated: OnceLock<MirProgram>,
-    concrete: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
-    /// The elaborator's output before its final passes, exported.
-    staged: OnceLock<Result<FinishedProgram, ElaborationFailure>>,
     /// The native target the elaborator answers layout queries for.
     target: Option<crate::native::target::NativeTarget>,
     /// The compile-time defines the elaborator's `get_env` folds read.
@@ -103,18 +89,6 @@ impl CompiledProgram {
         &self.declarations
     }
 
-    /// Parametric MIR: the emitted `kgen.generator`s exported, no drop
-    /// inserted, whose generic bodies still name their parameters and whose
-    /// control flow is still structured. With an imported package it holds
-    /// the program's own functions and declarations, with the package's
-    /// declarations attached, each resolved the first time a lookup names
-    /// it; the package's bodies stay in the package.
-    pub fn mir(&self) -> &MirProgram {
-        self.mir.get_or_init(|| {
-            crate::emission::exported_program(&self.checked, self.declarations.clone())
-        })
-    }
-
     /// The names of the functions each emission unit
     /// ([`CheckedProgram::lowering_units`]) defined, in unit order: a
     /// function two units lift is the first one's.
@@ -134,97 +108,6 @@ impl CompiledProgram {
     /// holds it.
     pub fn source_point(&self, span: &crate::token::SourceSpan) -> Option<crate::mir::SourcePoint> {
         self.sources.locate(span)
-    }
-
-    /// The program's own MIR as the pre-elaboration pipeline reads it: its
-    /// module after drop elaboration and `lower-lit`, which erases the
-    /// lifetime-only markers and lowers its memory, exported
-    /// ([`Self::lit_lowered_module`]). Each body counts the registers it
-    /// names and no more. A refusal of a pass or of the export, or a
-    /// verifier finding after a pass, leaves [`Self::mir`] with the finding
-    /// in `invariant_errors`.
-    pub fn lit_lowered_mir(&self) -> &MirProgram {
-        self.lit_lowered.get_or_init(|| {
-            let lowered = self
-                .lit_lowered_module()
-                .and_then(|program| program.exported());
-            match lowered {
-                Ok(mut program) => {
-                    for (_, function) in &mut program.functions {
-                        crate::mir::trim_registers(function);
-                    }
-                    program
-                }
-                Err(findings) => with_findings(self.mir(), findings),
-            }
-        })
-    }
-
-    /// The program's own drop-elaborated MIR, re-verified: its module after
-    /// the pre-elaboration pipeline, exported ([`Self::elaborable_module`],
-    /// [`Self::lit_lowered_mir`] with the pipeline off). It is the
-    /// elaborator's input as a consumer inspects it, beside an imported
-    /// package's bodies, which the same passes finish as each is
-    /// materialized. Its bodies keep their structured control flow,
-    /// as upstream's generators keep `hlcf`, through elaboration and the
-    /// post-elaboration pipeline.
-    /// Post-drop verification findings, a body's structured shape
-    /// included, and a refusal of `lower-lit`, a pass of the pipeline, or
-    /// the export, are folded into `invariant_errors`.
-    pub fn elaborated_mir(&self) -> &MirProgram {
-        self.elaborated.get_or_init(|| {
-            let mut mir = if self.pre_elaboration {
-                self.elaborable_module()
-                    .and_then(|program| program.exported())
-                    .unwrap_or_else(|findings| with_findings(self.mir(), findings))
-            } else {
-                self.lit_lowered_mir().clone()
-            };
-            let _verify = timing::span("mir.verify.post_drop");
-            let findings = crate::mir::verify::verify(&mir);
-            mir.invariant_errors.extend(findings);
-            mir
-        })
-    }
-
-    /// The concrete program as MIR: the elaborator's `kgen.func` ops,
-    /// built from its roots ([`Self::elaborate_generators`]) and placed for
-    /// the VM, with the rest of the pipeline run over them
-    /// ([`finish_elaborated`]), exported. It is what `run` executes, read
-    /// back as MIR for a consumer that inspects it; no backend reads it.
-    ///
-    /// # Errors
-    ///
-    /// A program whose own bodies failed verification is refused, and so is
-    /// one whose elaboration reaches a package body that failed it, a
-    /// package declaration that does not decode, or an instance the
-    /// elaborator refuses.
-    pub fn concrete_mir(&self) -> Result<&FinishedProgram, CompilerError> {
-        self.concrete
-            .get_or_init(|| self.finished_program())
-            .as_ref()
-            .map_err(|failure| failure.clone().into())
-    }
-
-    /// The concrete program before the final passes of its pipeline
-    /// ([`Self::concrete_pipeline`]): the elaborator's `kgen.func` ops as it
-    /// builds them, unplaced, exported to MIR.
-    ///
-    /// It is the point between the two parts of the pipeline where the
-    /// tests of each pass both MIR and the dialects hold compare the two
-    /// copies.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::concrete_mir`].
-    pub fn concrete_before_final_passes(&self) -> Result<&FinishedProgram, CompilerError> {
-        self.staged
-            .get_or_init(|| {
-                let (ctx, elaborated) = self.elaborate_placed(None)?;
-                Ok(exported(&ctx, elaborated)?)
-            })
-            .as_ref()
-            .map_err(|failure| failure.clone().into())
     }
 
     /// The concrete program as `kgen.func` ops, with the context that holds
@@ -310,13 +193,13 @@ impl CompiledProgram {
     }
 
     /// The program's module at `stage`, with the context that holds it: the
-    /// ops a pass or a backend reads there, never exported. The module
-    /// before the check of lifetimes is [`Compiler::import_source`]'s.
+    /// ops a pass or a backend reads there. The module before the check of
+    /// lifetimes is [`Compiler::import_source`]'s.
     ///
     /// # Errors
     ///
     /// A refusal of a pass up to `stage`, or the verifier's findings after
-    /// one; at [`ModuleStage::Concrete`], as [`Self::concrete_mir`].
+    /// one; at [`ModuleStage::Concrete`], as [`Self::elaborate_generators`].
     pub fn module_at(&self, stage: ModuleStage) -> Result<(Context, ModuleOp), CompilerError> {
         let ProgramModule { ctx, module } = match stage {
             ModuleStage::Lifetimes => self.checked_module().map_err(CompilerError::Verify)?,
@@ -332,7 +215,7 @@ impl CompiledProgram {
         Ok((ctx, module))
     }
 
-    /// The pipeline this program's concrete MIR runs through.
+    /// The pipeline this program's concrete module runs through.
     pub const fn concrete_pipeline(&self) -> ConcretePipeline {
         if self.pre_elaboration {
             ConcretePipeline::Optimizing
@@ -469,12 +352,6 @@ impl CompiledProgram {
         Ok((ctx, elaborated))
     }
 
-    /// [`Self::finished_module`], exported ([`Self::concrete_mir`]).
-    fn finished_program(&self) -> Result<FinishedProgram, ElaborationFailure> {
-        let (ctx, elaborated) = self.finished_module()?;
-        Ok(exported(&ctx, elaborated)?)
-    }
-
     /// Record under `--timings` what `elaborated`, finished in `ctx`,
     /// multiplied and what it read from the imported package.
     fn count_elaboration(&self, ctx: &Context, elaborated: &Elaborated) {
@@ -545,25 +422,6 @@ pub enum ModuleStage {
     Concrete,
 }
 
-/// The concrete program the elaborator builds and the rest of the pipeline
-/// finishes, exported to MIR ([`CompiledProgram::concrete_mir`]), with the
-/// concrete identity of every entry root.
-#[derive(Debug, Clone)]
-pub struct FinishedProgram {
-    pub program: MirProgram,
-    /// The instance each entry root names.
-    pub entries: std::collections::HashMap<String, String>,
-    /// What the elaboration multiplied, counted over [`Self::program`].
-    pub counts: ElaborationCounts,
-    /// Every imported package function the elaboration looked up, in
-    /// package order.
-    pub imported: Vec<String>,
-    /// The standard output the elaboration's compile-time applications
-    /// wrote, in the order they ran.
-    pub compile_time_output: String,
-    /// The standard error the compile-time applications wrote.
-    pub compile_time_stderr: String,
-}
 /// A program checked against its imports and lowered no further, as
 /// [`Compiler::check_source`] leaves it.
 #[derive(Debug)]
@@ -1054,11 +912,6 @@ impl Compiler {
             functions,
             units,
             module: Mutex::new(Some(module)),
-            mir: OnceLock::new(),
-            lit_lowered: OnceLock::new(),
-            elaborated: OnceLock::new(),
-            concrete: OnceLock::new(),
-            staged: OnceLock::new(),
             target: self.target.clone(),
             defines: Arc::clone(&self.defines),
             package,
@@ -1280,23 +1133,14 @@ struct ProgramModule {
     module: ModuleOp,
 }
 
-impl ProgramModule {
-    /// The program the module holds, exported to MIR.
-    fn exported(&self) -> Result<MirProgram, Vec<String>> {
-        let _export = timing::span("export");
-        export_module(&self.ctx, self.module)
-    }
-}
-
 impl fmt::Debug for ProgramModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProgramModule").finish_non_exhaustive()
     }
 }
 
-/// Why a program has no concrete program, kept beside the concrete
-/// programs [`CompiledProgram`] holds.
-#[derive(Debug, Clone)]
+/// Why a program has no concrete module.
+#[derive(Debug)]
 enum ElaborationFailure {
     /// A pass before the elaborator refused the program's own bodies, or a
     /// verifier found one ill-formed after it.
@@ -1443,44 +1287,6 @@ pub(crate) fn debug_verified_parameters(ctx: &Context, module: ModuleOp) -> Resu
     }
     let _verify = timing::span(verify_parameters::PASS_NAME);
     verify_parameters::verify_parameters(ctx, module).map_err(|error| error.disp(ctx).to_string())
-}
-
-/// The program `module` holds, exported to MIR, or the export's refusal.
-fn export_module(ctx: &Context, module: ModuleOp) -> Result<MirProgram, Vec<String>> {
-    crate::dialect::export::export_program(
-        ctx,
-        &crate::dialect::types::ExportContext::default(),
-        module,
-        &|_| None,
-    )
-    .map_err(|error| vec![format!("the module's export refused: {}", error.disp(ctx))])
-}
-
-/// `mir` with `findings` among its `invariant_errors`.
-fn with_findings(mir: &MirProgram, findings: Vec<String>) -> MirProgram {
-    let mut mir = mir.clone();
-    mir.invariant_errors.extend(findings);
-    mir
-}
-
-/// The concrete program `elaborated` holds in `ctx`, exported to MIR, its
-/// counts recounted over it.
-fn exported(
-    ctx: &crate::dialect::pliron::context::Context,
-    elaborated: Elaborated,
-) -> Result<FinishedProgram, MonoError> {
-    let params = crate::dialect::types::ExportContext::from(crate::param_expr::ParamContext::new());
-    let program = concrete_program(ctx, &params, elaborated.module)?;
-    let mut counts = elaborated.counts;
-    counts.recount(&concrete_sizes(ctx, elaborated.module));
-    Ok(FinishedProgram {
-        program,
-        entries: elaborated.entries,
-        counts,
-        imported: elaborated.imported,
-        compile_time_output: elaborated.compile_time_output,
-        compile_time_stderr: elaborated.compile_time_stderr,
-    })
 }
 
 /// The refusal of `construct`, which no function names.

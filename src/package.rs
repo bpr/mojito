@@ -681,12 +681,15 @@ mod tests {
     use super::*;
     use crate::checked_package::{DeclarationRecords, PACKAGE_FORMAT, Package};
     use crate::declarations::Declarations;
-    use crate::dialect::export::mir_ordered_ops;
+    use crate::dialect::export::{export_declarations, mir_ordered_ops};
+    use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
     use crate::dialect::kgen::constant::SourceLocOp;
+    use crate::dialect::kgen::module::{entry_roots, load_package};
     use crate::dialect::mojito::aggregate::FieldGetOp;
     use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
     use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
+    use crate::dialect::types::ExportContext;
 
     /// A package `header` names, of the library under `/a/stdlib`, holding
     /// one empty module.
@@ -1106,12 +1109,11 @@ mod tests {
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
-        let mut mir = compiled.elaborated_mir().clone();
-        crate::declarations::link_declarations(
-            &mut mir.declarations,
-            &bodies.package().declarations,
-        );
-        elaborate_importing(&mir, bodies)
+        elaborate_importing(compiled, bodies, |ctx, declarations| {
+            crate::declarations::link_declarations(declarations, &bodies.package().declarations);
+            let imported = declarations.imported.clone().expect("the package links");
+            load_package(ctx, STD_PACKAGE, imported);
+        })
     }
 
     /// A private copy of the bundled package whose every body, finished as
@@ -1189,22 +1191,32 @@ mod tests {
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
-        elaborate_importing(compiled.elaborated_mir(), bodies)
+        elaborate_importing(compiled, bodies, |_, _| {})
     }
 
-    /// Elaborate `mir` from its entry roots against `bodies`, as the
-    /// elaborator's `kgen.func` ops.
+    /// Elaborate `compiled` from its entry roots against `bodies`, as the
+    /// elaborator's `kgen.func` ops, once `link` has changed the package its
+    /// module and its declarations link.
     fn elaborate_importing(
-        mir: &crate::mir::MirProgram,
+        compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
+        link: impl FnOnce(&mut Context, &mut Declarations),
     ) -> Result<(), crate::native::mono::MonoError> {
-        let mut ctx = dialect_context();
-        crate::native::elaborate::elaborate(
+        let (mut ctx, module) = compiled
+            .module_at(crate::ModuleStage::Elaborable)
+            .expect("the program reaches the elaborator");
+        let mut declarations =
+            export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
+                .expect("the module's declarations read");
+        link(&mut ctx, &mut declarations);
+        let entries = entry_roots(&ctx, module);
+        crate::native::elaborate::elaborate_module(
             &mut ctx,
             &|_| None,
-            mir,
+            None,
+            (module, &declarations),
             Some(bodies),
-            &crate::mir::entry_roots(mir),
+            &entries,
             crate::native::elaborate::ElaboratorOptions::default(),
         )
         .and_then(crate::native::elaborate::Elaborated::whole)

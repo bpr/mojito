@@ -8,7 +8,7 @@
 //! No source program is lowered here: the emitter (`mojito-emit`) builds a
 //! body's `kgen.generator` ops from the checked program, and MIR is what
 //! their export spells. This crate holds the model, the calling-convention
-//! and lifecycle rules read over it, its verifier, and its printed text.
+//! and lifecycle rules read over it, and its verifier.
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 pub use mojito_checked::declaration::{
@@ -64,7 +64,6 @@ pub use mojito_ir::{
     aggregate_parts, destructor_rules, fold, inline_cost, interior_lattice, loan_lattice,
     move_lattice, read_only_memory, register_loan_lattice, splice, value_set,
 };
-pub mod text;
 pub mod verify;
 pub mod visit;
 
@@ -76,12 +75,13 @@ pub use call_addresses::{owned_operands, parameter_bindings};
 pub use mojito_ir::call_bindings::{
     BoundOperand, MEM_TO_REG_SIZE_LIMIT, ParameterBinding, address_parameters_of,
     addressed_operand, by_address_parameter, by_address_receiver, call_operand_parameters,
-    is_initializer, loaded_call_operands, loaded_indirect_call_operands, method_operand_parameters,
-    owned_in_memory, owned_operand_positions, owned_signature_operand_positions,
-    parameter_bindings_of, passes_receiver, passes_result_slot, reached_struct_fields,
-    requirement_by_address_parameter, requirement_by_address_receiver,
-    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    spilled_call_operands, spilled_indirect_call_operands, struct_field_index_reaching,
+    entry_parameter_bindings_of, is_initializer, loaded_call_operands,
+    loaded_indirect_call_operands, method_operand_parameters, owned_in_memory,
+    owned_operand_positions, owned_signature_operand_positions, parameter_bindings_of,
+    passes_receiver, passes_result_slot, reached_struct_fields, requirement_by_address_parameter,
+    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
+    signature_operand_parameters, spilled_call_operands, spilled_indirect_call_operands,
+    struct_field_index_reaching,
 };
 mod call_operands;
 use call_operands::AddressedOperands;
@@ -93,17 +93,16 @@ pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts};
 mod pointer_consumes;
-pub use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
-pub use pointer_consumes::{destroy_witness_call, fold_destroy_witnesses, lower_pointer_consumes};
-mod lower_memory;
-use lower_memory::spill_to_allocation;
-pub use lower_memory::{entry_parameter_bindings_of, lower_memory, pass_result_slots};
 pub use mojito_ir::memory_rules::{
     EntryRebinding, entry_rebinding, field_index, index_constant, projections_agree,
     spreads_open_pack,
 };
+pub use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
+pub use pointer_consumes::{destroy_witness_call, fold_destroy_witnesses, lower_pointer_consumes};
 mod method_calls;
 pub use method_calls::witness_calls_as_method_calls;
+mod mnemonics;
+pub use mnemonics::{INSTRUCTION_MNEMONICS, instruction_mnemonic, terminator_mnemonic};
 pub use mojito_ir::parameter_rules::{
     Removals, UnreadParameters, has_parameters, is_lifecycle_constructor_call, is_view_cast,
     method_owner_params, supplied_parameter_arguments,
@@ -117,8 +116,6 @@ pub use register_ends::{BoundArgument, CallReceiver, RegisterEnds};
 mod signature;
 pub use mojito_ir::struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, table_member};
 pub use signature::{BodySignature, body_slot_ty, signature_findings};
-mod source_locations;
-pub use source_locations::resolve_source_locations;
 mod symbols;
 pub use symbols::replace_symbol_uses;
 mod type_construction;
@@ -180,74 +177,6 @@ pub fn entry_roots(program: &MirProgram) -> Vec<String> {
         .filter(|entry| program.functions.iter().any(|(name, _)| name == entry))
         .map(str::to_string)
         .collect()
-}
-
-/// Concrete MIR: an elaborator's entry-rooted output, verified concrete.
-///
-/// It passed [`verify::verify_concrete`], so it names no symbolic type,
-/// compile-time parameter, or erased-dispatch contract. The only constructor
-/// runs that verification; a holder never has to know which verifier mode
-/// ran.
-#[derive(Debug, Clone)]
-pub struct ConcreteMir(MirProgram);
-
-impl ConcreteMir {
-    /// Admit `program` as concrete, or return the verifier's findings.
-    pub fn verified(program: MirProgram) -> Result<Self, Vec<String>> {
-        let findings = verify::verify_concrete(&program);
-        if findings.is_empty() {
-            Ok(Self(program))
-        } else {
-            Err(findings)
-        }
-    }
-
-    pub fn into_program(self) -> MirProgram {
-        self.0
-    }
-}
-
-/// Concrete MIR whose memory `lower-memory` lowered.
-///
-/// It holds no variable slot and no place, each parameter is an entry
-/// register, and every
-/// access to memory is a `pop.stack_allocation`, a GEP, a `pop.load`, or
-/// a `pop.store`, as upstream's IR after `LowerLIT`. Each body counts the
-/// registers it names and no more ([`trim_registers`]). It passed
-/// [`verify::verify_lowered`]; the VM runs nothing else.
-#[derive(Debug, Clone)]
-pub struct LoweredMir(MirProgram);
-
-impl LoweredMir {
-    /// Admit `program` as lowered, or return the verifier's findings.
-    pub fn verified(program: MirProgram) -> Result<Self, Vec<String>> {
-        let findings = verify::verify_lowered(&program);
-        if findings.is_empty() {
-            Ok(Self(program))
-        } else {
-            Err(findings)
-        }
-    }
-
-    pub fn into_program(self) -> MirProgram {
-        self.0
-    }
-}
-
-impl std::ops::Deref for LoweredMir {
-    type Target = MirProgram;
-
-    fn deref(&self) -> &MirProgram {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for ConcreteMir {
-    type Target = MirProgram;
-
-    fn deref(&self) -> &MirProgram {
-        &self.0
-    }
 }
 
 /// Build the native layout's struct-field index from MIR declaration metadata.

@@ -99,8 +99,7 @@ Pliron bytecode would win it back; that waits on a Pliron release.
 
 `tests/snapshots/artifacts/*.mlir` are the frozen format 1 artifacts,
 written at minors 1.0 to 1.291, as the last build that read them converted
-them, and `vm_lowered_memory_ops.mlir`, written by hand in format 2. `tests/artifact_exec_test.rs` runs them, and
-`tests/mir_disassembler_test.rs` reads `simd_declaration.mlir`. A rule
+them, and `vm_lowered_memory_ops.mlir`, written by hand in format 2. `tests/artifact_exec_test.rs` runs them. A rule
 added to the dialects' verifiers holds them too, so one that breaks it is
 repaired to what a compiler writes, as `vm_aggregate_ops.mlir` was when its
 struct recorded none of the members its ops name.

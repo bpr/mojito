@@ -337,8 +337,9 @@ test `param_expr_residual_is_not_false` pin this.
 
 ## MIR text schema 1.1
 
-The writer prints schema 1.1; the reader accepts 1.0 and 1.1
-(`docs/mir-text-format.md`). Concrete `ct_*` spellings are unchanged.
+MIR text is gone (R3286 deleted its reader, R3508 its writer). At schema 1.1
+the writer printed 1.1 and the reader accepted 1.0 and 1.1. Concrete `ct_*`
+spellings are unchanged.
 
 ```text
 ct_expr(<param-expr>)          a residual value argument

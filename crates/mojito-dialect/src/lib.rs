@@ -1,12 +1,10 @@
 //! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, `pop`,
 //! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the MIR
 //! forms no upstream op names.
-//! They are step 2 of `docs/pliron-future.md`: a shadow beside
-//! `CompiledProgram::lit_lowered_mir`, where the pre-elaboration pipeline
-//! imports a program's generators, and beside the lowered concrete
-//! program step 3 lowers, checked by round trip, and the one
-//! migration bridge `docs/architecture.md` admits as a second MIR operation
-//! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
+//! The emitter builds a program's module in them, the passes up to the
+//! elaborator run on it in place, and the VM and the native lowering read
+//! the elaborator's output (`docs/architecture.md`). Their decisions:
+//! `docs/notes/hlcf-dialect.md`.
 //!
 //! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
 //! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
@@ -14,7 +12,7 @@
 //! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a
 //! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
-//! A program crosses as a `builtin.module` ([`import`], [`export`]): each
+//! A program is a `builtin.module` ([`import::GeneratorModule`]): each
 //! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), or
 //! in the concrete program a `kgen.func` ([`kgen::ops`]), its
 //! structured regions `hlcf` and `lit` region ops ([`hlcf`],
@@ -30,12 +28,11 @@
 //! ([`pop::array`]), its rebinds and assertions `kgen` compile-time ops
 //! ([`kgen::comptime`]), and its SIMD instructions `pop` vector ops
 //! ([`pop::simd`]), with MIR spans as locations ([`location`]).
-//! The closed registry ([`inventory`]) refuses every form no op holds yet
-//! by name, [`round_trip`] checks a program by decision 6, and [`print`]
-//! prints a program's module for `mojito emit-dialect`. [`artifact`]
+//! [`export`] reads a module's declarations back.
+//! [`inventory`] lists every op with the tests of its rules, and [`print`]
+//! prints a module and reads one back. [`artifact`]
 //! writes and reads a program's serialized artifact, a module [`link`] has
-//! joined the package it names to. [`measure`]
-//! times the shadow a compile would add, for exit criterion 3.
+//! joined the package it names to.
 //! [`fold`] is what an op folds to, as upstream's ops declare it.
 //! [`package`] holds an imported package's bodies in a context of its own.
 //! [`transforms`] holds the passes that run over the concrete program's
@@ -65,13 +62,11 @@ pub mod link;
 pub mod lit;
 pub mod location;
 pub mod lowering_detail;
-pub mod measure;
 pub mod mojito;
 pub mod package;
 pub mod pop;
 pub mod print;
 pub mod reconcile_unrealized_casts;
-pub mod round_trip;
 pub mod transforms;
 pub mod types;
 

@@ -1,4 +1,4 @@
-//! Register-typed MIR: the stable backend-independent waist. Lowering from
-//! checked HIR, the verifier, and the lossless textual round-trip (`mir::text`).
+//! Register-typed MIR, which the emitted ops export to and the elaborator's
+//! constants are built in, and its verifier.
 
 pub mod mir;

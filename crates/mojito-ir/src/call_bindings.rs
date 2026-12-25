@@ -20,6 +20,7 @@
 //! ([`chain_operand_binding`]).
 
 use crate::call_contract::callable_bound_requirement;
+use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::slots::returns_out_self;
 use crate::type_facts::reference_record;
 use crate::value::Reg;
@@ -28,7 +29,7 @@ use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{
-    Declarations, Signature, addressed_receiver, receiver_value_ty,
+    Declarations, Signature, addressed_receiver, entry_parameter_ty, receiver_value_ty,
 };
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
@@ -456,6 +457,49 @@ pub fn parameter_bindings_of(
                 ParameterBinding::Address
             } else {
                 ParameterBinding::Value
+            }
+        })
+        .collect()
+}
+
+/// How a call binds each entry register, typed `entry_tys`, of a body of
+/// `signature`, as the body takes it.
+///
+/// Upstream's interpreter binds each block argument of the callee's own
+/// function type. Before `lower-arg-conventions` that is the generator's
+/// form, which the pass's callee half rebinds to the instance's
+/// ([`entry_rebinding`]): an entry register that addresses a parameter the
+/// instance binds by value binds the caller's address, and one that holds
+/// a parameter the instance binds by address binds the value. Every other
+/// entry register binds as the instance does ([`parameter_bindings_of`]),
+/// so a body runs alike before and after the pass.
+#[must_use]
+pub fn entry_parameter_bindings_of(
+    signature: Signature,
+    entry_tys: &[Option<Ty>],
+    declarations: &Declarations,
+) -> Vec<ParameterBinding> {
+    let params: Vec<Option<Ty>> = (0..entry_tys.len())
+        .map(|slot| {
+            signature.param_ty_with(slot, |slot| {
+                entry_tys[slot]
+                    .as_ref()
+                    .map(|ty| entry_parameter_ty(ty).clone())
+            })
+        })
+        .collect();
+    parameter_bindings_of(signature, &params, declarations)
+        .into_iter()
+        .zip(entry_tys.iter().zip(&params))
+        .map(|(binding, (entry, param))| {
+            match entry
+                .as_ref()
+                .zip(param.as_ref())
+                .and_then(|(entry, param)| entry_rebinding(entry, param, binding))
+            {
+                Some(EntryRebinding::Store { .. }) => ParameterBinding::Address,
+                Some(EntryRebinding::Load { .. }) => ParameterBinding::Value,
+                None => binding,
             }
         })
         .collect()
@@ -1426,6 +1470,7 @@ fn reference_depth(ty: &Ty) -> usize {
 mod tests {
     use super::*;
     use mojito_checked::checked::{CheckedCallArgument, CheckedCallBoundary};
+    use mojito_types::types::AddressSpaceSlot;
 
     /// A comparison dunder's contract, its receiver and its one argument
     /// bound by `receiver` and `argument`.
@@ -1524,5 +1569,55 @@ mod tests {
             chain_operand_binding(&[read.clone(), read], 1, true),
             Some(OperandBinding::Read { by_address: false })
         );
+    }
+
+    /// The entry-form bindings of `f(x: Int)` whose parameter takes
+    /// `convention` and whose entry register is of type `entry`, beside
+    /// the instance's own.
+    fn bindings_at(
+        param: Ty,
+        convention: Option<ArgConvention>,
+        entry: Ty,
+    ) -> (Vec<ParameterBinding>, Vec<ParameterBinding>) {
+        let mut declaration =
+            FunctionDeclaration::positional("f", [("x".to_owned(), param)], Ty::none());
+        declaration.param_conventions[0] = convention;
+        let signature = Signature::of(Some(&declaration));
+        let declarations = Declarations::default();
+        let entry_tys = [Some(entry)];
+        let params = [signature.param_ty_with(0, |_| None)];
+        (
+            entry_parameter_bindings_of(signature, &entry_tys, &declarations),
+            parameter_bindings_of(signature, &params, &declarations),
+        )
+    }
+
+    fn pointer_to(element: Ty) -> Ty {
+        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    }
+
+    #[test]
+    fn a_generator_form_entry_binds_the_callers_address() {
+        for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
+            let (entry, instance) = bindings_at(Ty::int(), convention, pointer_to(Ty::int()));
+            assert_eq!(entry, [ParameterBinding::Address], "{convention:?}");
+            assert_eq!(instance, [ParameterBinding::Value], "{convention:?}");
+        }
+    }
+
+    #[test]
+    fn an_instance_form_entry_binds_as_the_instance_does() {
+        for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
+            let (entry, instance) = bindings_at(Ty::int(), convention, Ty::int());
+            assert_eq!(entry, instance, "{convention:?}");
+            assert_eq!(entry, [ParameterBinding::Value], "{convention:?}");
+        }
+    }
+
+    #[test]
+    fn a_raw_address_parameter_is_its_own_entry() {
+        let (entry, instance) = bindings_at(pointer_to(Ty::int()), None, pointer_to(Ty::int()));
+        assert_eq!(entry, instance);
+        assert_eq!(entry, [ParameterBinding::Value]);
     }
 }

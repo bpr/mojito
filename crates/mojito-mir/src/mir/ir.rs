@@ -543,58 +543,6 @@ pub fn stray_registers(function: &MirFunction) -> StrayRegisters {
     StrayRegisters { spans, types }
 }
 
-/// Drop every span and type of `function` that [`stray_registers`] finds,
-/// as MLIR erases a value's location and type with the op defining it.
-pub fn retire_unnamed_registers(function: &mut MirFunction) {
-    let defined = defined_register_set(function);
-    function.spans.0.retain(|reg, _| defined.contains(reg));
-    if function.reg_types.keys().any(|reg| !defined.contains(reg)) {
-        let reads = function_register_reads(function);
-        function
-            .reg_types
-            .retain(|reg, _| defined.contains(reg) || is_read(&reads, *reg));
-    }
-}
-
-/// One past the highest register `function` names, or zero when it names
-/// none.
-///
-/// It names an entry register, its error slot's address, any register an
-/// instruction or terminator names at any depth, and a key of its type or
-/// span table. A fresh splice's record ([`FreshSplice`]) names none: it
-/// lives only until the body's next `mem-2-reg`, and nothing counts a
-/// body's registers before then.
-pub fn register_bound(function: &MirFunction) -> u32 {
-    bound_beside(&mut function.body.clone(), function)
-}
-
-/// Set `function`'s register count to [`register_bound`], so a finished
-/// body counts the registers it names and no more.
-pub fn trim_registers(function: &mut MirFunction) {
-    let mut body = std::mem::take(&mut function.body);
-    function.n_regs = bound_beside(&mut body, function);
-    function.body = body;
-}
-
-/// [`register_bound`] of `function` with `body` standing for its body,
-/// which the caller holds apart.
-fn bound_beside(body: &mut MirBlock, function: &MirFunction) -> u32 {
-    let mut highest: Option<u32> = None;
-    let mut note = |reg: u32| highest = Some(highest.map_or(reg, |high| high.max(reg)));
-    for_each_register(body, &mut |reg| note(reg.0));
-    function
-        .entry_regs
-        .iter()
-        .chain(function.error_slot.and_then(ErrorSlot::address).as_ref())
-        .for_each(|reg| note(reg.0));
-    function
-        .reg_types
-        .keys()
-        .chain(function.spans.0.keys())
-        .for_each(|reg| note(*reg));
-    highest.map_or(0, |high| high + 1)
-}
-
 /// [`capture_accesses`], mutably.
 fn capture_accesses_mut(instruction: &mut MirInstr) -> &mut [MirCaptureAccess] {
     match instruction {

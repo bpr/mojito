@@ -6,10 +6,9 @@ the style of an assembly-language manual.
 The VM does not currently decode a packed bytecode stream. It executes the
 structured `MirInstr` and `MirTerm` values defined in `src/mir/ir.rs`. The
 mnemonics below are a textual assembly spelling for those existing
-operations; they do not define a separate implementation or binary encoding.
-The normative artifact grammar, versioning, metadata, and canonical spellings
-are defined by [`mir-text-format.md`](mir-text-format.md); where this execution
-manual is illustrative, that schema is authoritative.
+operations; they do not define a separate implementation or binary encoding,
+and nothing prints them. An artifact is the dialects' module
+([`artifact-format.md`](artifact-format.md)).
 
 The VM runs concrete MIR only, whose ops are the rows of the core table
 (`mir::core::CORE_OPS`, `docs/architecture.md` "Core MIR"). An op this
@@ -1036,7 +1035,7 @@ lowering. The example is explanatory rather than a golden dump format.
 ## Opcode Inventory
 
 The categorized tables in [Instruction Summary](#instruction-summary) are this
-manual's execution inventory. The frozen textual vocabulary and canonical
-printer live in `mir::text`; `MirInstr` and `MirTerm` in `src/mir/ir.rs` remain
+manual's execution inventory. The mnemonics are
+`mir::INSTRUCTION_MNEMONICS`; `MirInstr` and `MirTerm` in `src/mir/ir.rs` are
 the in-memory authority. Keeping another flat opcode list here would drift when
 the structured MIR evolves.

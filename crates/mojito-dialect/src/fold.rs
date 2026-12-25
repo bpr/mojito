@@ -243,7 +243,7 @@ pub fn defined_by<T: Op>(ctx: &Context, value: Value) -> Option<T> {
 /// It is a `kgen.param_constant`, but for a `Tuple`'s: a `kgen.source_loc`
 /// yields one where upstream's has a result per element, so each element is
 /// a constant, gathered into the `!kgen.struct` the tuple's `storage` field
-/// holds, as MIR's `resolve_source_locations` builds it.
+/// holds.
 pub fn materialize_constant(
     ctx: &mut Context,
     k: &Const,

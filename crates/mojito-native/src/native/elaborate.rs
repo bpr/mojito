@@ -3,7 +3,7 @@
 //! program demands as a `kgen.func` of the dialects.
 //!
 //! It drives the shared specializer's worklist, instance keys and names,
-//! and call binding ([`crate::native::mono`]): [`elaborate`] demands each
+//! and call binding ([`crate::native::mono`]): [`elaborate_module`] demands each
 //! entry, pops each pending instance, and builds it by cloning its
 //! generator.
 //!
@@ -197,7 +197,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::{ExportedItem, export_items, mir_ordered_ops, value_register};
+use mojito_dialect::export::{mir_ordered_ops, value_register};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
@@ -281,8 +281,7 @@ use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_mir::mir::{
-    Const, DestroyLowering, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint,
-    is_destroy_requirement,
+    Const, DestroyLowering, MirDeclarations, MirFunction, Reg, SourcePoint, is_destroy_requirement,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
@@ -303,7 +302,7 @@ mod method_calls;
 mod spreads;
 mod unroll;
 
-/// Where a span is placed, as [`elaborate`] is given it: a function the
+/// Where a span is placed, as [`elaborate_module`] is given it: a function the
 /// elaboration's own thread may call.
 pub type Placing<'a> = dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync + 'a;
 
@@ -511,43 +510,6 @@ impl fmt::Display for Construct {
     }
 }
 
-/// Elaborate `program`'s generators from `entries` against `package`, as
-/// `options` ask: [`elaborate_module`] of the module `program` imports as.
-///
-/// `locate` places the spans and call sites of the generators it
-/// imports.
-///
-/// # Errors
-///
-/// Every failure the shared specializer raises: an entry with no body or
-/// an unbound parameter, a member its bindings disprove, an instance past
-/// the budget, a colliding symbol, a call that does not bind, an instance
-/// whose checks fail, and an output the verifier refuses.
-pub fn elaborate(
-    ctx: &mut Context,
-    locate: &Placing<'_>,
-    program: &MirProgram,
-    package: Option<&PackageBodies>,
-    entries: &[String],
-    options: ElaboratorOptions<'_>,
-) -> Result<Elaborated, MonoError> {
-    on_elaborator_stack(|| {
-        let import = mojito_common::timing::span("import");
-        let generators = GeneratorModule::new(ctx, program, locate);
-        drop(import);
-        let elaborated = generators
-            .map_err(|error| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!("the program does not import: {}", error.disp(ctx)),
-            })
-            .and_then(|mut generators| {
-                elaborate_generators(ctx, &mut generators, package, entries, options)
-            });
-        undecodable_declarations(&program.declarations).map_or(elaborated, Err)
-    })
-}
-
 /// Elaborate the generators the module `module` of `ctx` holds, declared
 /// by `declarations`, from `entries` against `package`, as `options` ask.
 ///
@@ -560,7 +522,10 @@ pub fn elaborate(
 ///
 /// # Errors
 ///
-/// As [`elaborate`].
+/// Every failure the shared specializer raises: an entry with no body or
+/// an unbound parameter, a member its bindings disprove, an instance past
+/// the budget, a colliding symbol, a call that does not bind, an instance
+/// whose checks fail, and an output the verifier refuses.
 pub fn elaborate_module(
     ctx: &mut Context,
     locate: &Placing<'_>,
@@ -586,7 +551,7 @@ pub fn elaborate_module(
 }
 
 /// The constructs every op of the generator `op` holds, by the rule
-/// [`elaborate`] refuses them by.
+/// [`elaborate_module`] refuses them by.
 ///
 /// No call is bound and no type substituted: this is what a census counts
 /// of a body the elaborator never reaches. A call is counted by what it
@@ -636,49 +601,6 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
     found
 }
 
-/// The concrete program `module` holds once it is rebuilt: each
-/// instance's body and declaration, and the struct and trait
-/// declarations, importing no package.
-///
-/// A program no instance of which is refused is the whole elaboration.
-///
-/// # Errors
-///
-/// An op export does not give back.
-pub fn concrete_program(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-) -> Result<MirProgram, MonoError> {
-    let mut program = MirProgram {
-        functions: Vec::new(),
-        declarations: MirDeclarations::default(),
-        invariant_errors: Vec::new(),
-    };
-    export_items(ctx, params, module, |item| match item {
-        ExportedItem::Body {
-            name,
-            function,
-            declaration,
-        } => {
-            program.declarations.functions.extend(declaration);
-            program.functions.push((name, *function));
-        }
-        ExportedItem::Declaration(declaration) => {
-            program.declarations.functions.push(declaration);
-        }
-        ExportedItem::Struct(declaration) => program.declarations.structs.push(declaration),
-        ExportedItem::Trait(declaration) => program.declarations.traits.push(declaration),
-    })
-    .map_err(|error| {
-        module_failure(format_args!(
-            "the elaborated program does not export: {}",
-            error.disp(ctx)
-        ))
-    })?;
-    Ok(program)
-}
-
 /// The instructions and the blocks of each `kgen.func` of `module`, by name
 /// ([`body_size`]).
 pub fn concrete_sizes(ctx: &Context, module: ModuleOp) -> HashMap<String, (usize, usize)> {
@@ -691,7 +613,7 @@ pub fn concrete_sizes(ctx: &Context, module: ModuleOp) -> HashMap<String, (usize
         .collect()
 }
 
-/// [`elaborate`] over the module `generators` builds, on the elaborator's
+/// [`elaborate_module`] over the module `generators` builds, on the elaborator's
 /// stack.
 fn elaborate_generators(
     ctx: &mut Context,

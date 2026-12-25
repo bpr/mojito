@@ -5,8 +5,8 @@
 //! insertion, before the type phase (`lowerLITTypes`) lowers memory. It
 //! erases the ownership ops "used internally by the frontend and ownership
 //! lowering, but … not needed after that", and lowers each LIT op that
-//! needs no type lowering. Over a module the parametric import made
-//! ([`crate::import::import_parametric_program`]) that is, one function per
+//! needs no type lowering. Over the emitter's module
+//! that is, one function per
 //! step, each a walk of the function's ops in MIR's order:
 //!
 //! 1. each lifetime-only marker erased, with the steps of the place it

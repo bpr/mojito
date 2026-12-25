@@ -30,11 +30,13 @@ remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
 that every pass up to the elaborator runs on in place, and an imported
 package's bodies are such ops in the package's own context, cloned into a
-program that reaches them. MIR is a form tests and `emit-dialect` export
-the ops to, until the `waist-w4c` tracks of the roadmap delete it. The
+program that reaches them. MIR is no program's form: the elaborator builds
+a constant's construction in it, and `mojito-mir` keeps the names the
+dialects took over, until the `waist-w4c` tracks of the roadmap delete it. The
 serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
-elaborates as `run` does. MIR text artifacts are no longer read.
+elaborates as `run` does. Nothing prints MIR, and an artifact of the old
+MIR text is refused.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
 below `CheckedProgram`, from the native lowering upward. The arrangement here
@@ -86,8 +88,8 @@ mojito-ir          the values an op holds, below MIR and the dialects
                    (registers, constants, places, locations, core rows),
                    and the ownership, call, inlining, and folding rules
                    both crates' passes read (declares nothing)
-mojito-mir         the MIR the emitted ops export to, its verifier and its
-                   text (no lowering, no reader)
+mojito-mir         the MIR instructions the elaborator imports as ops, and
+                   their verifier (no lowering, no text)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)
@@ -281,9 +283,7 @@ verification happens. In-session verification must take seconds, not hours:
   `exe-differential`/`sanitized` when the native run matches; scalar:
   `ineligible`/`no-scalar-entry-shape` unless the fixture has a scalar
   `compute` entry), bump the exe ratchet in `tests/heavy/main.rs`
-  (`differential == N`) by the row count, and bump both dialect round-trip
-  ratchets in `tests/heavy/round_trip.rs` (`ROUND_TRIPS` and
-  `CONCRETE_ROUND_TRIPS`) by the fixture count; do not run the
+  (`differential == N`) by the row count; do not run the
   regeneration. A row
   goes in its folder's sorted position, since the sweep sorts. Both mistakes
   — a misplaced row and an under-bumped ratchet — used to surface only in the
@@ -291,7 +291,7 @@ verification happens. In-session verification must take seconds, not hours:
   the default gate, so run it after hand-editing either manifest.
 - `scripts/smoke` runs a corpus cross-section on both backends in under a
   minute (`docs/usage.md` §Smoke check), and with `--suites` also compiles
-  every test target and runs the MIR and dialect pass, MIR snapshot, and
+  every test target and runs the dialect pass, emission, and
   Pliron backend suites. `scripts/claude_loop.py` runs `--suites` after every task, so a
   session need not; run it when fixing a failure it reported, or to find
   every site of a rule being enforced sites-first.
@@ -336,9 +336,8 @@ outcome folders are `ok`, `parse_error`, `type_error`, `runtime_error`,
 `tests/heavy/` is a separate test target (`heavy`) holding the
 memory-heavy Pliron corpus sweeps: the two generated manifests
 (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
-their coverage ratchets, the negative-ownership corpus check, the
-corpus-wide debug-correlation premise, and the corpus round trip through
-the dialects. Each compiles several hundred
+their coverage ratchets, the negative-ownership corpus check, and the
+corpus-wide debug-correlation premise. Each compiles several hundred
 fixtures through the front end and the native backend and peaks at several
 gigabytes, so it is excluded from `scripts/check-pliron`;
 `scripts/check-pliron-heavy` runs it alone, one sweep at a time, and the

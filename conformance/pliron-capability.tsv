@@ -1,7 +1,7 @@
 # Pliron native capability matrix (generated; schema-version 1).
 # One row per capability subject:
 #   section <TAB> subject <TAB> status <TAB> note
-# section: instruction (textual-MIR mnemonic) |
+# section: instruction (MIR mnemonic) |
 #          type (checked-type constructor spelling) |
 #          runtime (exported mojito-runtime symbol)
 # status: supported | partial (the note states the lowered condition) |

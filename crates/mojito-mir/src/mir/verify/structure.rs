@@ -5,8 +5,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::text::{instruction_mnemonic, terminator_mnemonic};
 use crate::mir::{Const, LoopLabel};
+use crate::mir::{instruction_mnemonic, terminator_mnemonic};
 use mojito_types::types::TyKind;
 
 /// Verify each region a region op holds, under the region's kind and its
@@ -560,7 +560,7 @@ fn enclosing_loop<'c>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{Const, ErrorSlot, MirFunctionDeclaration, MirProgram, SpanTable};
+    use crate::mir::{Const, ErrorSlot, MirFunctionDeclaration, SpanTable};
     use mojito_checked::checked::ComptimeSequence;
     use mojito_types::param_expr::{ParamContext, ParamId, ParamRef};
     use std::collections::HashMap;
@@ -604,11 +604,14 @@ mod tests {
     }
 
     /// `function` without the register types [`function_with`] gives the
-    /// registers a case neither defines nor reads, as every pipeline seam
-    /// retires them.
+    /// registers a case neither defines nor reads.
     fn retired(function: &MirFunction) -> MirFunction {
         let mut function = function.clone();
-        crate::mir::retire_unnamed_registers(&mut function);
+        let stray = crate::mir::stray_registers(&function);
+        function.spans.0.retain(|reg, _| !stray.spans.contains(reg));
+        function
+            .reg_types
+            .retain(|reg, _| !stray.types.contains(reg));
         function
     }
 
@@ -1436,27 +1439,6 @@ mod tests {
         assert_finding(
             &findings(&bare),
             "comptime for body does not open with its has_next test",
-        );
-    }
-
-    #[test]
-    fn concrete_mir_carries_no_compile_time_control_flow() {
-        let function = function_with(vec![MirInstr::ComptimeIf {
-            results: Vec::new(),
-            values: vec![Const::Bool(true)],
-            arms: vec![one(Vec::new(), MirTerm::ComptimeYield(Vec::new()))],
-            orelse: Box::new(one(Vec::new(), MirTerm::ComptimeYield(Vec::new()))),
-        }]);
-        let program = MirProgram {
-            functions: vec![("f".into(), function)],
-            declarations: MirDeclarations::default(),
-            invariant_errors: Vec::new(),
-        };
-        let found = verify_concrete(&program);
-        assert_finding(&found, "keeps a compile-time branch");
-        assert_finding(
-            &found,
-            "keeps the region terminator `comptime.yield` in elaborated MIR",
         );
     }
 

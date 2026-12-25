@@ -1444,7 +1444,7 @@ fn slot_allocation(ctx: &Context, block: Ptr<BasicBlock>, slot: u32) -> Option<P
 struct CallSite {
     call: Ptr<Operation>,
     /// Whether the module's ops fuse their own location with one per result,
-    /// as the round trip's do.
+    /// as the emitter's do.
     fused: bool,
     /// The call's own location.
     own: Location,

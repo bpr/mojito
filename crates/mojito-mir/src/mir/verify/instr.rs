@@ -845,7 +845,7 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
     if cx.function.is_lowered_only() {
         errors.push(format!(
             "{prefix}: `{}` in a lowered body, which `lower-lit` lowers",
-            crate::mir::text::instruction_mnemonic(instruction)
+            crate::mir::instruction_mnemonic(instruction)
         ));
     }
     match instruction {
@@ -941,7 +941,7 @@ fn verify_simd_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mu
                     "{prefix}: SIMD width {width} is not a positive power of two"
                 ));
             }
-            let mnemonic = crate::mir::text::instruction_mnemonic(instruction);
+            let mnemonic = crate::mir::instruction_mnemonic(instruction);
             if let Some((found_dtype, found_width)) =
                 storage_slots(cx, *dest, mnemonic, "result", errors)
                 && let (Some(found_dtype), Some(expected_dtype)) =
@@ -1062,7 +1062,7 @@ fn verify_simd_lane_instruction(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
-    let mnemonic = crate::mir::text::instruction_mnemonic(instruction);
+    let mnemonic = crate::mir::instruction_mnemonic(instruction);
     let mut expect_vector =
         |register: Reg, role: &str| storage_slots(cx, register, mnemonic, role, errors);
     let lane_of = |dtype: &mojito_types::types::SimdDtype| {
@@ -2000,7 +2000,7 @@ pub(super) fn verify_lowered_memory(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
-    let op = crate::mir::text::instruction_mnemonic(instruction);
+    let op = crate::mir::instruction_mnemonic(instruction);
     let accessed = matches!(
         instruction,
         MirInstr::PopLoad { .. } | MirInstr::PopStore { .. }
@@ -2322,7 +2322,7 @@ mod tests {
     /// The findings naming `instruction`'s op, its registers typed by
     /// `reg_types` in order.
     fn findings(instruction: MirInstr, reg_types: Vec<Ty>) -> Vec<String> {
-        let op = crate::mir::text::instruction_mnemonic(&instruction);
+        let op = crate::mir::instruction_mnemonic(&instruction);
         let function = MirFunction {
             body: MirBlock {
                 instrs: vec![instruction.into()],

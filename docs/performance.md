@@ -2184,7 +2184,8 @@ merges 13 instances (22 before) and `eliminate-dead-symbols` removes 70
 
 ## The dialect shadow (2026-12-12, R3051)
 
-The cost of mirroring `CompiledProgram::elaborated_mir` into the Pliron
+The harness is gone with the shadow (R3508). The cost of mirroring
+`CompiledProgram::elaborated_mir` into the Pliron
 dialects (`--features pliron-dialect`): import into a fresh context, the
 verifiers, one `operation_hash`, and export, with no text. Measured by
 `scripts/bench-pliron-dialect` against step 2's budget of 1.20 time and

@@ -42,7 +42,7 @@ pub use mojito_checked::declarations::ListDecls;
 use mojito_hir::hir::VarId;
 use mojito_ir::collectors::{array_lit_ref_type, list_array_type, list_constructor_args};
 pub use mojito_ir::collectors::{element_lit_ref_type, element_origin};
-use mojito_types::types::{Ty, variadic_list_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, variadic_list_type};
 
 /// One element of the list a call builds.
 pub enum ListElement {
@@ -63,7 +63,7 @@ pub trait FrameTables {
     fn fresh_slot(&mut self, name: String, ty: Ty) -> VarId;
     /// Whether the body is lowered MIR, which holds no slot: a value the
     /// construction binds lies in a `pop.stack_allocation` of its own
-    /// ([`crate::mir::spill_to_allocation`]).
+    /// ([`spill_to_allocation`]).
     fn lowered(&self) -> bool {
         false
     }
@@ -209,9 +209,8 @@ fn bind_value(
 ) -> (Reg, Option<VarId>) {
     let pointer = tables.fresh_register(reference);
     if tables.lowered() {
-        let (_, spill) = crate::mir::spill_to_allocation(value, ty, pointer, &mut |ty| {
-            tables.fresh_register(ty)
-        });
+        let (_, spill) =
+            spill_to_allocation(value, ty, pointer, &mut |ty| tables.fresh_register(ty));
         before.extend(spill);
         return (pointer, None);
     }
@@ -227,4 +226,42 @@ fn bind_value(
         place: MirPlace::root(slot, Some(ty.clone())),
     });
     (pointer, Some(slot))
+}
+
+/// The lowered ops that spill `value`, of type `ty`, to fresh storage of
+/// a lowered body, addressed as `reference`, a `!lit.ref` to `ty`, beside
+/// that storage's address.
+///
+/// They are the storage's `pop.stack_allocation`, the start of the
+/// value's lifetime there, the `pop.store` of `value`, and the
+/// `pointer.convert` of its address, as `lower-memory` lowers a temporary
+/// slot's `var.store` and `ref.make`. The caller ends the lifetime where
+/// the value dies. `fresh` mints a register of a type.
+fn spill_to_allocation(
+    value: Reg,
+    ty: &Ty,
+    reference: Reg,
+    fresh: &mut impl FnMut(Ty) -> Reg,
+) -> (Reg, [MirInstr; 4]) {
+    let allocation = fresh(Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC));
+    (
+        allocation,
+        [
+            MirInstr::StackAllocation {
+                dest: allocation,
+                name: None,
+            },
+            MirInstr::StackAllocLifetimeStart {
+                values: vec![allocation],
+            },
+            MirInstr::PopStore {
+                value,
+                pointer: allocation,
+            },
+            MirInstr::PointerConvert {
+                dest: reference,
+                value: allocation,
+            },
+        ],
+    )
 }
