@@ -720,4 +720,5 @@ address a `pop.offset` computes (`guard-pointer-offsets`).
   of the heavy sweep's `UNDEFINED_RUNS`: it compiles natively and is not run.
 - An address a region carries out (a loop argument, an `if` result) or a
   function returns is not followed either.
+- An opt-in `--sanitize address` build, as the pin has, is R3633.
 - Reopen when a registry lookup costs little enough to run at every access.

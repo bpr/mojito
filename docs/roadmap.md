@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3633**.
+Next free ID: **R3634**.
 
 ## Ordered Work
 
@@ -757,6 +757,45 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Found while landing R799 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3633 `mojito compile` has no `--sanitize address`, so nothing
+  reports a native read of freed memory through a plain `p[]`**
+
+  The pin's `mojo build --sanitize address` stops on such a read with
+  `heap-use-after-free`. An ordinary build checks nothing on either side,
+  which stays as it is (`docs/non-goals.md`, "The native backend does not
+  check a plain `p[]` of a freed pointer").
+  - Probe: `assets/runtime_error/allocation_use_after_dealloc.mojo` prints
+    a value natively, even linked by `write_executable_sanitized`
+    (`crates/mojito-pliron/src/emit.rs`).
+  - Two causes, and the probe is caught only with both fixed (tried by hand
+    on its LLVM text, 2026-12-25).
+  - No function carries LLVM's `sanitize_address` attribute, so clang
+    instruments no generated code. Upstream adds it to every defined
+    function (`attachInstrumentationAttributes`, `ObjectCompiler.cpp`).
+    `stamp_target_attributes`
+    (`crates/mojito-pliron/src/lower/module_env.rs`) is the matching site.
+  - The runtime holds a freed block in its own quarantine (`retire`,
+    `crates/mojito-runtime/src/lib.rs`), so AddressSanitizer never sees the
+    free. A sanitized program must release it at once, as upstream's
+    startup switches to the system allocators
+    (`KGEN_CompilerRT_SetAsanAllocators`).
+  - Prefer a runtime that detects AddressSanitizer itself: a new exported
+    symbol needs an `MJRT_ABI_VERSION` bump, which belongs to R18.
+  - The flag also defines `__SANITIZE_ADDRESS` as `1`, and every other
+    build defines it as `0`. The pin's `std.sys.compile.SanitizeAddress`
+    reads it, and Mojito's library has no such constant yet.
+  - Reject `--sanitize thread`, and the flag on `run`: the pin's `mojo run`
+    accepts it and then fails to link.
+  - The heavy sweeps' sanitized runs share this link, so today they check
+    the runtime's allocations and no generated load or store. Run them
+    once instrumented, and file what they find by cause.
+  - Their runtime-error half expects Mojito's trap and no AddressSanitizer
+    report, so a use after free there needs a new expectation.
+  - Test: the probe, built with the flag, reports `heap-use-after-free`,
+    and a program that frees correctly runs clean.
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R936 A program cannot declare a native root with `@export`**
 
