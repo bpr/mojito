@@ -1548,21 +1548,27 @@ fn write_int_writes_upstreams_pieces() {
 }
 
 #[test]
-fn span_of_list_checks_beside_source_mutation() {
-    // `Span(xs)` names the list itself, as upstream's does, so a structural
-    // mutation of the List while the view is alive is accepted, as at the
-    // pin; reading the view afterwards is undefined there.
+fn span_of_list_stales_at_source_mutation() {
+    // `Span(xs)` carries the list's interior origin, as upstream's does, so
+    // a structural mutation of the List invalidates the view, as at the pin.
     let src = "def main():\n    var xs: List[Int] = [1, 2, 3]\n    var sp = Span(xs)\n    xs.append(4)\n    print(sp[0])\n";
-    assert!(checks_ok(src));
+    let err = run_compiled(src).expect_err("a use of the stale view rejects");
+    assert!(
+        err.contains("use of invalidated interior reference 'xs[\"element\"]'"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
-fn span_subslice_keeps_the_source_borrowed() {
-    // A sub-span carries the same loan as its parent view: it keeps the
-    // source alive, and a mutation of the source beside it is accepted, as
-    // at the pin.
+fn span_subslice_stales_at_source_mutation() {
+    // A sub-span carries the same loan as its parent view: a mutation of
+    // the source invalidates it, as at the pin.
     let src = "def main():\n    var xs: List[Int] = [1, 2, 3, 4]\n    var sub = Span(xs)[1:3]\n    xs.append(5)\n    print(sub[0])\n";
-    assert!(checks_ok(src));
+    let err = run_compiled(src).expect_err("a use of the stale view rejects");
+    assert!(
+        err.contains("use of invalidated interior reference 'xs[\"element\"]'"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -1928,51 +1934,42 @@ fn container_family_owning_apis_execute() {
 fn annotated_local_origin_arguments_are_demands_on_the_initializer() {
     // An explicit origin argument in a `var` annotation is a demand on the
     // initializer and on every later assignment, not just validated and
-    // erased: a local place cannot satisfy `ImmStaticOrigin`, and
-    // `origin_of(xs)` rejects a value that borrows a different list. A view
+    // erased: a local place cannot satisfy `ImmStaticOrigin`, and the
+    // interior of `xs` rejects a value that borrows a different list. A view
     // of the named place, a `Span(xs)` construction, a sub-view, a call
     // returning a view of the place, and a literal view (borrowing nothing)
     // satisfy them.
-    let ok_src = "def view(ref xs: List[Int]) -> Span[Int, origin_of(xs)]:\n    return Span(xs)\n\ndef main():\n    var xs: List[Int] = [1, 2, 3]\n    var a: Span[Int, origin_of(xs)] = xs\n    var b: Span[Int, origin_of(xs)] = Span(xs)\n    var lit: StringSpan[ImmStaticOrigin] = \"abc\"\n    print(a[0], b[2], lit)\n    a = xs\n    a = a[1:3]\n    b = view(xs)\n    lit = \"def\"\n    print(a[0], b[2], lit)\n";
+    let ok_src = "def view(ref xs: List[Int]) -> Span[Int, origin_of(xs)._get_owned_interior[\"element\"]]:\n    return Span(xs)\n\ndef main():\n    var xs: List[Int] = [1, 2, 3]\n    var a: Span[Int, origin_of(xs)._get_owned_interior[\"element\"]] = xs\n    var b: Span[Int, origin_of(xs)._get_owned_interior[\"element\"]] = Span(xs)\n    var lit: StringSpan[ImmStaticOrigin] = \"abc\"\n    print(a[0], b[2], lit)\n    a = xs\n    a = a[1:3]\n    b = view(xs)\n    lit = \"def\"\n    print(a[0], b[2], lit)\n";
     assert_eq!(parity(ok_src), "1 3 abc\n2 3 def\n");
-    for (src, expected) in [
-        (
-            "def main():\n    var xs: List[Int] = [1]\n    var ys: List[Int] = [2]\n    var v: Span[Int, origin_of(xs)] = xs\n    v = ys\n    print(v[0])\n",
-            "assignment to 'v'",
-        ),
-        (
-            "def main():\n    var v: StringSpan[ImmStaticOrigin] = \"lit\"\n    var s = String(\"abc\")\n    v = s\n    print(v)\n",
-            "cannot satisfy ImmStaticOrigin",
-        ),
-        (
-            "def main():\n    var s = String(\"hi\")\n    var w: StringSpan[ImmStaticOrigin] = s\n    print(w)\n",
-            "cannot satisfy ImmStaticOrigin",
-        ),
-        (
-            "def main():\n    var xs: List[Int] = [1]\n    var v: Span[Int, ImmStaticOrigin] = xs\n    print(v[0])\n",
-            "cannot satisfy ImmStaticOrigin",
-        ),
-        (
-            "def main():\n    var xs: List[Int] = [1]\n    var ys: List[Int] = [2]\n    var v: Span[Int, origin_of(ys)] = xs\n    print(v[0])\n",
-            "borrowing a different place",
-        ),
+    for src in [
+        "def main():\n    var xs: List[Int] = [1]\n    var ys: List[Int] = [2]\n    var v: Span[Int, origin_of(xs)._get_owned_interior[\"element\"]] = xs\n    v = ys\n    print(v[0])\n",
+        "def main():\n    var v: StringSpan[ImmStaticOrigin] = \"lit\"\n    var s = String(\"abc\")\n    v = s\n    print(v)\n",
+        "def main():\n    var s = String(\"hi\")\n    var w: StringSpan[ImmStaticOrigin] = s\n    print(w)\n",
+        "def main():\n    var xs: List[Int] = [1]\n    var v: Span[Int, ImmStaticOrigin] = xs\n    print(v[0])\n",
+        "def main():\n    var xs: List[Int] = [1]\n    var ys: List[Int] = [2]\n    var v: Span[Int, origin_of(ys)] = xs\n    print(v[0])\n",
     ] {
         let err = run_compiled(src).expect_err("annotation origin demand rejects");
-        assert!(err.contains(expected), "unexpected error: {err}");
+        assert!(
+            err.contains("lacking evidence to prove correctness"),
+            "unexpected error: {err}"
+        );
     }
 }
 
 #[test]
-fn span_implicit_conversion_binding_checks_beside_source_mutation() {
+fn span_implicit_conversion_binding_stales_at_source_mutation() {
     // An annotated binding that implicitly converts a List to a Span carries
-    // the same source loan as the explicit `Span(xs)` construction, which
-    // keeps the list alive and excludes nothing, so a structural mutation
-    // while the converted view lives is accepted, as at the pin. The origin
-    // slot is spelled: the pinned upstream also rejects the partial
+    // the same source loan as the explicit `Span(xs)` construction, so a
+    // structural mutation invalidates the converted view, as at the pin. The
+    // origin slot is spelled: the pinned upstream also rejects the partial
     // `Span[Int]` annotation ("failed to infer parameter 'origin'").
     // (Linked stdlib only — Span has no link-free raw-seam twin.)
-    let src = "def main():\n    var xs = List[Int]()\n    xs.append(10)\n    var s: Span[Int, origin_of(xs)] = xs\n    xs.append(20)\n    print(s[0])\n";
-    assert!(checks_ok(src));
+    let src = "def main():\n    var xs = List[Int]()\n    xs.append(10)\n    var s: Span[Int, origin_of(xs)._get_owned_interior[\"element\"]] = xs\n    xs.append(20)\n    print(s[0])\n";
+    let err = run_compiled(src).expect_err("a use of the stale view rejects");
+    assert!(
+        err.contains("use of invalidated interior reference 'xs[\"element\"]'"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -1990,12 +1987,15 @@ fn allocation_tracked_pointer_stales_on_dealloc() {
 }
 
 #[test]
-fn span_iteration_runs_beside_source_mutation() {
-    // Structural mutation of the List during span iteration runs, as at the
-    // pin: the span's whole-place constructor loan keeps the list alive and
-    // excludes nothing, and the iteration covers the span's own length.
+fn span_iteration_stales_at_source_mutation() {
+    // Structural mutation of the List during iteration over a span of it
+    // invalidates the iterator, as at the pin.
     let src = "def main():\n    var xs = List[Int]()\n    xs.append(1)\n    var sp = Span(xs)\n    for x in sp:\n        xs.append(x)\n    print(len(xs))\n";
-    assert_eq!(run_compiled(src).unwrap(), "2\n");
+    let err = run_compiled(src).expect_err("the stale iterator rejects");
+    assert!(
+        err.contains("use of invalidated interior reference 'xs[\"element\"]'"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

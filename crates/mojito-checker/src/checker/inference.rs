@@ -1880,7 +1880,9 @@ impl Checker {
             for (value, element) in values.iter().zip(&expected_elements) {
                 let actual = self.infer_with_expected(value, element, false)?;
                 if !self.value_coerces(&actual, element)
-                    && self.implicit_conversion_target(&actual, element)?.is_none()
+                    && self
+                        .implicit_conversion_target((&actual, Some(value)), element)?
+                        .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
                         expected: element.to_string(),
@@ -2536,7 +2538,7 @@ impl Checker {
                 .filter(|(_, alternative)| {
                     self.value_coerces(&actual, alternative)
                         || self
-                            .implicit_conversion_target(&actual, alternative)
+                            .implicit_conversion_target((&actual, None), alternative)
                             .ok()
                             .flatten()
                             .is_some()

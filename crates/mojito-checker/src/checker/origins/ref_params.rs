@@ -901,6 +901,36 @@ impl Checker {
         }) {
             return None;
         }
+        // A constructor refining `out self` to an interior of its source
+        // names what the result carries in its type.
+        let named: Vec<Origin> = self
+            .fact(&expression.source_span(), |facts| {
+                facts.implicit_conversion.as_ref()
+            })
+            .and_then(|conversion| {
+                mojito_types::types::nominal_parts(&conversion.ty).map(|(_, arguments)| {
+                    arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            mojito_types::types::TyArg::Origin(origin, ..) => {
+                                Some(origin.uncast().clone())
+                            }
+                            _ => None,
+                        })
+                        .filter(|origin| {
+                            matches!(origin, Origin::Place(place)
+                            if place.path.iter().any(|segment| matches!(
+                                segment,
+                                mojito_types::origin::OriginSeg::Interior(_)
+                            )))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        if !named.is_empty() {
+            return Some(named);
+        }
         if let Ok(place) = self.origin_place(expression) {
             return Some(vec![Origin::Place(place)]);
         }

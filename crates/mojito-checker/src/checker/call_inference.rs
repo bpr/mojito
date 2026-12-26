@@ -3235,7 +3235,7 @@ impl Checker {
         let (name, _) = target.kind().as_non_pointer_struct()?;
         let params = &self.structs.get(name)?.params;
         let selected = self
-            .implicit_conversion_constructor(actual, target)
+            .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;
         let Some(id) = selected.borrowed_origin else {
             return Some(selected.constructed).filter(|constructed| {

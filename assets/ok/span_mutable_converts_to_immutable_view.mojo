@@ -16,6 +16,6 @@ def first[o: ImmOrigin](s: Span[Int, o]) -> Int:
 def main():
     var xs: List[Int] = [1, 2, 3]
     var m = Span(xs)
-    var s: Span[Int, ImmOrigin(origin_of(xs))] = m
+    var s: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior["element"])] = m
     var v = V(Span(xs))
     print(first(m), s[1], v.s[2])

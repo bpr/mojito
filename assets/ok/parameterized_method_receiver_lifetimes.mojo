@@ -15,7 +15,7 @@ struct Box(Movable):
     def __deinit__(deinit self):
         print("destroyed", self.name)
 
-    def view[n: Int](self) -> Span[String, origin_of(self.items)]:
+    def view[n: Int](self) -> Span[String, origin_of(self.items)._get_owned_interior["element"]]:
         return Span(self.items)
 
     def named[n: Int](self) -> ref[self.name] String:

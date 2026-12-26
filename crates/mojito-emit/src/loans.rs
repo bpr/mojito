@@ -81,7 +81,9 @@ impl Emitter<'_> {
                 return Ok(loans.clone());
             }
             return match conversion.source {
-                ConversionSource::Borrow { mutable } => self.view_loans(source, mutable),
+                ConversionSource::Borrow { mutable } => {
+                    self.view_loans((source, &conversion.ty), mutable)
+                }
                 _ => self.aggregate_borrows(source),
             };
         }
@@ -532,6 +534,17 @@ impl Emitter<'_> {
             }
             return Ok(loans);
         };
+        // A result type naming interiors of the receiver's own storage names
+        // what it borrows exactly, the field each lies below included.
+        if self.field_path(object)
+            && let Some(ty) = &node.ty
+        {
+            let loans = self.interior_place_loans(ty, false, None);
+            let receiver = self.place(object)?.root;
+            if !loans.is_empty() && loans.iter().all(|loan| loan.place.root == receiver) {
+                return Ok(loans);
+            }
+        }
         let mut loans = self.lent_to_view(object, &named)?;
         for argument in ids_children(expression, args.iter().copied()) {
             let source = self

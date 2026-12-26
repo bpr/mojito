@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3683**.
+Next free ID: **R3686**.
 
 ## Ordered Work
 
@@ -2667,29 +2667,53 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R3641 `Span(list)`, `StringSpan(string)`, and list iterators do not
-  carry the owner's interior origin**
+- [ ] **R3683 A comprehension assigned over its own source runs**
 
-  Since upstream `1ac54ebfd23` and `3d79ce25296` their results name
-  `list["element"]` or `string["bytes"]`, so growing the owner invalidates
-  them. Mojito still gives them the owner's own origin and accepts the later
-  use.
-  - Probe: `var s = Span(l)`, `l.append(4)`, `print(len(s))` is "use of
-    invalidated interior reference 'l["element"]'" at the pin. So are a
-    `StringSpan(s)` read after `s += "d"` and `next(it)` after an `append`.
-  - `var s: Span[Int, origin_of(xs)] = xs` is "lacking evidence to prove
-    correctness" at the pin. The annotation must drop the origin or name the
-    interior one, which R1153 also needs.
-  - The signatures to change are `Span`'s list initializer, `StringSpan`'s
-    `String` initializer, and `List`'s `__iter__` family.
-  - The `ledgered` rows of `conformance/assets-mojo-rejects.tsv` that cite
-    this entry are fixtures to respell. `span_of_list_survives_clear.mojo`
-    moves to `assets/ownership_error`.
-  - The `conformance/cases.tsv` cases `static-call-origin-application` and
-    `type-receiver-instance-call` are `mojito-only` until then.
-  - Found at the 2026-12-25 re-pin.
+  `values = [v + 1 for v in values]` is "use of invalidated interior
+  reference 'values["element"]'" at the pin, whose destination is initialized
+  before the comprehension runs. Mojito builds the list first and stores it
+  after, so the program prints its length.
+  - Upstream pins the rejection in `comprehension_reassign`
+    (`Mojo/stdlib/test/collections/compile_fail/list_interior_origin_invalidation.mojo`)
+    and tracks it as its own issue, MOCO-5404.
+  - Lever: `crates/mojito-emit/src/comprehensions.rs`, which would build the
+    result in the assigned place as the pin does. The new value then replaces
+    the old one before the iterator reads it.
+  - Found while landing R3641 (2026-12-26).
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3684 Reading a field that names no origin is rejected on a stale
+  view**
+
+  `print(s.n)` over a user view with an `Int` field `n` runs at the pin after
+  the viewed list grows, since only the field that names the origin is stale.
+  Mojito reports "use of invalidated interior reference 'l["element"]'".
+  - Probe: `struct V[mut: Bool, //, o: Origin[mut=mut]]` holding `p:
+    Pointer[Int, Self.o]` and `n: Int`, built as `V(l.unsafe_ptr(), 7)`, then
+    `l.append(4)` and `print(s.n)`. The pin prints 7.
+  - Cause unverified: the interior check of `check-lifetimes` appears to read
+    the loans of the whole variable, not those of the field the use names.
+  - Found while landing R3641 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3685 `type_of` over a call that borrows a parameter is rejected in a
+  signature**
+
+  `def f(l: List[Int]) -> type_of(Span(l))` stops with "failed to infer
+  parameter 'origin_of(_mlir_origin)'". The pin runs it.
+  - Probe: `def h(ref l: List[Int]) -> type_of(l.__reversed__())` stops with
+    "no overload matches the supplied arguments", as does its form generic
+    over the element type.
+  - A call that borrows nothing (`type_of(l.copy())`) runs.
+  - Cause unverified: a parameter appears to lend no place while its
+    signature resolves, so a `ref` binder of the call stays unsolved.
+  - On landing, `reversed` over a `List` (`stdlib/std/builtin/reversed.mojo`)
+    takes upstream's result type, `type_of(value.__reversed__())`.
+  - Found while landing R3641 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3642 A `var` pattern binding does not move out of a nested tuple, a
   struct field, or a union payload**
@@ -3314,16 +3338,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R355 A view element moved by `Tuple.reverse` or `Tuple.concat`
   loses its loan on the storage it views**
 
-  Problem: `var t = Tuple(StringSpan(s), 1)` then `var r = t.reverse()` and
-  `print(r[0], r[1])` stops in the VM with "use after Pointer deallocation",
-  where the pin prints `1 hello`.
-  - The result carries no loan on `s`, so `s` is destroyed at its own last
-    use, before the result is read.
+  Problem: `var t = Tuple(Span(xs), 1)`, `var r = t.reverse()`,
+  `xs.append(3)`, then `print(len(r[1]))` runs, where the pin reports "use of
+  invalidated interior reference 'xs["element"]'".
   - The transforms write their named result through pointers, which records
-    no origin for the caller to keep.
-  - Before the transforms were declared in Mojo the same program was
-    rejected with a type mismatch on the result.
-  - Reading `t[0]` without a transform prints.
+    no origin for the caller to keep, so the result carries no loan on `xs`.
+  - The result's type names the origin, and `Emitter::method_loans`
+    (`crates/mojito-emit/src/loans.rs`) reads only the type of a method that
+    records a view result.
+  - Without the append the program prints, as at the pin.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -9834,34 +9857,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2977 Appending to a `List` inside a `for` over it is rejected,
-  where the pin runs it**
-
-  `var values: List[Int] = [1, 2, 3]` iterated by `for value in values:`
-  with `values.append(5)` in the body is rejected with "use of invalidated
-  interior reference 'values["element"]'". The pin runs it and prints 5
-  after two appends.
-  - Cause: the bundled `_ListIter.__next__` returns
-    `ref[Self.origin._get_owned_interior["element"]]`, where the pin's
-    returns `ref[Self.origin]`, so the append invalidates the loop's
-    element reference.
-  - Lever: `stdlib/std/collections/list.mojo`, as `Span` was moved to
-    `ref[Self.origin]` in `stdlib/std/span.mojo`.
-  - Found in the 2026-12-08 origins gate triage.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2978 Building a `Span` over a list inside a `for ref` over it is
-  rejected, where the pin runs it**
-
-  `for ref x in xs: var v = Span(xs); print(x, len(v))` over a
-  `List[Int]` is rejected with "use of invalidated interior reference
-  'xs["element"]'". The pin prints each element beside 3.
-  - Mojito treats the `Span(xs)` construction as a write to `xs`.
-  - Found in the 2026-12-08 origins gate triage.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2979 Returning `xs.__iter__()` as `T.IteratorType[o]` over
   `ref[o] xs` is rejected, where the pin accepts it**
 
@@ -10135,6 +10130,10 @@ Track: `divergences`.
     argument solves.
   - A bare `StringSpan` parameter declares a `mut`/origin binder pair,
     where the pin's declares one `ImmOrigin` binder.
+  - Probe: `var u: StringSpan[origin_of(t)._get_owned_interior["bytes"]] = t`
+    over a `var t` runs at the pin and is "type mismatch for variable 'u'"
+    here, since the slot's `mut` is `True`.
+  - The `rebind` in the bundled `String` initializer goes with the parameter.
   - Upstream's `StringSpan` stores one `_slice: Span[Byte, origin]` field
     and carries `@__transparent_wrapper`; the bundled one stores a pointer
     and a length, so it cannot, and `inline_cost` prices creating one
@@ -10240,6 +10239,10 @@ Track: `divergences`.
   - `assets/type_error/refined_out_self_overload_on_result.mojo` pins the
     old rejection, and `conformance/assets-mojo-errors.tsv` carries it as
     `divergence`.
+  - Probe: upstream's second `String` initializer of `StringSpan`, `(out self:
+    StaticString, ref[ImmStaticOrigin] value: String)`, which cannot be added
+    beside the one the bundled library has. Until then `StringSpan(S)` over a
+    `comptime` `String` runs here, where the pin rejects it.
   - On the fix, move the fixture to `assets/ok` and drop its ledger row.
   - Found at the 2026-11-01 re-pin.
   - Depends on nothing.
@@ -10804,22 +10807,6 @@ Track: `divergences`.
     mk(ref b: Box) -> View[origin_of(b)]`) is rejected as at the pin.
   - Probe: the program above, which should fail to check.
   - Found while landing R1805 (2026-11-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1153 An owned-interior origin converts to its base origin**
-
-  Problem: a value over `origin_of(xs)._get_owned_interior["element"]`
-  converts silently to the same type over `origin_of(xs)`, where the pin
-  rejects the conversion ("cannot implicitly convert 'Span[Int,
-  origin_of(xs["element"])]' value to 'Span[Int, origin_of(xs)]'").
-  - Probe: `conformance/probes/list_slice_returned_as_whole_origin.mojo`,
-    a `List` slice returned as `Span[Int, origin_of(xs)]`.
-  - Probe: `conformance/probes/string_view_returned_as_whole_origin.mojo`,
-    `s.rstrip()` returned as `StringSlice[origin_of(s)]`.
-  - Not root-caused: `Origin::coerces_to` itself keeps the interior path
-    (`mojito-types/src/origin.rs`), so the acceptance lies elsewhere.
-  - Found while landing R190 (2026-10-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15098,6 +15085,9 @@ follow-ups the landed producer stages filed come last.
     with no later use of `d` stops with "invalid reference projection
     Field("_len") on <moved>", where the same `for` statement runs: the
     comprehension's temporary view does not keep `d` alive.
+  - Probe: `var z = [x for x in iter(s)]` over a `var s: List[String]` with
+    no later use of `s` stops with "use after Pointer deallocation" for the
+    same reason, as do `reversed(s)`, `s.__iter__()`, and `Span(s)`.
   - Found while landing R1138 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.

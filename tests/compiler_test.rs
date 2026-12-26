@@ -3379,13 +3379,13 @@ fn assert_defs_served_by_template(source: &str, output: &str, served: &[&str]) {
 #[test]
 fn bundled_def_over_loan_carrying_argument_keeps_its_template() {
     // A bundled generic `def` called with a loan-carrying type argument
-    // (`alloc(Layout[Span[Int, origin_of(xs)]](...))`) is served by its
-    // template, as a user function's call is. `first_or` iterates its
+    // (`alloc(Layout[Span[Int, origin_of(xs["element"])]](...))`) is served by
+    // its template, as a user function's call is. `first_or` iterates its
     // parameter in place, and the step it resolves copies the element out.
     // The list is a read parameter, so the pointer and the span written
     // through it do not alias.
     assert_defs_served_by_template(
-        "from std.memory import Layout, dealloc\nfrom std.algorithms import first_or\n\ndef run(xs: List[Int]):\n    var a = alloc(Layout[Span[Int, origin_of(xs)]](count=2))\n    var p = a.unsafe_ptr()\n    p.unsafe_offset(0).unsafe_write(Span(xs))\n    print(len(p[0]))\n    dealloc(a^)\n    var l = List[Span[Int, origin_of(xs)]]()\n    l.append(Span(xs))\n    print(first_or(l, Span(xs))[2])\n    print(xs[0])\n\ndef main():\n    run([1, 2, 3])\n",
+        "from std.memory import Layout, dealloc\nfrom std.algorithms import first_or\n\ndef run(xs: List[Int]):\n    var a = alloc(Layout[Span[Int, origin_of(xs)._get_owned_interior[\"element\"]]](count=2))\n    var p = a.unsafe_ptr()\n    p.unsafe_offset(0).unsafe_write(Span(xs))\n    print(len(p[0]))\n    dealloc(a^)\n    var l = List[Span[Int, origin_of(xs)._get_owned_interior[\"element\"]]]()\n    l.append(Span(xs))\n    print(first_or(l, Span(xs))[2])\n    print(xs[0])\n\ndef main():\n    run([1, 2, 3])\n",
         "3\n3\n1\n",
         &[
             "__module$std$memory$alloc$alloc",
@@ -3504,7 +3504,7 @@ fn template_symbolic_store_keeps_a_latent_transfer_for_its_instances() {
     // nothing. The lists are read parameters, so the cell and the span put
     // into it do not alias.
     assert_entry_output(
-        "struct Cell[T: Copyable & Deinitable](Movable):\n    var item: Self.T\n\n    def __init__(out self, var first: Self.T):\n        self.item = first^\n\n    def put(mut self, var value: Self.T):\n        self.item = value^\n\n\ndef run(xs: List[Int], ys: List[Int]):\n    var c = Cell[Span[Int, origin_of(xs, ys)]](Span(ys))\n    var n = Cell[Int](1)\n    c.put(Span(xs))\n    n.put(2)\n    print(len(c.item), c.item[1], n.item)\n\n\ndef main():\n    run([1, 2, 3], [4, 5, 6])\n",
+        "struct Cell[T: Copyable & Deinitable](Movable):\n    var item: Self.T\n\n    def __init__(out self, var first: Self.T):\n        self.item = first^\n\n    def put(mut self, var value: Self.T):\n        self.item = value^\n\n\ndef run(xs: List[Int], ys: List[Int]):\n    var c = Cell[Span[Int, origin_of(xs, ys)._get_owned_interior[\"element\"]]](Span(ys))\n    var n = Cell[Int](1)\n    c.put(Span(xs))\n    n.put(2)\n    print(len(c.item), c.item[1], n.item)\n\n\ndef main():\n    run([1, 2, 3], [4, 5, 6])\n",
         "3 2 2\n",
     );
 }

@@ -10,8 +10,9 @@
 # `IteratorType[iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]]`
 # with `__iter__(ref self) -> Self.IteratorType[origin_of(self)]`. Every
 # bundled borrowed iterator borrows its source through a parametric-mut origin
-# and yields element references declared at `_get_owned_interior["element"]`
-# granularity (`Array`'s, at its source's own origin, as upstream's),
+# and yields element references at `_get_owned_interior["element"]`
+# granularity (`List`'s iterator is itself at that interior, and `Array`'s
+# yields at its source's own origin, as upstream's),
 # resolved to the source's mutability at each loop site; mapping
 # mutation during iteration lazily invalidates the iteration generation, and
 # `keys`/`values`/`items` return self-iterable, non-indexable borrowing

@@ -25,10 +25,10 @@ def pick[T: Copyable](items: List[T], default: T) -> T:
 
 def main():
     var xs: List[Int] = [1, 2, 3]
-    var b = Bag[Span[Int, origin_of(xs)]]()
+    var b = Bag[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     b.push(Span(xs))
     b.push(Span(xs))
-    var l = List[Span[Int, origin_of(xs)]]()
+    var l = List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     l.append(Span(xs))
     print(b.count(), len(l), pick(l, Span(xs))[2])
     xs[0] = 7

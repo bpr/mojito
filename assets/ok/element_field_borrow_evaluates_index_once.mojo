@@ -8,7 +8,7 @@ struct Row(Copyable):
     var name: String
     var cells: List[Int]
 
-    def view(ref self) -> Span[Int, origin_of(self.cells)]:
+    def view(ref self) -> Span[Int, origin_of(self.cells)._get_owned_interior["element"]]:
         return Span(self.cells)
 
 
@@ -28,7 +28,7 @@ def first(s: StringSpan[_]) -> StringSpan[s.origin]:
     return s
 
 
-def whole(ref s: String) -> StringSpan[origin_of(s)]:
+def whole(ref s: String) -> StringSpan[origin_of(s)._get_owned_interior["bytes"]]:
     return StringSpan(s)
 
 

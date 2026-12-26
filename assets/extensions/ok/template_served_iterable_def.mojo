@@ -2,7 +2,7 @@
 # place: `for item in items` borrows a named source of a parameter type as it
 # borrows a nominal one, so the template destroys nothing it does not own.
 # The elaborator instantiates the template where a call binds a loan-carrying
-# argument (`List[Span[Int, origin_of(xs)]]`) or reaches it from a
+# argument (`List[Span[Int, origin_of(xs["element"])]]`) or reaches it from a
 # template-served method (`Shelf[Int].first`), and the iterator step it
 # resolves copies the element out of the reference the step returns.
 # A body that names `C.Element` where its signature does not (`count`,
@@ -48,20 +48,20 @@ def copies[C: Iterable](items: C) -> Int:
 
 
 def counted(xs: List[Int]):
-    var spans = List[Span[Int, origin_of(xs)]]()
+    var spans = List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     spans.append(Span(xs))
     spans.append(Span(xs))
     print(count(spans), copies(spans), len(spans))
-    var nested = List[List[Span[Int, origin_of(xs)]]]()
+    var nested = List[List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]]()
     nested.append(spans.copy())
     print(count(nested), copies(nested))
-    var keyed = Dict[Int, Span[Int, origin_of(xs)]]()
+    var keyed = Dict[Int, Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     keyed[4] = Span(xs)
     print(count(keyed))
 
 
 def picked(xs: List[Int]):
-    var spans = List[Span[Int, origin_of(xs)]]()
+    var spans = List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     spans.append(Span(xs))
     var fallback = Span(xs)
     print(len(pick(spans, fallback)), first_or(spans, fallback)[2])

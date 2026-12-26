@@ -9,9 +9,9 @@ def gather[
 
 
 def count(xs: List[Int], ys: List[Int]) -> Int:
-    var inner = List[Span[Int, origin_of(xs)]]()
+    var inner = List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     inner.append(Span(xs))
-    var out = List[Span[Int, origin_of(xs)]]()
+    var out = List[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     gather(Span(ys), Span(inner), out)
     return len(out) * 10 + out[0][0]
 

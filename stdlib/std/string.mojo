@@ -1399,9 +1399,8 @@ struct String(
         return GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]](self._interior_slice())
 
     # The strip family returns views borrowing this String's owned bytes
-    # (`_get_owned_interior["bytes"]`, upstream's origin), so a call assigned
-    # straight back over the String is rejected while a plain `StringSpan(s)`
-    # view of it is not.
+    # (`_get_owned_interior["bytes"]`), as a plain `StringSpan(s)` view does, so
+    # a call assigned straight back over the String is rejected.
     def strip(self) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).strip()
 
@@ -1808,23 +1807,29 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     Writable,
 ):
     comptime Immutable = StringSpan[ImmOrigin(Self.origin)]
-    var _data: Pointer[Byte, Self.origin._get_owned_interior["bytes"]]
+    var _data: Pointer[Byte, Self.origin]
     var _size: Int
 
     # The empty view, over the empty literal's bytes.
     @inline(.always)
     def __init__(out self):
-        self._data = Pointer[Byte, origin._get_owned_interior["bytes"]](
+        self._data = Pointer[Byte, Self.origin](
             _mlir_value="".ptr()._mlir_value
         )
         self._size = 0
 
+    # Upstream's initializer, whose result is always immutable. The `rebind`
+    # is for this struct's `mut` parameter, which upstream's has not (R1916).
     @implicit
-    def __init__(out self, ref [Self.origin] src: String):
-        self._data = src.unsafe_ptr().unsafe_origin_cast[
-            origin._get_owned_interior["bytes"]
-        ]()
-        self._size = src.byte_length()
+    def __init__[
+        string_origin: Origin, //
+    ](
+        ref[string_origin] value: String,
+        out self: StringSpan[
+            ImmOrigin(string_origin._get_owned_interior["bytes"])
+        ],
+    ):
+        self = rebind[type_of(self)](StringSpan(unsafe_from_utf8=value.as_bytes()))
 
     # Upstream's implicit immutable view of any string span (upstream:
     # `other: StringSpan, out self: StringSpan[ImmOrigin(other.origin)]`).
@@ -1848,9 +1853,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         Safety:
             `unsafe_from_utf8` MUST be valid UTF-8 encoded data.
         """
-        self._data = unsafe_from_utf8.unsafe_ptr().unsafe_origin_cast[
-            origin._get_owned_interior["bytes"]
-        ]()
+        self._data = unsafe_from_utf8.unsafe_ptr()
         self._size = unsafe_from_utf8.__len__()
 
     # Upstream's `!kgen.string` initializer, which takes the address
@@ -2251,7 +2254,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     @inline(.always)
     def as_bytes(self) -> Span[Byte, Self.origin]:
         return Span[Byte, Self.origin](
-            unsafe_ptr=self._data.unsafe_origin_cast[Self.origin](), length=self._size
+            unsafe_ptr=self._data, length=self._size
         )
 
     @inline(.always)
@@ -3202,10 +3205,8 @@ def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
 # `StringSpan`, so `String.as_c_string_span()` names the view without
 # importing `std.ffi`, which imports this module and re-exports
 # `CStringSpan` under upstream's path; `c_char` is spelled `Int8`.
-# A span's pointer names the span's element interior, where upstream's names
-# its origin, so the initializers from a span cast it back. `__eq__` and
-# `__ne__` take `Self`, where upstream's also compare a view of another
-# origin: the two overloads would share one overload key (R105).
+# `__eq__` and `__ne__` take `Self`, where upstream's also compare a view of
+# another origin: the two overloads would share one overload key (R105).
 # Omitted: the `UnsafeNicheable` conformance with `niche_count` (R942),
 # and `as_unsafe_any_origin` (R2384).
 @inline(.always)
@@ -3242,21 +3243,12 @@ struct CStringSpan[origin: ImmOrigin](
     @inline(.always)
     def __init__(out self, span: StringSpan[Self.origin]) raises:
         _validate_bytes(span.as_bytes())
-        self._data = (
-            span.as_bytes()
-            .unsafe_ptr()
-            .unsafe_bitcast[Int8]()
-            .unsafe_origin_cast[Self.origin]()
-        )
+        self._data = span.as_bytes().unsafe_ptr().unsafe_bitcast[Int8]()
 
     @inline(.always)
     def __init__(out self, span: Span[Byte, Self.origin]) raises:
         _validate_bytes(span)
-        self._data = (
-            span.unsafe_ptr()
-            .unsafe_bitcast[Int8]()
-            .unsafe_origin_cast[Self.origin]()
-        )
+        self._data = span.unsafe_ptr().unsafe_bitcast[Int8]()
 
     @inline(.always)
     def __eq__(self, rhs: Self) -> Bool:

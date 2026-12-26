@@ -13,7 +13,7 @@ struct Point(Copyable, Movable):
 def main():
     var xs: List[Int] = [1, 2, 3]
     var span = Span(xs)
-    print(Span[Int, origin_of(xs)].__len__(span))
+    print(Span[Int, origin_of(xs)._get_owned_interior["element"]].__len__(span))
     print(List[Int].__len__(xs))
     var p = Point(3, 4)
     print(Point.norm1(p))

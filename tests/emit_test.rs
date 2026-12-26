@@ -2778,7 +2778,7 @@ struct Box(Movable):
         self.name = \"n\"
         self.other = \"o\"
 
-    def view[n: Int](self) -> Span[String, origin_of(self.items)]:
+    def view[n: Int](self) -> Span[String, origin_of(self.items)._get_owned_interior[\"element\"]]:
         return Span(self.items)
 
     def named[n: Int](ref self) -> ref[self.name] String:
@@ -2975,15 +2975,15 @@ def fill[T: Copyable & Deinitable](mut b: Bag[T], var value: T):
 
 def filled() -> Int:
     var xs = List[Int]()
-    var b = Bag[Span[Int, ImmOrigin(origin_of(xs))]]()
-    var p: Span[Int, ImmOrigin(origin_of(xs))] = Span(xs)
+    var b = Bag[Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])]]()
+    var p: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])] = Span(xs)
     fill(b, p)
     return 1
 
 def pushed() -> Int:
     var xs = List[Int]()
-    var b = Bag[Span[Int, ImmOrigin(origin_of(xs))]]()
-    var p: Span[Int, ImmOrigin(origin_of(xs))] = Span(xs)
+    var b = Bag[Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])]]()
+    var p: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])] = Span(xs)
     b.push(p)
     b.push(p)
     return 1

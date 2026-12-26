@@ -45,7 +45,7 @@ def main():
     var u = View.make(z)
     print(u.r[])
     var xs: List[Int] = [1, 2, 3]
-    var s = Span[Int, origin_of(xs)](xs)
+    var s = Span[Int, origin_of(xs)._get_owned_interior["element"]](xs)
     print(len(s))
     var t = 4
     print(Tally.peek(t))

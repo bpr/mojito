@@ -31,8 +31,8 @@ point, as upstream's toolchain does.
   Indexing is by-reference `__getitem__` only (no `__setitem__`, matching
   upstream Array); `__len__` returns the comptime `length`, while the private
   `_size` field exists so the owned iterator can neutralize the source's
-  destructor. Borrowed iteration mirrors `_ListIter` (`_ArrayIter` holds
-  `ref[origin] Array[T, length]`); owned iteration moves the buffer
+  destructor. Borrowed iteration is `_ArrayIter`, which holds a
+  `Pointer` to the array; owned iteration moves the buffer
   into `_ArrayOwnedIter`, whose methods are where-gated so the `T: AnyType`
   template stays checkable.
 - `std/collections/list.mojo` — a generic, growable `List[T]` backed by a
@@ -41,9 +41,11 @@ point, as upstream's toolchain does.
   (`__getitem__`/`__setitem__`), `__len__`, and the iterator protocol
   (`__iter__(ref self)` → a borrowing
   `_ListIter[mut: Bool, //, T, origin: Origin[mut=mut]]`, named as at the pin
-  so `it.mut` and `it.origin` read, holding `ref[origin] List[T]`, whose
-  typed-raising `__next__` yields `ref[origin] T` element references; the iterator's `__len__`
-  serves `len()` and never drives a loop). Exhaustion raises `StopIteration`. Growth
+  so `it.mut` and `it.origin` read, over upstream's fields: an index, the
+  element pointer, and the length, forward or backward by its `forward`
+  parameter, which `__reversed__` sets to `False`. Its origin is the list's
+  `element` interior, and its typed-raising `__next__` yields `ref[origin] T`
+  element references). Exhaustion raises `StopIteration`. Growth
   reallocs the buffer. `_get_copy(index)` is a library-private, non-overloaded
   value accessor used by nested collection implementations until a
   reference-returning subscript can retain its full selected-call contract as a
@@ -214,7 +216,8 @@ point, as upstream's toolchain does.
   `__iter__(ref self) -> Self.IteratorType[origin_of(self)]`; the bundled
   member templates stay origin-erased; every bundled borrowed iterator carries
   its origin as an erased struct parameter, borrows its source, and yields
-  element references declared at `_get_owned_interior["element"]` granularity,
+  element references at `_get_owned_interior["element"]` granularity (a list's
+  iterator is itself at that interior, as upstream's is),
   resolved to the source's mutability at each loop site. Mapping mutation
   during iteration is lazily rejected; view iterators snapshot at the call.
 - `std/format/__init__.mojo` — upstream's `Writer` and `Writable` traits:
@@ -304,9 +307,9 @@ point, as upstream's toolchain does.
   `__rmod__`, and `__imod__` bodies.
 - `std/span.mojo` — the prelude-exported borrowed view `Span[mut: Bool, //,
   T: AnyType, origin: Origin[mut=mut]]` (upstream's bound): a multi-element origin-bearing
-  pointer (`Pointer[T, origin._get_owned_interior["element"]]`) plus a
-  length, constructed from `ref [origin] list: List[T]` so the source stays
-  lent while any copy of the view lives. Element access is a reference
+  pointer (`Pointer[T, origin]`) plus a length. The list initializer builds
+  a span at the list's `element` interior, so a mutation of the list
+  invalidates every copy of the view. Element access is a reference
   result with abort bounds; the strict `ContiguousSlice` overload returns a
   sub-view; there is no strided slicing. It is `Boolable`, `Sized`, and
   conditionally `Writable` and `Equatable`, with `==`/`!=` (upstream's

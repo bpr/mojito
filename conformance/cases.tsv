@@ -396,12 +396,12 @@ pack-named-repr	run	conformance/fixtures/pack_named_repr.mojo
 joint-map	run	assets/ok/joint_map.mojo
 bound-generic-write-to	run	assets/ok/bound_generic_write_to.mojo
 reversed-list	run	assets/ok/reversed_list.mojo
-static-call-origin-application	mojito-only	assets/ok/static_call_origin_application.mojo
+static-call-origin-application	run	assets/ok/static_call_origin_application.mojo
 pointer-origin-field-inference	run	assets/ok/pointer_origin_field_inference.mojo
 untracked-pointer-field-tracked-argument	reject	assets/type_error/untracked_pointer_field_tracked_argument.mojo
 optional-raising-subscript	run	assets/ok/optional_raising_subscript.mojo
 tuple-array-defaultable	run	assets/ok/tuple_array_defaultable.mojo
-type-receiver-instance-call	mojito-only	assets/ok/type_receiver_instance_call.mojo
+type-receiver-instance-call	run	assets/ok/type_receiver_instance_call.mojo
 method-value-parameter-binding	run	assets/ok/method_value_parameter_binding.mojo
 call-temporary-ref-receiver	run	assets/ok/call_temporary_ref_receiver.mojo
 write-repr-to-bounded	run	conformance/fixtures/write_repr_to_bounded.mojo

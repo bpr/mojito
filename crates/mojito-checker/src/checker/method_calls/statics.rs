@@ -159,7 +159,19 @@ impl Checker {
                         })
                         .collect::<Vec<_>>()
                 };
-                name == expected_name && type_args(actual_args) == type_args(expected_args)
+                name == expected_name
+                    && type_args(actual_args) == type_args(expected_args)
+                    && actual_args
+                        .iter()
+                        .zip(expected_args)
+                        .all(|pair| match pair {
+                            (TyArg::Origin(actual, ..), TyArg::Origin(expected, ..)) => {
+                                matches!(expected, mojito_types::origin::Origin::Unbound)
+                                    || actual.coerces_to(expected)
+                                    || super::super::origins::is_immutable_cast_of(expected, actual)
+                            }
+                            _ => true,
+                        })
             }
             _ => false,
         };

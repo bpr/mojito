@@ -41,10 +41,10 @@ struct Cell[T: Copyable & Deinitable](Movable):
 
 def main():
     var xs: List[Int] = [1, 2, 3]
-    var s = Span[Int, origin_of(xs)](xs)
+    var s = Span[Int, origin_of(xs)._get_owned_interior["element"]](xs)
     print(s[1], len(s))
     var ys: List[String] = ["a", "b"]
-    var t = Span[String, origin_of(ys)](ys)
+    var t = Span[String, origin_of(ys)._get_owned_interior["element"]](ys)
     print(t[0], len(t))
     var a = Array[Int, 3](fill=0)
     a[1] = 5

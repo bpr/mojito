@@ -19,7 +19,7 @@ def take[T: Copyable & Deinitable](var m: Maybe[T]) -> Int:
 
 def run(xs: List[Int]):
     print(take(Maybe(Span(xs))))
-    var l = List[Maybe[Span[Int, origin_of(xs)]]]()
+    var l = List[Maybe[Span[Int, origin_of(xs)._get_owned_interior["element"]]]]()
     l.append(Maybe(Span(xs)))
     print(l[0].count())
 

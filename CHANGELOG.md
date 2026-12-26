@@ -14,6 +14,24 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- `Span(list)`, `StringSpan(string)`, and list iterators carry the owner's
+  interior origin, as at the pin (R3641): a use of one after `l.append(4)`,
+  `s += "d"`, or an assignment over the owner is "use of invalidated interior
+  reference 'l["element"]'". `List.__iter__` and `reversed(list)` return
+  upstream's `_ListIter`, whose `forward` parameter replaces
+  `_ListReversedIter`, and `Span` and `StringSpan` store a pointer at their own
+  origin. An annotation leaves the origin to `_` or names the interior.
+
+- An owned interior does not convert to its owner's origin (R1153): `var s:
+  Span[Int, origin_of(xs)] = xs` is "lacking evidence to prove correctness",
+  and returning `xs[1:3]` as `Span[Int, origin_of(xs)]`, or calling
+  `Span[Int, origin_of(xs)].__len__(Span(xs))`, is rejected.
+
+- An `@implicit` initializer may bind its `ref` argument to an origin binder of
+  its own and refine `out self` to an interior of it, as `Span`'s list
+  initializer does. Conversions through one are selected by the source's place,
+  and a `mut=` the target leaves open takes the mutability the source lends.
+
 - A `read` argument borrowed in a register aliases no `mut` one, as at the pin
   (R3644): `v *= v` and `take(t[0], t)` over a `Tuple[Int, Int]` run. The rule
   is the parameter's declared type's: register-passable with a trivial

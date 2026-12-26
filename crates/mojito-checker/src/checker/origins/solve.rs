@@ -48,7 +48,7 @@ impl Checker {
         found: &Ty,
         declared: &Ty,
     ) -> Result<Ty, TypeError> {
-        use mojito_types::origin::{Origin, OriginSeg};
+        use mojito_types::origin::Origin;
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
             return Ok(found.clone());
         };
@@ -66,16 +66,10 @@ impl Checker {
         // element projection converts to its holder's origin, as upstream's
         // `OriginType::covers` walks them — or when both name the same
         // receiver or parameter storage itself: one symbolically, the
-        // other as its place, or the bound through the storage's owned
-        // interior regions.
+        // other as its place. An owned interior of that storage is another
+        // origin, which does not fit its owner's.
         let self_owner = frame.and_then(|frame| frame.self_owner);
         let is_param_owner = |root| frame.is_some_and(|frame| frame.param_owners.contains(&root));
-        let interior_only = |place: &mojito_types::origin::OriginPlace| {
-            place
-                .path
-                .iter()
-                .all(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
-        };
         let receiver = self_owner.map(|root| {
             Origin::Place(mojito_types::origin::OriginPlace {
                 root,
@@ -95,19 +89,17 @@ impl Checker {
             actual.coerces_to(bound)
                 || match (actual.uncast(), bound.uncast()) {
                     (Origin::Place(place), Origin::SelfParam) => {
-                        interior_only(place) && self_owner == Some(place.root)
+                        place.path.is_empty() && self_owner == Some(place.root)
                     }
                     (Origin::Place(place), Origin::Param(_)) => {
-                        interior_only(place) && is_param_owner(place.root)
+                        place.path.is_empty() && is_param_owner(place.root)
                     }
-                    (Origin::Place(place), Origin::Place(bound)) => {
-                        interior_only(place) && bound.root == place.root && interior_only(bound)
-                    }
+                    (Origin::Place(place), Origin::Place(bound)) => place == bound,
                     (Origin::SelfParam, Origin::Place(bound)) => {
-                        interior_only(bound) && self_owner == Some(bound.root)
+                        bound.path.is_empty() && self_owner == Some(bound.root)
                     }
                     (Origin::Param(_), Origin::Place(bound)) => {
-                        interior_only(bound) && is_param_owner(bound.root)
+                        bound.path.is_empty() && is_param_owner(bound.root)
                     }
                     _ => false,
                 }

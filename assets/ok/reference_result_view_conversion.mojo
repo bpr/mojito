@@ -28,10 +28,10 @@ def main():
     print(width(pick(t)))
     out += pick(t)
     print(out)
-    var view: StringSpan[origin_of(p.name)] = p.name_ref()
+    var view: StringSpan[ImmOrigin(origin_of(p.name)._get_owned_interior["bytes"])] = p.name_ref()
     print(view)
     var xs = [String("ab"), String("cde")]
-    var element: StringSpan[origin_of(xs)] = xs[1]
+    var element: StringSpan[_] = xs[1]
     print(element)
     var q = P("ab")
     for _ in range(2):

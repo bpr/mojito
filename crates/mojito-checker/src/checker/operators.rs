@@ -466,7 +466,8 @@ impl Checker {
         if matches!(to.kind(), TyKind::Param { .. }) {
             return Ok(from == to);
         }
-        Ok(self.value_coerces(from, to) || self.implicit_conversion_target(from, to)?.is_some())
+        Ok(self.value_coerces(from, to)
+            || self.implicit_conversion_target((from, None), to)?.is_some())
     }
 
     /// The type a merged value of `ty` materializes to: its

@@ -62,7 +62,7 @@ def main():
     var bs: List[Byte] = [1, 2]
     spans(bs)
     spans(Span(bs))
-    spans(Span[Byte, ImmOrigin(origin_of(bs))](bs))
+    spans(Span[Byte, ImmOrigin(origin_of(bs)._get_owned_interior["element"])](bs))
     var xs: List[Int] = [1, 2, 3]
     print(viewed(V[Int, origin_of(xs)](xs)), viewed(V[Int, ImmOrigin(origin_of(xs))](xs)))
     print(viewed(xs))

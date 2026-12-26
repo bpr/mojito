@@ -78,9 +78,9 @@ def join(a: Int, sep: StringSpan = "--") -> Int:
 # `StaticString`, and the default `sep: StringSpan = "--"` applies its checked
 # conversion, never the parameter type's unbound `StringSpan[?, _]`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "conversions"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S:Local\([0-9]+\)]], Origin>
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<MutCast<Interior<[[S:Local\([0-9]+\)]], Known("bytes")> : lit.origin <Known(false)>>, Origin>
 # CHECK-SAME: , Origin<[[S]], Origin>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(<lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<[[S]], Origin>, Origin<[[S]], Origin>] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<MutCast<Interior<[[S]], Known("bytes")> : lit.origin <Known(false)>>, Origin>, Origin<MutCast<Interior<[[S]], Known("bytes")> : lit.origin <Known(false)>>, Origin>] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>, Val(<kgen.string {{ *}}| Constant(KgenString("xy"))>)] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>, Val(<kgen.string {{ *}}| Constant(KgenString("--"))>)] : kgen.generator

@@ -54,7 +54,7 @@ def main():
     print(F(s=bs).mutable())
     print(read_only(bs))
     print(len(G(bs).s))
-    print(len(F[origin_of(bs)](bs).s))
+    print(len(F[origin_of(bs)._get_owned_interior["element"]](bs).s))
     var text = String("hello")
     var p = P(7, text)
     print(p.tag, p.s)

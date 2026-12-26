@@ -2268,11 +2268,11 @@ impl Checker {
     /// (temporary-origin inference).
     fn implicit_conversion_target(
         &self,
-        from: &Ty,
+        source: (&Ty, Option<&Expr>),
         to: &Ty,
     ) -> Result<Option<(String, Option<bool>)>, TypeError> {
         Ok(self
-            .implicit_conversion_constructor(from, to)?
+            .probe(|| self.source_conversion_constructor(source, to))?
             .map(|selected| (selected.target, selected.source_borrow)))
     }
 
@@ -2473,7 +2473,7 @@ impl Checker {
         if refinement.len() != target.len() || binders.len() != target.len() {
             return to.clone();
         }
-        let arguments = refinement
+        let mut arguments: Vec<TyArg> = refinement
             .iter()
             .zip(binders.iter())
             .zip(target.iter())
@@ -2488,6 +2488,24 @@ impl Checker {
                 _ => argument.clone(),
             })
             .collect();
+        // A `mut=` slot the target leaves open takes the mutability the
+        // source lends the initializer's own `ref` binder.
+        if let Some((_, id)) = declarations::own_reference_binder(sig)
+            && let Some(lent) =
+                origins.bound_mutability(id, &|owner| self.owner_reference_mutability(owner))
+            && let Some(origin) = origins.tail(id)
+        {
+            let params = self
+                .structs
+                .get(name)
+                .map_or_default(|info| info.params.as_slice());
+            for (decl, argument) in params.iter().zip(&mut arguments) {
+                if argument.is_unsolved() && decl.is_origin_mutability_binder(params) {
+                    *argument =
+                        TyArg::expr(self.origin_mutability_slot(decl, &origin, Some(&lent)));
+                }
+            }
+        }
         TyKind::Struct(SymbolRef::new(name), arguments).into()
     }
 
@@ -2541,6 +2559,7 @@ impl Checker {
                             origins.tail(id)
                         });
                         solved.coerces_to(target)
+                            || origins::is_immutable_cast_of(target, &solved)
                             || slot_mutability(index).is_some_and(|mutable| {
                                 matches!(
                                     &solved,
@@ -2606,7 +2625,7 @@ impl Checker {
                             declarations::refinement_admits(
                                 refined,
                                 &instance,
-                                &sig.decls(),
+                                &sig.declared,
                                 &origins::declared_origin_binders(&sig.declared)
                                     .collect::<Vec<_>>(),
                                 to,
@@ -2639,7 +2658,10 @@ impl Checker {
                     .ok()?,
                 };
                 let parameter = origins.substitute(&parameter);
-                if !self.solved_refinement_is(name, sig, &origins, to) {
+                // Selected from the type alone, the source lends no place an
+                // own binder's refinement could be judged at.
+                let judged = source.is_some() || declarations::own_reference_binder(sig).is_none();
+                if judged && !self.solved_refinement_is(name, sig, &origins, to) {
                     return None;
                 }
                 let own_mutabilities = self.own_origin_mutabilities(&sig.declared, &origins);
@@ -2656,6 +2678,13 @@ impl Checker {
                             .bound_mutability(id, &|owner| self.owner_reference_mutability(owner))?
                             .known()
                     });
+                // An own binder at a `mut=` the target fixes at `True` takes
+                // no place that lends less than a mutable reference.
+                let own_mutable =
+                    declarations::own_reference_binder_is_mutable(sig, &info.params, args);
+                if own_mutable && lent_mutable == Some(false) {
+                    return None;
+                }
                 let own = (
                     own_arguments,
                     own_mutabilities,
@@ -2966,6 +2995,14 @@ impl Checker {
         }
         let Some(selected) = self.source_conversion_constructor((from, Some(expression)), to)?
         else {
+            // The type alone converts: its own binder's place is what the
+            // target's origin refuses.
+            if self.implicit_conversion_constructor(from, to)?.is_some() {
+                return Err(TypeError::BadCall {
+                    func: "__init__".to_string(),
+                    reason: "lacking evidence to prove correctness".to_string(),
+                });
+            }
             return Ok(false);
         };
         self.record_selected_conversion(expression, from, selected, to)?;

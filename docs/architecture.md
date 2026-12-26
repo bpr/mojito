@@ -2526,12 +2526,9 @@ dunder. The builtin `String(view)` conversion lets its arguments anchor like a
 plain call, because its result is a fresh owned string carrying no loans, and a
 call temporary at a place-retaining argument slot, which has no place to
 retain, anchors through the same `temporary_operand` decision. A binding's
-argument anchors stay live through its store, so assigning a call straight back
-to the local a temporary view argument borrows (`head = f(head[byte=1:4])`) is
-an ownership conflict, as upstream rejects it. Upstream keys that rejection on
-the argument's owned-interior origin rather than on temporary lifetime, so it
-also rejects a named view and accepts a plain-origin one (`s =
-f(StringSpan(s))`); the roadmap tracks both gaps. An argument anchored inside
+argument anchors stay live through its store. A call assigned over the place
+its argument borrows (`head = f(head[byte=1:4])`) builds its result in a
+temporary, unless the result cannot be moved. An argument anchored inside
 an expression region (an `or`/`and` operand, a ternary arm, a comparison chain
 link, a comprehension body) ends in that region (`Emitter::region`), as
 upstream's temporary dies in the region that makes it. A tuple unpack gives
@@ -2737,7 +2734,8 @@ it from `o`'s type), a construction's struct origins from the instance it
 builds (a struct's raw binder at its sibling's origin there too, and in every
 placed instance and `Self`, `ParamDecl::place_raw_origins`), an implicit
 conversion's struct prefix from the instance its constructor builds (its
-refined `out self` under the own solution, a view source's place,
+refined `out self` under the own solution, a view source's place, a `mut=`
+slot the target leaves open at the mutability the source lends,
 `Checker::conversion_constructed`), a converted default's the application its
 conversion recorded (`CheckedConst::Construct::instantiated_args`), which each
 call substitutes its bindings into, a mutability the caller's binders decide as
@@ -4913,12 +4911,16 @@ aggregate-origin walks. A loan names an origin and borrows nothing
 exclusively, as upstream's references do: reads, stores, mutating calls,
 and a `for ref` loop over the source coexist with a live view, and only
 the end of the owner's value (a move, a destruction) conflicts with it. A
-view whose type names an owned interior (`xs[:]` is a `Span` over
-`origin_of(xs)._get_owned_interior["element"]`, `s.strip()` a slice over
-`s["bytes"]`) lends that interior instead, which a structural mutation of
-the source stales. A local annotated with an explicit origin
-argument (`var v: Span[Int, origin_of(xs)]`) keeps that demand for every
-later assignment, not only its initializer.
+view whose type names an owned interior (`Span(xs)`, `iter(xs)`, and `xs[:]`
+over `origin_of(xs)._get_owned_interior["element"]`, `StringSpan(s)` and
+`s.strip()` over `s["bytes"]`) lends that interior instead, which a
+structural mutation of the source stales; an implicit conversion to such a
+view and a method returning one lend it by the same type
+(`Emitter::interior_place_loans`), a field's interior (`h.xs["element"]`)
+included. The interior is another origin than its owner's, so the one does
+not convert to the other. A local annotated with an explicit origin argument
+(`var v: Span[Int, origin_of(xs)._get_owned_interior["element"]]`) keeps that
+demand for every later assignment, not only its initializer.
 
 The **conservative subtree form** (`origin._subtree`, current Mojo's
 experimental `Origin._subtree`) is a third origin shape beside precise places

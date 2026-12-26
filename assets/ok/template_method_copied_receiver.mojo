@@ -40,9 +40,9 @@ def main():
     print(numbers.replaced(5).value, words.replaced("q").value)
     print(numbers.trimmed().size, words.trimmed().size)
     var xs: List[Int] = [1, 2, 3, 4]
-    var ys: Span[Int, origin_of(xs)] = xs
+    var ys: Span[Int, origin_of(xs)._get_owned_interior["element"]] = xs
     var middle = ys[1:3]
     var ws: List[String] = ["a", "b", "c"]
-    var vs: Span[String, origin_of(ws)] = ws
+    var vs: Span[String, origin_of(ws)._get_owned_interior["element"]] = ws
     var tail = vs[1:]
     print(len(middle), middle[0], middle[1], len(tail), tail[0])

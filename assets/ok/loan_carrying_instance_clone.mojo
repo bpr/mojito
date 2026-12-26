@@ -1,12 +1,12 @@
 # An instance of a user template whose argument carries a loan
-# (`Bag[Span[Int, origin_of(xs)]]`) clones its methods: each origin slot of the
-# argument becomes an origin binder the clone declares and infers per call
-# from its receiver and arguments, so one clone serves every origin of that
-# shape. The clone derives its facts from the checked template, replaying the
-# template's transfers on its own bindings: the `var value` moved into
-# `self.items` keeps its source, since the binding may still carry a loan
-# (`docs/notes/instantiation-from-template.md`, obligation 14). A generic
-# `def` over the same argument clones the same way.
+# (`Bag[Span[Int, origin_of(xs["element"])]]`) clones its methods: each
+# origin slot of the argument becomes an origin binder the clone declares and
+# infers per call from its receiver and arguments, so one clone serves every
+# origin of that shape. The clone derives its facts from the checked
+# template, replaying the template's transfers on its own bindings: the `var
+# value` moved into `self.items` keeps its source, since the binding may
+# still carry a loan (`docs/notes/instantiation-from-template.md`, obligation
+# 14). A generic `def` over the same argument clones the same way.
 struct Bag[T: Copyable & Deinitable](Movable):
     var items: List[Self.T]
 
@@ -42,13 +42,13 @@ def first[T: Copyable](items: List[T]) -> T:
 
 
 def total(xs: List[Int], ys: List[Int]) -> Int:
-    var from_xs = Bag[Span[Int, origin_of(xs)]]()
+    var from_xs = Bag[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     var view = Span(xs)
     from_xs.push(view)
     from_xs.push_held(Span(xs))
-    var from_ys = Bag[Span[Int, origin_of(ys)]]()
+    var from_ys = Bag[Span[Int, origin_of(ys)._get_owned_interior["element"]]]()
     from_ys.push(Span(ys))
-    var shelf = Shelf[Span[Int, origin_of(xs)]]()
+    var shelf = Shelf[Span[Int, origin_of(xs)._get_owned_interior["element"]]]()
     shelf.put(view)
     var picked = from_xs.get(1)
     var head = first(from_ys.items)

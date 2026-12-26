@@ -59,7 +59,7 @@ The other language changes:
   An enum is always `Equatable` and `Hashable` and never `Comparable`
   (R3656), and matching goes through one trait, `EnumLike` (R3657).
 - `Span(list)`, `StringSpan(string)`, and list iterators carry interior
-  origins, so growing the owner invalidates them (R3641).
+  origins, so growing the owner invalidates them, as in Mojito since R3641.
 - A `var` pattern binding moves out of nested tuples, struct fields, and
   union payloads (R3642), and a guard may not mutate the subject (R3645).
 - A call's result may be assigned over the place its argument views, as in

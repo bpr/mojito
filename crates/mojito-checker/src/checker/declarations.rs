@@ -512,6 +512,53 @@ pub(super) fn own_reference_binder(
     }
 }
 
+/// Whether `target`, the arguments of the instance a conversion through
+/// `sig` builds, fixes at `True` the mutability of the own origin binder
+/// `sig`'s `ref` parameter names ([`own_reference_binder`]): the binder's
+/// `mut=` is the struct's own (`o: Origin[mut=Self.mut]`), or one the
+/// refined `out self` puts in the struct's slot.
+pub(super) fn own_reference_binder_is_mutable(
+    sig: &MethodSig,
+    params: &[ParamDecl],
+    target: &[TyArg],
+) -> bool {
+    let Some(mutability) = own_reference_binder(sig).and_then(|(_, id)| {
+        sig.declared.iter().find_map(|decl| match decl {
+            ParamDecl::Origin {
+                origin,
+                mutability: mojito_types::types::OriginMutability::Binder(binder),
+                ..
+            } if *origin == id => Some(&binder.id),
+            _ => None,
+        })
+    }) else {
+        return false;
+    };
+    let refinement = sig
+        .refined_self
+        .as_ref()
+        .and_then(mojito_types::types::nominal_parts)
+        .map_or_default(|(_, arguments)| arguments.into_owned());
+    params
+        .iter()
+        .zip(target)
+        .enumerate()
+        .any(|(slot, (decl, argument))| {
+            let names_binder = || {
+                refinement
+                    .get(slot)
+                    .and_then(TyArg::as_residual)
+                    .is_some_and(|value| {
+                        value
+                            .free_parameters()
+                            .iter()
+                            .any(|reference| reference.id == *mutability)
+                    })
+            };
+            argument.as_bool() == Some(true) && (decl.id() == mutability || names_binder())
+        })
+}
+
 /// Why a construction selected no constructor: the availability clause of a
 /// candidate the arguments would have selected, a candidate's failed
 /// binding, or a bare miss.
@@ -4727,7 +4774,8 @@ impl Checker {
                             matches!(pty.kind(), TyKind::Param { .. })
                                 && mojito_types::types::simd_shape(&actual).is_some(),
                         );
-                        let Some(cost) = self.construction_argument_cost(&actual, &expected)?
+                        let Some(cost) =
+                            self.construction_argument_cost((&actual, bound[index].0), &expected)?
                         else {
                             ok = false;
                             break;
@@ -6500,7 +6548,7 @@ impl Checker {
     /// winning; `None` when the argument does not convert.
     fn construction_argument_cost(
         &self,
-        actual: &Ty,
+        (actual, argument): (&Ty, &Expr),
         expected: &Ty,
     ) -> Result<Option<usize>, TypeError> {
         // A conditional type the scope's assumptions refine costs what its
@@ -6508,7 +6556,7 @@ impl Checker {
         if !self.coerces_by_origins(actual, expected)
             && let Some((actual, expected)) = self.refined_conversion(actual, expected)
         {
-            return self.construction_argument_cost(&actual, &expected);
+            return self.construction_argument_cost((&actual, argument), &expected);
         }
         if self.coerces_by_origins(actual, expected) {
             return Ok(Some(if actual == expected {
@@ -6521,7 +6569,7 @@ impl Checker {
             return Ok(Some(0));
         }
         Ok(self
-            .implicit_conversion_target(actual, expected)?
+            .implicit_conversion_target((actual, Some(argument)), expected)?
             .map(|_| 2 * CONVERSION_UNIT))
     }
 

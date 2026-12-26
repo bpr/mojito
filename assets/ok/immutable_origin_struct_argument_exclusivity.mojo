@@ -14,7 +14,7 @@ struct Bag[T: Copyable & Deinitable](Movable):
 
 def main():
     var xs: List[Int] = [1, 2, 3]
-    var b = Bag[Span[Int, ImmOrigin(origin_of(xs))]]()
-    var s: Span[Int, ImmOrigin(origin_of(xs))] = Span(xs)
+    var b = Bag[Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior["element"])]]()
+    var s: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior["element"])] = Span(xs)
     b.push(s)
     print(len(b.items), b.items[0][1])

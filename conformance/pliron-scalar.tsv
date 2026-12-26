@@ -399,6 +399,7 @@ assets/ok/construction_union_origin_mut_write.mojo	-	ineligible	no-scalar-entry-
 assets/ok/construction_union_origin_view.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/construction_unread_struct_parameter_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constructor_overload_shortest_signature.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/constructor_own_origin_binder_interior.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constructor_read_temporary_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constructor_reads_no_struct_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/consuming_receiver_view_temporary.mojo	-	ineligible	no-scalar-entry-shape
@@ -1605,10 +1606,10 @@ assets/ok/span_element_implicit_string_slice_conversion.mojo	-	ineligible	no-sca
 assets/ok/span_from_array.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_generic_free_def_view.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_implicit_from_list.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/span_interior_origin_spellings.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_iteration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_move_use.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_mutable_converts_to_immutable_view.mojo	-	ineligible	no-scalar-entry-shape
-assets/ok/span_of_list_survives_clear.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_over_temporary_immutable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_parameter_from_list_display.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_pointer_construction.mojo	-	ineligible	no-scalar-entry-shape

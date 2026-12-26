@@ -400,6 +400,7 @@ assets/ok/construction_union_origin_mut_write.mojo	main	exe-differential	sanitiz
 assets/ok/construction_union_origin_view.mojo	main	exe-differential	sanitized
 assets/ok/construction_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/constructor_overload_shortest_signature.mojo	main	exe-differential	sanitized
+assets/ok/constructor_own_origin_binder_interior.mojo	main	exe-differential	sanitized
 assets/ok/constructor_read_temporary_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/constructor_reads_no_struct_parameter.mojo	main	exe-differential	sanitized
 assets/ok/consuming_receiver_view_temporary.mojo	main	exe-differential	sanitized
@@ -1606,10 +1607,10 @@ assets/ok/span_element_implicit_string_slice_conversion.mojo	main	exe-differenti
 assets/ok/span_from_array.mojo	main	exe-differential	sanitized
 assets/ok/span_generic_free_def_view.mojo	main	exe-differential	sanitized
 assets/ok/span_implicit_from_list.mojo	main	exe-differential	sanitized
+assets/ok/span_interior_origin_spellings.mojo	main	exe-differential	sanitized
 assets/ok/span_iteration.mojo	main	exe-differential	sanitized
 assets/ok/span_move_use.mojo	main	exe-differential	sanitized
 assets/ok/span_mutable_converts_to_immutable_view.mojo	main	exe-differential	sanitized
-assets/ok/span_of_list_survives_clear.mojo	main	exe-differential	sanitized
 assets/ok/span_over_temporary_immutable.mojo	main	exe-differential	sanitized
 assets/ok/span_parameter_from_list_display.mojo	main	exe-differential	sanitized
 assets/ok/span_pointer_construction.mojo	main	exe-differential	sanitized

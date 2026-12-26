@@ -303,13 +303,55 @@ impl Emitter<'_> {
     /// bound it. A source naming no place is refused.
     pub fn view_loans(
         &mut self,
-        source: &HirExpr,
+        (source, built): (&HirExpr, &Ty),
         mutable: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if !self.names_place(source) {
             return self.refuse("bind.conversion_borrow");
         }
-        self.storage_loans(source, mutable, false)
+        let loans = self.storage_loans(source, mutable, false)?;
+        let source = loans.first().map(|loan| loan.place.clone());
+        let interiors = self.interior_place_loans(built, mutable, source.as_ref());
+        Ok(if interiors.is_empty() {
+            loans
+        } else {
+            interiors
+        })
+    }
+
+    /// The loans on the interior places the origins of view type `built`
+    /// name, reborrowed through `source`; none when it names no interior.
+    pub fn interior_place_loans(
+        &mut self,
+        built: &Ty,
+        mutable: bool,
+        source: Option<&mojito_ir::place::Place>,
+    ) -> Vec<PlaceLoan> {
+        let mut interiors = Vec::new();
+        for named in mojito_ir::origin_loans::construction_origin_places(built)
+            .map_or_default(|(named, _)| named)
+        {
+            let interior = named
+                .0
+                .path
+                .iter()
+                .any(|segment| matches!(segment, mojito_types::origin::OriginSeg::Interior(_)));
+            if interior && !interiors.contains(&named) {
+                interiors.push(named);
+            }
+        }
+        interiors
+            .into_iter()
+            .flat_map(|(place, cast)| {
+                mojito_ir::origin_loans::pointer_place_loan(
+                    (&mut self.owner_slots, &self.slot_tys),
+                    &place,
+                    cast.unwrap_or(mutable),
+                    source.cloned(),
+                    true,
+                )
+            })
+            .collect()
     }
 
     /// The temporary `value`, operand `expression`, bound to a hidden
@@ -783,7 +825,7 @@ impl Emitter<'_> {
             (edge.as_ref(), None),
         )?;
         let loans = if self.names_place(source) {
-            self.view_loans(source, mutable)?
+            self.view_loans((source, &conversion.ty), mutable)?
         } else if let Some(handle) = place.through {
             self.aggregate_loans
                 .get(&handle)

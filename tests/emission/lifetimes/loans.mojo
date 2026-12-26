@@ -300,7 +300,7 @@ def short_circuit_argument(p: String, n: Int) -> Bool:
 # CHECK: [[XS:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"xs"
 # CHECK: [[SP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"sp"
 # CHECK: [[IT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"it"
-# CHECK: mojito.loans_establish ([[IT]], [[XS]]{{.*}}, [[SP]]) {{.*}}<false, {{[^<]*}}Some(lit.struct <"Span"{{.*}}Absent, Absent>], Absent>]
+# CHECK: mojito.loans_establish ([[IT]], [[XS]]{{.*}}, [[SP]], {{.*}}<false, {{[^<]*}}Some(lit.struct <"Span"{{.*}}Absent, Absent>], Absent>]
 def stored_iterator():
     var xs: List[Int] = [1, 2, 3]
     var sp = Span(xs)

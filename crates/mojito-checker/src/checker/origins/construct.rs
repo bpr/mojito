@@ -104,6 +104,16 @@ impl SuppliedOrigins<'_> {
     }
 }
 
+/// Whether `target` is the `ImmOrigin` cast of `origin`, which an immutable
+/// slot takes `origin` as.
+pub(in crate::checker) fn is_immutable_cast_of(target: &Origin, origin: &Origin) -> bool {
+    matches!(
+        target,
+        Origin::MutCast(base, mojito_types::types::LitOriginMut::Known(false))
+            if origin.coerces_to(base)
+    )
+}
+
 /// The origin binders `decls`, a callee's whole declared list, declares
 /// for its call to bind from the arguments: every `Origin` binder, and
 /// every `OriginSet` one, which an argument whose type names it binds.
@@ -896,6 +906,23 @@ impl Checker {
                 explicit,
                 &mut bindings,
             )?;
+            // A `ref[o]` parameter naming the initializer's own origin
+            // binder lends it the argument's place, which `out self` may
+            // refine the struct's own binder over.
+            if let Some(id) = sig
+                .ref_params
+                .get(*index)
+                .and_then(Option::as_ref)
+                .and_then(|signature| match signature.origin {
+                    mojito_types::origin::SigOrigin::Bound(Origin::Param(id)) => Some(id),
+                    _ => None,
+                })
+                .filter(|id| declared_origin_binders(&sig.declared).any(|own| own == *id))
+                && let Some((actual, _)) = self.reference_argument(expression)
+            {
+                bindings
+                    .bind_origin(id, &actual, || conflicting_binding(struct_name, parameter))?;
+            }
             // A `ref [Self.o]` parameter binds its binder to the argument's
             // origin: a reference-valued place (a `ref [o]` parameter of the
             // enclosing signature) carries its declared origin, any other
@@ -1059,6 +1086,15 @@ impl Checker {
                     origin,
                     mojito_types::types::LitOriginMut::Known(mutable),
                 ));
+            }
+            // An applied `ImmOrigin(o)` takes the refinement's `o` as that
+            // cast, whatever the refined `mut=` slot is spelled over.
+            if let Some(applied) = application
+                .origins
+                .iter()
+                .find(|applied| applied.id == *id && is_immutable_cast_of(&applied.origin, &origin))
+            {
+                origin = applied.origin.clone();
             }
             let conflict = || conflicting_binding(struct_name, decl.name());
             if application

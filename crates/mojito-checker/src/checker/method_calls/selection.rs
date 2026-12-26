@@ -589,7 +589,7 @@ impl Checker {
             if !binds
                 && (literal
                     || self
-                        .implicit_conversion_target(&actual, &params[index])?
+                        .implicit_conversion_target((&actual, Some(expression)), &params[index])?
                         .is_none())
             {
                 return Err(TypeError::TypeMismatch {
@@ -659,7 +659,7 @@ impl Checker {
                 let actual = self.infer_with_expected(&args[position], expected, false)?;
                 if !self.coerces_by_origins(&actual, expected)
                     && self
-                        .implicit_conversion_target(&actual, expected)?
+                        .implicit_conversion_target((&actual, Some(&args[position])), expected)?
                         .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
@@ -686,7 +686,9 @@ impl Checker {
                 let expression = &kwargs[position].value;
                 let actual = self.infer(expression)?;
                 if !self.value_coerces(&actual, element)
-                    && self.implicit_conversion_target(&actual, element)?.is_none()
+                    && self
+                        .implicit_conversion_target((&actual, Some(expression)), element)?
+                        .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
                         expected: element.to_string(),

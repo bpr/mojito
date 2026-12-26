@@ -63,7 +63,7 @@ struct Cells(Movable):
     def __deinit__(deinit self):
         print("del cells")
 
-    def __rsub__(self, k: Int) -> Span[Int, origin_of(self.cells)]:
+    def __rsub__(self, k: Int) -> Span[Int, origin_of(self.cells)._get_owned_interior["element"]]:
         return Span(self.cells)
 
 

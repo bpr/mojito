@@ -2265,7 +2265,7 @@ impl Checker {
                 };
                 let converts = self.value_coerces(&found, parameter)
                     || self
-                        .implicit_conversion_target(&found, parameter)?
+                        .implicit_conversion_target((&found, *operand), parameter)?
                         .is_some();
                 cost = cost
                     .filter(|_| converts)

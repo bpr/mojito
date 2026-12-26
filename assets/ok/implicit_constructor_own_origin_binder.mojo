@@ -23,5 +23,5 @@ def main():
     print(w.p[])
     var xs: List[Int] = [1, 2, 3]
     var s = Span(xs)
-    var t: Span[Int, ImmOrigin(origin_of(xs))] = Span(s)
+    var t: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior["element"])] = Span(s)
     print(len(t), t[2])

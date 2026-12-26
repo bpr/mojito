@@ -30,6 +30,6 @@ def main():
     print(make().s, make().direction())
     print(make_backward().s, make_backward().direction())
     var t = String("xy")
-    var w = W[ImmOrigin(origin_of(t))](StringSpan(t))
+    var w = W[ImmOrigin(origin_of(t)._get_owned_interior["bytes"])](StringSpan(t))
     print(w.s, w.direction())
     print(f[ImmStaticOrigin, 3]())

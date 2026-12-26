@@ -1,4 +1,4 @@
-# expect: failed to infer parameter
+# expect: no constructor overload matches
 # An initializer's `Span[Byte, Self.o]` parameter over `o: MutOrigin`
 # takes no read parameter's `List`: its conversion is immutable.
 struct K[o: MutOrigin]:

@@ -1,11 +1,11 @@
 # A generic `def` whose loan-carrying type argument reaches only its result
-# (`unsafe_alloc[Span[Int, origin_of(xs)]](n)`, a user `make[T](n) ->
-# Pointer[T, MutUntrackedOrigin]`) is cloned: each origin slot of the argument
-# becomes an explicit origin binder of the clone, which the call supplies
-# from its own application. An explicit origin argument binds the origin
-# slots of the callee's result type too (`slots[origin_of(xs)](n)`). The
-# list is a read parameter, so its origin is immutable and a pointer and the
-# span written through it do not alias.
+# (`unsafe_alloc[Span[Int, origin_of(xs["element"])]](n)`, a user `make[T](n)
+# -> Pointer[T, MutUntrackedOrigin]`) is cloned: each origin slot of the
+# argument becomes an explicit origin binder of the clone, which the call
+# supplies from its own application. An explicit origin argument binds the
+# origin slots of the callee's result type too (`slots[o](n)`).
+# The list is a read parameter, so its origin is immutable and a pointer and
+# the span written through it do not alias.
 from std.memory.alloc import unsafe_alloc
 
 
@@ -18,20 +18,20 @@ def slots[o: ImmOrigin](n: Int) -> Pointer[Span[Int, o], MutUntrackedOrigin]:
 
 
 def run(xs: List[Int]):
-    var p = unsafe_alloc[Span[Int, origin_of(xs)]](2)
+    var p = unsafe_alloc[Span[Int, origin_of(xs)._get_owned_interior["element"]]](2)
     p.unsafe_offset(0).unsafe_write(Span(xs))
     p.unsafe_offset(1).unsafe_write(Span(xs))
-    print(len(p[0]), p[1][2])
+    print(len(p[]), p.unsafe_offset(1)[][2])
     p.unsafe_free()
 
-    var q = make[Span[Int, origin_of(xs)]](1)
+    var q = make[Span[Int, origin_of(xs)._get_owned_interior["element"]]](1)
     q.unsafe_write(Span(xs))
-    print(q[0][1])
+    print(q[][1])
     q.unsafe_free()
 
-    var r = slots[origin_of(xs)](1)
+    var r = slots[origin_of(xs)._get_owned_interior["element"]](1)
     r.unsafe_write(Span(xs))
-    print(r[0][0])
+    print(r[][0])
     r.unsafe_free()
     print(xs[2])
 

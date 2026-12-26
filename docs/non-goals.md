@@ -254,9 +254,8 @@ since 2026-09-09, ran a second representation of stored references beside
 `Pointer` through the checker, the IR, ownership analysis, and both backends.
 
 - The bundled iterators that held a `ref` source (`_ListIter`,
-  `_ListReversedIter`, `_OptionalIter`, `_ArrayIter`, `_TakeDictEntryIter`)
-  hold a `Pointer` built by `Pointer(to=self)`, as upstream's `_ArrayIter`
-  does.
+  `_OptionalIter`, `_ArrayIter`, `_TakeDictEntryIter`) hold a `Pointer`, as
+  upstream's do.
 - The extension's 117 fixtures and the tests built on them were deleted.
   The `pointer_field_*` fixtures in the ordinary folders cover the `Pointer`
   spelling.

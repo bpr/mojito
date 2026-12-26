@@ -1,8 +1,8 @@
 # Each instance's constructor has its own native symbol: an instance over a
 # generic instance (`Bag[List[Int]]`), a variadic initializer keyed by each
 # call's element count (`Pack(1, 2)` beside `Pack(1, 2, 3)`), and an instance
-# over a loan-carrying argument (`Bag[Span[Int, origin_of(xs)]]`), whose
-# constructor is cloned per instance like any other.
+# over a loan-carrying argument (`Bag[Span[Int, origin_of(xs["element"])]]`),
+# whose constructor is cloned per instance like any other.
 struct Bag[T: Copyable & Deinitable](Movable):
     var item: Self.T
     var items: List[Self.T]
@@ -25,8 +25,8 @@ struct Pack[T: Copyable & Deinitable](Movable):
 
 
 def spans(mut xs: List[Int], mut ys: List[Int]) -> Int:
-    var a = Bag[Span[Int, origin_of(xs)]](Span(xs))
-    var b = Bag[Span[Int, origin_of(ys)]](Span(ys))
+    var a = Bag[Span[Int, origin_of(xs)._get_owned_interior["element"]]](Span(xs))
+    var b = Bag[Span[Int, origin_of(ys)._get_owned_interior["element"]]](Span(ys))
     return len(a.item) + len(b.item)
 
 

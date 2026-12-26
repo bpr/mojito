@@ -27,76 +27,58 @@ from std.os import abort
 from std.format.repr import repr
 
 
-@fieldwise_init
 struct _ListIter[
-    mut: Bool, //, T: AnyType, origin: Origin[mut=mut]
+    mut: Bool,
+    //,
+    T: AnyType,
+    origin: Origin[mut=mut],
+    forward: Bool = True,
 ](Copyable, Iterator where conforms_to(T, Copyable)):
     comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = Self
 
-    var src: Pointer[List[Self.T], Self.origin]
-    var index: Int
+    var _index: Int
+    var _data: Pointer[Self.T, Self.origin]
+    var _length: Int
 
-    # Kept as an optimization hint and compatibility API.  Exhaustion is
-    # reported by StopIteration, not by the old HasNext/length sentinel.
-    def __len__(self) -> Int:
-        return len(self.src[]) - self.index
+    @inline(.always)
+    def __init__(
+        out self, index: Int, data: Pointer[Self.T, Self.origin], length: Int
+    ):
+        self._index = index
+        self._data = data
+        self._length = length
+
+    @inline(.always)
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return Self(self._index, self._data, self._length)
+
+    def __next__(mut self) raises StopIteration -> ref[
+        Self.origin
+    ] Self.T where conforms_to(Self.T, Copyable):
+        comptime if Self.forward:
+            if self._index >= self._length:
+                raise StopIteration()
+            self._index += 1
+            return self._data.unsafe_offset(self._index - 1)[]
+        else:
+            if self._index <= 0:
+                raise StopIteration()
+            self._index -= 1
+            return self._data.unsafe_offset(self._index)[]
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        var n = self.__len__()
-        return (n, {n})
+        var iter_len: Int
 
-    # The iterator iterates itself (upstream's `IteratorType = Self`): a
-    # stored iterator drives a loop directly.
-    @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
+        comptime if Self.forward:
+            iter_len = self._length - self._index
+        else:
+            iter_len = self._index
 
-    def __next__(mut self) raises StopIteration -> ref[
-        Self.origin._get_owned_interior["element"]
-    ] Self.T where conforms_to(Self.T, Copyable):
-        if self.index >= len(self.src[]):
-            raise StopIteration()
-        var r = self.index
-        self.index += 1
-        return self.src[][r]
-
-# The borrowed back-to-front iterator `reversed(list)` returns: `_ListIter`'s
-# shape with the index counting down. It iterates itself so a temporary
-# (`for x in reversed(xs)`) drives a loop directly.
-@fieldwise_init
-struct _ListReversedIter[
-    mut: Bool, //, T: AnyType, origin: Origin[mut=mut]
-](Copyable, Iterator where conforms_to(T, Copyable)):
-    comptime Element = Self.T
-    comptime IteratorType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = Self
-
-    var src: Pointer[List[Self.T], Self.origin]
-    var remaining: Int
-
-    def __len__(self) -> Int:
-        return self.remaining
-
-    @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
-        var n = self.__len__()
-        return (n, {n})
-
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
-
-    def __next__(mut self) raises StopIteration -> ref[
-        Self.origin._get_owned_interior["element"]
-    ] Self.T where conforms_to(Self.T, Copyable):
-        if self.remaining <= 0:
-            raise StopIteration()
-        self.remaining -= 1
-        return self.src[][self.remaining]
+        return (iter_len, {iter_len})
 
 # The consuming iterator `List.__iter__(var self)` returns: it holds the
 # drained `List` itself and moves elements out of its buffer by index. Its
@@ -163,13 +145,10 @@ struct List[T: AnyType](
     comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _ListIter[Self.T, iterable_origin]
+    ] = _ListIter[Self.T, Self._InteriorOrigin[iterable_origin], True]
     comptime IteratorOwnedType: Iterator where conforms_to(
         Self.T, Deinitable & Movable
     ) = _ListIterOwned[Self.T]
-    comptime ReversedIterType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _ListReversedIter[Self.T, iterable_origin]
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "element"
@@ -704,12 +683,12 @@ struct List[T: AnyType](
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)] where conforms_to(
         Self.T, Copyable
     ):
-        return _ListIter[Self.T](Pointer(to=self), 0)
+        return _ListIter(0, self.unsafe_ptr(), self._len)
 
-    def __reversed__(ref self) -> Self.ReversedIterType[origin_of(self)] where conforms_to(
-        Self.T, Copyable
-    ):
-        return _ListReversedIter[Self.T](Pointer(to=self), len(self))
+    def __reversed__(ref self) -> _ListIter[
+        Self.T, Self._InteriorOrigin[origin_of(self)], False
+    ] where conforms_to(Self.T, Copyable):
+        return _ListIter[forward=False](len(self), self.unsafe_ptr(), self._len)
 
     def __iter__(
         var self,

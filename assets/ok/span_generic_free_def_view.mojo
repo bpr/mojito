@@ -1,9 +1,9 @@
 # A generic free function returning an origin-bearing struct
-# (`-> Span[T, origin_of(xs)]`): each per-instantiation clone keeps the
-# return annotation's origin argument (accepted syntactically and erased, as
-# the template's is), and the result loans its parameter place exactly like
-# the non-generic spelling.
-def view[T: Copyable & Movable](ref xs: List[T]) -> Span[T, origin_of(xs)]:
+# (`-> Span[T, origin_of(xs["element"])]`): each per-instantiation clone
+# keeps the return annotation's origin argument (accepted syntactically and
+# erased, as the template's is), and the result loans its parameter place
+# exactly like the non-generic spelling.
+def view[T: Copyable & Movable](ref xs: List[T]) -> Span[T, origin_of(xs)._get_owned_interior["element"]]:
     return Span(xs)
 
 def total(s: Span[Int, _]) -> Int:

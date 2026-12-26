@@ -27,7 +27,7 @@ struct Holder:
         self.items.append(Dup(7))
 
     def first(self) -> Int:
-        var s: Span[Dup, origin_of(self.items)] = self.items
+        var s: Span[Dup, origin_of(self.items)._get_owned_interior["element"]] = self.items
         return s[0].n
 
 
@@ -46,7 +46,7 @@ def main():
     var xs = List[Dup]()
     xs.append(Dup(1))
     xs.append(Dup(2))
-    var s: Span[Dup, origin_of(xs)] = xs
+    var s: Span[Dup, origin_of(xs)._get_owned_interior["element"]] = xs
     print(s[0])
     g(s[1])
     print(total(xs))

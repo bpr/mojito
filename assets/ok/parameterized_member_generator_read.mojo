@@ -73,5 +73,5 @@ def main():
         List[Int].IteratorType[origin_of(xs)]
     ].name()
     comptime s = IntSpan
-    var span: s[origin_of(xs)] = Span(xs)
+    var span: s[origin_of(xs)._get_owned_interior["element"]] = Span(xs)
     print(span[1], len(xs))

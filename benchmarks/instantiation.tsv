@@ -1572,7 +1572,6 @@ assets/ok/span_implicit_from_list.mojo	elaborated	31	2066	15	24	741	1209	201	90	
 assets/ok/span_iteration.mojo	elaborated	36	3120	15	27	741	1569	285	90	120
 assets/ok/span_move_use.mojo	elaborated	31	1949	15	24	741	1209	194	90	96
 assets/ok/span_mutable_converts_to_immutable_view.mojo	elaborated	30	1961	14	23	680	1164	195	86	92
-assets/ok/span_of_list_survives_clear.mojo	elaborated	12	877	6	9	468	727	64	47	50
 assets/ok/span_over_temporary_immutable.mojo	elaborated	34	2583	16	27	770	1350	231	92	100
 assets/ok/span_parameter_from_list_display.mojo	elaborated	36	2388	15	29	787	1578	225	95	120
 assets/ok/span_pointer_construction.mojo	elaborated	34	2501	15	26	702	1323	230	92	102

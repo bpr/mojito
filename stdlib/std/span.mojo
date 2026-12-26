@@ -111,7 +111,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = _SpanIter[Self.T, Self.origin]
 
-    var _data: Pointer[Self.T, Self.origin._get_owned_interior["element"]]
+    var _data: Pointer[Self.T, Self.origin]
     var _size: Int
 
     # Current Mojo's pointer-backed construction (`Span(unsafe_ptr=p,
@@ -124,29 +124,29 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # `length` elements stay live behind it for the origin's lifetime.
     @always_inline("builtin")
     def __init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin], length: Int):
-        self._data = unsafe_ptr.unsafe_origin_cast[
-            origin._get_owned_interior["element"]
-        ]()
+        self._data = unsafe_ptr
         self._size = length
 
+    # The span carries the list's interior origin, so a mutation of the list
+    # invalidates it. `list_origin` takes its mutability from the target span,
+    # so a conversion to an immutable span infers it from a mutable list.
     @inline(.always)
     @stable(since="1.3")
     @implicit
-    def __init__(out self, ref [Self.origin] list: List[Self.T], /):
-        self._data = Pointer[Self.T, origin._get_owned_interior["element"]](
-            _mlir_value=list._storage._alloc._ptr._mlir_value
-        )
-        self._size = len(list)
+    def __init__[
+        list_origin: Origin[mut=Self.mut], //
+    ](
+        ref[list_origin] list: List[Self.T],
+        /,
+        out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]],
+    ):
+        self = {unsafe_ptr = list.unsafe_ptr(), length = len(list)}
 
     @inline(.always)
     @stable(since="1.3")
     @implicit
     def __init__(out self, ref [Self.origin] array: Array[Self.T, _], /):
-        # Upstream's `self._data = array.unsafe_ptr()`: the bundled `_data`
-        # names the origin's `element` interior (R1155).
-        self._data = array.unsafe_ptr().unsafe_origin_cast[
-            origin._get_owned_interior["element"]
-        ]()
+        self._data = array.unsafe_ptr()
         self._size = array.length
 
     # Upstream's implicit immutable view of any span, spelled over its own
@@ -261,7 +261,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # The span's data pointer, carrying the span's own origin (a libc
     # buffer argument).
     @always_inline("builtin")
-    def unsafe_ptr(self) -> Pointer[Self.T, Self.origin._get_owned_interior["element"]]:
+    def unsafe_ptr(self) -> Pointer[Self.T, Self.origin]:
         return self._data
 
     # Borrowed iteration yields element references like List's (write-through
@@ -272,17 +272,17 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
         return _SpanIter(0, self)
 
     # An element is the span's own origin, as upstream's getters return
-    # `ref[Self.origin]`; `_data`'s interior origin stays private to it.
+    # `ref[Self.origin]`.
     @inline(.always)
     def __getitem__(ref self, index: Int) -> ref[Self.origin] Self.T:
         _check_span_bounds(index, self._size)
-        return self._data.unsafe_origin_cast[Self.origin]()[index]
+        return self._data[index]
 
     @inline(.always)
     def __getitem__(ref self, idx: Some[Indexer]) -> ref[Self.origin] Self.T:
         var i = index(idx)
         _check_span_bounds(i, self._size)
-        return self._data.unsafe_origin_cast[Self.origin]()[i]
+        return self._data[i]
 
     # Strict contiguous slice (current Mojo bounds): negative, out-of-range,
     # or reversed bounds abort instead of normalizing, and the result is a
