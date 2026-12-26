@@ -138,8 +138,8 @@ def borrowed(c: Bool) -> Int:
 
 
 def views(a: String, l: List[Int]) -> Int:
-    var n = 1 if StringSlice(a) or StringSlice(a) else 0
-    return (StringSlice(a) or StringSlice(a)).byte_length() + n + len(
+    var n = 1 if StringSpan(a) or StringSpan(a) else 0
+    return (StringSpan(a) or StringSpan(a)).byte_length() + n + len(
         Span(l) or Span(l)
     )
 

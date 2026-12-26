@@ -16,7 +16,7 @@ use pliron::op::Op;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedIterationBinding, CheckedIteratorCall, IterationBindingAction, IterationMode,
+    CheckedIterationBinding, CheckedIteratorCall, CheckedOp, IterationBindingAction, IterationMode,
     IterationProtocol,
 };
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -32,7 +32,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{interior_origin, view_type_interior_loans};
 use mojito_ir::{LoopLabel, Place, PlaceLoan, TryLabel, place_value_ty};
-use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
+use mojito_types::origin::{Mutability, Origin, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
@@ -48,17 +48,38 @@ impl Emitter<'_> {
     /// carries the canonical interior when `origin` names one.
     ///
     /// A source the check materialized (a value pack's `for v in values`)
-    /// is first stored in its owner's slot, which is then the place.
+    /// is first stored in its owner's slot, which is then the place. A
+    /// reference a call returns or a conditional selects is held as it is
+    /// ([`Self::reference_binding`]), loaning every place `origin` names.
     pub fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
         (dest, expression): (VarId, &HirExpr),
-        origin: &OriginPlace,
+        origin: &Origin,
         mutable: bool,
     ) -> Result<(), EmitError> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
             self.stored_temporary(ctx, expression, temporary)?;
         }
+        let returned = self
+            .read_reference(expression)
+            .and_then(|(_, call)| self.tables.expression(call.node))
+            .filter(|node| {
+                !matches!(
+                    node.op,
+                    CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                )
+            });
+        if let Some(node) = returned {
+            let binding = (expression, dest);
+            self.reference_binding(ctx, binding, (mutable, Some(origin)), &node.location())?;
+            let place = Place::root(dest, self.slot_tys.get(&dest).cloned());
+            self.iteration_sources.insert(dest, place);
+            return Ok(());
+        }
+        let Origin::Place(origin) = origin else {
+            return self.refuse("iter.origin");
+        };
         let place = self.lvalue(ctx, expression)?;
         let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
             return self.refuse("expr.unchecked");

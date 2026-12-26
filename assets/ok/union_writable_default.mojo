@@ -2,8 +2,6 @@
 # upstream's `_enum_reflection_write_to` writes a `UnionLike`: the type name,
 # the case, and the payload's own text or `repr` in parentheses, a tuple
 # payload element by element and an empty one as `()`.
-# `union` is the declaration upstream's enum proposal gives cases with
-# payloads, which the pin declares with `__enum` (`docs/non-goals.md`).
 
 
 union Token(ImplicitlyCopyable, Writable):

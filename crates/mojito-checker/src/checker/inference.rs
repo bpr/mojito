@@ -1366,7 +1366,16 @@ impl Checker {
             // ([`Self::transfer_verdict`]), whose verdict lowering applies.
             ExprKind::Transfer(inner) => {
                 let ty = self.infer(inner)?;
-                let verdict = self.transfer_verdict(inner, &ty)?;
+                let discarded = self
+                    .discarded_transfers
+                    .borrow()
+                    .contains(&expr.source_span());
+                let verdict = match self.transfer_verdict(inner, &ty) {
+                    Err(TypeError::IndirectTransfer) if discarded => {
+                        mojito_checked::checked::TransferVerdict::PlaceMove
+                    }
+                    verdict => verdict?,
+                };
                 self.record_at(expr.source_span()).transfer_verdict = Some(verdict);
                 Ok(ty)
             }
@@ -2662,10 +2671,12 @@ impl Checker {
     /// Each arm is inferred without context, and the arms merge as
     /// upstream's `coerceTypesToEachOther` merges them
     /// ([`Self::coerce_to_each_other`]), a contextual type
-    /// ([`Self::infer_in_context`]) taking part as its fourth step. A parameter-valued condition is
-    /// checked as a `comptime if` condition is, its then arm under the
-    /// conformances it proves and its else arm under those its failure
-    /// proves.
+    /// ([`Self::infer_in_context`]) taking part as its fourth step. Arms that
+    /// are both places yield a reference to the one selected
+    /// ([`Self::selected_reference`]), which the consumer borrows or copies.
+    /// A parameter-valued condition is checked as a `comptime if` condition
+    /// is, its then arm under the conformances it proves and its else arm
+    /// under those its failure proves.
     fn infer_conditional(
         &self,
         expr: &Expr,
@@ -2688,20 +2699,14 @@ impl Checker {
             self.expect_bool(cond, "conditional-expression condition")?;
             (self.infer(then_branch)?, self.infer(else_branch)?)
         };
-        // A place arm is copied into the conditional's owned result,
-        // which only an implicitly copyable value allows.
+        if tt == et
+            && let Some(reference) = self.selected_reference(then_branch, else_branch)
+        {
+            self.record_at(expr.source_span()).reference_result = Some(reference);
+            return Ok(tt);
+        }
         for (arm, ty) in [(then_branch, &tt), (else_branch, &et)] {
-            if self.designates_place(arm) && self.is_copyable(ty) {
-                if !self.is_implicitly_copyable(ty) {
-                    return Err(TypeError::ImplicitCopy {
-                        ty: ty.to_string(),
-                        context: "conditional-expression arm".to_string(),
-                        transferable: true,
-                        copyable: true,
-                    });
-                }
-                self.record_at(arm.source_span()).copy_place_value_use = true;
-            }
+            self.copy_selected_place(arm, ty, "conditional-expression arm")?;
         }
         let contextual = self
             .storage_contexts

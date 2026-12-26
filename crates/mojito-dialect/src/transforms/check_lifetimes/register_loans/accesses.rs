@@ -14,8 +14,9 @@ use pliron::value::Value;
 
 use mojito_ir::value_set::ValueRef;
 
+use super::super::facts::call_operands;
 use super::super::facts::{VarId, through};
-use super::{StepReader, call_split};
+use super::StepReader;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
@@ -169,7 +170,7 @@ impl StepReader<'_> {
                 }
                 None => accesses.teardown = Some(body.slot(reference)?),
             }
-        } else if let Some(call) = call_split(ctx, op) {
+        } else if let Some(call) = call_operands(ctx, op) {
             // A call reads the storage each by-address operand addresses,
             // as upstream's `lit.call` uses its `!lit.ref` operands, and
             // the root of each captured owner.

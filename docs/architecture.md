@@ -127,8 +127,8 @@ lifted under a storage is emitted, each reference to an enclosing binder the
 storage declares as its own moves to it (`Emitter::own_storage_binders`), as
 `liftClosure` replaces them. A call of any other closure is direct, and its
 value is a `mojito.closure_make`. Each call op names the owners it accesses
-through the closures it reaches, and keeps alive those they capture
-(`CallTail`, `CallCaptures`). A function passed where a `def(...)` bound is
+through the closures it reaches, each an operand of the op (`CallTail`,
+`CapturedAccesses`), which `check-lifetimes` reads as uses of them. A function passed where a `def(...)` bound is
 wanted is the empty `kgen.struct_create` of its inflated type
 (`Emitter::inflated_value`), a temporary the call's operand rules then place. A
 closure the walk never evaluates, a lambda in a compile-time argument, is
@@ -201,7 +201,7 @@ Vec<Stmt>
   -> declarations, every one (mojito_emit::declare::declare_program)
   -> HIR region tree
   -> kgen.generator ops (mojito-emit), one module to the end
-  -> lower-semantic-cf (each `finally` copied)
+  -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
   -> lower-lit
   -> pre-elaboration pipeline (on the generators)
@@ -5341,8 +5341,10 @@ does not conflict with the call.
 Borrowed-source iteration lowers uniformly, in statements and comprehensions
 alike. The checker records a borrowed origin for a named source — a concrete
 List/Set/Dict place gains an `element` `Interior` segment, while a named
-user-struct iterable records the *whole* source place — and HIR `BorrowIter`
-preserves that place instead of invoking its value copy lifecycle. The emitter
+user-struct iterable records the *whole* source place — and for the reference a
+call or a conditional expression yields, whose origin may be the union of
+several places. HIR `BorrowIter` preserves that origin instead of invoking the
+source's value copy lifecycle. The emitter
 always binds the retained source as a genuine reference (a `mojito.ref_make`
 into a `TyKind::Ref`-typed retained-source slot; a borrowed `__iter__(ref
 self)` re-roots at the source, so the handle is read only by the `__iter__`
@@ -5715,7 +5717,12 @@ outlives it (R828). A `finally` ending in its own exit replaces the exit it is
 copied before; the replaced `return`'s value is left unbound, and
 `check-lifetimes` destroys it at its definition, as upstream's `CheckLifetimes`
 does. A trivial `finally` is copied nowhere, and every `finally` region ends as
-one `hlcf.unreachable` block, which is all a `kgen.func`'s may hold. A raising
+one `hlcf.unreachable` block, which is all a `kgen.func`'s may hold. The pass
+then erases what no path reaches, as upstream's `lowerBlock` does
+(`lower_block`): an `hlcf.if` arm its constant condition never takes and an
+`hlcf.match` case no earlier one goes on to become one `hlcf.unreachable`, and
+so does the code after a region op control never leaves, such as a `while True`
+nothing breaks from. A raising
 body without an `except` gets the handler upstream's parser synthesizes in a
 raising context (`Emitter::reraising_handler`): it moves the error out of the
 `try`'s slot into the nearest error slot outside it, the enclosing `try`'s
@@ -6181,7 +6188,8 @@ or its `CheckedCallee::conventions` (`Emitter::call_operands`), an element an
 owning (`var *xs`) collector gathers, so the pack holds the caller's storage as
 upstream's owned `VariadicList` does, a discarded transfer (`_ = x^`, `x^` as a
 statement), and a `Variant` payload. The emitter also emits `Forward` for a
-conditional expression's merge read (`Emitter::conditional`): each arm
+conditional expression's merge read (`Emitter::conditional`), of one the
+checker did not find a reference: each arm
 initializes the result temporary (a `^` arm by a move, a place arm by a copy
 the checker marks `copy_place_value_use`), and the consumer takes it as any
 other rvalue.
@@ -6794,7 +6802,9 @@ The emitter builds `and`/`or`, conditional expressions, comparison chains, and
 comprehensions as `hlcf.if` and `hlcf.loop`, each region one block (a
 conditional expression whose condition the checker found a parameter value,
 `CheckedOp::IfExpr::comptime`, is an `hlcf.comptime_if` with results, as
-upstream's `IfElseOpNode` emits `hlcf.comptime.if`), and every later pass reads
+upstream's `IfElseOpNode` emits `hlcf.comptime.if`; one over two places that
+outlive it, `Checker::selected_reference`, yields the selected place's address
+from its `hlcf.if`, `Emitter::conditional_reference`), and every later pass reads
 those region ops: the VM runs them as they stand, and Pliron's
 `kgen_to_llvm/lower_control_flow.rs` is the only lowering to blocks, as
 upstream's `LowerControlFlow` lowers `hlcf` on its way to LLVM. In
@@ -6881,8 +6891,9 @@ Rules:
 - using a `Moved` variable is a use-after-move error
 - merging `Owned` and `Moved` at a join produces `MaybeMoved`
 - using a `MaybeMoved` variable is a conditional-move error
-- moving a field marks that field moved; a later use of any disjoint part of
-  the value is an error until the field is written back
+- moving a field marks that field moved; the value's other parts stay usable,
+  and the whole value is needed again only after the field is written back,
+  which the backward walk checks (`destructors::holes`)
 - a whole redefinition of the variable, or the function's exit, while a field
   is moved out is an error (the value cannot be destroyed as a whole)
 - a `deinit` parameter's direct fields are independent values: each may be
@@ -6972,19 +6983,27 @@ the emitter built:
   naming a destructor. A death after an op goes after the op itself and takes
   its location; one before it goes before its first place step; a death at a
   region's or the function's entry is unlocated, the latter after the entry
-  block's `lit.var_decl`s.
-- `check_lifetimes/destructors/stores.rs` and
-  `check_lifetimes/destructors/receiver.rs` are the deaths upstream's
+  block's `lit.var_decl`s. The same walk is where upstream reports a field moved
+  out of a value that a path then needs whole. `LifetimeCheck::check_function`
+  runs it for that alone (`destructors::holes`) on a body that moves a part out
+  or stores into a part of a part,
+  before anything is inserted, with slots laid out along the moved parts too:
+  a part moved while it is live below (`Need::LaterUse`), or a value dying
+  without one (`Need::Destruction`, `ValueSet::hole`). A call that never returns
+  keeps the values whole at it (`moves::whole_at_traps`), as upstream's
+  `liveValueIdsAfterNoReturnCall` does.
+- `check_lifetimes/destructors/stores.rs` is the deaths upstream's
   `DestructorInsertion` places beside the walk, and `insert_destructors` runs
-  them around it: first the old value of each write the walk does not follow, a
+  them before it: the old value of each write the walk does not follow, a
   `mojito.destroy` after a copy of the write's own steps (`Kill::Stored`),
   before the write or before the in-place initializer filling its value
-  (`Stores::in_place_initializer`); then the walk over the body holding them;
-  then each whole death of a partly built initializer's receiver becomes its
-  held fields' deaths, or none. Both read a replay of moves (`moves.rs`'s
+  (`Stores::in_place_initializer`). It reads a replay of moves (`moves.rs`'s
   `observe_move_states` over `MoveFacts` read as `Reading::Replay`) from
   parameters initialized, other slots not, and an `out self` with every field
-  uninitialized, and both decide by `mojito_ir::destructor_rules`. The module
+  uninitialized, and decides by `mojito_ir::destructor_rules`. The same replay
+  tells the walk what reaches the exits (`moves::reached`,
+  `destructors::Reached`): the ops an `out self` reaches partly built and the
+  values whole at each call that never returns. The module
   initializer gets its store drops alone. A temporary oracle matched the
   emitter's deleted copy byte for byte over std and the ownership corpus with
   every 10th `assets/ok` fixture and every fixture holding a store or receiver
@@ -8479,18 +8498,18 @@ wherever `p.src` points); natively every part drops at its address, with no
 run-time flag (R1312).
 
 An initializer's `out self` receiver is a drop root too, which every `return`
-reads as the value it returns (`DropLiveness::terminate`, and the block
-replay's live-out at a `return`). It therefore dies only where a path leaves
-without returning it: at a raising arm's entry, before the values dying with
-it, or after its last field store when no path returns. Upstream's
-`CheckLifetimes` marks such an error return from a partly built `self`, and
-`DestructorInsertion` destroys its live fields but not `self` as a whole. Here
-`check_lifetimes/destructors/receiver.rs`, at the end of `insert_destructors`
-and before copy elision, replays the same place-tree flow and rewrites each
-receiver `mojito.destroy`. A receiver with every field set stays one drop,
-which runs its `__deinit__`. A partly built one becomes a `mojito.destroy` per
-field set on every path, in declaration order, and an empty one drops nothing.
-The inliner copies these drops with the body, so an inlined initializer's fresh
+reads as the value it returns (`ExitDemands::at_exit`). It is laid out along
+each of its fields, as upstream's `ValueSet` lays it out, so each field has its
+own live range and a field nothing reads dies at its own store. It dies whole,
+running its `__deinit__`, only where every field dies with its whole-object bit
+(`ValueSet::deaths`). Upstream demands that bit alone at an error return from a
+partly built `self` (`selfPartiallyInitializedAttrName`), so its live fields
+die there and `self` does not. Here `ExitDemands::keep_unbuilt` keeps the bit
+live before every op the receiver reaches partly built, so a path that never
+leaves, or that assigns `self` whole, does not run the destructor over unset
+fields either, which the pin does. `check_lifetimes` (`moves.rs`) rejects a
+return with a field unset, and an assignment of `self` with a field moved out
+of it (`LifetimeState::taken`). The inliner copies these drops with the body, so an inlined initializer's fresh
 receiver slot ends the same way.
 
 Types whose `Deinitable` conformance is explicitly unavailable, such as

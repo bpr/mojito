@@ -49,7 +49,7 @@ struct MyW[n: Int](Writer):
     var count: Int
 
     @no_inline
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         self.count = self.count + string.byte_length() + 100
 
 

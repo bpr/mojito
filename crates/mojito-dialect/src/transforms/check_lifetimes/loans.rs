@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
-use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::Typed;
@@ -42,18 +41,16 @@ use mojito_ir::move_lattice::Key;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::Ty;
 
-use super::facts::{Body, Reader, Slots, VarId, through};
+use super::facts::{Body, Reader, Slots, VarId, call_operands, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
 use crate::export::{ordered_ops, value_register};
-use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
-};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp};
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
-use crate::mojito::call::{CallMethodOp, captures, name_of, spread_position};
+use crate::mojito::call::{CallMethodOp, name_of, spread_position};
 use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::slot::{RefMakeOp, StorageGetOp, carried_place, referent};
@@ -550,23 +547,11 @@ impl OpReader<'_> {
         } else {
             self.method_call(op, call, (leading.as_ref(), arguments), &span)?
         };
-        let captured = captures(ctx, op).map_or_else(Vec::new, |captures| captures.accesses);
-        for (access, root) in captured.iter().zip(&call.captures) {
-            let root = body.slot(*root)?;
+        for (root, path, write) in body.captured_places(op, &call.captures)? {
             loans.uses.push(root);
             let mut place = LoanPlace::root(root, storage);
-            // A concrete field prefix improves precision. Abstract indices,
-            // element projections (an access to the whole base, as
-            // upstream's `CheckLifetimes` treats one), and interior-storage
-            // markers collapse to their owner prefix, which is the
-            // conservative overlap relation required for call-side effects.
-            for segment in &access.path {
-                let PayloadSeg::Field(field) = segment else {
-                    break;
-                };
-                place.path.push(Key::Field(field.clone()));
-            }
-            let access = if access.write {
+            place.path = path;
+            let access = if write {
                 LoanAccess::Write
             } else {
                 LoanAccess::Read
@@ -778,8 +763,7 @@ impl OpReader<'_> {
         if !call {
             return None;
         }
-        let dynamic = Operation::get_op_dyn(op, ctx);
-        op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
+        call_operands(ctx, op)
     }
 
     /// The slot an indirect call's callee value was read from whole: the

@@ -478,14 +478,15 @@ pub struct IterationProtocol {
     /// Target convention and result-category adaptation, filled once the
     /// checker has combined this source protocol with its loop target.
     pub binding: Option<Box<CheckedIterationBinding>>,
-    /// Concrete borrowed collection storage retained by this iteration. The
+    /// Concrete borrowed collection storage retained by this iteration, a
+    /// union where the source is a reference to one of several places. The
     /// checker records the canonical owner identity and interior generation;
     /// the HIR and the emitter use it both to avoid an accidental value copy
     /// and to keep the owner live while rejecting a use of an iterator after
     /// structural invalidation. Generic `Iterable` remains `None`: its
     /// abstract `Iterator.__next__` requirement yields `Element` values, so a
     /// `ref` loop target over a generic bound is rejected outright.
-    pub borrowed_origin: Option<mojito_types::origin::OriginPlace>,
+    pub borrowed_origin: Option<mojito_types::origin::Origin>,
     /// The declared interior projection of the yielded reference relative to
     /// the source origin (`__next__ -> ref[o._get_owned_interior["element"]]`
     /// leaves `[Interior("element")]`). Appended to the attached borrowed

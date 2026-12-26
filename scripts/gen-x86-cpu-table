@@ -15,9 +15,11 @@ them as one Rust table the native target answers `--target-cpu` and
 which the driver warns about an unrecognized `--target-features` name as the
 pin does.
 
-The script refuses to write when a pin CPU is unknown to `llc -mcpu=help`, a
-pin feature is unknown to `llc -mattr=help`, or a pin feature list is not a
-sorted list of `+name` items (the merge rule depends on both). It formats
+The pin is built on a newer LLVM than Mojito's, so a pin CPU `llc -mcpu=help`
+does not list is left out of the table, and the script names it. The script
+refuses to write when a pin feature is unknown to `llc -mattr=help`, or a pin
+feature list is not a sorted list of `+name` items (the merge rule depends on
+both). It formats
 its output with `rustfmt`. Re-run it at every re-pin and review the diff
 like any other generated table.
 """
@@ -33,7 +35,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MOJO = os.path.expanduser(
-    "~/src/mojo/envs/mojo-2026120405/.pixi/envs/default/bin/mojo"
+    "~/src/mojo/envs/mojo-2026122505/.pixi/envs/default/bin/mojo"
 )
 DEFAULT_OUT = os.path.join(
     ROOT, "crates", "mojito-native-core", "src", "target", "x86_cpus.rs"
@@ -104,9 +106,9 @@ def render(pin: str, llvm: str, cpus: dict[str, list[str]], features: list[str])
         f"{pin} and LLVM {llvm}.",
         "// Do not edit; regenerate at every re-pin.",
         "",
-        "//! The pin's x86-64 CPU table: every `--target-cpu` name the pin accepts,",
-        "//! each with the feature list the pin resolves for it, plus LLVM's x86",
-        "//! feature names.",
+        "//! The pin's x86-64 CPU table: every `--target-cpu` name the pin accepts",
+        "//! and Mojito's LLVM knows, each with the feature list the pin resolves",
+        "//! for it, plus LLVM's x86 feature names.",
         "",
         "/// One pin CPU: its LLVM name and its table features, without `+`, sorted.",
         "#[derive(Debug, PartialEq, Eq)]",
@@ -121,7 +123,7 @@ def render(pin: str, llvm: str, cpus: dict[str, list[str]], features: list[str])
         f"    features: &[{', '.join(repr_str(f) for f in cpus['x86-64'])}],",
         "};",
         "",
-        "/// Every pin CPU, sorted by name.",
+        "/// Every pin CPU LLVM knows, sorted by name.",
         "pub(super) const X86_CPUS: &[CpuModel] = &[",
     ]
     for name in sorted(cpus):
@@ -163,11 +165,13 @@ def main() -> None:
         scratch = os.path.join(scratch_dir, "hello.mojo")
         with open(scratch, "w") as handle:
             handle.write('def main():\n    print("hi")\n')
-        names = pin_cpus(args.mojo, scratch)
+        listed = pin_cpus(args.mojo, scratch)
+        names = [name for name in listed if name in llvm_cpus]
         cpus = {name: pin_features(args.mojo, scratch, name) for name in names}
 
-    errors = [f"pin CPU '{name}' is unknown to LLVM {llvm}" for name in names if name not in llvm_cpus]
-    errors += [
+    for name in sorted(set(listed) - llvm_cpus):
+        print(f"left out pin CPU '{name}', unknown to LLVM {llvm}")
+    errors = [
         f"pin CPU '{name}' feature '{feature}' is unknown to LLVM {llvm}"
         for name, features in cpus.items()
         for feature in features

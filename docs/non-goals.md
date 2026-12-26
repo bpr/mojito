@@ -83,15 +83,15 @@ lists them under *Implementation status* as not yet implemented.
 
 ### `enum` and `union` follow upstream's enum proposal
 
-Not to be removed: Mojito declares payload-free cases with `enum` and
-payload-carrying cases with `union`, as upstream's enum proposal
-(`Mojo/proposals/enums.md`, 2026-11-07) splits the declaration (owner's
-decisions, 2026-10-25 and 2026-11-15). The pinned Mojo spells the two
-declarations `__enum` and `__union`; Mojito spells them without the leading
-underscores. Every `enum` and `union` program is rejected at the pin, and
-Mojito does not accept `__enum` or `__union`. The proposal's `guard` statement is no extension: upstream
-stabilized it as `guard` in `4e3c928b6e`, and Mojito rejects the `__guard`
-spelling the pin keeps only as a deprecated one.
+Mojito declares payload-free cases with `enum` and payload-carrying cases
+with `union`, as upstream's enum proposal (`Mojo/proposals/enums.md`,
+2026-11-07) splits the declaration (owner's decisions, 2026-10-25 and
+2026-11-15). Upstream made both declarations official on 2026-12-11, and the
+`1.4.0.dev2026122505` pin runs them, so the spelling is no longer an
+extension. What is listed below as added beyond the pin still is, and it is
+being withdrawn: R3655 (the declaration's syntax), R3656 (the derived
+conformances), and R3657 (the traits). Mojito does not accept the pin's
+deprecated `__enum` and `__union`.
 
 - The storage follows the pin's `__enum` (`docs/notes/enums.md`): an enum
   case is the pin's case without a payload, and a union case one with a
@@ -118,20 +118,17 @@ spelling the pin keeps only as a deprecated one.
   subpatterns form one tuple pattern.
 - `enum` and `union` are contextual keywords: only `enum Name` or
   `union Name` starting a statement declares one, so each stays an
-  ordinary name elsewhere, as at the pin.
+  ordinary name elsewhere. At the pin both are now reserved (R3655).
 - The fixtures live under `assets/extensions/<folder>/{enum,union}_*.mojo`,
   with the hand-written conformers in `enum_like_*.mojo`,
   `union_like_*.mojo`, and `match_*.mojo` there. `Optional`'s case patterns,
   which the pin compiles, are ordinary fixtures.
   Those carried over from the pin's `__enum` were checked against the pin's
   output under that spelling.
-- Reopen when upstream settles the keywords: if it keeps the
-  double-underscore spellings, accept them beside or instead of these; if
-  it adopts `enum` and `union`, promote the fixtures to the ordinary
-  folders. Likewise when a pin declares the three traits: the fixtures
-  spelling them return to the ordinary folders.
+- A fixture whose program the pin runs moves to the ordinary folders. The
+  2026-12-25 re-pin moved seven, and the rest wait for the entries above.
 
-These are the two admitted extensions under the match-or-subset rule
+These are the only admitted extensions under the match-or-subset rule
 (`AGENTS.md` invariant 1).
 
 ### Interior-reference and unsafe-memory strictness exceeds the pin
@@ -152,16 +149,18 @@ integer literal's `//` by zero is `IntLiteral.__floordiv__`'s
 compile-time `print` runs, its output the elaboration's. R1160 withdrew seven
 more: a pointer or view whose origin names a whole place keeps it alive and
 borrows nothing exclusively, as upstream's does, so only the end of that
-place's value beside it (a move, a destruction) is rejected. Invariant 1
+place's value beside it (a move, a destruction) is rejected. The 2026-12-25
+re-pin left 14. Invariant 1
 permits it: Mojito may reject valid Mojo.
 
-- Four `ownership_error` fixtures report `invalidated interior reference` where
-  the pin tracks nothing and runs. `assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo`
-  is the one to cite: the pin runs it to completion printing dangling addresses,
-  so the strictness is catching real undefined behavior rather than rejecting a
-  sound program.
+- `dict_setitem_during_iteration.mojo` reports `invalidated interior reference`
+  where the pin tracks nothing and runs. The three `List` fixtures once listed
+  here left at the 2026-12-25 re-pin, whose pin gives list iterators interior
+  origins and rejects them too.
 - Seven `runtime_error` fixtures trap on use-after-free, double-free, and reads of
-  uninitialized `MaybeUninit` storage; the pin runs each one to exit 0.
+  uninitialized `MaybeUninit` storage. The pin runs five to exit 0, and rejects
+  the other two for a removed spelling (`allocation_use_after_dealloc`,
+  `pointer_use_after_free`; R3660, R1826).
 - `external_call_unknown_callee.mojo` names Mojito's own mechanism, the libc
   allowlist, which has no upstream counterpart to agree with.
 - `mapping_key_ref_write.mojo` and `set_element_ref_write.mojo` reject a write
@@ -169,8 +168,6 @@ permits it: Mojito may reject valid Mojo.
   membership from a stale hash index (`set-ref-write-gap`).
 - `pointer_to_place_offset_traps.mojo` traps at offset 1 of a pointer to a
   single local, which the pin reads from the neighboring stack slot.
-- `span_implicit_return_escape.mojo` rejects returning a frame-local `List` as a
-  `Span`; the pin returns a dangling view.
 - `typelist_index_out_of_range.mojo` bounds-checks a `TypeList` index. The pin
   has no check and yields the malformed type `Int, Bool[2]`, failing only at a
   later use.

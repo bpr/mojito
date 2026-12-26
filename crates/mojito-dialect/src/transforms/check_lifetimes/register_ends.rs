@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
-use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::Typed;
@@ -29,13 +28,11 @@ use mojito_ir::call_contract::{
 use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};
 
-use super::facts::{Body, Reader};
+use super::facts::{Body, Reader, call_operands};
 use crate::export::{ScalarForm, ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
-use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
-};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::variant::VariantCreateOp;
@@ -142,7 +139,8 @@ impl RegisterEnds {
         let mut borrowed_packs = HashSet::new();
         let mut parameters = HashSet::new();
         for &op in &ordered_ops {
-            parameters.extend(call_split(ctx, op).map_or_else(Vec::new, |split| split.registers));
+            parameters
+                .extend(call_operands(ctx, op).map_or_else(Vec::new, |split| split.registers));
             let mut defined = ends.owned_results(op)?;
             defined.extend(region_arguments(ctx, op));
             if pack(ctx, op) {
@@ -397,7 +395,7 @@ impl Ends<'_> {
         let declarations = self.reader.types.declarations();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let (Some(callee), Some(gap), Some(split)) =
-                (call.callee(ctx), call.gap(ctx), call_split(ctx, op))
+                (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(());
             };
@@ -418,7 +416,7 @@ impl Ends<'_> {
             return self.arguments(arguments, spread, &declaration.into(), collectors, out);
         }
         if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
-            let (Some(gap), Some(split)) = (call.gap(ctx), call_split(ctx, op)) else {
+            let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(());
             };
             let Some(callee) = split.leading else {
@@ -462,7 +460,7 @@ impl Ends<'_> {
             return Ok(());
         }
         if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-            let (Some(gap), Some(split)) = (call.gap(ctx), call_split(ctx, op)) else {
+            let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(());
             };
             let Some(receiver) = split.leading else {
@@ -494,7 +492,7 @@ impl Ends<'_> {
         }
         if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
             let (Some(witness), Some(gap), Some(split)) =
-                (call.callee(ctx), call.gap(ctx), call_split(ctx, op))
+                (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(());
             };
@@ -562,12 +560,6 @@ impl Ends<'_> {
         }
         Ok(())
     }
-}
-
-/// The split operands of the call `op`; `None` for any other op.
-fn call_split(ctx: &Context, op: Ptr<Operation>) -> Option<CallOperands> {
-    let dynamic = Operation::get_op_dyn(op, ctx);
-    op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
 }
 
 /// Whether `op` packs its operands into one aggregate: a struct, a

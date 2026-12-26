@@ -7,7 +7,7 @@ struct Wrap(Writer):
     def __init__(out self):
         self.text = String()
 
-    def write_string(mut self, s: StringSlice):
+    def write_string(mut self, s: StringSpan):
         self.text += "|"
         self.text += String(s)
 

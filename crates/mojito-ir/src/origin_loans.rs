@@ -51,29 +51,31 @@ pub fn anchors_call_arguments(node: &CheckedExpr) -> bool {
     node.call_transfers.is_empty() && borrowed_ref_arguments(&node.op).is_none()
 }
 
-/// The slot a call's transfer into `dest` installs its loans on.
+/// The slots a call's transfer into `dest` installs its loans on.
 ///
-/// The receiver's or argument's root among `roots` (the call's receiver
-/// root and its argument roots), or a captured owner's slot in `owners`.
-/// `None` when no slot of this frame holds the destination: a captured
+/// The receiver's or argument's roots among `roots` (the call's receiver
+/// roots and its arguments' roots), several when it is a reference to one
+/// of several places, or a captured owner's slot in `owners`.
+/// None when no slot of this frame holds the destination: a captured
 /// owner of an ancestor frame, whose verbatim-propagated effect installs
-/// it where the storage lives. `None` too for a root among the frame's
+/// it where the storage lives. None too for a root among the frame's
 /// first `params` slots, its parameters: the enclosing callable's own
 /// effect installs the loan at its caller, where the storage lives, and
 /// installing here would read source slots the callee may have moved.
 #[must_use]
-pub fn transfer_destination<S: BuildHasher>(
+pub fn transfer_destinations<S: BuildHasher>(
     dest: CheckedTransferDest,
-    (receiver, arguments): (Option<VarId>, &[Option<VarId>]),
+    (receiver, arguments): (&[VarId], &[Vec<VarId>]),
     owners: &HashMap<OwnerId, VarId, S>,
     params: usize,
-) -> Option<VarId> {
-    let root = match dest {
-        CheckedTransferDest::Receiver => receiver,
-        CheckedTransferDest::Argument(index) => arguments.get(index).copied().flatten(),
-        CheckedTransferDest::Owner(owner) => owners.get(&owner).copied(),
-    }?;
-    ((root as usize) >= params).then_some(root)
+) -> Vec<VarId> {
+    let mut roots = match dest {
+        CheckedTransferDest::Receiver => receiver.to_vec(),
+        CheckedTransferDest::Argument(index) => arguments.get(index).cloned().unwrap_or_default(),
+        CheckedTransferDest::Owner(owner) => owners.get(&owner).copied().into_iter().collect(),
+    };
+    roots.retain(|root| (*root as usize) >= params);
+    roots
 }
 
 /// The loans `held`, a destination domain's loans, with the loans

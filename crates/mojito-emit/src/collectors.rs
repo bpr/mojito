@@ -97,7 +97,7 @@ pub struct Gathered {
 /// What keeps a collector's referents live through its call, built right after
 /// the call op ([`Emitter::postlude`]): each slot a whole root kept alive
 /// (`None`), and each part of one referenced again (`Some`), in order
-/// ([`mojito_ir::collectors::kept_order`] for a pack's).
+/// ([`mojito_ir::collectors::kept_order`]).
 #[derive(Default)]
 pub struct Postlude(Vec<(VarId, Option<Place>)>);
 
@@ -221,8 +221,8 @@ impl Emitter<'_> {
     /// `__passed_varargs__` slot; the call of the list's `@implicit`
     /// constructor on that slot's reference; then the slot of each value the
     /// call does not own marked destroyed; with what keeps the borrowed
-    /// elements' slots and those of the call's own temporaries, last to first,
-    /// and the array live through the call. An owned list addresses no operand
+    /// elements' slots and those of the call's own temporaries
+    /// ([`kept_order`]), and the array live through the call. An owned list addresses no operand
     /// where it lies, and destroys every element itself.
     fn reference_list(
         &mut self,
@@ -256,14 +256,15 @@ impl Emitter<'_> {
         }
         let mut references = Vec::with_capacity(elements.len());
         let mut kept = Vec::new();
+        let mut owning = Vec::new();
         let mut ended = Vec::new();
         for (value, temporary) in elements.into_iter().zip(temporary) {
             match value {
                 Ok(pointer) => {
                     references.push(pointer);
                     if let Some(place) = self.value_places.get(&pointer) {
-                        kept.push(place.root);
-                        kept.extend(place.through);
+                        owning.extend(place.through);
+                        kept.push(Place::root(place.root, None));
                     }
                 }
                 Err(value) => {
@@ -275,7 +276,7 @@ impl Emitter<'_> {
                     )?;
                     references.push(pointer);
                     if temporary {
-                        kept.push(slot);
+                        owning.push(slot);
                     } else {
                         ended.push((slot, element.clone()));
                     }
@@ -298,9 +299,8 @@ impl Emitter<'_> {
         )?;
         let list = self.construct_list(ctx, array, (element, owned, length), location)?;
         self.mark_ended(ctx, ended)?;
-        kept.reverse();
-        kept.push(array_slot);
-        let kept = kept.into_iter().map(|slot| (slot, None)).collect();
+        let mut kept = kept_order(kept, owning, self.n_params);
+        kept.push((array_slot, None));
         Ok((list, Postlude(kept)))
     }
 
@@ -568,7 +568,7 @@ impl Emitter<'_> {
     ) -> Result<(Value, Postlude), EmitError> {
         let pack = self.created_pack(ctx, references, pack_ty, location)?;
         self.mark_ended(ctx, ended)?;
-        Ok((pack, Postlude(kept_order(kept, slots))))
+        Ok((pack, Postlude(kept_order(kept, slots, self.n_params))))
     }
 
     /// The `VariadicPack` of type `pack_ty` over `references`, its

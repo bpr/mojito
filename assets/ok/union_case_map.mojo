@@ -1,5 +1,5 @@
 # A union case is a `thin` function value: `map` applies it to each element,
-# as the pin's enum integration test does (an `__enum` there).
+# as the pin's enum integration test does.
 union Token(Copyable):
     case integer(Int)
     case eof()

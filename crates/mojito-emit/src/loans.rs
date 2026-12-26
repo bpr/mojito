@@ -22,7 +22,7 @@ use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{
     borrowed_ref_arguments, construction_origin_places, field_interior, interior_origin,
     interior_path, is_construction, origin_places, place_fields, pointer_origin_loans,
-    pointer_place_loan, source_within, transfer_destination, transferred_loans,
+    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
     view_type_interior_loans,
 };
 use mojito_ir::type_facts::carries_references;
@@ -40,8 +40,8 @@ use crate::exprs::callable_value;
 /// no transfer reaches stays `None`.
 #[derive(Default)]
 pub struct TransferRoots {
-    receiver: Option<VarId>,
-    arguments: Vec<Option<VarId>>,
+    receiver: Vec<VarId>,
+    arguments: Vec<Vec<VarId>>,
 }
 
 /// What a call is called on: a method call's receiver operand, or the
@@ -330,9 +330,10 @@ impl Emitter<'_> {
     /// The roots of the destinations call `node`'s transfers name: the
     /// root of what it is called on, `receiver`, or of its positional
     /// argument among `args`, under the uses over it, `None` for a default
-    /// the call fills. A destination without a place of its own, such as
-    /// one reached through a call's reference result or a filled default,
-    /// is refused as `call.transfer_destination`.
+    /// the call fills. A reference result is rooted wherever the places its
+    /// origin names are ([`Self::reference_roots`]), and a destination
+    /// rooted nowhere, such as a filled default, is refused as
+    /// `call.transfer_destination`.
     pub fn transfer_roots(
         &mut self,
         expression: &HirExpr,
@@ -341,14 +342,14 @@ impl Emitter<'_> {
         args: &[Option<CheckedNodeId>],
     ) -> Result<TransferRoots, EmitError> {
         let mut roots = TransferRoots {
-            receiver: None,
-            arguments: vec![None; args.len()],
+            receiver: Vec::new(),
+            arguments: vec![Vec::new(); args.len()],
         };
         for transfer in &node.call_transfers {
             let (operand, root) = match transfer.dest {
                 CheckedTransferDest::Receiver => match receiver {
                     Some(CalledOn::Root(root)) => {
-                        roots.receiver = Some(root);
+                        roots.receiver = vec![root];
                         continue;
                     }
                     Some(CalledOn::Operand(receiver)) => (Some(receiver), &mut roots.receiver),
@@ -363,9 +364,12 @@ impl Emitter<'_> {
             let Some(operand) = operand else {
                 return self.refuse("call.transfer_destination");
             };
-            match self.place(operand) {
-                Ok(place) => *root = Some(place.root),
-                Err(_) => return self.refuse("call.transfer_destination"),
+            *root = match self.place(operand) {
+                Ok(place) => vec![place.root],
+                Err(_) => self.reference_roots(operand),
+            };
+            if root.is_empty() {
+                return self.refuse("call.transfer_destination");
             }
         }
         Ok(roots)
@@ -373,7 +377,7 @@ impl Emitter<'_> {
 
     /// The loans call `node`'s transfers move into their destinations at
     /// `roots`: each a `mojito.loans_establish` on the destination's root
-    /// ([`transfer_destination`]) of the loans its domain, the root whole or
+    /// ([`transfer_destinations`]) of the loans its domain, the root whole or
     /// the interior path below it, held with the ones the transfer adds
     /// ([`transferred_loans`]), its marker at the call and originating in that
     /// root. A transfer adding no loan installs nothing.
@@ -384,15 +388,17 @@ impl Emitter<'_> {
         roots: &TransferRoots,
     ) -> Result<(), EmitError> {
         let site = node.location();
-        for transfer in &node.call_transfers {
-            let Some(root) = transfer_destination(
-                transfer.dest,
-                (roots.receiver, &roots.arguments),
-                &self.owner_slots,
-                self.n_params,
-            ) else {
-                continue;
-            };
+        let installs: Vec<_> = node
+            .call_transfers
+            .iter()
+            .flat_map(|transfer| {
+                let named = (roots.receiver.as_slice(), roots.arguments.as_slice());
+                transfer_destinations(transfer.dest, named, &self.owner_slots, self.n_params)
+                    .into_iter()
+                    .map(move |root| (transfer, root))
+            })
+            .collect();
+        for (transfer, root) in installs {
             let domain = (!transfer.dest_path.is_empty()).then(|| InteriorOrigin {
                 root,
                 path: transfer.dest_path.clone(),

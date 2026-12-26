@@ -193,7 +193,6 @@ runs where the pin rejects (`c2`, `c4`, `c5`, `l1`, `l3`) are also
 | `comptime_int_annotation_bool_value.mojo` | Is `comptime m: Int = 1 > 0` accepted? | **differs**: the pin rejects the conversion; Mojito drops the `Int` annotation and prints `True`. Roadmap R485. |
 | `rebind_layout_identical_struct.mojo` | Does `rebind` accept a distinct struct of the same lowered layout, by reference and by value? | **differs**: the pin prints `4`, `9`, `4`, comparing lowered types; Mojito judges nominally and fails the instance ("rebind input type 'U' does not match result type 'S'"). Roadmap R514. |
 | `rebind_assignment_without_deinitable_bound.mojo` | Is `rebind[S](x) = S(9)` accepted when `x: T` is bound by `Copyable` alone? | Yes: the pin prints `9`, destroying the old value as an `S`. Mojito matches since R3136, which made `rebind` the library's two overloads, so the assignment goes through the `ref` overload's result (`assets/ok/rebind_assignment_destroys_at_target.mojo`). |
-| `loop_never_breaks_mut_parameter.mojo` | Is a `mut` parameter moved before `while True: pass` uninitialized at the function's exit? | **differs**: the pin prints `x`, the loop's exit being dead; Mojito rejects ("'s' is uninitialized at return from this function"). Roadmap R1242. |
 
 ## `finally` copies (2026-10-22, re-run at every re-pin)
 

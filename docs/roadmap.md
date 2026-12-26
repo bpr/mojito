@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3634**.
+Next free ID: **R3676**.
 
 ## Ordered Work
 
@@ -934,6 +934,21 @@ change that needs a new `MJRT_ABI_VERSION`.
   and at the pin, while the native backend reports "unsupported string value
   in register".
   - Found while landing R421 (2026-10-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3671 A native build does not know the CPU `razorlake`**
+
+  The pin's LLVM (`db883809348f`, past the 23.1 release) lists one x86 CPU
+  that Mojito's LLVM 23.1.8 does not. `scripts/gen-x86-cpu-table` leaves it
+  out and says so, so `--target-cpu razorlake` is refused.
+  - `Host.cpp` at that commit also returns `razorlake` for Intel family 18
+    or later models `0x6`, `0x7`, `0x9`, and `0xa`. `x86_host.rs` needs the
+    same arm. No other x86 name changed.
+  - With an LLVM that has it, regenerate the table and add the arm.
+  - Found at the 2026-12-25 re-pin.
+  - Waits on an LLVM release with `razorlake` that Pliron's LLVM backend
+    builds against.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2539,11 +2554,226 @@ intro holds the stage's rules.
   - Depends on R3289 (W5.2).
   - Model: Opus, Not Planned.
 
+### Struct Field Defaults
+
+Track: `field-defaults`.
+
+A struct field may declare a default value at the `1.4.0.dev2026122505` pin.
+Upstream calls it a prototype that its team will discuss after the holidays
+(`Mojo/proposals/struct-field-defaults.md`), so read the proposal again at
+the pin of the day before starting.
+
+- [ ] **R3634 A struct field cannot declare a default value**
+
+  `var retries: Int = 3` in a struct body gives the field a default since
+  upstream `04342f9c96a` (2026-12-23). Mojito parses the value and throws it
+  away, so an `__init__` that leaves the field alone is "'self.retries' is
+  uninitialized at return from this function", and `var x: Int = "no"` is accepted.
+  - The default is a compile-time expression. It may name `Self`'s parameters
+    and call functions, and may not name `self` or another field ("use of
+    unknown declaration 'self'").
+  - The pin's other errors: "cannot call raising function in field
+    initializer", and "cannot implicitly convert 'StringLiteral["no"]' value
+    to 'Int'". A trait still rejects `var`.
+  - Every handwritten `__init__` starts with the defaults set, so its body may
+    read or overwrite them. A raise from the body destroys them.
+  - Copy and move initializers get no defaults ("'self.value' is uninitialized
+    at the implicit return from this function"), and one that delegates (`self
+    = Self(7)`) sets none of its own.
+  - A struct with neither an `__init__` nor `@fieldwise_init` still has no
+    `T()`.
+  - The parser drops the value in the `Token::Var` arm of the struct body
+    (`crates/mojito-parser/src/parser/items.rs`). `docs/grammar.md`'s `field`
+    rule comes first.
+  - Upstream: `Mojo/proposals/struct-field-defaults.md`, which calls the
+    design a prototype to be discussed after the holidays, and the tests
+    `Mojo/test/mojo-parser/decls/structs.mojo` and
+    `Mojo/test/mojo-integration/mojo_throwing_init.mojo`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3635 A field with a default must still spell its type**
+
+  `var retries = 3` infers the field's type at the pin. Mojito reports "Fields
+  require a type annotation".
+  - The type is the materialized one: `3` is an `Int`, `1.5` a `Float64`,
+    `"x"` a `String`, `[1, 2]` a `List[Int]`, and `(1, "a")` a `Tuple[Int,
+    String]`.
+  - The field's type is then known only after its default is checked, so other
+    declarations that read the field wait for it.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3634.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3636 `@fieldwise_init` does not make a defaulted field's argument
+  optional**
+
+  At the pin the synthesized initializer gives each defaulted field a default
+  argument (`04342f9c96a`, relaxed by `7055fea5301`).
+  - Every argument is positional or keyword, unless a field without a default
+    follows one with a default. Then the first defaulted field and all fields
+    after it are keyword-only.
+  - Probe: `Options(retries = 3, verbose = False, name: String)` as fields
+    takes `Options(name="x")`, and rejects `Options(1, True, "x")`.
+  - The proposal's text and the test
+    `Mojo/test/mojo-parser/decls/structs.mojo` give the full rule.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3634.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3637 A field default an `__init__` always overwrites must not be
+  built**
+
+  The pin never materializes a default that every path of the initializer
+  overwrites before reading, so the default's constructor and destructor do
+  not run.
+  - Probe: a defaulted field `var a: L = L(10)` whose `__init__` sets `self.a
+    = L(2)` prints no `drop 10`, where `L` prints from its destructor. A
+    sibling field left alone prints its own.
+  - A default overwritten on one path only is built, and destroyed by the
+    assignment.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3634.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3638 A derived `Defaultable` does not use a field's default**
+
+  Since upstream `05b155f2015` the synthesized `__init__()` of a `Defaultable`
+  struct sets each field to its declared default, and calls the field type's
+  own `__init__()` only for a field without one.
+  - Probe: `struct D(Defaultable): var a: Int = 42` beside `var b: Int` prints
+    `42 0` for `D()`.
+  - A field with neither gives "Could not derive Defaultable for D - member
+    field `b: ND` does not implement Defaultable".
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3634.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3639 Reflection cannot read a field's default**
+
+  `reflect[T].field_default[idx]` is a compile-time `Optional` holding the
+  field's default at the pin (`39b636307f2` and `00d97ddd670`).
+  - It is `.none` for a field without one, and a default that is itself `None`
+    gives `.some(.none)`.
+  - Upstream's `Reflected` builds it from `_has_field_default` and
+    `_field_default_value` (`Mojo/stdlib/std/reflection/reflect.mojo`).
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3634.
+  - Model: Opus, Not Planned.
+
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3641 `Span(list)`, `StringSpan(string)`, and list iterators do not
+  carry the owner's interior origin**
+
+  Since upstream `1ac54ebfd23` and `3d79ce25296` their results name
+  `list["element"]` or `string["bytes"]`, so growing the owner invalidates
+  them. Mojito still gives them the owner's own origin and accepts the later
+  use.
+  - Probe: `var s = Span(l)`, `l.append(4)`, `print(len(s))` is "use of
+    invalidated interior reference 'l["element"]'" at the pin. So are a
+    `StringSpan(s)` read after `s += "d"` and `next(it)` after an `append`.
+  - `var s: Span[Int, origin_of(xs)] = xs` is "lacking evidence to prove
+    correctness" at the pin. The annotation must drop the origin or name the
+    interior one, which R1153 also needs.
+  - The signatures to change are `Span`'s list initializer, `StringSpan`'s
+    `String` initializer, and `List`'s `__iter__` family.
+  - The `ledgered` rows of `conformance/assets-mojo-rejects.tsv` that cite
+    this entry are fixtures to respell. `span_of_list_survives_clear.mojo`
+    moves to `assets/ownership_error`.
+  - The `conformance/cases.tsv` cases `static-call-origin-application` and
+    `type-receiver-instance-call` are `mojito-only` until then.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3642 A `var` pattern binding does not move out of a nested tuple, a
+  struct field, or a union payload**
+
+  Since upstream `2023fc65fc4` and `9c3e11b7522` an unguarded `var` binding
+  under an owned subject takes its element, however deep. Mojito reports
+  "cannot copy non-Copyable type", or copies.
+  - With `L` printing from its destructor, the pin prints `drop 2`, `drop 3`,
+    `got 1`, `drop 1`, `end` for `case (var a, (_, _))` over nested tuples,
+    and `drop 2`, `got 1`, `drop 1`, `end` for `case {x = var a, y = _}`.
+  - A union case `case .pair(var a, var b)` moves both payload elements.
+  - List and dictionary patterns do not move at the pin either.
+  - `assets/type_error/match_rvalue_tuple_nested_var_not_copyable.mojo` runs
+    at the pin (a `divergence` row), and
+    `assets/ok/match_rvalue_tuple_var_bindings_take.mojo` prints four copies
+    the pin no longer makes.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3643 A call's result cannot be assigned over the place its argument
+  borrows**
+
+  `head = takes(head[byte=1:4])` runs at the pin, which builds the result in a
+  temporary when an argument's origin overlaps the target. Mojito reports
+  "aliasing values passed immutably to 'v' argument and constructed as a
+  result".
+  - The likely commit is `4a454d86e1f`, which shares one origin-path
+    comparison between call exclusivity and result-slot selection.
+  - The old value is destroyed after the call and before the assignment, as
+    for any assignment.
+  - The error remains at the pin for an initializer whose own storage an
+    argument names (`Mojo/test/mojo-parser/exprs/exclusivity_diags.mojo`).
+  - Sixteen `assets/type_error` fixtures (`assign_*_over_*` and
+    `list_slice_assigned_over_source`) are `divergence` rows of
+    `conformance/assets-mojo-errors.tsv` for it, and the cases
+    `assign-call-over-viewed-local` and `assign-named-view-over-source` are
+    `mojo-only`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3644 A trivially copyable `read` argument is judged to alias a `mut`
+  one**
+
+  The pin passes a register-passable argument whose implicit copy is trivial
+  by value, so it cannot alias a `mut` argument of the same place
+  (`99493881a5f`). Mojito reports the aliasing error.
+  - Probe: `assets/type_error/register_passable_self_alias.mojo` (`v *= v`)
+    and `tuple_element_passed_mut_beside_tuple.mojo` run at the pin. Both are
+    `divergence` rows.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3645 A case guard may mutate the match subject**
+
+  Since upstream `a2833135ea0` a guard runs in a read-only access scope of the
+  subject, and a mutation there is "cannot mutate origin 's' in a read-only
+  access scope". Mojito accepts it and fails at run time with "read of
+  uninitialized memory".
+  - The scope is an op, `lit.access.scope` (`0b62baf9019`), which upstream's
+    `CheckLifetimes` enforces.
+  - A guard that passes a mutable view of the subject is rejected too. `case
+    [head, *tail] if len(tail) > 10` over a mutable `List` fails at the pin,
+    so `assets/ok/sequence_starred_forms.mojo` is ledgered here.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3646 Tuple elements at two different parametric indices are accepted
+  as disjoint**
+
+  `swap_add(t[i], t[j])` over index parameters `i` and `j` is an aliasing
+  error at the pin since `4a454d86e1f`, unless the enclosing constraints prove
+  the indices differ.
+  - Mojito compares the two indices structurally and calls distinct binders
+    distinct elements.
+  - `assets/ok/tuple_elements_passed_mut.mojo` spells it in `gen` and
+    `beside_first`, and is ledgered here.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2940 A temporary a `ref` keeps alive is destroyed out of the
   pin's order beside a local that dies at the same point**
@@ -2710,6 +2940,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     the bundled `StringSpan` (`stdlib/std/string.mojo`) lacks.
   - Lever: a signature-level access set the parser reads, honored where
     `origins/exclusivity.rs` reads `is_nested_origins_read_only`.
+  - The `ef1d1adc4f8` pin adds `__accesses(nested_origins=.read_none)`, whose
+    mode may be a parameter, infers the effect for closures and synthesized
+    members, and checks a body against its clause (`9dcc8983af0`).
   - Found while landing R2917 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -3125,78 +3358,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R1295 A partly built `self` dies as one value, where upstream
-  tracks each of its fields**
-
-  Problem: a raising initializer that sets a field on only some paths, or
-  sets one field before an `if` that sets the next, destroys its partly
-  built `self` at other points than the pin, or leaks a field.
-  - Drop elaboration ends an initializer's receiver as one variable
-    (`drops.rs`), so it dies after its last field store, and
-    `refine_receiver_drops` destroys what it holds there. The dialects'
-    copy, `check_lifetimes/destructors/receiver.rs`, must change with it.
-  - Upstream's `DestructorInsertion` gives each field of `self` its own
-    liveness bit beside the full-object bit, so a field no `return` reads
-    dies at its own store (`CheckLifetimes.cpp`, where
-    `selfPartiallyInitializedAttrName` marks a raise from a partly built
-    `self`).
-  - A field set on some paths only is maybe initialized where the receiver
-    dies, and `refine_receiver_drops` leaves it alone.
-  - Native drops carry no run-time flag (R1312), so the receiver's fields
-    must die as statically as upstream's per-field bits decide them.
-  - Probe: `if c: self.a = Tracer("a")`, then `self.b = Tracer("b")`,
-    `print("stored")`, `raise`. The pin prints `del a`, `del b`, `stored`
-    for `c = True`, and Mojito leaks `a`.
-  - Probe: `self.b = Tracer("b")`, `print("b stored")`, then
-    `if c: self.a = Tracer("a")`, `print("a stored")`, then `raise`. The
-    pin prints `del b` before `b stored` and `del a` before `a stored`;
-    Mojito prints both after `b stored`, `a` first.
-  - Probe: `self.item = Inner(40)`, `print("first")`, `self.item =
-    Inner(41)` in an initializer. The pin prints `del 40` before `first`,
-    the first store dead on arrival; Mojito prints it at the second store.
-    The drop walk's bits (`DropValues`) leave the receiver out, so
-    `elaborate_store_drops` still destroys it at the store, as its
-    dialect copy, `check_lifetimes/destructors/stores.rs`, does.
-  - Found while landing R956 (2026-10-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1296 Parameters dying beside locals drop after them, where the pin
-  drops them first**
-
-  Problem: `def g(var p: T, var q: T)` with locals `l1` and `l2`, all last
-  read by one `print`, prints `del l2`, `del l1`, `del q`, `del p`, and the
-  pin prints `del q`, `del p`, `del l2`, `del l1`.
-  - The same order shows at a raising arm's entry and at an early
-    `return`.
-  - `order_deaths` in `drops.rs` sorts a death point's variables by
-    descending `VarId`, which puts the parameters last.
-  - An initializer's `out self` already drops first, as the pin does.
-  - Read upstream's order in `DestructorInsertion` (`CheckLifetimes.cpp`)
-    before changing the sort.
-  - Found while landing R956 (2026-10-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2058 A value not read on a path ending in a never-returning call
-  dies at its last use, where the pin keeps it alive to the call**
-
-  Problem: with `var m = Loud(7)` last read before `if n > 0:
-  print(l.n); abort("x")`, the path that skips the `if` prints `del 7`
-  at `m`'s last use, and the pin prints it at the `else` entry, after
-  `del 0`.
-  - The pin's trap uses every value initialized where it stands, so the
-    join before the `if` keeps them all live.
-  - Drop elaboration (`drops.rs`) has backward liveness only: an arm ending
-    in a `Never` call (`ends_in_never_call`) keeps live what it reads, but
-    it cannot name the values initialized there, so the rest die early.
-  - The lever is the forward initialization state at the call, marked
-    live at that terminator instead of the sentinel alone.
-  - Probe: the program above, run as `g(0)`, natively and on the pin.
-  - Found while landing R50 (2026-11-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1497 An associated projection's abandonment is not asked of its
   bound**
 
@@ -3285,6 +3446,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the same body with `return s^` alone (also under `{s^}`): the
     pin reports the uninitialized storage field, Mojito fails MIR
     verification.
+  - Probe: `var n = 1`, then `def f() {var n}: n += 1`, which the pin
+    accepts for a trivially copied value too since `79a3c30cca1`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -3810,21 +3973,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R750 A discard of a field transfer `_ = w.m^` is rejected**
-
-  Problem: `var w = W(M(1), M(2)); _ = w.m^` over a destructor-less
-  `@fieldwise_init struct W(Movable)` reports "field 'w.m' destroyed out of
-  the middle of a value", where the pin runs it.
-  - The pin destroys the field in place, then the rest of `w`:
-    `del 1001`, `del 1002`.
-  - The pin rejects `var t = w.m^` with the same message, so only the
-    discard is accepted.
-  - MIR `transfer` lowers a field transfer to `MovePlace` before it reads
-    the discard's forwarding fact.
-  - Found while landing R748 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R696 A reference argument invalidated by a later argument is
   rejected where the pin runs the call**
 
@@ -4158,6 +4306,85 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3647 A lambda must parenthesize and type its arguments**
+
+  Since upstream `86d0009412c` and `28cb48e539a`, `lambda x, y: x + y` and a
+  partly typed `lambda (x, y: Int): ...` take the missing types from the
+  context. Mojito reports "unparenthesized lambda arguments are not
+  supported".
+  - Without a context that gives the types, the pin reports "lambda is not
+    fully typed, add missing type annotations on arguments and parameters".
+  - The design is `Mojo/proposals/partially-untyped-lambda.md`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3648 A lambda's result type and `raises` are not inferred from its
+  body**
+
+  With no `->`, the pin infers the result type from the lambda's expression
+  (`90f6d5c1e80`), and with neither `->` nor `raises` it infers `raises` too
+  (`9dc0142a266`). Mojito fixes an omitted result to `None`.
+  - Several raised error types unify to `Error`.
+  - Probe: `var f = lambda (x: Int): x + 1` then `print(f(2))` prints `3` at
+    the pin.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3649 An assignment through a reference-returning call evaluates its
+  right side first**
+
+  In `get(s) = level()` the pin calls `get` before `level` since
+  `d82912a5247`. Mojito calls `level` first.
+  - Probe: with each function printing its name, the pin prints `get`, then
+    `level`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3650 A function type cannot take a `mut *args` pack**
+
+  `f: def(mut *args: *Ts) thin -> None` is a parameter type at the pin, and a
+  function with separate `mut` arguments converts to it (`62759cd0fb4`).
+  Mojito's parser reports "a function-type parameter name must be an
+  identifier".
+  - Probe: `def call[*Ts: AnyType](f: def(mut *args: *Ts) thin -> None, mut
+    *args: *Ts)` calling `f(*args)`, given a `bump` that adds one to each of
+    two `mut` integers, leaves `2 3` for `call(bump, x, y)` over 1 and 2.
+  - Upstream's test is
+    `Mojo/test/mojo-integration/variadic_splat_thin_fn_conversion.mojo`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3651 `P.__init__` of a `@fieldwise_init` struct has the wrong
+  function type**
+
+  The synthesized initializer takes its arguments as `var`, so the pin types
+  `P.__init__` as `def(var x: Int, var y: Int) thin -> P` and rejects it for
+  `def(Int, Int) thin -> P`. Mojito does the opposite.
+  - `assets/ok/initializer_value.mojo` is ledgered here. A handwritten `def
+    __init__(out self, x: Int)` still converts to `def(Int) thin -> Q` on
+    both.
+  - Mojito's error prints the two types alike, since it leaves out the `var`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3652 A `finally` between typed handlers turns every error into
+  `Error`**
+
+  Since upstream `075692a3211` (modular issue 7819) an exception passes
+  through a `finally` with its own type, so an enclosing `except` clause can
+  catch it by type.
+  - Mojito reports "unhandled error types in try body: 'Error'" for
+    `assets/type_error/try_finally_reraises_error_into_typed_handlers.mojo`,
+    which runs at the pin (a `divergence` row).
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3630 A function with a bare `ref` parameter does not conform to a
   `def(ref ...)` bound**
@@ -4871,8 +5098,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     walks the structured regions, marks a region dead once an earlier case
     always completes or a condition folds, and warns at its first
     statement.
-  - Mojito has no pass that reports dead structured regions; only the
-    checker's coverage warnings reach `CheckedProgram::warnings`.
+  - Mojito's `lower-semantic-cf` (`transforms/lower_semantic_cf.rs`) marks
+    the same regions dead and erases the same code, but has no way to warn;
+    only the checker's coverage warnings reach `CheckedProgram::warnings`.
   - Probe: `case _ | True:` then `case False:` over a `Bool` warns at the
     `True` alternative; the `else` of `if case (x, y) = (1, 2)` warns after
     the irrefutable condition; `if True: ... else: ...` warns at the
@@ -4886,14 +5114,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `guard case (a, b) = p else: return 0` over a `Tuple[Int, Int]`
     warns `unreachable code after match that always completes` at the
     `else` block's `return`, the irrefutable pattern's dead else region.
-  - The same missing pass leaves a dead region live for the move scan:
-    `lowerLITLoop` follows a loop whose body never breaks with
-    `hlcf.unreachable`, and `while True` never breaks once its condition's
-    else arm is marked dead, so the loop's exit is unreachable.
-  - Probe: `conformance/probes/loop_never_breaks_mut_parameter.mojo`, a
-    `mut` parameter moved before `while True: pass`, is rejected as
-    uninitialized at return, where the pin prints `x` (found while landing
-    R875, 2026-10-21).
   - Probe: `abort("no")` followed by `print("dead")` warns `unreachable
     code after function that never returns` at the `print`, where Mojito
     erases the dead statement silently (`CheckedTables::live_statements`,
@@ -6635,6 +6855,32 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3653 A conditional type does not refine under a short-circuit
+  condition**
+
+  `Int if a and b else String` resolves to its arm at the pin under `comptime
+  if a and b`. Mojito reports that the conditional type "does not implement
+  the '__add__' method".
+  - Upstream keeps an ordered `and`/`or` as one attribute (`6ff7e066416`), so
+    the two conditions compare equal.
+  - Probe: `assets/type_error/conditional_type_short_circuit_condition.mojo`,
+    a `divergence` row.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3654 `Array` elements at different constant indices share one
+  origin**
+
+  Since upstream `97cefcf96fe` a compile-time index into an `Array` names that
+  element's own origin, so `swap(a[0], a[2])` is legal.
+  - The parametric form is `__getitem_param__`, as `Tuple` has.
+  - The bundled `Array` also lacks `ptr()` (`88802b63eb9`), and the bundled
+    library has no `swap`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3131 A closed pack's `values` is no member**
 
@@ -9365,6 +9611,82 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3655 `enum` and `union` are still ordinary names**
+
+  Upstream made both declarations official on 2026-12-11 (`d96cf4d82b3`,
+  `d387ee24ce1`), and the words are now keywords: `var enum = 3` is an error
+  at the pin. Mojito treats them as contextual keywords.
+  - A method or a backquoted name may still be spelled `enum` or `union`.
+  - The pin accepts one case per line. `case red, green, blue` is an error
+    there and runs in Mojito, so its fixtures under `assets/extensions/` need
+    respelling.
+  - The pin still accepts `__enum` and `__union` as deprecated spellings.
+    Mojito need not.
+  - Update `docs/grammar.md` §enum_def, `docs/features.md`, `AGENTS.md`
+    invariant 1, and `docs/non-goals.md` when the extension is gone.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3656 An `enum` derives the wrong set of conformances**
+
+  At the pin every enum is `ImplicitlyCopyable`, `Equatable`, `Hashable`, and
+  `TrivialRegisterPassable` without declaring it, and never `Comparable`. In
+  Mojito `C.red == C.green` needs `Equatable` spelled, and `enum
+  C(Comparable)` derives `<`.
+  - `Writable` is derived only where declared, on both.
+  - The fixtures that list the derived traits or compare with `<` are under
+    `assets/extensions/ok/enum_*.mojo`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3655.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3657 Pattern matching uses three traits the pin does not have**
+
+  Mojito's `SumType`, `EnumLike`, and `UnionLike` come from the enum proposal.
+  The pin shipped one trait, `EnumLike`, in `std.builtin._enum` and outside
+  the prelude, so a program written against either set is rejected by the
+  other compiler.
+  - The pin's members are `_get_enum_discriminant`,
+    `_unsafe_get_enum_payload`, and `_enum_is_exhaustive`, with every case's
+    payload listed as a `Tuple`.
+  - `Optional`, `Bool`, and `FastMathFlag` conform to the pin's trait too.
+  - With it, `case .some(x)` over `Optional[Tuple[]]` can bind `()`, which
+    `docs/non-goals.md` records as rejected.
+  - The fixtures are
+    `assets/extensions/ok/{enum_like,union_like,match}_*.mojo`.
+  - R1407 and R1408 port the library side of the same file.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3658 A `bool` vector takes a byte per lane in memory, where the pin
+  packs bits**
+
+  `size_of[SIMD[DType.bool, 8]]()` is 1 at the pin and 8 in Mojito. Since
+  upstream `0ae552ff503` a bool vector takes one bit per lane, rounded up to a
+  byte. A scalar `Bool` is still one byte.
+  - This changes the native layout, so `docs/native-abi.md` states it and it
+    joins R18's ABI bump if the runtime reads one.
+  - `assets/ok/pointer_byte_view_kept_bytes.mojo` prints `128 112` at the pin
+    where Mojito prints `13 112`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3659 `pop.cast` to `bool` truncates, where the pin compares with
+  zero**
+
+  Since upstream `551b1fd8cd0` a cast to a `bool` lane is `x != 0`, so `[0, 4,
+  5, -1]` becomes `[False, True, True, True]`. Mojito keeps the low bit and
+  gives `[False, False, True, True]`.
+  - `SIMD.cast` then needs no `bool` special case, and upstream removed them
+    (`5b1b6de5599`).
+  - `assets/ok/mlir_pop_max_min_bool_casts.mojo` prints the difference.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3631 `List` has a `remove` method the pin's `List` lacks**
 
   Problem: `xs.remove(2)` over a `List[Int]` runs in Mojito, and the pin
@@ -9434,29 +9756,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3491 A struct field's `= value` is parsed and thrown away, where the
-  pin rejects it**
-
-  `var x: Int = "no"` in a struct whose `__init__` sets `x` runs with no
-  error, where the pin reports "unknown tokens at the end of a declaration"
-  at the `=`. With `= 3` the value is ignored: `Q(y=2)` on a
-  `@fieldwise_init` struct still misses `x`, and an `__init__` that leaves
-  `x` alone still "does not initialize field 'x'".
-  - The `Token::Var` arm of the struct body in
-    `crates/mojito-parser/src/parser/items.rs` parses the expression and
-    drops it. Report a contextual parse error at the `=` instead;
-    `docs/grammar.md`'s `field` rule already has no initializer.
-  - Add a parser test and an `assets/parse_error` fixture, with its row in
-    `conformance/assets-mojo-errors.tsv`. No `.mojo` file in the tree spells
-    a field default.
-  - Do not implement the default here. Upstream is adding field defaults
-    (MOCO-326): modular commit `3034255122f` (2026-12-21) gives
-    `lit.struct.field` an optional initializer, with no parser support yet.
-    Follow it at the re-pin whose Mojo accepts the syntax.
-  - Found while reading that commit (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3480 A capture list may name a capture-free sibling `def`, which
   the pin rejects**
 
@@ -9472,23 +9771,6 @@ Track: `divergences`.
     arm of `closure_declaration` go with it, as does
     `emits_captured_closures_without_storage` (`tests/emit_test.rs`).
   - R2155 lets a body name such a sibling without capturing it.
-  - Found while landing R3448 (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3481 A closure is called after an owner it captures by reference
-  was moved**
-
-  `var s = String("abcd")`, `def inner() {s} -> Int: return
-  s.byte_length()`, `var t = s^`, `print(inner(), t)` prints `4 abcd`,
-  where the pin rejects the call: "use of uninitialized value 's'".
-  - The call keeps the owner alive past it (`emit_capture_keepalives`,
-    `callee_keepalives` in the emitter), which `check-lifetimes` does not
-    count as a use of a moved value.
-  - Upstream's storage value names each captured origin in its type, so a
-    use of the storage is a use of the owner. R3373 plans the same reading
-    of a reference's origins.
-  - Add the program to `assets/ownership_error`.
   - Found while landing R3448 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10347,25 +10629,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R744 A conditional expression copies a place arm that is not
-  `ImplicitlyCopyable`**
-
-  Problem: `take(f if c else M(13))`, with `M` only `Copyable`, compiles
-  and copies `f` silently, where the pin very likely rejects the arm with
-  "value of type 'M' cannot be implicitly copied".
-  - Mojito rejects the same implicit copy at a binding (`var h = f`) and at
-    a list-subscript arm.
-  - The checker types each arm with plain `infer` and marks a place arm
-    `copy_place_value_use` without asking for `ImplicitlyCopyable`.
-  - Fix: run each arm through `Checker::check_consuming_as` in the
-    `ExprKind::IfExpr` arm, after a pin probe confirms the rejection, and
-    add an `assets/type_error` fixture with its
-    `conformance/assets-mojo-errors.tsv` row.
-  - Unverified on the pin: the pin env was missing when R735 landed.
-  - Found while landing R735 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1019 A user `Writer` receives other `write_string` calls than on
   the pin**
 
@@ -10420,25 +10683,6 @@ Track: `divergences`.
     call of a self-recursive `nodebug` callee, a program the pin rejects;
     it moves to an error fixture with the fix. `recursive_kept` (R3361) is
     a cycle through a plain function instead, which the pin accepts.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R888 A conditional expression over two places copies the chosen
-  place where upstream yields a reference to it**
-
-  `show(a if c else b)`, with `a` and `b` named `ImplicitlyCopyable`
-  values and `show` taking a `read` argument, prints only `show 1` on the
-  pin, and Mojito prints `copy 1`, `show 1`, `del 1`.
-  - Upstream's `mergeCValuesAcrossIfLikeOp` (`IREmitter.cpp`, around line
-    1565) yields a common reference from `handleTwoMValues` when both arms
-    are lvalues that dominate the `if`, so nothing is copied.
-  - `var r = a if c else b` copies once on both, so only a borrowing
-    consumer differs.
-  - Lever: the checker's `ExprKind::IfExpr` arm stops marking place arms
-    `copy_place_value_use` when both arms are places, and
-    `Emitter::conditional` yields `MakeRef` handles from its `If`.
-  - Found while landing R871 (2026-10-14), probe on the pin
-    `mojo-2026092105`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10803,43 +11047,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R1155 `Span`'s data pointer and `List.unsafe_ptr` name the owned
-  interior, where upstream's name the list**
-
-  Problem: a `Pointer` that `List.unsafe_ptr()` returns names
-  `origin_of(xs)._get_owned_interior["element"]`, so it does not keep
-  `xs` alive, where the pin's `Pointer[T, origin_of(xs)]` does.
-  - `Span(list)` itself now runs beside a structural mutation, as at the
-    pin, since its loan names the list and excludes nothing
-    (`assets/ok/span_of_list_survives_clear.mojo`).
-  - Mojito's `Span._data` is `Pointer[T, origin._get_owned_interior[
-    "element"]]` and `List.unsafe_ptr()` returns the interior pointer;
-    upstream's `_data` is `Pointer[T, origin]`, `unsafe_ptr()` returns
-    `Pointer[T, origin]`, and a separate `_unsafe_interior_ptr()` serves
-    `List.__getitem__(ContiguousSlice)`.
-  - Upstream's `Span(list)` rebinds the list's pointer to
-    `origin_of(list)` (a TODO there), so the view does not borrow the
-    elements' generation.
-  - A slice span `Span[T, interior(o)]` therefore carries a doubly
-    interior data pointer inside Mojito; no probe observes it.
-  - Probe: a `Pointer` over an owned interior does not keep its owner
-    alive, though a `Span` or `ref` over one does. `var p =
-    xs.unsafe_ptr(); print(p[0].id)` over a `List` of a printing
-    destructor destroys `xs` before the read, where the pin reads first.
-    `OwnedPointer.unsafe_ptr` returning upstream's `Pointer[T, origin]`
-    keeps its owner alive, so returning `origin_of(self)` is the fix.
-  - The bundled `String.unsafe_ptr()` and `unsafe_ptr_mut()` return the
-    `_get_owned_interior["bytes"]` pointer too, where upstream's return
-    `Pointer[Byte, origin_of(self)]`.
-  - Probe: `var s = String("hello"); var bytes = s.as_bytes(); f(bytes.
-    unsafe_ptr(), 5)`, with `f` reading the pointer, traps with "use after
-    Pointer deallocation", where the pin reads `h`. The bundled
-    `_debug_assert_fail_format` passes the `String`'s own pointer instead
-    (`stdlib/std/builtin/debug_assert.mojo`'s header note).
-  - Found while landing R190 (2026-10-19).
-  - Depends on R177.
-  - Model: Opus, Not Planned.
-
 - [ ] **R178 Mojito's `for` yields the iterable's `Element` where the pin
   yields the iterator's `Iter.Element`**
 
@@ -10879,23 +11086,6 @@ Track: `divergences`.
     respelling.
   - Ledger name: `mojito-only-stdlib-algorithms`,
     `owning-family-container-apis`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R180 A conditional partial move joined with a whole move is
-  accepted, though one path leaves a hole the pin rejects**
-
-  Problem: a conditional partial move on one branch joined with a whole move
-  on the other is accepted. The first path reaches the exit with a hole the
-  pin rejects (`field 'p.a' destroyed out of the middle of a value`).
-  - Cause: the three-point move lattice joins `a: MaybeMoved` under an
-    intact base with a wholly moved base into a state it cannot tell from
-    intact-or-wholly-moved.
-  - Pinned by `conformance/probes/partial_move_join_imprecision.mojo`.
-  - The lever is a fourth lattice point, or a per-node "may hold a hole"
-    flag that survives joins.
-  - The plan picks one.
-  - Ledger name: `partial-move-join-imprecision`.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -12109,6 +12299,23 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3670 The pin's pipeline has a store-forwarding `cse` and a
+  `memory-copy-optimizer` that Mojito lacks**
+
+  Upstream's new `cse` runs MLIR's CSE and also forwards a stored value to a
+  later load (`dcdba808a8a`). `memory-copy-optimizer` turns a run of field
+  copies into one `pop.memcpy` (`bcdd850dff1`).
+  - Both run from `-O1` up, over `kgen.func` ops after elaboration
+    (`Mojo/lib/Compiler/Pipeline/Pipeline.cpp`): the copy optimizer on each
+    side of `automatic-inline`, and `cse` between `sroa` and `mem-2-reg`.
+  - `mem-2-reg` now models a whole-allocation `pop.memcpy` (`a51bc31f2d3`),
+    and `sroa` splits one that crosses an element (`fda2284dc63`) and is now
+    an analysis and a transformation (`4e833f7ce05`).
+  - Port the two passes with cases under `tests/dialect_passes/`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R3419 A reference to a `deinit` parameter's storage is typed
   immutable, which upstream may type mutable**
@@ -13820,6 +14027,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The `ef5ce7a4dd` pin rounds a `Float32` halfway case to even:
     `Float32(3.37890625)` prints `3.3789062` there and `3.37890625` in
     Mojito.
+  - The `ef1d1adc4f8` pin prints a subnormal as short as it can:
+    `Float32(1e-45)` is `1e-45` there and `1.401298464324817e-45` in Mojito.
   - Probe: `print(Float32.max_finite)` writes `3.4028235e+38` at the pin
     and `3.4028234663852886e38` in Mojito.
   - Depends on R65, R2221.
@@ -14332,7 +14541,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   case's subpatterns one-for-one against its `Tuple` payload's elements,
   with its own texts.
   - Probe: `.span(pair)` and `.span((a, b))` over `case span(Int, Int)`
-    run in Mojito; the pin's `__union` rejects both with "expected 2
+    run in Mojito; the pin's `union` rejects both with "expected 2
     subpatterns for union case 'span', found 1".
   - Probe: a bare `.eof` gives Mojito's "union case 'eof' requires a
     payload pattern in parentheses; write '.eof()'", where the pin's is
@@ -14341,7 +14550,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: a keyword subpattern gives Mojito's "union case patterns do not
     support keyword arguments; match a struct payload by its fields",
     where the pin's text stops at "arguments".
-  - Respell `assets/extensions/ok/union_tuple_payload_patterns.mojo` and
+  - Respell `assets/ok/union_tuple_payload_patterns.mojo` and
     the `union_case_pattern_*` error fixtures, and update
     `docs/non-goals.md` §`enum` and `union`, which lists the tuple-formed
     subpatterns as what the proposal adds.
@@ -16909,6 +17118,163 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
+- [ ] **R3660 `ptr[i]` and `ptr + i` still work on a `Pointer`**
+
+  The pin removed both (`0a577525a43`, `2a45586ffd2`): "`Pointer` does not
+  support indexing like `ptr[i]`". The replacement `ptr.unsafe_offset(i)[]`
+  already runs in Mojito.
+  - `ptr[unsafe_offset=i]` still works at the pin, deprecated.
+  - Remove the two operators from the bundled `Pointer`, give the pin's texts,
+    and respell the library, the benchmarks, and the fixtures.
+  - The rows of `conformance/assets-mojo-rejects.tsv` and
+    `conformance/assets-mojo-errors.tsv` that cite this entry leave with it.
+    Eleven `conformance/cases.tsv` cases are `mojito-only` for it.
+  - A fixture whose subject is the subscript itself
+    (`pointer_getitem_explicit_call.mojo`) becomes a `type_error`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3661 The type generators keep their lowercase names**
+
+  The pin spells them `TypeList.Of`, `Tabulate`, `Splat`, `Map`, `FilterIdx`,
+  and `Slice`, the same on `ParameterList`, and `Reflected.Field` and
+  `FieldAt`. It removed the lowercase ones (`433401460a1`, `4265ae9b681`),
+  which are all Mojito has.
+  - `map_to_type`, `map_to_values`, and `empty_of` changed the same way.
+  - The private `TypeList._concat` and `_get_type_at_index` are gone too.
+  - The ledger rows that cite this entry leave with it, and so does the
+    `mojito-only` case `reflected-field-handles`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3662 The triviality predicates are named `IsTrivially*`**
+
+  The pin's are `is_trivially_copyable`, `is_trivially_movable`, and
+  `is_trivially_deinitable` in `std.traits`, and the old names are gone.
+  - The checker names them too (`types::trivial_predicate_name`), as do
+    `mojito-native`'s `mono` and the diagnostics.
+  - R817's probe about using them without an import then needs the new
+    spelling.
+  - The ledger rows and the four `mojito-only` cases for `IsTriviallyCopyable`
+    leave with it.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3663 The bundled library still declares the other APIs Mojo 1.4
+  removed**
+
+  Upstream `4265ae9b681` (2026-12-22) deleted everything 1.3 had deprecated,
+  and the changelog does not list it.
+  - Out of the prelude: `alloc`, `OpaquePointer` and its two variants, and the
+    `OptionalPointer` aliases. A program imports them from `std.memory`.
+  - Gone: `StringSlice` and its aliases, `ImmutAnyOrigin`, `default_hasher`,
+    `default_comp_time_hasher`, `ord`, `MOJO_VERSION`, `DEFAULT_RTLD`, and
+    `DIR_SEPARATOR`.
+  - Gone: every upper-case member with a `snake_case` twin, such as `Int.MAX`,
+    `String.DIGITS`, `DType`'s and `AddressSpace`'s.
+  - `Layout(count=)` is gone as well, which R1826 ports.
+  - The bundled library itself uses several of them.
+  - The ledger rows that cite this entry leave with it, and so does the
+    `mojito-only` case `path-operations`.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R1826.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3664 `Pointer` holds a `!kgen.pointer`, where the pin's holds a
+  `!lit.ref`**
+
+  Upstream's `Pointer._mlir_value` is now a reference value, and
+  `_get_kgen_pointer()` converts it. The `_mlir_lit_ref` member is gone.
+  - The initializers changed with it: `_mlir_value=` takes a
+    `!lit.ref`, and a raw pointer goes through `kgen_pointer=`.
+  - About a dozen `assets/ok` fixtures that build a `Pointer` from an MLIR
+    value are ledgered here.
+  - The `mojito-only` case `mlir-pop-array-gep` is one.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3665 A run-time `!kgen.string` is no longer Mojo**
+
+  Upstream removed the run-time uses of `!kgen.string` from reflection, target
+  metadata, and compile offload, and the ops `pop.string.address` and
+  `pop.string.size` (`a75c8e71ad3`, `7804d17eafe`, `b11d76ccfc3`).
+  - `StaticString(_get_kgen_string[...]())` has no candidate at the pin.
+  - Read how the pin builds the same names now, follow it, and respell the
+    ledgered fixtures.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3666 The untracked origins and `forget_deinit` lack their `unsafe`
+  names**
+
+  The pin's names are `UnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`,
+  `MutUnsafeUntrackedOrigin`, and `unsafe_forget_deinit` in `std.memory`. The
+  old ones are deprecated. Mojito has only the old ones.
+  - The pin's diagnostics print the new names.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3667 `__unsafe_assume_referent_lifetime` is not supported**
+
+  The pin replaced `__get_address_as_uninit_lvalue` and
+  `__get_address_as_owned_value` with one builtin that takes a reference and a
+  mode (`975117e9d28`, `c5a5a93cd35`).
+  - The modes initialize an empty slot on every exit, initialize it only on a
+    normal return, or take ownership of a live value. The second lets a
+    raising factory build in place.
+  - `stdlib-insider-docs.md` documents it, and upstream's
+    `Pointer.unsafe_write` and the `fill_with` initializers use it.
+  - The fixture `assets/type_error/pointer_uninit_lvalue_read.mojo` passes the
+    old builtin a pointer, which the pin now rejects with another error.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3664.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3668 `std.enums` is not bundled**
+
+  The pin's new module has `enum_to_string` and `string_to_enum`.
+  - Both work over any `EnumLike` enum, by the case names.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on R3657.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3669 The bundled modules are not diffed against the `ef1d1adc4f8`
+  pin**
+
+  The re-pin read the changelog and followed what the sweeps showed. The
+  Review Policy of [`docs/mojo-nightly.md`](mojo-nightly.md) also reads the
+  stdlib diff of every bundled module, `ef5ce7a4dd..ef1d1adc4f8`: 199 files.
+  - Follow what a bundled module already declares, and file each difference
+    that needs more than one change.
+  - The most changed files are `pointer.mojo`, `optional.mojo` (no longer a
+    `Variant`), `math.mojo`, `alloc.mojo`, `variant.mojo`, `simd.mojo`, and
+    `dict.mojo`.
+  - Probe: `String("abc").replace("", ".")` is `.a.b.c.` at the pin, and
+    `.a.b.c` in Mojito. An empty string gives `.`, not an empty one. The case
+    `string-replace-join-strip` is `output-diff` for it.
+  - Probe: `String("héé").count("")` is 4, and Mojito says 6. `atof("+-1")` is
+    an error, and Mojito says -1.0.
+  - Probe: `TemporaryDirectory` lets an error raised in its body out, and
+    Mojito's swallows it. The case `tempfile-mkdtemp` is `mojito-only` for it.
+  - Probe: `CStringSpan(from_bytes...)` without a terminator raises
+    `NulTerminationError`, "missing nul terminator". The case
+    `c-string-span-views` is `output-diff` for it.
+  - Probe: `Dict.get_or_insert` is `setdefault` again.
+  - Probe: `List(length=-1, fill=0)` aborts with a message, where Mojito
+    traps.
+  - Probe: `Never` is a struct, and `Optional.or_else` also takes a closure.
+  - Probe: the bundled `std.math` has no `sqrt`, `acos`, `gcd`, or `perm`,
+    each of which the window fixed. Port the fixed bodies if they are added.
+  - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2954 The `std.os`, file, and `Path` functions raise `Error`, and
   `String(from_utf8=)` raises `Error`, where the pin's raise `IOError` and
   `UTF8Error`**
@@ -17843,8 +18209,10 @@ residue found inside a task moves to the task that owns its fix.
   and reads it back with `len(layout)`, and `ManagedAllocation` is `Sized`
   too.
   - Port the pinned `std/memory/alloc.mojo` surface: the `length=`
-    initializer, `__len__`, and the `Sized` conformances, keeping `count=`
-    as upstream's deprecated spelling.
+    initializer, `__len__`, and the `Sized` conformances. The `ef1d1adc4f8`
+    pin removed `count=` and `count()`.
+  - `assets-mojo-rejects.tsv` rows cite this entry, and the case
+    `current-pointer-allocation` is `mojito-only` until it lands.
   - Respell the corpus's `count=` uses.
   - Probe: `String._alloc` and `_drop_ref` (`stdlib/std/string.mojo`)
     spell `count=` where upstream's spell `length=` and

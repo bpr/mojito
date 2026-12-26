@@ -56,6 +56,7 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, VarDeclareOp, VarStoreAttr, V
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
+use mojito_ir::collectors::element_lit_ref_type;
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::origin_loans::{interior_origin, interior_path, reference_binding_loans};
 use mojito_ir::{Const, LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
@@ -102,6 +103,22 @@ impl Emitter<'_> {
         let op = OwnershipUseOp::new(ctx, slot).get_operation();
         self.define(ctx, op, &[]);
         Ok(())
+    }
+
+    /// Use `place` where it lies: a whole slot kept live here, a part of one
+    /// referenced and the reference left unread.
+    pub fn use_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &Place,
+        location: &SourceSpan,
+    ) -> Result<(), EmitError> {
+        if place.proj.is_empty() && place.through.is_none() {
+            return self.keep_alive(ctx, place.root);
+        }
+        let handle = element_lit_ref_type(&place.ty.clone().unwrap_or_else(Ty::none), false);
+        self.place_reference(ctx, place, &handle, (location, place.root))
+            .map(drop)
     }
 
     /// The `mojito.interiors_invalidate` of each of `invalidations`, at
@@ -470,6 +487,7 @@ impl Emitter<'_> {
         let (HirInstr::Bind { expr, .. }
         | HirInstr::BorrowIter { expr, .. }
         | HirInstr::Eval(expr)
+        | HirInstr::Discard(expr)
         | HirInstr::If { cond: expr, .. }
         | HirInstr::ComptimeFor { iter: expr, .. }) = instruction
         else {
@@ -638,6 +656,7 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
+            HirInstr::Discard(expression) => self.discard(ctx, expression),
             HirInstr::Eval(expression) => match self.kept_alive(expression) {
                 Some(kept) => {
                     let var = self.kept_alive_slot(kept)?;
@@ -1004,7 +1023,12 @@ impl Emitter<'_> {
         };
         let mutable = borrow.unwrap_or(true);
         if self.read_reference(bound).is_some() {
-            return self.reference_binding(ctx, (value, reference), mutable, &node.location());
+            return self.reference_binding(
+                ctx,
+                (value, reference),
+                (mutable, None),
+                &node.location(),
+            );
         }
         let callee = core.op.callee();
         if !matches!(
@@ -1199,8 +1223,10 @@ impl Emitter<'_> {
     /// temporary, a reference result, or a walrus is the place alone, built
     /// and not loaded. A subscript through a value getter is that accessor's
     /// call, and a `pop.array` value op is its operands alone
-    /// ([`Self::discard_array_op`]). A transfer is owned, and dropped in a
-    /// hidden slot of its own when its type owns storage. Any other expression
+    /// ([`Self::discard_array_op`]). A transfer of a place uses it where it
+    /// lies ([`Self::discard_place`]), and one of any other value is owned, and
+    /// dropped in a hidden slot of its own when its type owns storage. Any
+    /// other expression
     /// is evaluated and its value dropped.
     fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
@@ -1231,6 +1257,9 @@ impl Emitter<'_> {
         if matches!(node.op, CheckedOp::Transfer { verdict, .. }
             if verdict != Some(mojito_checked::checked::TransferVerdict::TrivialCopy))
         {
+            if self.discard_place(ctx, expression)? {
+                return Ok(());
+            }
             let uses = Uses {
                 owned: true,
                 ..Uses::default()
@@ -1264,6 +1293,48 @@ impl Emitter<'_> {
         let value = self.value(ctx, expression)?;
         self.result_storage(ctx, expression, value)?;
         Ok(())
+    }
+
+    /// The discard `_ = expression` of a name, a field, or a walrus: the place
+    /// it designates used ([`Self::discard_place`]), or a name of no storage
+    /// evaluated.
+    fn discard(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
+        if self.discard_place(ctx, expression)? {
+            return Ok(());
+        }
+        self.eval(ctx, expression)
+    }
+
+    /// Discard `expression` when it is a place, under any transfer of it: the
+    /// place is used, and stays whole and owned where it is, as upstream's
+    /// `DiscardDLValue` stores nothing. Returns whether it is one.
+    fn discard_place(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<bool, EmitError> {
+        let mut used = self.handled(expression);
+        let node = loop {
+            let Some(node) = self.tables.expression(used.node) else {
+                return self.refuse("expr.unchecked");
+            };
+            match (&node.op, used.children.first()) {
+                (CheckedOp::Transfer { .. }, Some(operand)) => used = self.handled(operand),
+                _ => break node,
+            }
+        };
+        if !(self.names_place(used) || matches!(node.op, CheckedOp::Named { .. })) {
+            return Ok(false);
+        }
+        let location = node.location();
+        self.at(Some(location.clone()), |this| {
+            let mut place = this.lvalue(ctx, used)?;
+            if place.ty.is_none() {
+                place.ty.clone_from(&node.ty);
+            }
+            this.use_place(ctx, &place, &location)
+        })?;
+        Ok(true)
     }
 
     /// Bind the value of `expression` to slot `dest`: a declaration of checked

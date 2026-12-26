@@ -1,8 +1,9 @@
-# expect: use after Pointer deallocation
+# expect: double free of Pointer allocation
 # Taking a pointee that owns storage through an origin-bearing Pointer moves
 # the value out, as at the pin, but leaves `s` to be destroyed again by its
-# checked owner after the pointer's last use: the VM traps the read of `v`'s
-# freed allocation, which the pin leaves undefined (it runs to exit 0).
+# checked owner after the pointer's last use, and `v`, whose `data` names no
+# origin, before that pointer is read: the VM traps the second free of the one
+# allocation, which the pin leaves undefined (it runs to exit 0).
 from std.memory.alloc import unsafe_alloc
 
 

@@ -1,19 +1,18 @@
-//! The deaths at the writes drop liveness does not follow: a write into an initialized droppable place
-//! destroys the value it replaces first, as upstream's indirect `checkDef`
-//! does inside `DestructorInsertion`.
+//! The deaths at the writes drop liveness does not follow: a write into an
+//! initialized droppable place destroys the value it replaces first, as
+//! upstream's indirect `checkDef` does inside `DestructorInsertion`.
 //!
 //! A whole slot's redefinition, a store into a part the layout splits
 //! ([`DropValues`]), and a whole write through a rewritten parameter's own
 //! reference need no death of their own: the old value dies at its last use
 //! before the definition. Two writes have none: a static field or element of
-//! a root kept whole (an initializer's `out self`, a `deinit` parameter, the
-//! module initializer's slots), destroyed right before the write, and a
-//! whole place written through a reference whose old value lives in other
-//! storage, destroyed before the in-place initializer filling the stored
-//! value ([`Stores::in_place_initializer`]), or before the write when a
-//! temporary holds it. Each is placed only where the replay of moves says
-//! the old value is initialized on every path, so every death it places is
-//! decided.
+//! a root kept whole (an owned pack, the module initializer's slots),
+//! destroyed right before the write, and a whole place written through a
+//! reference whose old value lives in other storage, destroyed before the
+//! in-place initializer filling the stored value
+//! ([`Stores::in_place_initializer`]), or before the write when a temporary
+//! holds it. Each is placed only where the replay of moves says the old value
+//! is initialized on every path, so every death it places is decided.
 //!
 //! A place's steps take no step, and a death goes before the first step of the
 //! op it precedes, a copy of the write's own steps before its destruction.
@@ -35,7 +34,6 @@ use mojito_ir::destructor_rules::{
     overwrites_through_reference, owns_its_bits, receiver_entry, receiver_fields,
 };
 use mojito_ir::move_lattice::{Key, Node};
-use mojito_ir::slots::out_self_slot_of;
 use mojito_types::types::Ty;
 
 use super::super::facts::{Body, MoveFacts, VarId, place_step, through};
@@ -77,7 +75,10 @@ pub(in super::super) fn plan(
     let candidates = stores.candidates(function, values)?;
     let mut overwrites = HashSet::new();
     if !candidates.is_empty() {
-        let observed = observe_move_states(ctx, moves, stores.entry()?, &mut |state, op| {
+        let slots = body.slots;
+        let receiver = receiver(ctx, body)?;
+        let entry = entry_states(slots.names.len(), slots.params, receiver);
+        let observed = observe_move_states(ctx, moves, entry, &mut |state, op| {
             if candidates
                 .get(&op)
                 .is_some_and(|candidate| candidate.overwrites(state))
@@ -164,22 +165,6 @@ struct Stores<'a> {
 }
 
 impl Stores<'_> {
-    /// Every slot's state entering the body: parameters initialized, other
-    /// slots not, an initializer's `out self` with every field
-    /// uninitialized.
-    fn entry(&self) -> Result<Vec<Node>> {
-        let slots = self.body.slots;
-        let declarations = self.body.reader.types.declarations();
-        let receiver = out_self_slot_of(&slots.symbol, slots.params, &slots.names, declarations)
-            .map(|slot| -> Result<(VarId, Node)> {
-                let ty = slot_type(self.ctx, self.body, slot)?;
-                let fields = receiver_fields(ty.as_ref(), declarations);
-                Ok((slot, receiver_entry(fields.as_deref())))
-            })
-            .transpose()?;
-        Ok(entry_states(slots.names.len(), slots.params, receiver))
-    }
-
     /// The writes of `function` that may replace a value to destroy and
     /// whose place drop liveness does not follow (`values`).
     fn candidates(
@@ -378,6 +363,25 @@ impl Stores<'_> {
             .into_iter()
             .all(|value| self.independent(value, storage, depth))
     }
+}
+
+/// The `out self` slot of the initializer `body` reads, with its state
+/// entering the body: every field uninitialized.
+///
+/// # Errors
+///
+/// A receiver whose type does not export.
+pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Result<Option<(VarId, Node)>> {
+    let slots = body.slots;
+    let declarations = body.reader.types.declarations();
+    slots
+        .receiver(declarations)
+        .map(|slot| {
+            let ty = slot_type(ctx, body, slot)?;
+            let fields = receiver_fields(ty.as_ref(), declarations);
+            Ok((slot, receiver_entry(fields.as_deref())))
+        })
+        .transpose()
 }
 
 /// The type the slot `slot` of `body` holds.

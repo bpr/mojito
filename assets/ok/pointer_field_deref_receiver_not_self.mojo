@@ -7,7 +7,7 @@ struct Sink(Writer):
     def __init__(out self):
         self.n = 0
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         self.n += string.byte_length()
 
 
@@ -20,7 +20,7 @@ struct B[o: MutOrigin]:
         self.s = "abc"
 
     def f(mut self):
-        self.p[].write_string(StringSlice(self.s))
+        self.p[].write_string(StringSpan(self.s))
 
 
 def main():

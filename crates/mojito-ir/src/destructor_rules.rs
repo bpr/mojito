@@ -1,13 +1,12 @@
 //! The rules of upstream's `DestructorInsertion` for the deaths a drop
 //! walk does not place.
 //!
-//! They are the old value a write replaces, destroyed at an indirect
-//! `checkDef`, and a partly built `self` at a raise, destroyed field by
-//! field (`selfPartiallyInitializedAttrName`).
+//! They are of the old value a write replaces, destroyed at an indirect
+//! `checkDef`.
 //!
-//! The dialects' `check_lifetimes::destructors::{stores, receiver}` read
-//! their bodies and decide by these rules, and so does their copy of
-//! upstream's `optimizeCopyDestroys`, `check_lifetimes::copy_destroys`.
+//! The dialects' `check_lifetimes::destructors::stores` reads its bodies and
+//! decides by these rules, and so does their copy of upstream's
+//! `optimizeCopyDestroys`, `check_lifetimes::copy_destroys`.
 
 use crate::move_lattice::{Key, Node, Own, field_needs_drop};
 use crate::slots::CALL_RESULT_SLOT;
@@ -45,7 +44,9 @@ pub fn entry_states(n_vars: usize, params: usize, receiver: Option<(VarId, Node)
 /// it is a struct `declarations` declares.
 #[must_use]
 pub fn receiver_fields(ty: Option<&Ty>, declarations: &Declarations) -> Option<Vec<(String, Ty)>> {
-    let (name, _) = ty?.kind().as_non_simd_struct()?;
+    let TyKind::Struct(name, _) = ty?.kind() else {
+        return None;
+    };
     declarations
         .structure(name)
         .map(|declaration| declaration.fields.clone())
@@ -63,39 +64,6 @@ pub fn receiver_entry(fields: Option<&[(String, Ty)]>) -> Node {
     fields.map_or_else(Node::moved, |fields| {
         Node::with_uninitialized_fields(fields.iter().map(|(field, _)| field.clone()))
     })
-}
-
-/// What ends an initializer's `out self` where a path leaves without
-/// returning it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReceiverEnd {
-    /// Its whole destruction, which runs its destructor.
-    Whole,
-    /// The destruction of each of these declared fields, by index, in
-    /// declaration order; none when it holds nothing that needs one.
-    Fields(Vec<usize>),
-}
-
-/// What ends the receiver whose state is `node` and whose declared fields
-/// are `fields`.
-///
-/// It is itself whole when every field is initialized, otherwise each
-/// field it holds on every path whose type needs a destruction.
-#[must_use]
-pub fn receiver_end(node: &Node, fields: &[(String, Ty)]) -> ReceiverEnd {
-    if node.whole().0 == Own::Owned {
-        return ReceiverEnd::Whole;
-    }
-    ReceiverEnd::Fields(
-        fields
-            .iter()
-            .enumerate()
-            .filter(|(_, (field, ty))| {
-                field_needs_drop(ty) && node.read(&[Key::Field(field.clone())]).0 == Own::Owned
-            })
-            .map(|(index, _)| index)
-            .collect(),
-    )
 }
 
 /// Whether a stored value of type `ty` is one whose replacement must be

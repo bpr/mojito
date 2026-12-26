@@ -1616,8 +1616,9 @@ impl Checker {
     /// value, which upstream's `IfElseOpNode` lowers as `hlcf.comptime.if`
     /// (`getIfPValue`): a `Bool` literal, a `Bool` compile-time binding, a
     /// `comptime(e)`, a conformance or trivial-type predicate, a `TypeList`
-    /// proposition, `not` of one, or a comparison of compile-time scalars or
-    /// of types. `and`/`or` and a nested conditional are run-time `hlcf.if`s, a call of
+    /// proposition, `not` of one, a comparison or a bitwise operation of
+    /// compile-time scalars, or a comparison of types.
+    /// `and`/`or` and a nested conditional are run-time `hlcf.if`s, a call of
     /// an ordinary function a run-time value, so none of those is one.
     pub(super) fn parameter_valued_condition(&self, cond: &Expr) -> bool {
         match &cond.kind {
@@ -1638,6 +1639,9 @@ impl Checker {
             ExprKind::Invoke { .. } => {
                 matches!(self.compile_typelist_proposition(cond), Ok(Some(_)))
             }
+            ExprKind::Infix(InfixOp::BitAnd | InfixOp::BitOr | InfixOp::BitXor, left, right) => {
+                self.parameter_valued_scalar(left) && self.parameter_valued_scalar(right)
+            }
             ExprKind::Infix(
                 InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge,
                 left,
@@ -1650,6 +1654,19 @@ impl Checker {
             }
             _ => false,
         }
+    }
+
+    /// What the run-time condition `cond` always is, when it is a parameter
+    /// value the check closes (`not True`, `c > 5` of a `comptime c = 3`,
+    /// `0`): upstream emits its test as that constant, so the arm it never
+    /// takes is dead where `LowerSemanticCF` reads it. `None` for an open
+    /// one, a literal, which is that constant already, and any run-time
+    /// value.
+    pub(super) fn constant_condition(&self, cond: &Expr) -> Option<bool> {
+        if matches!(cond.kind, ExprKind::Bool(_)) || !self.crosses_to_runtime() {
+            return None;
+        }
+        self.closed_truth(cond)
     }
 
     /// The type of the parameter value `operand` names: a value binder, a
@@ -1719,6 +1736,45 @@ impl Checker {
             ) => self.parameter_valued_scalar(left) && self.parameter_valued_scalar(right),
             _ => false,
         }
+    }
+
+    /// The truth of `cond` where it is a closed parameter value: a chained
+    /// comparison is the conjunction of its links, and a numeric scalar or
+    /// a builtin's call what its `__bool__` or folded body says.
+    fn closed_truth(&self, cond: &Expr) -> Option<bool> {
+        match &cond.kind {
+            ExprKind::Bool(value) => return Some(*value),
+            ExprKind::Float(value) => return Some(!value.is_zero()),
+            ExprKind::Prefix(PrefixOp::Not, inner) => {
+                return self.closed_truth(inner).map(|value| !value);
+            }
+            ExprKind::Compare { first, rest } => {
+                let operands = std::iter::once(&**first).chain(rest.iter().map(|(_, right)| right));
+                return operands
+                    .zip(rest)
+                    .try_fold(true, |holds, (left, (op, right))| {
+                        let link =
+                            ExprKind::Infix(*op, Box::new(left.clone()), Box::new(right.clone()));
+                        let link = self.closed_truth(&Expr::new(link, cond.span))?;
+                        Some(holds && link)
+                    });
+            }
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
+                if !self.parameter_valued_condition(cond) =>
+            {
+                if self.reads_run_time_value(cond) || !self.probe(|| self.applies_builtin(cond)) {
+                    return None;
+                }
+            }
+            _ if self.parameter_valued_condition(cond) || self.parameter_valued_scalar(cond) => {}
+            _ => return None,
+        }
+        self.probe(|| {
+            let _position = self.comptime_position();
+            let inlined = self.inline_local_comptime_values(cond);
+            let condition = self.check_ct_bool(&inlined, ComptimeTest::If).ok()?;
+            condition.value.as_bool()
+        })
     }
 
     /// The recursive form of [`Self::check_comptime_condition`]: a

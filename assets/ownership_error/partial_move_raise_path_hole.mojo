@@ -1,4 +1,4 @@
-# expect: field 'p.a' destroyed out of the middle of a value
+# expect: value 'p.a' cannot be consumed, because 'p' is used later
 @fieldwise_init
 struct Inner:
     var id: Int

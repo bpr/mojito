@@ -2,8 +2,6 @@
 # own parameters with their bounds; a register-passable union built by its
 # own `@implicit` initializer; and a compile-time union value under
 # `comptime match`, as the pin's integration test runs them.
-# `union` is the declaration upstream's enum proposal gives cases with
-# payloads, which the pin declares with `__enum` (`docs/non-goals.md`).
 
 
 union Result[T: Copyable & Deinitable, E: Copyable & Deinitable](

@@ -498,6 +498,21 @@ impl Emitter<'_> {
                 };
                 Ok(Place::root(slot, self.slot_tys.get(&slot).cloned()))
             }
+            // A transfer whose place is projected takes nothing out of it,
+            // and uses all of it.
+            CheckedOp::Transfer { .. }
+                if let Some(operand) = used.children.first()
+                    && self.names_place(operand) =>
+            {
+                match ctx {
+                    Some(ctx) => {
+                        let place = self.place_in(Some(&mut *ctx), operand)?;
+                        self.use_place(ctx, &place, &node.location())?;
+                        Ok(place)
+                    }
+                    None => self.place_in(None, operand),
+                }
+            }
             CheckedOp::Member { field, .. } => {
                 let Some(object) = used.children.first() else {
                     return self.refuse("place.Member");

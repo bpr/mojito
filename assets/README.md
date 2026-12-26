@@ -31,9 +31,9 @@ folder it would otherwise use (`extensions/ok`, `extensions/type_error`,
 the inverse: the pinned Mojo must reject every extension fixture, so one that
 starts compiling is the signal that upstream caught up.
 
-Two kinds live there. An extension **kept on purpose** — today, the `enum`
-and `union` declarations of upstream's enum proposal, which the pin spells
-`__enum` and `__union` — is listed in `docs/non-goals.md`. A **ledgered
+Two kinds live there. An extension **kept on purpose** — today, what
+upstream's enum proposal adds to the `enum` and `union` declarations the pin
+has — is listed in `docs/non-goals.md`. A **ledgered
 divergence** is one Mojito means to withdraw: its program uses an acceptance
 the pin refuses outright — origin-parameter erasure, a cross-origin field
 store, a parametric-mut pointer write, a partial field move, an owned-interior

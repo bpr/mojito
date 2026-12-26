@@ -38,7 +38,7 @@ from std.collections.string.iterators import (
 )
 from std.range import range
 from std.hash.hasher import Hasher
-from std._string_tables import _lower_table, _pow5_table, _upper_table, _upper2_table, _upper3_table
+from std._string_tables import _lower_table, _lower2_table, _pow5_table, _upper_table, _upper2_table, _upper3_table
 from std.builtin.len import len
 from std.builtin.debug_assert import _assert_enabled
 
@@ -146,18 +146,11 @@ def _table_find(table: StringSpan, width: Int, scalar: Int) -> Int:
     return -1
 
 
-# Unicode 16 case mapping (upstream `_unicode.mojo`): the simple lowercase
-# table, and the simple uppercase table plus the two- and three-codepoint
-# SpecialCasing uppercase tables (`ß` -> `SS`, `ﬃ` -> `FFI`, ...).
-def _lower_mapping(lower: StringSpan, scalar: Int) -> Int:
-    var index = _table_find(lower, 12, scalar)
-    if index < 0:
-        return scalar
-    return _hex_at(lower, index * 12 + 6, 6)
-
-
-def _has_lower_mapping(lower: StringSpan, scalar: Int) -> Bool:
-    return _table_find(lower, 12, scalar) >= 0
+# Unicode 16 case mapping (upstream `_unicode.mojo`): the simple tables, the
+# two- and three-codepoint SpecialCasing uppercase tables (`ß` -> `SS`,
+# `ﬃ` -> `FFI`, ...), and the two-codepoint lowercase table (`İ` -> `i̇`).
+def _has_lower_mapping(lower: StringSpan, lower2: StringSpan, scalar: Int) -> Bool:
+    return _table_find(lower, 12, scalar) >= 0 or _table_find(lower2, 18, scalar) >= 0
 
 
 def _has_upper_mapping(
@@ -202,6 +195,27 @@ def _append_uppercased(
         _append_scalar(out, _hex_at(upper3, index * 24 + 6, 6))
         _append_scalar(out, _hex_at(upper3, index * 24 + 12, 6))
         _append_scalar(out, _hex_at(upper3, index * 24 + 18, 6))
+        return
+    out._append_bytes_of(src, at, width)
+
+
+def _append_lowercased(
+    mut out: String,
+    lower: StringSpan,
+    lower2: StringSpan,
+    src: StringSpan,
+    at: Int,
+    width: Int,
+    scalar: Int,
+):
+    var index = _table_find(lower, 12, scalar)
+    if index >= 0:
+        _append_scalar(out, _hex_at(lower, index * 12 + 6, 6))
+        return
+    index = _table_find(lower2, 18, scalar)
+    if index >= 0:
+        _append_scalar(out, _hex_at(lower2, index * 18 + 6, 6))
+        _append_scalar(out, _hex_at(lower2, index * 18 + 12, 6))
         return
     out._append_bytes_of(src, at, width)
 
@@ -2133,22 +2147,18 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
 
     def lower(self) -> String:
         var lower = _lower_table()
+        var lower2 = _lower2_table()
         var result = String()
         var at = 0
         while at < self._size:
             var width = self._width_at(at)
             var scalar = self._scalar_at(at, width)
-            var mapped = _lower_mapping(lower, scalar)
-            if mapped == scalar:
-                result._append_bytes_of(self, at, width)
-            else:
-                _append_scalar(result, mapped)
+            _append_lowercased(result, lower, lower2, self, at, width, scalar)
             at += width
         return result^
 
-    # Upstream's rule: at least one cased character, and no character of
-    # the other case (a character is uppercase when it has a lowercase
-    # mapping, lowercase when it has an uppercase mapping).
+    # Upstream's rule: at least one cased character, and none that changes
+    # when converted to the asked case, so a titlecase digraph is neither.
     def isupper(self) -> Bool:
         return self._size > 0 and self._all_cased_as(True)
 
@@ -2484,6 +2494,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
 
     def _all_cased_as(self, upper: Bool) -> Bool:
         var lower_table = _lower_table()
+        var lower2 = _lower2_table()
         var upper_table = _upper_table()
         var upper2 = _upper2_table()
         var upper3 = _upper3_table()
@@ -2493,18 +2504,12 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
             var width = self._width_at(at)
             var scalar = self._scalar_at(at, width)
             at += width
-            var has_lower = _has_lower_mapping(lower_table, scalar)
+            var has_lower = _has_lower_mapping(lower_table, lower2, scalar)
             var has_upper = _has_upper_mapping(upper_table, upper2, upper3, scalar)
-            if upper:
-                if has_lower:
-                    found = True
-                elif has_upper:
-                    return False
-            else:
-                if has_upper:
-                    found = True
-                elif has_lower:
-                    return False
+            if has_upper if upper else has_lower:
+                return False
+            if has_lower if upper else has_upper:
+                found = True
         return found
 
     def _codepoints_before(self, end: Int) -> Int:

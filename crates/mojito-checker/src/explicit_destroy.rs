@@ -1035,16 +1035,12 @@ fn check_stmt(
             env.declare(name, linear, live);
         }
         StmtKind::Assign { name, value } => {
-            // `_ = x^` destroys the transferred value implicitly, which a
-            // linear or explicit-destroy value cannot be: it is abandoned.
-            if name == "_"
-                && let ExprKind::Transfer(inner) = &value.kind
-                && let Some((id, _)) = obligation_place(inner, &env)
-                && env.vars[id].linear.is_some()
-            {
-                env.check_ids([id])?;
-            }
-            check_expr(value, &mut env, node_facts, types)?;
+            let discarded = if name == "_" {
+                discarded_place(value)
+            } else {
+                value
+            };
+            check_expr(discarded, &mut env, node_facts, types)?;
             finish_statement(&mut env, types)?;
             if let Some(id) = env.lookup(name) {
                 if !env.vars[id].obligations.is_empty()
@@ -1062,7 +1058,7 @@ fn check_stmt(
             }
         }
         StmtKind::Expr(expr) => {
-            check_expr(expr, &mut env, node_facts, types)?;
+            check_expr(discarded_place(expr), &mut env, node_facts, types)?;
             finish_statement(&mut env, types)?;
             // A call whose result is `Never` never returns: nothing past it
             // is abandoned.
@@ -1506,6 +1502,19 @@ fn raise_edge(env: &Env) -> Result<(), TypeError> {
 fn is_mark_destroyed(object: &Expr, method: &str) -> bool {
     method == "lit.ownership.mark_destroyed"
         && matches!(&object.kind, ExprKind::Identifier(name) if name == "__mlir_op")
+}
+
+/// What discarding `value` uses: the place under any transfer of it or of
+/// the value it is a field of, which takes nothing out of the place when
+/// nothing receives the value.
+fn discarded_place(value: &Expr) -> &Expr {
+    match &value.kind {
+        ExprKind::Transfer(inner) => discarded_place(inner),
+        ExprKind::Member { object, .. } if matches!(object.kind, ExprKind::Transfer(_)) => {
+            discarded_place(object)
+        }
+        _ => value,
+    }
 }
 
 /// The place an ownership marker's `__get_mvalue_as_litref(place)` operand

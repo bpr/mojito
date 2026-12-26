@@ -49,9 +49,9 @@ use mojito_ir::call_bindings::{
     OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
 };
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{Place, UseMode, place_holds_reference};
+use mojito_ir::{Const, Place, UseMode, place_holds_reference};
 use mojito_types::ct::ScalarConversion;
-use mojito_types::origin::Mutability;
+use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
@@ -212,6 +212,44 @@ impl<'a> Emitter<'a> {
         self.forward_slot(ctx, slot, ty, (&node.location(), None))
     }
 
+    /// The reference, typed `reference`, conditional expression `node` over
+    /// the places `arms`, the then arm first, yields: tested as
+    /// [`Self::conditional`] tests it, each arm yielding the
+    /// `mojito.ref_make` of its place, or, for a name bound to a reference,
+    /// of the place that reference is.
+    pub fn conditional_reference(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        (cond, comptime): (&HirExpr, Option<&ParamExpr>),
+        arms: [&HirExpr; 2],
+        reference: &RefTy,
+    ) -> Result<Value, EmitError> {
+        let location = node.location();
+        let ty = Ty::new(TyKind::Ref(reference.clone()));
+        let test = self.arm_test(ctx, cond, comptime)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = test.op(ctx, vec![handle]);
+        for (index, arm) in arms.into_iter().enumerate() {
+            self.in_region(ctx, (op, index), |this, ctx| {
+                let mut place = this.lvalue(ctx, arm)?;
+                if place_holds_reference(&place, this.ref_bindings.contains(&place.root)) {
+                    place.through = place.through.or(Some(place.root));
+                }
+                let origin = place.root;
+                let value = this.place_reference(ctx, &place, &ty, (&location, origin))?;
+                this.flush_anchors(ctx)?;
+                test.yield_values(this, ctx, vec![value]);
+                Ok::<_, EmitError>(())
+            })?;
+        }
+        let result = self.fresh(&location, None);
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
     /// The result slot of conditional expression `then if cond else orelse`,
     /// node `node`, whose result is not register-passable, as upstream moves
     /// an arm into its destination buffer: tested as [`Self::conditional`]
@@ -248,11 +286,16 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.untyped");
         };
         let tested = self.tested_operand(left);
-        let (value, held_ty, locations) = self.tested_value(ctx, node, (left, &tested))?;
-        let Some(held_ty) = held_ty else {
-            return self.refuse("expr.untyped");
+        let locations = self.test_locations(node, left, &tested);
+        let (held, held_ty) = if let Some((place, ty)) = self.copied_place(ctx, tested.source)? {
+            (HeldOperand::Lent(place), ty)
+        } else {
+            let (value, Some(ty)) = self.tested_value(ctx, &tested)? else {
+                return self.refuse("expr.untyped");
+            };
+            (HeldOperand::Slot(self.hold(ctx, value, &ty)?), ty)
         };
-        let (held, cond) = self.hold_tested_operand(ctx, &tested, (value, &held_ty), &locations)?;
+        let cond = self.test_held_operand(ctx, &tested, (&held, &held_ty), &locations)?;
         let slot = self.synthetic_slot(ctx, &ty)?;
         let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
@@ -264,8 +307,8 @@ impl<'a> Emitter<'a> {
             Ok::<_, EmitError>(())
         })?;
         self.in_region(ctx, (built, yields_left), |this, ctx| {
-            let moved = this.move_out_held(ctx, held, &held_ty, &locations.left)?;
-            let converted = this.convert_tested(ctx, &tested, moved, &locations.source)?;
+            let taken = this.take_held_operand(ctx, &held, &held_ty, &locations.left)?;
+            let converted = this.convert_tested(ctx, &tested, taken, &locations.source)?;
             this.store_into_slot(ctx, converted, slot, (tested.operand, &locations.left))?;
             let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
             this.terminate(ctx, yielded);
@@ -441,9 +484,10 @@ impl<'a> Emitter<'a> {
 
     /// `a and b` or `a or b`, node `node` of type `ty`, whose result is `a`'s
     /// value converted to it: `a` tested at its own type (`tested_operand`), a
-    /// scalar's by its `mojito.scalar_truth`, any other's held in a slot and
-    /// read there by its `__bool__` ([`Self::hold_tested_operand`]); then the
-    /// arm yielding `a`, moved out of the slot holding it and converted
+    /// scalar's by its `mojito.scalar_truth`, or by the truth a constant one
+    /// has, any other's by its `__bool__` where it is held
+    /// ([`Self::test_held_operand`]); then the arm yielding `a`, taken from
+    /// there ([`Self::take_held_operand`]) and converted
     /// ([`Self::convert_tested`]), and the arm evaluating `b`.
     fn value_short_circuit(
         &mut self,
@@ -453,26 +497,42 @@ impl<'a> Emitter<'a> {
         (left, tested): (&HirExpr, &TestedOperand<'_>),
         right: &HirExpr,
     ) -> Result<Value, EmitError> {
-        let (value, held_ty, locations) = self.tested_value(ctx, node, (left, tested))?;
-        let (cond, held) = match held_ty {
-            Some(held_ty) if !ScalarConversion::Bool.casts_from(&held_ty) => {
-                let (held, cond) =
-                    self.hold_tested_operand(ctx, tested, (value, &held_ty), &locations)?;
-                (cond, Some((held, held_ty)))
+        let locations = self.test_locations(node, left, tested);
+        let left_operand = match self.copied_place(ctx, tested.source)? {
+            Some((place, ty)) if !ScalarConversion::Bool.casts_from(&ty) => {
+                LeftOperand::Held(HeldOperand::Lent(place), ty)
             }
-            _ => (self.scalar_truth(ctx, value, &locations.left)?, None),
+            _ => match self.tested_value(ctx, tested)? {
+                (value, Some(ty)) if !ScalarConversion::Bool.casts_from(&ty) => {
+                    LeftOperand::Held(HeldOperand::Slot(self.hold(ctx, value, &ty)?), ty)
+                }
+                (value, _) => LeftOperand::Scalar(value),
+            },
+        };
+        let cond = match &left_operand {
+            LeftOperand::Held(held, ty) => {
+                self.test_held_operand(ctx, tested, (held, ty), &locations)?
+            }
+            LeftOperand::Scalar(value) => match self.constant_truth(tested.source) {
+                Some(truth) => {
+                    let bool_ty = Some(Ty::bool());
+                    let constant = Const::Bool(truth);
+                    self.constant_at(ctx, &locations.left, (bool_ty, None), &constant)?
+                }
+                None => self.scalar_truth(ctx, *value, &locations.left)?,
+            },
         };
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let built = IfOp::new(ctx, cond, vec![handle], 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
         self.in_region(ctx, (built, yields_left), |this, ctx| {
-            let moved = match &held {
-                Some((slot, held_ty)) => {
-                    this.move_out_held(ctx, *slot, held_ty, &locations.left)?
+            let taken = match &left_operand {
+                LeftOperand::Held(held, held_ty) => {
+                    this.take_held_operand(ctx, held, held_ty, &locations.left)?
                 }
-                None => value,
+                LeftOperand::Scalar(value) => *value,
             };
-            let converted = this.convert_tested(ctx, tested, moved, &locations.source)?;
+            let converted = this.convert_tested(ctx, tested, taken, &locations.source)?;
             let yielded = new_op::<YieldOp>(ctx, Vec::new(), vec![converted], 0).get_operation();
             this.terminate(ctx, yielded);
             Ok::<_, EmitError>(())
@@ -485,20 +545,74 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The left operand `left` of `and`/`or` node `node`, evaluated at the
-    /// type `tested` tests it at, a transferred one taken from its slot as an
-    /// owned argument is, with that type and the locations its test is built
-    /// at.
+    /// The locations the test of `left`, the left operand of `and`/`or`
+    /// node `node`, is built at.
+    fn test_locations(
+        &self,
+        node: &CheckedExpr,
+        left: &HirExpr,
+        tested: &TestedOperand<'_>,
+    ) -> TestLocations {
+        TestLocations {
+            left: self.location_at(left.node, node),
+            source: self.location_at(self.tables.held(tested.source.node), node),
+        }
+    }
+
+    /// The place `source` copies its value out of, with the value's type:
+    /// a name's, a field chain's, or a reference result's. `and` and `or`
+    /// test it where it lies, and copy it only where they yield it.
+    fn copied_place(
+        &mut self,
+        ctx: &mut Context,
+        source: &HirExpr,
+    ) -> Result<Option<(Place, Ty)>, EmitError> {
+        let source = self.unread(source);
+        let Some(node) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let copied = match &node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Copy,
+                ..
+            } => source.children.first(),
+            CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            } => Some(source),
+            _ => None,
+        };
+        let (Some(ty), Some(copied)) = (node.ty.clone(), copied) else {
+            return Ok(None);
+        };
+        if self.place(copied).is_err() && self.read_reference(copied).is_none() {
+            return Ok(None);
+        }
+        Ok(Some((self.lvalue(ctx, copied)?, ty)))
+    }
+
+    /// The truth of `source` when it is a numeric constant.
+    fn constant_truth(&self, source: &HirExpr) -> Option<bool> {
+        let node = self.tables.expression(self.held(source).node)?;
+        match &node.op {
+            CheckedOp::Int(value) => Some(!value.is_zero()),
+            CheckedOp::Float(value) => Some(!value.is_zero()),
+            CheckedOp::ParamConstant { value, .. } => value.as_i64().map(|value| value != 0),
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { .. },
+                ..
+            } => self.constant_truth(source.children.first()?),
+            _ => None,
+        }
+    }
+
+    /// Tested operand `tested` evaluated at its own type, with that type, a
+    /// transferred one taken from its slot as an owned argument is.
     fn tested_value(
         &mut self,
         ctx: &mut Context,
-        node: &CheckedExpr,
-        (left, tested): (&HirExpr, &TestedOperand<'_>),
-    ) -> Result<(Value, Option<Ty>, TestLocations), EmitError> {
-        let locations = TestLocations {
-            left: self.location_at(left.node, node),
-            source: self.location_at(self.tables.held(tested.source.node), node),
-        };
+        tested: &TestedOperand<'_>,
+    ) -> Result<(Value, Option<Ty>), EmitError> {
         let source = self.unread(tested.source);
         let transfers = self
             .tables
@@ -518,42 +632,59 @@ impl<'a> Emitter<'a> {
                 .expression(tested.source.node)
                 .and_then(|source| source.ty.clone())
         });
-        Ok((value, ty, locations))
+        Ok((value, ty))
     }
 
-    /// Hold `value`, the owned value of tested operand `tested`, of type `ty`,
-    /// in a slot of its own and read it there for its test, so that the test
-    /// borrows a non-trivial left operand of `and`/`or` in memory: by value
-    /// when the operand reads by value, else as the slot's immutable
-    /// reference; then the operand's `__bool__` call on the read
-    /// ([`Self::bool_call_on`]), or a scalar's `mojito.scalar_truth`. Returns
-    /// the slot and the test's `Bool`.
-    fn hold_tested_operand(
+    /// The `Bool` test of tested operand `tested`, of type `ty`, where `held`
+    /// holds it, so that the test borrows a non-trivial left operand of
+    /// `and`/`or` in memory: read by value when the operand reads by value,
+    /// else as an immutable reference to it; then its `__bool__` call on the
+    /// read ([`Self::bool_call_on`]), or a scalar's `mojito.scalar_truth`.
+    fn test_held_operand(
         &mut self,
         ctx: &mut Context,
         tested: &TestedOperand<'_>,
-        (value, ty): (Value, &Ty),
+        (held, ty): (&HeldOperand, &Ty),
         locations: &TestLocations,
-    ) -> Result<(VarId, Value), EmitError> {
-        let held = self.hold(ctx, value, ty)?;
-        let place = Place::root(held, Some(ty.clone()));
+    ) -> Result<Value, EmitError> {
+        let place = match held {
+            HeldOperand::Slot(slot) => Place::root(*slot, Some(ty.clone())),
+            HeldOperand::Lent(place) => place.clone(),
+        };
+        let at = (&locations.left, place.root);
         let read = if self.reads_by_value(tested.operand) {
-            self.load_place(ctx, &place, ty, (&locations.left, held))?
+            self.load_place(ctx, &place, ty, at)?
         } else {
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (&locations.left, held))?
+            self.place_reference(ctx, &place, &handle_ty, at)?
         };
-        let cond = match tested.truthiness {
+        match tested.truthiness {
             Some(TruthTest::BoolCall(truthiness)) => {
                 let callee = self.method_callee(&truthiness.call.target)?;
-                self.bool_call_on(ctx, truthiness, (callee, read), &locations.source)?
+                self.bool_call_on(ctx, truthiness, (callee, read), &locations.source)
             }
-            _ if !ScalarConversion::Bool.casts_from(ty) => {
-                return self.refuse("truthy.non_scalar");
+            _ if !ScalarConversion::Bool.casts_from(ty) => self.refuse("truthy.non_scalar"),
+            _ => self.scalar_truth(ctx, read, &locations.source),
+        }
+    }
+
+    /// The owned value, of type `ty`, that `held` yields at `location`: moved
+    /// out of the slot holding it, or copied from the place it was lent from.
+    fn take_held_operand(
+        &mut self,
+        ctx: &mut Context,
+        held: &HeldOperand,
+        ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        match held {
+            HeldOperand::Slot(slot) => self.move_out_held(ctx, *slot, ty, location),
+            HeldOperand::Lent(place) => {
+                let read = self.load_place(ctx, place, ty, (location, place.root))?;
+                self.value_tys.insert(read, ty.clone());
+                self.copy_read(ctx, read, ty, (location, None))
             }
-            _ => self.scalar_truth(ctx, read, &locations.source)?,
-        };
-        Ok((held, cond))
+        }
     }
 
     /// `value`, tested operand `tested` at its own type, converted to the
@@ -1485,6 +1616,22 @@ struct TestedOperand<'e> {
     operand: &'e HirExpr,
     /// The value tested, at its own type.
     source: &'e HirExpr,
+}
+
+/// Where a left operand of `and`/`or` read in memory lies while it is
+/// tested.
+enum HeldOperand {
+    /// The slot of its own holding its owned value.
+    Slot(VarId),
+    /// The place it is copied from where the operator yields it.
+    Lent(Place),
+}
+
+/// A left operand of `and`/`or` whose value the operator yields.
+enum LeftOperand {
+    Scalar(Value),
+    /// A value of the type beside it, tested in memory.
+    Held(HeldOperand, Ty),
 }
 
 /// How a truthiness test decides its operand's truth.

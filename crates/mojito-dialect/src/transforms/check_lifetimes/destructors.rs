@@ -14,7 +14,7 @@
 //! after an op goes after the op itself, one placed before it before its first
 //! step.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use pliron::basic_block::BasicBlock;
@@ -26,9 +26,9 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ir::ErrorSlot;
+use mojito_ir::OwnedStep;
 use mojito_ir::loan_lattice::LoanGenerationState;
 use mojito_ir::register_loan_lattice::{DropLoanGeneration, RegisterUses};
-use mojito_ir::slots::out_self_slot_of;
 use mojito_ir::value_set::{DenseSet, ValueSet};
 use mojito_types::types::TyKind;
 
@@ -41,13 +41,13 @@ use crate::hlcf::ops::{ReturnOp, UnreachableOp};
 use crate::lit::ops::ErrorReturnOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 
-pub(super) mod receiver;
 pub(super) mod splice;
 pub(super) mod stores;
 
 /// The deaths of the generator `function`, read through `body`, its owned
 /// values and their layout `values`, and its forward facts `facts`, as
-/// the edits [`splice::apply`] makes.
+/// the edits [`splice::apply`] makes, `exits` what the forward replay of its
+/// moves says.
 ///
 /// # Errors
 ///
@@ -58,11 +58,101 @@ pub(super) fn plan(
     body: &Body<'_>,
     values: &DropValues,
     facts: &DropFacts,
+    exits: Reached,
 ) -> Result<splice::Edits> {
+    deaths(ctx, function, body, values, facts, exits, false).map(|(edits, _)| edits)
+}
+
+/// The holes the deaths of the generator `function` would meet, upstream's
+/// diagnostics of `DestructorInsertion`, `values` laid out along the parts the
+/// body moves out too, and `exits` as [`plan`] takes it.
+///
+/// Upstream finds them as it inserts the destructors. Here a caller may want
+/// the verdict alone, so the same walk runs over the body before any goes in,
+/// and its deaths are left out.
+///
+/// # Errors
+///
+/// As [`plan`].
+pub(super) fn holes(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    body: &Body<'_>,
+    values: &DropValues,
+    facts: &DropFacts,
+    exits: Reached,
+) -> Result<Vec<Hole>> {
+    deaths(ctx, function, body, values, facts, exits, true).map(|(_, holes)| holes)
+}
+
+/// The slots holding a whole value at the call that never returns ending each
+/// block that ends in one, which are not destroyed on its path: upstream's
+/// `liveValueIdsAfterNoReturnCallAttrName`.
+pub(super) type Traps = HashMap<Ptr<BasicBlock>, Vec<VarId>>;
+
+/// What the forward replay of moves says reaches the points where a value's
+/// end depends on it.
+#[derive(Default)]
+pub(super) struct Reached {
+    /// The ops an initializer's `out self` reaches partly built.
+    pub partly_built: HashSet<Ptr<Operation>>,
+    pub traps: Traps,
+}
+
+/// A part of a slot missing where the rest of the value is needed.
+pub(super) struct Hole {
+    pub(super) root: VarId,
+    pub(super) part: Vec<OwnedStep>,
+    pub(super) need: Need,
+}
+
+/// What needs the value a part was moved out of.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Need {
+    /// A path from the move that does not restore the part: `checkConsume`.
+    LaterUse,
+    /// The value's own death: `destroyValueIfNeeded`.
+    Destruction,
+}
+
+/// Whether `block` ends in `hlcf.unreachable` right after an op with a
+/// result of type `Never`, a call that never returns, as upstream's trap
+/// abandons the values alive there: the block destroys nothing, and the
+/// values it reads stay live into it.
+pub(super) fn ends_in_never_call(ctx: &Context, body: &Body<'_>, block: Ptr<BasicBlock>) -> bool {
+    let Some(terminator) = block.deref(ctx).get_tail() else {
+        return false;
+    };
+    if !Operation::is_op::<UnreachableOp>(terminator, ctx) {
+        return false;
+    }
+    terminator.deref(ctx).get_prev().is_some_and(|last| {
+        last.deref(ctx).results().any(|result| {
+            body.reader
+                .types
+                .export(ctx, result.get_type(ctx))
+                .is_ok_and(|ty| matches!(ty.kind(), TyKind::Never))
+        })
+    })
+}
+
+/// The edits [`plan`] makes, and with `checks` the [`holes`].
+fn deaths(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    body: &Body<'_>,
+    values: &DropValues,
+    facts: &DropFacts,
+    Reached {
+        partly_built,
+        traps,
+    }: Reached,
+    checks: bool,
+) -> Result<(splice::Edits, Vec<Hole>)> {
     let slots = body.slots;
     let declarations = body.reader.types.declarations();
     let signature = declarations.signature(&slots.symbol);
-    let receiver = out_self_slot_of(&slots.symbol, slots.params, &slots.names, declarations);
+    let receiver = slots.receiver(declarations);
     let set = values.set();
     let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {
         (0..slots.params)
@@ -84,6 +174,7 @@ pub(super) fn plan(
         .and_then(ErrorSlot::var);
     let demands = ExitDemands {
         receiver,
+        partly_built,
         error,
         parameters,
         deinit: split_parameters(&|slot| signature.is_deinit(slot)),
@@ -96,6 +187,8 @@ pub(super) fn plan(
         set,
         loan_roots: facts.loan_roots(),
         demands: &demands,
+        traps: &traps,
+        checks,
     };
     let mut plan = DropPlan {
         ctx,
@@ -104,7 +197,8 @@ pub(super) fn plan(
     };
     walk_backward(ctx, &liveness, slots.entry, &mut plan);
     let splice = splice::Splice::new(&liveness, &plan, (signature, receiver))?;
-    splice.edits()
+    let edits = splice.edits()?;
+    Ok((edits, splice.into_holes()))
 }
 
 /// What the backward walk reports for the splice.
@@ -156,6 +250,27 @@ struct DropLiveness<'a> {
     set: &'a ValueSet,
     loan_roots: &'a BTreeMap<u32, DropLoanGeneration>,
     demands: &'a ExitDemands,
+    /// What each call that never returns leaves whole.
+    traps: &'a Traps,
+    /// Whether it is the check of holes: a moved part is then live alone
+    /// before its move (`checkConsume`), where drop elaboration, whose bodies
+    /// have no hole, may mark its whole value.
+    checks: bool,
+}
+
+impl DropLiveness<'_> {
+    /// Undo `op` on `live` ([`effects`]).
+    fn effects(&self, live: &mut DenseSet, op: &OpAccesses, uses: &RegisterUses) -> Effects {
+        effects(self.set, live, op, uses, self.checks)
+    }
+
+    /// Mark in `live` the values the call that never returns ending `block`
+    /// leaves whole.
+    fn at_trap(&self, live: &mut DenseSet, block: Ptr<BasicBlock>) {
+        for slot in self.traps.get(&block).into_iter().flatten() {
+            self.set.mark_all(live, *slot);
+        }
+    }
 }
 
 impl BackwardScan for DropLiveness<'_> {
@@ -166,7 +281,8 @@ impl BackwardScan for DropLiveness<'_> {
     }
 
     fn transfer(&self, live: &mut DenseSet, op: Ptr<Operation>) {
-        effects(self.set, live, self.facts.accesses(op), self.facts.uses(op));
+        self.effects(live, self.facts.accesses(op), self.facts.uses(op));
+        self.demands.keep_unbuilt(self.set, live, op);
     }
 
     fn terminate(&self, live: &mut DenseSet, terminator: Ptr<Operation>) {
@@ -182,12 +298,12 @@ impl BackwardScan for DropLiveness<'_> {
         {
             self.set.mark_ref(live, *part);
         }
-        self.demands
-            .at_exit(self.set, live, Exit::of(self.ctx, terminator));
+        self.demands.at_exit(self.ctx, self.set, live, terminator);
         // A path ending in a call that never returns joins its siblings as
         // a reached path, so the values it reads stay live into it.
         if ends_in_never_call(self.ctx, self.body, block) {
             self.set.mark_reached(live);
+            self.at_trap(live, block);
         }
     }
 
@@ -198,6 +314,10 @@ impl BackwardScan for DropLiveness<'_> {
 
     fn loop_entry(&self, live: &mut DenseSet) {
         self.set.mark_reached(live);
+    }
+
+    fn reached(&self, live: &DenseSet) -> bool {
+        self.set.is_reached(live)
     }
 
     fn op_defines(&self, live: &mut DenseSet, op: Ptr<Operation>) {
@@ -212,6 +332,7 @@ impl BackwardScan for DropLiveness<'_> {
         for part in self.facts.op_ended(op) {
             self.set.mark_ref(live, *part);
         }
+        self.demands.keep_unbuilt(self.set, live, op);
     }
 
     fn region_args(&self, live: &mut DenseSet, args: &[Value]) {
@@ -258,17 +379,28 @@ impl Exit {
 /// `deinit` parameter, which every exit marks destroyed.
 struct ExitDemands {
     receiver: Option<VarId>,
+    /// The ops the receiver reaches with some field not built
+    /// ([`ExitDemands::keep_unbuilt`]).
+    partly_built: HashSet<Ptr<Operation>>,
     error: Option<VarId>,
     parameters: Vec<VarId>,
     deinit: Vec<VarId>,
 }
 
 impl ExitDemands {
-    /// Add to `live` what a terminator leaving by `exit` demands.
-    fn at_exit(&self, set: &ValueSet, live: &mut DenseSet, exit: Exit) {
+    /// Add to `live` what the terminator `terminator` demands.
+    fn at_exit(
+        &self,
+        ctx: &Context,
+        set: &ValueSet,
+        live: &mut DenseSet,
+        terminator: Ptr<Operation>,
+    ) {
+        let exit = Exit::of(ctx, terminator);
         if let (Some(receiver), Exit::Return) = (self.receiver, exit) {
             set.mark_all(live, receiver);
         }
+        self.keep_unbuilt(set, live, terminator);
         if let (Some(error), Exit::Raise) = (self.error, exit) {
             set.mark_all(live, error);
         }
@@ -280,6 +412,24 @@ impl ExitDemands {
             for parameter in &self.deinit {
                 set.mark_whole_bit(live, *parameter);
             }
+        }
+    }
+
+    /// Keep the receiver's whole-object bit in `live`, the state before `op`,
+    /// when it reaches `op` partly built: no destructor runs on it there, and
+    /// each field it holds dies alone. Where it reaches `op` whole and no
+    /// field is needed later, what a later join keeps of the bit goes, and it
+    /// dies whole. Upstream demands the bit at a raise alone
+    /// (`selfPartiallyInitializedAttrName`), and destroys a partly built
+    /// `self` whole where a path never leaves or stores it whole.
+    fn keep_unbuilt(&self, set: &ValueSet, live: &mut DenseSet, op: Ptr<Operation>) {
+        let Some(receiver) = self.receiver else {
+            return;
+        };
+        if self.partly_built.contains(&op) {
+            set.mark_whole_bit(live, receiver);
+        } else {
+            set.clear_lone_whole_bit(live, receiver);
         }
     }
 
@@ -308,7 +458,7 @@ struct Effects {
     marked: Vec<Range<u32>>,
     /// The laid-out parts it moves out or ends, which their new owner
     /// destroys.
-    consumed: Vec<Range<u32>>,
+    consumed: Vec<(VarId, Range<u32>)>,
     /// The bits its own places and slots make live, beside those its
     /// operand values do.
     direct: Vec<Range<u32>>,
@@ -328,8 +478,14 @@ impl Effects {
 /// on `live`, upstream's `scanBlock` operand effects: kill what it
 /// defines, a store into a laid-out part that part alone, then add what it
 /// uses, a use of the part a place reaches as [`ValueSet::mark_ref`] marks
-/// it.
-fn effects(set: &ValueSet, live: &mut DenseSet, op: &OpAccesses, uses: &RegisterUses) -> Effects {
+/// it, and with `exact` a consumed part as that part alone.
+fn effects(
+    set: &ValueSet,
+    live: &mut DenseSet,
+    op: &OpAccesses,
+    uses: &RegisterUses,
+    exact: bool,
+) -> Effects {
     // A rewritten parameter's write handle is an address, not a use; the
     // write through it defines the parameter, as upstream's `checkDef`.
     if op.write_handle {
@@ -378,14 +534,20 @@ fn effects(set: &ValueSet, live: &mut DenseSet, op: &OpAccesses, uses: &Register
                 if let Some(through) = place.through {
                     effects.mark(set.mark_ref(live, set.whole(through)));
                 }
-                effects.mark(set.mark_ref(live, place.access));
                 // A `deinit`-receiver call consumes the storage its
                 // receiver operand addresses alone.
                 let consumes = op.consuming || place.receiver;
+                match &place.part {
+                    Some(part) if exact && consumes => {
+                        live.extend(part.clone());
+                        effects.mark(part.clone());
+                    }
+                    _ => effects.mark(set.mark_ref(live, place.access)),
+                }
                 if consumes && place.rewrites {
                     effects.moved.push(place.access.root);
                 } else if consumes && let Some(part) = &place.part {
-                    effects.consumed.push(part.clone());
+                    effects.consumed.push((place.access.root, part.clone()));
                 }
             }
         }
@@ -401,7 +563,7 @@ fn effects(set: &ValueSet, live: &mut DenseSet, op: &OpAccesses, uses: &Register
     for part in uses
         .retained
         .iter()
-        .chain(&uses.loaded)
+        .chain(uses.loaded.iter().map(|(_, part)| part))
         .filter(|part| op.rewrite != Some(part.root))
     {
         effects.marked.push(set.mark_ref(live, *part));
@@ -442,25 +604,4 @@ fn loan_extras(
             return extras;
         }
     }
-}
-
-/// Whether `block` ends in `hlcf.unreachable` right after an op with a
-/// result of type `Never`, a call that never returns, as upstream's trap
-/// abandons the values alive there: the block destroys nothing, and the
-/// values it reads stay live into it.
-fn ends_in_never_call(ctx: &Context, body: &Body<'_>, block: Ptr<BasicBlock>) -> bool {
-    let Some(terminator) = block.deref(ctx).get_tail() else {
-        return false;
-    };
-    if !Operation::is_op::<UnreachableOp>(terminator, ctx) {
-        return false;
-    }
-    terminator.deref(ctx).get_prev().is_some_and(|last| {
-        last.deref(ctx).results().any(|result| {
-            body.reader
-                .types
-                .export(ctx, result.get_type(ctx))
-                .is_ok_and(|ty| matches!(ty.kind(), TyKind::Never))
-        })
-    })
 }

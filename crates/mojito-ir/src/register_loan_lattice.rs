@@ -338,10 +338,11 @@ pub struct RegisterUses {
     /// Parts the op keeps alive through itself: owner provenance, and the
     /// owners of scalars it receives by address.
     pub retained: Vec<ValueRef>,
-    /// The owners of scalars the op receives by value, in the order it
-    /// loads them (parameter-slot order): each read is a load at call
-    /// setup, so an owner whose last use it is dies before the op.
-    pub loaded: Vec<ValueRef>,
+    /// The owners of scalars the op receives by value, each with the rank of
+    /// the operand reading it, in the order the op loads them
+    /// (parameter-slot order): each read is a load at call setup, so an
+    /// owner whose last use it is dies before the op.
+    pub loaded: Vec<(usize, ValueRef)>,
     /// The owned registers it defines, upstream's owned SSA results; none
     /// for a raising op, whose results its raise-edge `if` defines.
     pub defined: Vec<ValueRef>,
@@ -379,14 +380,15 @@ impl RegisterUses {
     }
 }
 
-/// Split per-operand single-hop provenance by how the op receives each
-/// operand: an addressed operand's items join `retained`, and a by-value
-/// one's are returned in load-rank order, less any also retained.
+/// Split per-operand single-hop provenance by how the op receives each operand.
+///
+/// An addressed operand's items join `retained`, and a by-value one's are
+/// returned with its load rank, in the order of it, less any also retained.
 pub fn split_single_hop<K: PartialEq, T: Ord + Copy>(
     retained: &mut BTreeSet<T>,
     single_hop: Vec<(K, BTreeSet<T>)>,
     by_value: impl FnOnce() -> Vec<(K, usize)>,
-) -> Vec<T> {
+) -> Vec<(usize, T)> {
     if single_hop.is_empty() {
         return Vec::new();
     }
@@ -399,10 +401,10 @@ pub fn split_single_hop<K: PartialEq, T: Ord + Copy>(
         }
     }
     ranked.sort_by_key(|(rank, _)| *rank);
-    let mut loaded = Vec::new();
-    for (_, item) in ranked {
-        if !retained.contains(&item) && !loaded.contains(&item) {
-            loaded.push(item);
+    let mut loaded: Vec<(usize, T)> = Vec::new();
+    for (rank, item) in ranked {
+        if !retained.contains(&item) && !loaded.iter().any(|(_, held)| *held == item) {
+            loaded.push((rank, item));
         }
     }
     loaded

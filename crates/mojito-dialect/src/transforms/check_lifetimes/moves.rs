@@ -6,11 +6,10 @@
 //!
 //! Moves are field-sensitive: a value transferred with `^`, whole (`x^`)
 //! or a field (`p.a^`), may not be read again on that path, but a
-//! disjoint sibling (`p.b`) stays usable. A field moved out of a value must
-//! be written back before any other part of the value is used, before the
-//! slot is redefined, and before the function exits; a `deinit`
-//! parameter's direct fields are exempt because each is destroyed on its
-//! own. A reference parameter, and a local aliasing a borrowed
+//! disjoint sibling (`p.b`) stays usable, to read or to write. A field
+//! moved out of a value must be written back before the slot is redefined
+//! and before the function exits; a `deinit` parameter's direct fields are
+//! exempt because each is destroyed on its own. A reference parameter, and a local aliasing a borrowed
 //! parameter's place, holds a whole value again on every way out. A use
 //! through a reference whose interior origin a container mutation, or a
 //! move of its root, staled on any path to it is rejected.
@@ -19,24 +18,27 @@
 //! and a later read or a second end is a use of an uninitialized value. A
 //! destruction ends a slot the same way, each part of it live.
 //!
-//! Forms the emitter never makes before the check are not read: a closure's
-//! captures and the subscript forms the emitter rewrites into their accessors'
-//! calls before it verifies.
+//! A call uses what the closures it reaches capture. The subscript forms the
+//! emitter rewrites into their accessors' calls before it verifies are not
+//! read.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
+use pliron::linked_list::LinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
+use mojito_ir::OwnedStep;
 use mojito_ir::destructor_rules::{entry_states, refills_maybe_moved};
 use mojito_ir::interior_lattice::InteriorState;
-use mojito_ir::move_lattice::{Key, Node, Own, join_states, place_display};
+use mojito_ir::move_lattice::{Key, Node, Own, join_node, join_states, place_display};
 
+use super::destructors::{Hole, Need, Reached, Traps};
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
 use super::region_walk::{ForwardObserver, ForwardScan, walk_forward};
 use crate::hlcf::ops::{ComptimeIfOp, IfOp};
@@ -45,18 +47,37 @@ use crate::kgen::call::CallOpInterface;
 /// Check the lifetimes of the body `facts` reads: every use against the
 /// state reaching it, its moves first, then its interior origins; every
 /// redefinition and every exit against the holes it would destroy; and
-/// every way out against the caller's storage it leaves moved.
-pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), OwnershipError> {
-    let scan = LifetimeScan { facts };
+/// every way out against the caller's storage it leaves moved. An
+/// initializer's `out self`, `receiver`, is the caller's where the function
+/// returns, and where it raises dies field by field, whose holes
+/// [`hole_error`] reports.
+pub(super) fn check_lifetimes(
+    ctx: &Context,
+    facts: &MoveFacts,
+    receiver: Option<(VarId, Node)>,
+) -> Result<(), OwnershipError> {
     // The entry starts every slot `Owned`: the checker guarantees definite
     // assignment before use, so this never causes a false negative for
-    // tracking transfers, and avoids a spurious "uninitialized" lattice.
+    // tracking transfers, and avoids a spurious "uninitialized" lattice. It
+    // leaves an initializer's fields to this check, so `out self` enters with
+    // none built.
+    let mut moves = vec![Node::owned(); facts.names.len()];
+    let receiver = receiver.map(|(slot, state)| {
+        moves[slot as usize] = state;
+        slot
+    });
+    let scan = LifetimeScan { facts, receiver };
     let entry = LifetimeState {
-        moves: vec![Node::owned(); facts.names.len()],
+        moves,
+        taken: Node::owned(),
         interior: InteriorState::default(),
         ended: HashSet::new(),
     };
-    let mut check = LifetimeObserver { ctx, facts };
+    let mut check = LifetimeObserver {
+        ctx,
+        facts,
+        receiver,
+    };
     let flow = walk_forward(ctx, &scan, entry, facts.entry, &mut check)?;
     // A reference parameter is the caller's storage, so it holds a whole
     // value again on each channel that leaves the function.
@@ -68,7 +89,9 @@ pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), Ow
         for (var, node) in (0..).zip(state.iter().flat_map(|state| &state.moves)) {
             let caller_storage =
                 facts.reference_parameters.contains(&var) || facts.caller_aliases.contains(&var);
-            if caller_storage {
+            // A register-passable `out self` is returned by its own move.
+            let built = receiver == Some(var) && !raising && node.field_hole().is_some();
+            if caller_storage || built {
                 check_reference_parameter_refilled(node, var, facts, raising)?;
             }
         }
@@ -81,7 +104,9 @@ pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), Ow
         .flatten()
     {
         for (var, node) in (0..).zip(&state.moves) {
-            check_whole_destruction(node, var, facts)?;
+            if receiver != Some(var) {
+                check_whole_destruction(node, var, facts)?;
+            }
         }
     }
     Ok(())
@@ -111,6 +136,125 @@ pub(super) fn check_module_scope_refills(
     refill.map_or(Ok(()), Err)
 }
 
+/// The error of the first in source order of `holes`, the holes the deaths of
+/// the body `facts` reads would meet. A slot's part moved out where the slot
+/// is needed later is that error alone, which upstream meets first, walking
+/// backward.
+pub(super) fn hole_error(facts: &MoveFacts, holes: Vec<Hole>) -> Option<OwnershipError> {
+    let mut first: HashMap<VarId, (Hole, SourceSpan)> = HashMap::new();
+    for hole in holes {
+        let path: Vec<Key> = hole.part.iter().map(owned_key).collect();
+        let span = partial_move_span(facts, hole.root, &path);
+        let order = |hole: &Hole, span: &SourceSpan| (hole.need, span.span);
+        match first.get(&hole.root) {
+            Some((earlier, at)) if order(earlier, at) <= order(&hole, &span) => {}
+            _ => {
+                first.insert(hole.root, (hole, span));
+            }
+        }
+    }
+    let (hole, span) = first.into_values().min_by_key(|(_, span)| span.span)?;
+    let path: Vec<Key> = hole.part.iter().map(owned_key).collect();
+    let name = &facts.names[hole.root as usize];
+    let field = place_display(name, &path);
+    Some(match hole.need {
+        Need::LaterUse => OwnershipError::ConsumedFieldUsedLater {
+            field,
+            var: name.clone(),
+            span,
+        },
+        Need::Destruction => OwnershipError::FieldDestroyedOutOfTheMiddle { field, span },
+    })
+}
+
+/// The slots holding a whole value at the call that never returns ending each
+/// block of the body `facts` reads that ends in one ([`Traps`]), an
+/// initializer's `out self` entering as `receiver` has it.
+///
+/// # Errors
+///
+/// None the replay makes: the observer reports nothing.
+fn whole_at_traps(
+    ctx: &Context,
+    facts: &MoveFacts,
+    receiver: Option<(VarId, Node)>,
+    trap: &dyn Fn(Ptr<BasicBlock>) -> bool,
+) -> Result<Traps, OwnershipError> {
+    let mut traps = Traps::new();
+    let entry = entry_states(facts.names.len(), facts.params, receiver);
+    observe_move_states(ctx, facts, entry, &mut |state, op| {
+        let last = op
+            .deref(ctx)
+            .get_next()
+            .filter(|next| next.deref(ctx).get_next().is_none());
+        let Some(block) = last.and_then(|last| last.deref(ctx).get_parent_block()) else {
+            return;
+        };
+        if !trap(block) {
+            return;
+        }
+        let effect = facts.ops.get(&op).and_then(|op| op.effect.as_ref());
+        let whole = (0..).zip(state).filter(|(var, node)| {
+            node.whole().0 == Own::Owned
+                && !matches!(effect, Some(Effect::Move(moved, _)) if moved == var)
+        });
+        traps.insert(block, whole.map(|(var, _)| var).collect());
+    })?;
+    Ok(traps)
+}
+
+/// What the replay of the body `facts` reads says reaches its exits, its
+/// initializer's `out self` entering as `receiver` has it and `trap` telling
+/// the blocks that end in a call that never returns.
+///
+/// # Errors
+///
+/// None the replays make: their observers report nothing.
+pub(super) fn reached(
+    ctx: &Context,
+    facts: &MoveFacts,
+    receiver: Option<(VarId, Node)>,
+    trap: &dyn Fn(Ptr<BasicBlock>) -> bool,
+) -> Result<Reached, OwnershipError> {
+    Ok(Reached {
+        traps: whole_at_traps(ctx, facts, receiver.clone(), trap)?,
+        partly_built: partly_built(ctx, facts, receiver)?,
+    })
+}
+
+/// The ops of the body `facts` reads that its initializer's `out self`,
+/// entering as `receiver` has it, reaches with some part of it not
+/// initialized on every path.
+///
+/// # Errors
+///
+/// None the replay makes: the observer reports nothing.
+fn partly_built(
+    ctx: &Context,
+    facts: &MoveFacts,
+    receiver: Option<(VarId, Node)>,
+) -> Result<HashSet<Ptr<Operation>>, OwnershipError> {
+    let Some((slot, _)) = receiver else {
+        return Ok(HashSet::new());
+    };
+    let scan = LifetimeScan {
+        facts,
+        receiver: None,
+    };
+    let entry = LifetimeState {
+        moves: entry_states(facts.names.len(), facts.params, receiver),
+        taken: Node::owned(),
+        interior: InteriorState::default(),
+        ended: HashSet::new(),
+    };
+    let mut built = PartlyBuilt {
+        slot,
+        ops: HashSet::new(),
+    };
+    walk_forward(ctx, &scan, entry, facts.entry, &mut built)?;
+    Ok(built.ops)
+}
+
 /// Replay the moves of the body `facts` reads from `entry`, each slot's state
 /// entering it, handing every op and the slots' states reaching it to
 /// `observer` exactly once.
@@ -124,9 +268,13 @@ pub(super) fn observe_move_states(
     entry: Vec<Node>,
     observer: &mut dyn FnMut(&[Node], Ptr<Operation>),
 ) -> Result<(), OwnershipError> {
-    let scan = LifetimeScan { facts };
+    let scan = LifetimeScan {
+        facts,
+        receiver: None,
+    };
     let entry = LifetimeState {
         moves: entry,
+        taken: Node::owned(),
         interior: InteriorState::default(),
         ended: HashSet::new(),
     };
@@ -137,11 +285,45 @@ pub(super) fn observe_move_states(
     walk_forward(ctx, &scan, entry, facts.entry, &mut observe).map(|_| ())
 }
 
+/// What [`partly_built`] collects.
+struct PartlyBuilt {
+    slot: VarId,
+    ops: HashSet<Ptr<Operation>>,
+}
+
+impl ForwardObserver<LifetimeState> for PartlyBuilt {
+    fn op(&mut self, state: &LifetimeState, op: Ptr<Operation>) -> Result<(), OwnershipError> {
+        if state.moves[self.slot as usize].whole().0 != Own::Owned {
+            self.ops.insert(op);
+        }
+        Ok(())
+    }
+
+    fn region_op(
+        &mut self,
+        state: &LifetimeState,
+        op: Ptr<Operation>,
+    ) -> Result<(), OwnershipError> {
+        self.op(state, op)
+    }
+
+    fn terminator(
+        &mut self,
+        state: &LifetimeState,
+        op: Ptr<Operation>,
+    ) -> Result<(), OwnershipError> {
+        self.op(state, op)
+    }
+}
+
 /// The state one program point carries in the lifetime scan.
 #[derive(Clone, PartialEq)]
 struct LifetimeState {
     /// Each slot's move/init place tree.
     moves: Vec<Node>,
+    /// The parts moved out of an initializer's `out self` and not refilled,
+    /// apart from those never built.
+    taken: Node,
     /// The interior-origin generations each reference may carry.
     interior: InteriorState,
     /// The owned values some path here has ended since it last defined
@@ -153,6 +335,9 @@ struct LifetimeState {
 struct LifetimeObserver<'a> {
     ctx: &'a Context,
     facts: &'a MoveFacts,
+    /// An initializer's `out self`, whose redefinition destroys the fields
+    /// built so far one by one, but trips over one moved out.
+    receiver: Option<VarId>,
 }
 
 impl LifetimeObserver<'_> {
@@ -184,7 +369,12 @@ impl ForwardObserver<LifetimeState> for LifetimeObserver<'_> {
         if let Some(op_facts) = facts.ops.get(&op) {
             check_uses(&state.moves, op_facts, facts)?;
             if let Some(var) = op_facts.defines {
-                check_whole_destruction(&state.moves[var as usize], var, facts)?;
+                let held = if self.receiver == Some(var) {
+                    &state.taken
+                } else {
+                    &state.moves[var as usize]
+                };
+                check_whole_destruction(held, var, facts)?;
             }
         }
         if let Some(interior) = &facts.interior {
@@ -219,6 +409,9 @@ impl ForwardObserver<LifetimeState> for LifetimeObserver<'_> {
 /// generations its references carry, when the body installs any.
 struct LifetimeScan<'f> {
     facts: &'f MoveFacts,
+    /// An initializer's `out self`, whose moved parts it tells from the
+    /// unbuilt ones.
+    receiver: Option<VarId>,
 }
 
 impl ForwardScan for LifetimeScan<'_> {
@@ -227,6 +420,7 @@ impl ForwardScan for LifetimeScan<'_> {
     fn join(&self, state: &LifetimeState, other: &LifetimeState) -> LifetimeState {
         LifetimeState {
             moves: join_states(&state.moves, &other.moves),
+            taken: join_node(&state.taken, &other.taken),
             interior: state.interior.clone().join(&other.interior),
             ended: state.ended.union(&other.ended).copied().collect(),
         }
@@ -234,8 +428,18 @@ impl ForwardScan for LifetimeScan<'_> {
 
     fn transfer(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
         match self.facts.ops.get(&op).and_then(|op| op.effect.as_ref()) {
-            Some(Effect::Move(var, path)) => state.moves[*var as usize].do_move(path),
-            Some(Effect::Def(var, path)) => state.moves[*var as usize].do_def(path),
+            Some(Effect::Move(var, path)) => {
+                state.moves[*var as usize].do_move(path);
+                if self.receiver == Some(*var) {
+                    state.taken.do_move(path);
+                }
+            }
+            Some(Effect::Def(var, path)) => {
+                state.moves[*var as usize].do_def(path);
+                if self.receiver == Some(*var) {
+                    state.taken.do_def(path);
+                }
+            }
             None => {}
         }
         if let Some(interior) = &self.facts.interior {
@@ -311,10 +515,8 @@ fn value_name(ctx: &Context, value: Value) -> &'static str {
 }
 
 /// Check one op's uses against the current state, returning the first
-/// violation: a read or write through a moved place, then a use of a
-/// place beside a hole the same value carries. A further move of a
-/// sibling is not a use: it widens the hole, which the end-of-life check
-/// reports.
+/// violation: a read or write through a moved place. A use beside a hole is
+/// none.
 fn check_uses(state: &[Node], op: &OpFacts, facts: &MoveFacts) -> Result<(), OwnershipError> {
     for used in &op.uses {
         let node = &state[used.root as usize];
@@ -329,17 +531,6 @@ fn check_uses(state: &[Node], op: &OpFacts, facts: &MoveFacts) -> Result<(), Own
             return Err(match sev {
                 Own::Moved => OwnershipError::UseAfterMove { var, span },
                 _ => OwnershipError::ConditionallyMoved { var, span },
-            });
-        }
-        if op.widens_hole {
-            continue;
-        }
-        let deinit = facts.deinit_parameters.contains(&used.root);
-        if let Some(hole) = node.disjoint_moved(&used.path, deinit) {
-            return Err(OwnershipError::ConsumedFieldUsedLater {
-                field: place_display(name, &hole),
-                var: name.clone(),
-                span: used.span.clone(),
             });
         }
     }
@@ -392,6 +583,14 @@ fn check_whole_destruction(
             span: partial_move_span(facts, var, &path),
         })
     })
+}
+
+/// The key of an owned step.
+fn owned_key(step: &OwnedStep) -> Key {
+    match step {
+        OwnedStep::Field(name) => Key::Field(name.clone()),
+        OwnedStep::Element(index) => Key::ConstIndex(*index),
+    }
 }
 
 /// The source span of the transfer that moved `path` out of `var`: the blamed

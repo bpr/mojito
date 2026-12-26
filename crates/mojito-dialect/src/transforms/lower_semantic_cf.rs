@@ -3,7 +3,17 @@
 //!
 //! It is the first pass of upstream's `buildCheckLITPipeline`, ahead of
 //! `CheckLifetimes`. Of that pass Mojito ports `lowerTryFinally`, which
-//! copies each `lit.try`'s `finally` onto every path leaving the op.
+//! copies each `lit.try`'s `finally` onto every path leaving the op, and then
+//! what `lowerBlock` does to the ops no path reaches ([`lower_block`]).
+//!
+//! An arm of an `hlcf.if` or an `hlcf.comptime_if` its constant condition
+//! never takes, and a case of an `hlcf.match` no earlier case goes on to,
+//! becomes one `hlcf.unreachable`. So `while True`'s exit goes, and the code after a
+//! region op control never leaves, such as a loop nothing breaks from, is
+//! erased for an `hlcf.unreachable` too. A handler no raise enters stays, as
+//! does an arm of an `hlcf.comptime_if` on a condition still a parameter,
+//! which the elaborator selects.
+//! Upstream also warns of the code it erases; Mojito does not (R1242).
 //!
 //! Each `lit.try` is lowered after every `lit.try` it holds, the ones in
 //! its `finally` included, as `lowerBlock` lowers them post-order, so the
@@ -28,7 +38,7 @@
 //! the parameter declarations of each later copy (`mangle`); Mojito's
 //! keep their names (R3395).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::ops::ModuleOp;
@@ -43,17 +53,29 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
+use pliron::value::Value;
+
+use mojito_ir::Const;
 
 use crate::export::{ops_defined_values, value_register};
+use crate::fold::defined_by;
 use crate::hlcf::interfaces::parent_node;
-use crate::hlcf::ops::{ReturnOp, UnreachableOp, new_op};
+use crate::hlcf::ops::{
+    ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp, ReturnOp, UnreachableOp,
+    new_op,
+};
 use crate::import::register_name;
+use crate::kgen::constant::{ParamConstantOp, constant_bool, export_constant};
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
 use crate::lit::ownership::OwnershipUseOp;
-use crate::rewriter::{named_register_bound, region_block, region_blocks, terminator};
+use crate::rewriter::{
+    named_register_bound, only_terminates, region_block, region_blocks, terminator, truth,
+};
+use crate::transforms::check_lifetimes::region_walk::{frame_exit, normal_terminator};
+use crate::types::ExportContext;
 use crate::{rename_error_slots, rewriter::nested_ops};
 
 /// The pass's name, upstream's `LowerSemanticCF`'s argument.
@@ -86,8 +108,10 @@ impl Pass for LowerSemanticCfPass {
 }
 
 /// Copy the `finally` of each `lit.try` of every `kgen.generator` of
-/// `module` onto the paths leaving it, as upstream's `lowerTryFinally`
-/// does, and empty its region. Whether it changed the module.
+/// `module` onto the paths leaving it, then erase what no path reaches.
+///
+/// The copies are upstream's `lowerTryFinally`'s, which leave the `finally`
+/// region empty. Returns whether the module changed.
 pub fn lower_semantic_cf(ctx: &mut Context, module: ModuleOp) -> bool {
     let generators: Vec<Ptr<Operation>> = region_blocks(ctx, module.get_operation())
         .into_iter()
@@ -103,6 +127,9 @@ pub fn lower_semantic_cf(ctx: &mut Context, module: ModuleOp) -> bool {
         let mut next = named_register_bound(ctx, generator);
         for try_op in tries {
             changed |= lower_try_finally(ctx, try_op, &mut next);
+        }
+        for block in region_blocks(ctx, generator) {
+            lower_block(ctx, block, &mut changed);
         }
     }
     changed
@@ -146,15 +173,224 @@ fn lower_try_finally(ctx: &mut Context, try_op: TryOp, next: &mut Option<u32>) -
             }
         }
     }
-    let ops: Vec<Ptr<Operation>> = finally.deref(ctx).iter(ctx).collect();
+    mark_unreachable(ctx, finally, None, op);
+    true
+}
+
+/// How control leaves a block, upstream's `CodeEffects`.
+#[derive(Default)]
+struct CodeEffects {
+    /// Whether it falls off the block's end.
+    falls_through: bool,
+    /// The region ops it leaves to, each with whether to its resume set (a
+    /// loop's `continue`, a `match`'s next case) or past it ([`frame_exit`]).
+    exits: HashSet<(Ptr<Operation>, bool)>,
+}
+
+/// Upstream's `lowerBlock` over the ops `block` holds once each `finally` is
+/// copied: lower its region ops, and erase what follows the first that
+/// control does not leave.
+fn lower_block(ctx: &mut Context, block: Ptr<BasicBlock>, changed: &mut bool) -> CodeEffects {
+    let mut effects = CodeEffects::default();
+    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+    for op in ops {
+        if !lower_region_op(ctx, op, &mut effects, changed) {
+            let next = op.deref(ctx).get_next();
+            if next.is_some_and(|next| !Operation::is_op::<UnreachableOp>(next, ctx)) {
+                mark_unreachable(ctx, block, next, op);
+                *changed = true;
+            }
+            return effects;
+        }
+    }
+    let last = terminator(ctx, block);
+    if let Some(resume) = frame_exit(ctx, last) {
+        effects
+            .exits
+            .extend(parent_node(ctx, last).map(|node| (node, resume)));
+    }
+    effects.falls_through = normal_terminator(ctx, last);
+    effects
+}
+
+/// Lower the regions of `op`, adding how they leave to the ops around it to
+/// `effects`. Whether control goes on past `op`: always when it holds no
+/// region control enters.
+fn lower_region_op(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    effects: &mut CodeEffects,
+    changed: &mut bool,
+) -> bool {
+    let regions = op.deref(ctx).num_regions();
+    let mut lower = |ctx: &mut Context, index: usize| -> bool {
+        let block = region_block(ctx, op, index);
+        let region = lower_block(ctx, block, changed);
+        effects.exits.extend(region.exits);
+        region.falls_through
+    };
+    if let Some(if_op) = Operation::get_op::<IfOp>(op, ctx) {
+        let mut dead = Vec::new();
+        let falls_through = lower_if(ctx, if_op, &mut dead, &mut lower);
+        for region in dead {
+            *changed |= mark_region_dead(ctx, op, region);
+        }
+        return falls_through;
+    }
+    if Operation::is_op::<LoopOp>(op, ctx) || Operation::is_op::<ComptimeForOp>(op, ctx) {
+        lower(ctx, 0);
+        effects.exits.remove(&(op, true));
+        let breaks = effects.exits.remove(&(op, false));
+        return breaks || Operation::is_op::<ComptimeForOp>(op, ctx);
+    }
+    if Operation::is_op::<MatchOp>(op, ctx) {
+        // The first case is always entered, and a later one, or the `else`
+        // (region 0), when the case before it may go on to it.
+        let mut next_live = true;
+        let mut completes = false;
+        for case in 1..regions {
+            if next_live {
+                let block = region_block(ctx, op, case);
+                let mut region = lower_block(ctx, block, changed);
+                next_live = region.exits.remove(&(op, true));
+                completes |= region.exits.remove(&(op, false));
+                effects.exits.extend(region.exits);
+            } else {
+                *changed |= mark_region_dead(ctx, op, case);
+            }
+        }
+        if next_live {
+            let block = region_block(ctx, op, 0);
+            let region = lower_block(ctx, block, changed);
+            effects.exits.extend(region.exits);
+            return completes || region.falls_through;
+        }
+        *changed |= mark_region_dead(ctx, op, 0);
+        return completes;
+    }
+    if Operation::is_op::<TryOp>(op, ctx) {
+        let body = lower(ctx, TRY_REGION);
+        let orelse = lower(ctx, ELSE_REGION);
+        return (FIRST_HANDLER_REGION..regions).fold(body && orelse, |falls, handler| {
+            lower(ctx, handler) || falls
+        });
+    }
+    if let Some(if_op) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
+        // Every arm is entered up to the first whose condition is a constant
+        // `True`, but those of a constant `False`.
+        let conds = if_op.conds(ctx).unwrap_or_default();
+        let conds = conds.iter().map(|cond| constant_bool(ctx, cond));
+        let mut next_live = true;
+        let live: Vec<bool> = conds
+            .chain([None])
+            .map(|cond| {
+                let live = next_live && cond != Some(false);
+                next_live &= cond != Some(true);
+                live
+            })
+            .collect();
+        let mut falls_through = false;
+        for arm in (0..regions).filter(|&arm| live[arm]) {
+            falls_through |= lower(ctx, arm);
+        }
+        for arm in (0..regions).filter(|&arm| !live[arm]) {
+            *changed |= mark_region_dead(ctx, op, arm);
+        }
+        return falls_through;
+    }
+    true
+}
+
+/// Upstream's `lowerIfOp`: lower each region of `if_op` by `lower`, but those
+/// a constant condition never takes, which go to `dead`. Whether control goes
+/// on past it.
+fn lower_if(
+    ctx: &mut Context,
+    if_op: IfOp,
+    dead: &mut Vec<usize>,
+    lower: &mut dyn FnMut(&mut Context, usize) -> bool,
+) -> bool {
+    let op = if_op.get_operation();
+    let mut falls_through = false;
+    // The condition of step `k` selects its arm, region 0 or `2k + 1`, or
+    // goes on to the next step; the `else` is region 1.
+    let condition = op.deref(ctx).get_operand(0);
+    let mut taken = constant_condition(ctx, condition);
+    if taken == Some(false) {
+        dead.push(0);
+    } else {
+        falls_through |= lower(ctx, 0);
+    }
+    let mut next_live = taken != Some(true);
+    for elif in 1..=if_op.elifs(ctx) {
+        let (condition, arm) = (2 * elif, 2 * elif + 1);
+        if !next_live {
+            dead.extend([condition, arm]);
+            continue;
+        }
+        lower(ctx, condition);
+        let last = terminator(ctx, region_block(ctx, op, condition));
+        taken = Operation::is_op::<IfElifCondYieldOp>(last, ctx)
+            .then(|| last.deref(ctx).get_operand(0))
+            .and_then(|condition| constant_condition(ctx, condition));
+        if taken == Some(false) {
+            dead.push(arm);
+            continue;
+        }
+        next_live = taken != Some(true);
+        falls_through |= lower(ctx, arm);
+    }
+    if next_live {
+        falls_through |= lower(ctx, 1);
+    } else {
+        dead.push(1);
+    }
+    falls_through
+}
+
+/// What an `hlcf.if`'s condition `value` always is, as `m_Constant` matches a
+/// materialized constant.
+fn constant_condition(ctx: &Context, value: Value) -> Option<bool> {
+    let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
+    let constant = export_constant(ctx, &ExportContext::default(), &constant).ok()?;
+    match constant.as_closed_param() {
+        Some(value) => truth(&Const::Value(value)),
+        None => truth(&constant),
+    }
+}
+
+/// Upstream's `markRegionDeadDueToConstantCond`: leave region `index` of `op`
+/// one `hlcf.unreachable`. Whether it was not that already.
+fn mark_region_dead(ctx: &mut Context, op: Ptr<Operation>, index: usize) -> bool {
+    let block = region_block(ctx, op, index);
+    let dead = only_terminates(ctx, block)
+        && Operation::is_op::<UnreachableOp>(terminator(ctx, block), ctx);
+    if !dead {
+        mark_unreachable(ctx, block, None, op);
+    }
+    !dead
+}
+
+/// Erase the ops of `block` from `first` on, every one for `None`, and end it
+/// in an `hlcf.unreachable` at the location of `at`.
+fn mark_unreachable(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    first: Option<Ptr<Operation>>,
+    at: Ptr<Operation>,
+) {
+    let ops: Vec<Ptr<Operation>> = block
+        .deref(ctx)
+        .iter(ctx)
+        .skip_while(|op| first.is_some_and(|first| first != *op))
+        .collect();
     for op in ops.into_iter().rev() {
         Operation::erase(op, ctx);
     }
     let unreachable = new_op::<UnreachableOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
-    let location = op.deref(ctx).loc().clone();
+    let location = at.deref(ctx).loc().clone();
     unreachable.deref_mut(ctx).set_loc(location);
-    unreachable.insert_at_back(finally, ctx);
-    true
+    unreachable.insert_at_back(block, ctx);
 }
 
 /// Paste a copy of `finally`'s ops before the terminator `exit`, or before

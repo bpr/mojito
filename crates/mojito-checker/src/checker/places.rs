@@ -205,6 +205,91 @@ impl Checker {
             && !self.walrus_stores_through_setter(expr)
     }
 
+    /// Whether discarding `value` (`_ = value`) uses a place where it lies, as
+    /// upstream's `DiscardDLValue` does: a place, or a transfer of one, which
+    /// takes nothing when nothing receives it.
+    pub(super) fn discards_place(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Transfer(inner) => self.discards_place(inner),
+            _ => self.designates_place(value),
+        }
+    }
+
+    /// The reference a conditional expression over the places `then_branch`
+    /// and `else_branch` yields, as upstream's `handleTwoMValues` forms it:
+    /// at the union of their origins, mutable where both are. `None` when an
+    /// arm is no place outliving the conditional, or their types differ, and
+    /// the selected arm is copied into an owned result.
+    pub(super) fn selected_reference(
+        &self,
+        then_branch: &Expr,
+        else_branch: &Expr,
+    ) -> Option<mojito_types::origin::RefTy> {
+        use mojito_types::origin::{Mutability, Origin, RefTy};
+        let arm = |arm: &Expr| {
+            self.outlives_conditional(arm)
+                .then(|| self.reference_actual(arm).ok())
+                .flatten()
+        };
+        let (left, right) = (arm(then_branch)?, arm(else_branch)?);
+        if left.referent != right.referent || left.address_space != right.address_space {
+            return None;
+        }
+        let mutability = match (left.mutability, right.mutability) {
+            (left, right) if left == right => left,
+            (Mutability::Mutable, other) | (other, Mutability::Mutable) => other,
+            _ => Mutability::Immutable,
+        };
+        Some(RefTy {
+            referent: left.referent,
+            origin: Origin::union([left.origin, right.origin]),
+            mutability,
+            address_space: left.address_space,
+        })
+    }
+
+    /// Copy `operand`, of type `ty`, into the owned result of the conditional
+    /// or short-circuit expression that may select it, when it is a place:
+    /// only an implicitly copyable value may be. `context` names it in the
+    /// error.
+    pub(super) fn copy_selected_place(
+        &self,
+        operand: &Expr,
+        ty: &Ty,
+        context: &str,
+    ) -> Result<(), TypeError> {
+        if !self.designates_place(operand) {
+            return Ok(());
+        }
+        let copyable = self.is_copyable(ty);
+        if !(copyable && self.is_implicitly_copyable(ty)) {
+            return Err(TypeError::ImplicitCopy {
+                ty: ty.to_string(),
+                context: context.to_string(),
+                transferable: true,
+                copyable,
+            });
+        }
+        self.record_at(operand.source_span()).copy_place_value_use = true;
+        Ok(())
+    }
+
+    /// The type of `value`, which its statement discards: a transfer it
+    /// spells consumes nothing, so one of storage held by reference is
+    /// allowed.
+    pub(super) fn infer_discarded(&self, value: &Expr) -> Result<Ty, TypeError> {
+        let mut transfers = Vec::new();
+        let mut used = value;
+        while let ExprKind::Transfer(inner) = &used.kind {
+            transfers.push(used.source_span());
+            used = inner;
+        }
+        let enclosing = self.discarded_transfers.replace(transfers);
+        let found = self.infer(value);
+        self.discarded_transfers.replace(enclosing);
+        found
+    }
+
     /// The destination the walrus `e` yields borrowed after its store
     /// ([`walrus_destination`]), unless its target stores through a
     /// subscript's `__setitem__`: upstream's `SubscriptDLValue` is no memory
@@ -513,6 +598,20 @@ impl Checker {
             }
             _ => Ok(TransferRoot::Temporary),
         }
+    }
+
+    /// Whether `arm` of a conditional expression is a place whose storage is
+    /// there before the conditional is, upstream's `isAcceptableMValueSource`:
+    /// a name or a field chain of one. A subscript's element is reached by a
+    /// call the arm makes.
+    fn outlives_conditional(&self, arm: &Expr) -> bool {
+        let mut root = arm;
+        while let ExprKind::Member { object, .. } = &root.kind {
+            root = object;
+        }
+        matches!(root.kind, ExprKind::Identifier(_))
+            && self.designates_place(arm)
+            && !self.names_function_value(arm)
     }
 
     /// Whether `expr` reads a parameter constant no borrow holds in a

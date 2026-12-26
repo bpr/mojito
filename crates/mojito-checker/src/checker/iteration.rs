@@ -49,7 +49,7 @@ impl Checker {
         iter_ty: &Ty,
         mode: mojito_checked::checked::IterationMode,
         binding: mojito_ast::ast::BindingMode,
-        source: Option<&mojito_types::origin::OriginPlace>,
+        source: Option<&mojito_types::origin::Origin>,
         source_mutable: bool,
     ) -> Result<(mojito_checked::checked::IterationProtocol, IteratorRaises), TypeError> {
         let mut raises = Vec::new();
@@ -137,15 +137,39 @@ impl Checker {
 
     /// The source a loop site's protocol resolves against: the place `iter`
     /// names, if any, and whether that binding is mutable (a temporary is
-    /// loop-owned, and so mutable).
+    /// loop-owned, and so mutable). A reference that a call returns or a
+    /// conditional selects is borrowed through its handle, at every origin
+    /// it names.
     pub(super) fn iteration_source(
         &self,
         iter: &Expr,
-    ) -> (Option<mojito_types::origin::OriginPlace>, bool) {
-        let source = self.origin_place(iter).ok();
-        let mutable = source
-            .as_ref()
-            .is_none_or(|place| self.owner_is_mutable(place.root));
+    ) -> (Option<mojito_types::origin::Origin>, bool) {
+        use mojito_types::origin::{Mutability, Origin};
+
+        let owned_mutably = |origin: &Origin| {
+            origin
+                .places()
+                .all(|place| self.owner_is_mutable(place.root))
+        };
+        if matches!(
+            iter.kind,
+            ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Invoke { .. }
+                | ExprKind::IfExpr { .. }
+        ) && let Some(reference) =
+            self.fact(&iter.source_span(), |facts| facts.reference_result.as_ref())
+        {
+            let mutable = match reference.mutability {
+                Mutability::Mutable => true,
+                Mutability::Immutable => false,
+                Mutability::Param(_) => owned_mutably(&reference.origin),
+            };
+            self.record_at(iter.source_span()).reference_value_use = Some(mutable);
+            return (Some(reference.origin), mutable);
+        }
+        let source = self.origin_place(iter).ok().map(Origin::Place);
+        let mutable = source.as_ref().is_none_or(owned_mutably);
         (source, mutable)
     }
 
@@ -265,34 +289,42 @@ impl Checker {
     /// during iteration). A temporary source has no place (`origin_place`
     /// errs) and keeps the owned value copy.
     pub(super) fn attach_borrowed_iteration_origin(
-        source: Option<&mojito_types::origin::OriginPlace>,
+        source: Option<&mojito_types::origin::Origin>,
         iter_ty: &Ty,
         source_mode: mojito_checked::checked::IterationMode,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
+        use mojito_types::origin::Origin;
+
         if source_mode != mojito_checked::checked::IterationMode::Borrowed {
             return;
         }
         if protocol.borrowed_origin.is_none()
             && (iter_ty.is_non_pointer_struct() || matches!(iter_ty.kind(), TyKind::Param { .. }))
-            && let Some(mut origin) = source.cloned()
+            && let Some(source) = source
         {
-            let yielded_place = protocol
+            let yielded = protocol
                 .next
                 .reference_result
                 .as_ref()
-                .and_then(|reference| match reference.origin.uncast() {
-                    mojito_types::origin::Origin::Place(place)
-                        if place.root == origin.root && place.path.starts_with(&origin.path) =>
-                    {
-                        Some(place.clone())
-                    }
-                    _ => None,
-                });
-            protocol.borrowed_origin = Some(yielded_place.unwrap_or_else(|| {
-                origin.path.extend(protocol.yield_interior.iter().cloned());
-                origin
-            }));
+                .map(|reference| &reference.origin);
+            let attach = |source: &Origin| {
+                let within = |place: &&mojito_types::origin::OriginPlace| {
+                    source.places().any(|source| {
+                        place.root == source.root && place.path.starts_with(&source.path)
+                    })
+                };
+                yielded
+                    .and_then(|origin| origin.places().find(within))
+                    .map_or_else(
+                        || source.clone().reprojected(&protocol.yield_interior),
+                        |place| Origin::Place(place.clone()),
+                    )
+            };
+            protocol.borrowed_origin = Some(match source.uncast() {
+                Origin::Union(members) => Origin::union(members.iter().map(attach)),
+                single => attach(single),
+            });
         }
     }
 
@@ -344,7 +376,7 @@ impl Checker {
                 .any(|origin| origin.uncast().projection_base() == &reference.origin)
             && let Some(borrowed) = protocol.borrowed_origin.clone()
         {
-            reference.origin = Origin::Place(borrowed);
+            reference.origin = borrowed;
             resolved = true;
         }
         if !resolved {
@@ -940,7 +972,7 @@ impl Checker {
     /// caller's to settle beside the bound origins
     /// ([`Self::settle_member_mutabilities`]).
     fn resolve_iterator_origin(
-        source: Option<&mojito_types::origin::OriginPlace>,
+        source: Option<&mojito_types::origin::Origin>,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
         use mojito_types::origin::Origin;
@@ -950,7 +982,7 @@ impl Checker {
         else {
             return;
         };
-        let place = Origin::Place(source.clone());
+        let place = source.clone();
         let bound = crate::checker::origins::bind_self_origin_arguments(
             &protocol.iterator_ty,
             &place,

@@ -682,7 +682,7 @@ fn self_hosted_tstring_explicit_construction() {
 fn self_hosted_string_full_unicode_case_mapping() {
     // The generated Unicode 16 tables: SpecialCasing multi-codepoint uppers,
     // titlecase digraphs mapping both ways, Turkish dotted/dotless i, and
-    // the isupper/islower rule over characters with both mappings.
+    // the isupper/islower rule, which calls a titlecase digraph neither.
     let d = TempDir::new();
     let main = d.write(
         "main.mojo",
@@ -690,7 +690,7 @@ fn self_hosted_string_full_unicode_case_mapping() {
     );
     assert_eq!(
         run_compiled(&main).unwrap(),
-        "STRASSE FINE FFI ʼN\nǆ ǆ ǆ ı i ԵՒ\nTrue True True\n"
+        "STRASSE FINE FFI ʼN\nǆ ǆ ǆ ı i̇ ԵՒ\nFalse False True\n"
     );
 }
 

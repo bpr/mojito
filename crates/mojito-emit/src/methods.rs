@@ -385,7 +385,7 @@ impl<'a> Emitter<'a> {
         let operands = std::iter::once(receiver_value)
             .chain(filled.operands(&operands, &defaults))
             .collect();
-        let captures = self.call_captures(ctx, expression, node, &written)?;
+        let captures = self.call_captures(ctx, node)?;
         self.collecting_call_op(
             ctx,
             (target, operands, collector),
@@ -488,7 +488,7 @@ impl<'a> Emitter<'a> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
-        let captures = self.call_captures(ctx, expression, node, &[*value])?;
+        let captures = self.call_captures(ctx, node)?;
         let contains = self.call_op(
             ctx,
             target,

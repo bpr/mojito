@@ -500,6 +500,7 @@ impl Checker {
         let lt = self.infer(left)?;
         let rt = self.infer(right)?;
         if lt.is_bool() && rt.is_bool() {
+            self.record_constant_condition(left);
             return Ok(Ty::bool());
         }
         let Some(span) = span else {
@@ -514,23 +515,31 @@ impl Checker {
         if self.condition_truthiness(&lt, &context)? {
             self.record_truthiness(left, &lt)?;
         }
+        self.record_folded_literal(left, &lt);
         for (operand, operand_ty) in [(left, &lt), (right, &rt)] {
-            if self.designates_place(operand) && self.is_copyable(operand_ty) {
-                if !self.is_implicitly_copyable(operand_ty) {
-                    return Err(TypeError::ImplicitCopy {
-                        ty: operand_ty.to_string(),
-                        context,
-                        transferable: true,
-                        copyable: true,
-                    });
-                }
-                self.record_at(operand.source_span()).copy_place_value_use = true;
-            }
+            self.copy_selected_place(operand, operand_ty, &context)?;
         }
         if self.register_passability(&ty) == RegisterPassability::Proven {
             self.record_at(span).register_passable_result = true;
         }
         Ok(ty)
+    }
+
+    /// Record operand `operand` as the literal its arithmetic folds to
+    /// (`c - 3` of a `comptime c = 3`), as upstream's parser folds one, so its
+    /// truth is a constant's.
+    fn record_folded_literal(&self, operand: &Expr, ty: &Ty) {
+        if !ty.is_int_literal()
+            || !matches!(operand.kind, ExprKind::Infix(..) | ExprKind::Prefix(..))
+            || !self.crosses_to_runtime()
+        {
+            return;
+        }
+        if let Ok(value) = self.compile_dependent_ct_expr(operand)
+            && value.as_constant().is_some()
+        {
+            self.record_param_read(operand.source_span(), value, None);
+        }
     }
 
     /// The type a right `SIMDLength` operand takes beside a left `lt`:

@@ -45,6 +45,7 @@ assets/ok/always_inline_result_runs_no_move.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_small_calls.mojo	main	exe-differential	sanitized
 assets/ok/and_alias_construction_operand.mojo	main	exe-differential	sanitized
 assets/ok/and_or_left_operand_converts.mojo	main	exe-differential	sanitized
+assets/ok/and_or_left_tested_in_place.mojo	main	exe-differential	sanitized
 assets/ok/and_or_operand_lifecycle.mojo	main	exe-differential	sanitized
 assets/ok/and_or_result_by_address.mojo	main	exe-differential	sanitized
 assets/ok/and_or_value_operands.mojo	main	exe-differential	sanitized
@@ -302,6 +303,7 @@ assets/ok/comptime_int_simd_length.mojo	main	exe-differential	sanitized
 assets/ok/comptime_int_truediv.mojo	main	exe-differential	sanitized
 assets/ok/comptime_lambda_initializer.mojo	main	exe-differential	sanitized
 assets/ok/comptime_layout_constant.mojo	main	exe-differential	sanitized
+assets/ok/comptime_literal_trait_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_local_alias_construction.mojo	main	exe-differential	sanitized
 assets/ok/comptime_local_alias_ref_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_local_application_per_read.mojo	main	exe-differential	sanitized
@@ -360,6 +362,7 @@ assets/ok/conditional_parameter_type_call.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_conformance.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_methods.mojo	main	exe-differential	sanitized
 assets/ok/conditional_register_passable_result_owned.mojo	main	exe-differential	sanitized
+assets/ok/conditional_selects_reference.mojo	main	exe-differential	sanitized
 assets/ok/conditional_type_comptime_if_refines.mojo	main	exe-differential	sanitized
 assets/ok/conditional_type_converts_to_arm.mojo	main	exe-differential	sanitized
 assets/ok/conformance_module_qualified.mojo	main	exe-differential	sanitized
@@ -370,6 +373,7 @@ assets/ok/conforms_to_struct_valued_argument.mojo	main	exe-differential	sanitize
 assets/ok/conforms_to_trivial_register_passable_undeclared.mojo	main	exe-differential	sanitized
 assets/ok/conforms_to_undeclared_compiler_trait.mojo	main	exe-differential	sanitized
 assets/ok/conforms_to_user_and_unasked_traits.mojo	main	exe-differential	sanitized
+assets/ok/constant_condition_kills_arm.mojo	main	exe-differential	sanitized
 assets/ok/constrained_constant_instantiated_at_read.mojo	main	exe-differential	sanitized
 assets/ok/construction_field_pointer_owner_origin.mojo	main	exe-differential	sanitized
 assets/ok/construction_lent_mut_converts_to_immutable.mojo	main	exe-differential	sanitized
@@ -514,6 +518,7 @@ assets/ok/element_field_borrow_evaluates_index_once.mojo	main	exe-differential	s
 assets/ok/element_store_from_same_list.mojo	main	exe-differential	sanitized
 assets/ok/empty_capture_list_callable_bound.mojo	main	exe-differential	sanitized
 assets/ok/entry_redeclares_library_names.mojo	main	exe-differential	sanitized
+assets/ok/enum_caseless.mojo	main	exe-differential	sanitized
 assets/ok/env_roundtrip.mojo	main	exe-differential	sanitized
 assets/ok/erased_clone_result_members.mojo	main	exe-differential	sanitized
 assets/ok/errno_strerror.mojo	main	exe-differential	sanitized
@@ -529,6 +534,7 @@ assets/ok/explicit_destroy_raise_edges.mojo	main	exe-differential	sanitized
 assets/ok/explicit_initializer_call.mojo	main	exe-differential	sanitized
 assets/ok/explicit_transfer_convention.mojo	main	exe-differential	sanitized
 assets/ok/external_call_write_stdout.mojo	main	exe-differential	sanitized
+assets/ok/field_moved_across_nested_loops.mojo	main	exe-differential	sanitized
 assets/ok/field_origin_within_holder.mojo	main	exe-differential	sanitized
 assets/ok/field_overwrite_dies_at_last_use.mojo	main	exe-differential	sanitized
 assets/ok/field_store_overwrite_drop.mojo	main	exe-differential	sanitized
@@ -699,6 +705,7 @@ assets/ok/interior_dest_rebind_releases_loans.mojo	main	exe-differential	sanitiz
 assets/ok/invert_operator.mojo	main	exe-differential	sanitized
 assets/ok/io_error_kind.mojo	main	exe-differential	sanitized
 assets/ok/is_run_in_comptime_interpreter.mojo	main	exe-differential	sanitized
+assets/ok/iterates_returned_reference.mojo	main	exe-differential	sanitized
 assets/ok/iterator_bounds.mojo	main	exe-differential	sanitized
 assets/ok/joint_map.mojo	main	exe-differential	sanitized
 assets/ok/keyed_def_builds_loan_carrying_instance.mojo	main	exe-differential	sanitized
@@ -1366,6 +1373,7 @@ assets/ok/rebind_reference_across_mut_argument.mojo	main	exe-differential	saniti
 assets/ok/rebind_type_of_target.mojo	main	exe-differential	sanitized
 assets/ok/rebind_unread_instance_mismatch.mojo	main	exe-differential	sanitized
 assets/ok/rebind_var_forget_deinit.mojo	main	exe-differential	sanitized
+assets/ok/receiver_dies_before_untracked_read.mojo	main	exe-differential	sanitized
 assets/ok/receiver_origin_iterator_argument.mojo	main	exe-differential	sanitized
 assets/ok/receiver_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/recursive_argument_instances.mojo	main	exe-differential	sanitized
@@ -2015,6 +2023,12 @@ assets/ok/uint_floordiv_zero_divisor.mojo	main	exe-differential	sanitized
 assets/ok/unary_plus.mojo	main	exe-differential	sanitized
 assets/ok/unbound_origin_parameter_binders.mojo	main	exe-differential	sanitized
 assets/ok/unbound_struct_member_read.mojo	main	exe-differential	sanitized
+assets/ok/union_case_map.mojo	main	exe-differential	sanitized
+assets/ok/union_generic_payloads.mojo	main	exe-differential	sanitized
+assets/ok/union_payload_lifecycle.mojo	main	exe-differential	sanitized
+assets/ok/union_tuple_payload_patterns.mojo	main	exe-differential	sanitized
+assets/ok/union_user_equality_hashing.mojo	main	exe-differential	sanitized
+assets/ok/union_writable_default.mojo	main	exe-differential	sanitized
 assets/ok/unpack_assign_call_over_viewed_local.mojo	main	exe-differential	sanitized
 assets/ok/unread_callable_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/unsafe_pointer.mojo	main	exe-differential	sanitized
@@ -2136,14 +2150,20 @@ assets/ownership_ok/comptime_if_conditional_use_then_after.mojo	main	exe-differe
 assets/ownership_ok/def_interior_view_stale_after_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/dict_mutation_then_break_no_later_use.mojo	main	exe-differential	sanitized
 assets/ownership_ok/dict_value_reads_during_iteration.mojo	main	exe-differential	sanitized
+assets/ownership_ok/discarded_places.mojo	main	exe-differential	sanitized
+assets/ownership_ok/drop_order_arguments_first.mojo	main	exe-differential	sanitized
 assets/ownership_ok/list_view_stale_after_move_and_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/list_view_stale_after_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/mapping_mutation_after_iteration.mojo	main	exe-differential	sanitized
 assets/ownership_ok/match_payload_ref_before_subject_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/move_then_reinit.mojo	main	exe-differential	sanitized
 assets/ownership_ok/move_without_later_use.mojo	main	exe-differential	sanitized
+assets/ownership_ok/mut_parameter_moved_before_infinite_loop.mojo	main	exe-differential	sanitized
 assets/ownership_ok/origin_delegated_parameter_receiver_source_write.mojo	main	exe-differential	sanitized
 assets/ownership_ok/partial_move_reinit.mojo	main	exe-differential	sanitized
+assets/ownership_ok/partial_move_restored_on_every_path.mojo	main	exe-differential	sanitized
+assets/ownership_ok/partial_move_sibling_used_before_refill.mojo	main	exe-differential	sanitized
+assets/ownership_ok/partly_built_self.mojo	main	exe-differential	sanitized
 assets/ownership_ok/pointer_field_iterator_source_mutation.mojo	main	exe-differential	sanitized
 assets/ownership_ok/pointer_owner_store_beside_live_pointer.mojo	main	exe-differential	sanitized
 assets/ownership_ok/pointer_to_owner_across_for_loop.mojo	main	exe-differential	sanitized
@@ -2161,7 +2181,6 @@ assets/ownership_ok/try_break_partial_move_refilled_after_loop.mojo	main	exe-dif
 assets/ownership_ok/view_live_across_reading_loop.mojo	main	exe-differential	sanitized
 assets/extensions/ok/comptime_conditions_short_circuit.mojo	main	exe-differential	sanitized
 assets/extensions/ok/container_owning_family_apis.mojo	main	exe-differential	sanitized
-assets/extensions/ok/enum_caseless.mojo	main	exe-differential	sanitized
 assets/extensions/ok/enum_derived_conformances.mojo	main	exe-differential	sanitized
 assets/extensions/ok/enum_like_callable_binder_cases.mojo	main	exe-differential	sanitized
 assets/extensions/ok/enum_like_protocol.mojo	main	exe-differential	sanitized
@@ -2177,14 +2196,8 @@ assets/extensions/ok/self_hosted_algorithms.mojo	main	exe-differential	sanitized
 assets/extensions/ok/subtree_pointer_generic_field.mojo	main	exe-differential	sanitized
 assets/extensions/ok/subtree_pointer_generic_return_deref.mojo	main	exe-differential	sanitized
 assets/extensions/ok/template_served_iterable_def.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_case_map.mojo	main	exe-differential	sanitized
 assets/extensions/ok/union_construction.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_generic_payloads.mojo	main	exe-differential	sanitized
 assets/extensions/ok/union_many_cases.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_payload_lifecycle.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_tuple_payload_patterns.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_user_equality_hashing.mojo	main	exe-differential	sanitized
-assets/extensions/ok/union_writable_default.mojo	main	exe-differential	sanitized
 assets/extensions/ownership_ok/interior_view_consume_before_mutation.mojo	main	exe-differential	sanitized
 assets/extensions/ownership_ok/interior_view_drop_after_mutation.mojo	main	exe-differential	sanitized
 assets/runtime_error/abort_arm_reads_live_values.mojo	main,__toplevel__	error-differential	category=Abort
@@ -2215,7 +2228,7 @@ assets/runtime_error/pliron_raise_unhandled.mojo	main,__toplevel__	error-differe
 assets/runtime_error/pliron_trap_pow_negative.mojo	main,__toplevel__	error-differential	category=Abort
 assets/runtime_error/pointer_dangling.mojo	main,__toplevel__	error-differential	category=PointerDangling
 assets/runtime_error/pointer_double_free.mojo	main,__toplevel__	error-differential	category=PointerDoubleFree
-assets/runtime_error/pointer_take_tracked_nontrivial.mojo	main,__toplevel__	undefined	vm-category=PointerUseAfterFree
+assets/runtime_error/pointer_take_tracked_nontrivial.mojo	main,__toplevel__	undefined	vm-category=PointerDoubleFree
 assets/runtime_error/pointer_use_after_free.mojo	main,__toplevel__	error-differential	category=PointerUseAfterFree
 assets/runtime_error/simd_element_list_too_few.mojo	main,__toplevel__	undefined	vm-category=UninitRead
 assets/runtime_error/span_index_out_of_range.mojo	main,__toplevel__	error-differential	category=Abort

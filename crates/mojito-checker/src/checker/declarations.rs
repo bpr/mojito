@@ -385,19 +385,6 @@ pub(super) fn definitely_initializes_named_result(
     initialized
 }
 
-/// Whether every normally completing path initializes `self.field`. A raised
-/// path does not produce a value and therefore need not initialize the field;
-/// every explicit return and every fallthrough path does. Loops are treated as
-/// possibly executing zero times.
-pub(super) fn definitely_initializes_self_field(
-    body: &[Stmt],
-    field: &str,
-    reach: &dyn Fn(&Stmt) -> StmtReach,
-) -> bool {
-    let flow = init_field_flow(body, field, false, reach);
-    flow.valid && flow.normal.is_none_or(|initialized| initialized)
-}
-
 /// The names a method's arguments bind in its signature: its receiver
 /// (`self`) and each parameter, which a `where` clause may read.
 pub(super) fn method_arguments(method: &Method) -> Vec<&str> {
@@ -584,16 +571,6 @@ fn marked_place(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-/// Whether `expr` marks `self.<field>`, or `self` whole, initialized.
-fn marks_initialized(expr: &Expr, field: &str) -> bool {
-    let is_self = |expr: &Expr| matches!(&expr.kind, ExprKind::Identifier(name) if name == "self");
-    marked_place(expr).is_some_and(|place| {
-        is_self(place)
-            || matches!(&place.kind, ExprKind::Member { object, field: marked }
-                if marked == field && is_self(object))
-    })
-}
-
 /// The mutability the `mut=` argument among an `Origin` application's
 /// `args` spells: a literal's, or the binder it names, else one left to
 /// inference.
@@ -628,211 +605,6 @@ enum OriginBinderType {
         Option<mojito_types::origin::OriginParamId>,
     ),
     Lit(OriginMutability),
-}
-
-#[derive(Clone, Copy)]
-struct InitFieldFlow {
-    /// Initialization state on normal fallthrough, or `None` when no path falls
-    /// through (all paths returned or raised).
-    normal: Option<bool>,
-    /// Every value-producing exit seen so far was initialized.
-    valid: bool,
-}
-
-fn init_field_flow(
-    body: &[Stmt],
-    field: &str,
-    mut initialized: bool,
-    reach: &dyn Fn(&Stmt) -> StmtReach,
-) -> InitFieldFlow {
-    let mut valid = true;
-    for stmt in body {
-        match &stmt.kind {
-            StmtKind::SetPlace { place, .. }
-                if matches!(
-                    &place.kind,
-                    ExprKind::Member { object, field: assigned }
-                        if assigned == field
-                            && matches!(&object.kind, ExprKind::Identifier(name) if name == "self")
-                ) =>
-            {
-                initialized = true;
-            }
-            // `self = value` initializes every field, as upstream's
-            // `__init__` may assign its whole `out self`.
-            StmtKind::Assign { name, .. } if name == "self" => {
-                initialized = true;
-            }
-            // `__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(
-            // self.field))`, or over `self` whole, initializes the field.
-            StmtKind::Expr(expr) if marks_initialized(expr, field) => {
-                initialized = true;
-            }
-            // `return value` initializes the whole `out self` with the value.
-            StmtKind::Return(value) => {
-                return InitFieldFlow {
-                    normal: None,
-                    valid: valid && (initialized || value.is_some()),
-                };
-            }
-            StmtKind::Raise(_) | StmtKind::Unreachable { .. } => {
-                return InitFieldFlow {
-                    normal: None,
-                    valid,
-                };
-            }
-            // A guard's `else` never falls through, so only its exits
-            // matter; the continuation keeps the state before it.
-            StmtKind::Guard { orelse, .. } => {
-                valid &= init_field_flow(orelse, field, initialized, reach).valid;
-            }
-            StmtKind::ComptimeAssert { .. } if reach(stmt).fails => {
-                return InitFieldFlow {
-                    normal: None,
-                    valid,
-                };
-            }
-            // A call whose result is `Never` never completes.
-            StmtKind::Expr(_) if reach(stmt).diverges => {
-                return InitFieldFlow {
-                    normal: None,
-                    valid,
-                };
-            }
-            // A kept `comptime if` is checked as its runtime counterpart: the
-            // condition is opaque, so every arm must initialize.
-            StmtKind::If { branches, orelse } | StmtKind::ComptimeIf { branches, orelse } => {
-                let mut flows: Vec<_> = branches
-                    .iter()
-                    .map(|(_, branch)| init_field_flow(branch, field, initialized, reach))
-                    .collect();
-                flows.push(match orelse {
-                    Some(orelse) => init_field_flow(orelse, field, initialized, reach),
-                    None => InitFieldFlow {
-                        normal: Some(initialized),
-                        valid: true,
-                    },
-                });
-                valid &= flows.iter().all(|flow| flow.valid);
-                let mut normal_paths = flows.iter().filter_map(|flow| flow.normal);
-                initialized = match normal_paths.next() {
-                    Some(first) => normal_paths.fold(first, |all, state| all && state),
-                    None => {
-                        return InitFieldFlow {
-                            normal: None,
-                            valid,
-                        };
-                    }
-                };
-            }
-            // A `match` is a branch per case a value reaches, plus the
-            // fall-through when no case concludes it.
-            StmtKind::Match { cases, .. } | StmtKind::ComptimeMatch { cases, .. } => {
-                let reached = match_reach(stmt, cases, reach);
-                let mut flows: Vec<_> = reached
-                    .reachable(cases)
-                    .map(|case| init_field_flow(&case.body, field, initialized, reach))
-                    .collect();
-                if !reached.concluded {
-                    flows.push(InitFieldFlow {
-                        normal: Some(initialized),
-                        valid: true,
-                    });
-                }
-                valid &= flows.iter().all(|flow| flow.valid);
-                let mut normal_paths = flows.iter().filter_map(|flow| flow.normal);
-                initialized = match normal_paths.next() {
-                    Some(first) => normal_paths.fold(first, |all, state| all && state),
-                    None => {
-                        return InitFieldFlow {
-                            normal: None,
-                            valid,
-                        };
-                    }
-                };
-            }
-            // A loop may execute zero times, and a `break` skips its `else`,
-            // so assignments in either cannot establish initialization after
-            // the loop. Returns inside them still have to be safe.
-            StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
-                valid &= init_field_flow(body, field, initialized, reach).valid;
-                if let Some(orelse) = orelse {
-                    valid &= init_field_flow(orelse, field, initialized, reach).valid;
-                }
-            }
-            // A `with` body, like a kept compile-time block, runs exactly
-            // once, straight through.
-            StmtKind::With { body, .. } | StmtKind::Scope(body) => {
-                let flow = init_field_flow(body, field, initialized, reach);
-                valid &= flow.valid;
-                match flow.normal {
-                    Some(state) => initialized = state,
-                    None => {
-                        return InitFieldFlow {
-                            normal: None,
-                            valid,
-                        };
-                    }
-                }
-            }
-            StmtKind::Try {
-                body,
-                handlers,
-                orelse,
-                finalbody,
-            } => {
-                let body_flow = init_field_flow(body, field, initialized, reach);
-                valid &= body_flow.valid;
-                let normal_flow = body_flow.normal.map(|state| match orelse {
-                    Some(orelse) => init_field_flow(orelse, field, state, reach),
-                    None => InitFieldFlow {
-                        normal: Some(state),
-                        valid: true,
-                    },
-                });
-                let exceptional_flows: Vec<_> = handlers
-                    .iter()
-                    .map(|handler| init_field_flow(&handler.body, field, initialized, reach))
-                    .collect();
-                valid &= normal_flow.is_none_or(|flow| flow.valid)
-                    && exceptional_flows.iter().all(|flow| flow.valid);
-
-                let mut exits: Vec<bool> = normal_flow
-                    .and_then(|flow| flow.normal)
-                    .into_iter()
-                    .chain(exceptional_flows.iter().filter_map(|flow| flow.normal))
-                    .collect();
-                if handlers.is_empty() && body_flow.normal.is_none() {
-                    exits.clear();
-                }
-                if let Some(finalbody) = finalbody {
-                    let starts = if exits.is_empty() {
-                        vec![initialized]
-                    } else {
-                        exits
-                    };
-                    let final_flows: Vec<_> = starts
-                        .into_iter()
-                        .map(|state| init_field_flow(finalbody, field, state, reach))
-                        .collect();
-                    valid &= final_flows.iter().all(|flow| flow.valid);
-                    exits = final_flows.iter().filter_map(|flow| flow.normal).collect();
-                }
-                if exits.is_empty() {
-                    return InitFieldFlow {
-                        normal: None,
-                        valid,
-                    };
-                }
-                initialized = exits.into_iter().all(|state| state);
-            }
-            _ => {}
-        }
-    }
-    InitFieldFlow {
-        normal: Some(initialized),
-        valid,
-    }
 }
 
 /// Method/function signature classification and body checking moved from `checker.rs`.
@@ -2671,7 +2443,7 @@ impl Checker {
         let carried = site
             .as_ref()
             .is_some_and(|(key, display)| self.carry_body(key, display));
-        let mut result = if carried {
+        let result = if carried {
             Ok(())
         } else {
             let start = site.as_ref().map(|(key, _)| self.enter_body_site(key));
@@ -2700,43 +2472,9 @@ impl Checker {
             }
             checked
         };
-        // Definite initialization (conservative, flow-insensitive first pass): an
-        // `__init__` must assign every declared field somewhere in its body, so a
-        // constructed value has no unset fields. Path-sensitive DI (assign exactly
-        // once, before any read, on every path) is left for a later refinement.
-        if result.is_ok()
-            && out_init
-            && let Some((sname, _)) = self_ty.kind().as_non_pointer_struct()
-        {
-            result = self.check_definite_init(sname, &m.name, &m.body);
-        }
         self.raising_context.pop();
         self.pop_scope();
         result.map(|()| default_solves)
-    }
-
-    /// Verify an `out self` lifecycle method (`method`) assigns every declared field
-    /// of `sname` (flow-insensitive: assigned *somewhere*). Reports the first missing
-    /// field.
-    pub(super) fn check_definite_init(
-        &self,
-        sname: &str,
-        method: &str,
-        body: &[Stmt],
-    ) -> Result<(), TypeError> {
-        let info = self.structs.get(sname).ok_or_else(|| {
-            TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
-        })?;
-        for (field, _) in &info.fields {
-            if !definitely_initializes_self_field(body, field, &|stmt| self.stmt_reach(stmt)) {
-                return Err(TypeError::UninitializedField {
-                    struct_name: sname.to_string(),
-                    method: method.to_string(),
-                    field: field.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn bind_and_check_method(

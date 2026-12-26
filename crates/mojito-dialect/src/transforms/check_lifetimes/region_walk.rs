@@ -172,6 +172,12 @@ pub trait BackwardScan {
     /// it: `checkLoopOp` counts the continue point reached even when no
     /// path through the body leaves the loop.
     fn loop_entry(&self, _live: &mut Self::State) {}
+    /// Whether a path to an exit reaches `live`, upstream's sentinel slot 0.
+    /// A loop's continue set is a placeholder until one does. A scan without
+    /// the sentinel has no placeholder.
+    fn reached(&self, _live: &Self::State) -> bool {
+        true
+    }
     /// Kill in `live`, the state live after the region op `op`, what the op
     /// defines once its regions are done: its results, and a raising
     /// call's results at its raise-edge `hlcf.if`, so no region sees them.
@@ -227,6 +233,7 @@ where
         ctx,
         scan,
         frames: Vec::new(),
+        enclosing_continue_unknown: false,
     };
     walk.region(block, &S::State::default(), Some(recorder))
 }
@@ -240,6 +247,36 @@ pub fn known_terminator(ctx: &Context, op: Ptr<Operation>) -> bool {
         || Operation::is_op::<ErrorReturnOp>(op, ctx)
         || Operation::is_op::<TryRaiseOp>(op, ctx)
         || Operation::is_op::<UnreachableOp>(op, ctx)
+}
+
+/// Whether `op` leaves to its node's frame, and to which set: `Some(true)`
+/// for its resume set (a `continue`, a `comptime_for_continue`, a
+/// `match_next`), `Some(false)` for its leave set (a `break`, a
+/// `comptime_for_break`, a `match_complete`).
+pub fn frame_exit(ctx: &Context, op: Ptr<Operation>) -> Option<bool> {
+    if Operation::is_op::<ContinueOp>(op, ctx)
+        || Operation::is_op::<ComptimeForContinueOp>(op, ctx)
+        || Operation::is_op::<MatchNextOp>(op, ctx)
+    {
+        Some(true)
+    } else if Operation::is_op::<BreakOp>(op, ctx)
+        || Operation::is_op::<ComptimeForBreakOp>(op, ctx)
+        || Operation::is_op::<MatchCompleteOp>(op, ctx)
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether `op` ends its region by falling off it normally: a yield of an
+/// `if` or `match` arm, a `try` part, a `comptime if` arm, or an elif's
+/// condition.
+pub fn normal_terminator(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<YieldOp>(op, ctx)
+        || Operation::is_op::<TryYieldOp>(op, ctx)
+        || Operation::is_op::<ComptimeYieldOp>(op, ctx)
+        || Operation::is_op::<IfElifCondYieldOp>(op, ctx)
 }
 
 /// Whether `op` is a region op the walk enters, as `scanBlock` dispatches
@@ -656,6 +693,12 @@ struct BackWalk<'a, S: BackwardScan> {
     ctx: &'a Context,
     scan: &'a S,
     frames: Vec<BackFrame<S::State>>,
+    /// Whether some enclosing loop's continue set is still the unreached
+    /// placeholder its dry runs start from, upstream's
+    /// `enclosingContinueSetUnknown`. A set walked in this state can be
+    /// unreached only because it leads to that placeholder, and the enclosing
+    /// loop walks it again.
+    enclosing_continue_unknown: bool,
 }
 
 impl<S: BackwardScan> BackWalk<'_, S> {
@@ -806,7 +849,10 @@ impl<S: BackwardScan> BackWalk<'_, S> {
     /// is dry-run under a frame whose break set is `exit` and whose
     /// continue set starts empty, until the continue set (the body's
     /// live-in, less the arguments its entry defines) is stable, then
-    /// replayed once for `recorder`.
+    /// replayed once for `recorder`. The body's entry counts as reached
+    /// ([`BackwardScan::loop_entry`]) only once every enclosing continue set
+    /// is known: before, it would join as a path that uses nothing and so
+    /// destroys every value whole.
     fn looped<R: BackwardRecorder<S::State>>(
         &mut self,
         op: Ptr<Operation>,
@@ -815,10 +861,14 @@ impl<S: BackwardScan> BackWalk<'_, S> {
     ) -> S::State {
         let args = arguments(self.ctx, region_block(self.ctx, op, 0));
         let mut resume = S::State::default();
+        let enclosing_unknown = self.enclosing_continue_unknown;
         loop {
+            self.enclosing_continue_unknown = enclosing_unknown || !self.scan.reached(&resume);
             let mut next = self.framed(op, exit, resume.clone(), None::<&mut R>);
             self.scan.region_args(&mut next, &args);
-            self.scan.loop_entry(&mut next);
+            if !enclosing_unknown {
+                self.scan.loop_entry(&mut next);
+            }
             self.scan.join(&mut next, &resume);
             if next == resume {
                 break;
@@ -828,6 +878,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         if recorder.is_some() {
             self.framed(op, exit, resume.clone(), recorder);
         }
+        self.enclosing_continue_unknown = enclosing_unknown;
         resume
     }
 
@@ -910,35 +961,5 @@ fn add_state<S: ForwardScan>(scan: &S, target: &mut Option<S::State>, source: Op
         (_, None) => {}
         (None, Some(source)) => *target = Some(source.clone()),
         (Some(target), Some(source)) => *target = scan.join(target, source),
-    }
-}
-
-/// Whether `op` ends its region by falling off it normally: a yield of an
-/// `if` or `match` arm, a `try` part, a `comptime if` arm, or an elif's
-/// condition.
-fn normal_terminator(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<YieldOp>(op, ctx)
-        || Operation::is_op::<TryYieldOp>(op, ctx)
-        || Operation::is_op::<ComptimeYieldOp>(op, ctx)
-        || Operation::is_op::<IfElifCondYieldOp>(op, ctx)
-}
-
-/// Whether `op` leaves to its node's frame, and to which set: `Some(true)`
-/// for its resume set (a `continue`, a `comptime_for_continue`, a
-/// `match_next`), `Some(false)` for its leave set (a `break`, a
-/// `comptime_for_break`, a `match_complete`).
-fn frame_exit(ctx: &Context, op: Ptr<Operation>) -> Option<bool> {
-    if Operation::is_op::<ContinueOp>(op, ctx)
-        || Operation::is_op::<ComptimeForContinueOp>(op, ctx)
-        || Operation::is_op::<MatchNextOp>(op, ctx)
-    {
-        Some(true)
-    } else if Operation::is_op::<BreakOp>(op, ctx)
-        || Operation::is_op::<ComptimeForBreakOp>(op, ctx)
-        || Operation::is_op::<MatchCompleteOp>(op, ctx)
-    {
-        Some(false)
-    } else {
-        None
     }
 }

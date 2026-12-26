@@ -42,7 +42,6 @@ use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_mat
 use crate::calls::{
     CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
 };
-use crate::closure_storage::CallCaptures;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -292,10 +291,7 @@ impl<'a> Emitter<'a> {
             filled.operands(&written, &defaults)
         };
         let operands = std::iter::once(receiver).chain(operands).collect();
-        let captures = CallCaptures {
-            accesses: self.captured_accesses(ctx, &contract.captures)?,
-            ..CallCaptures::default()
-        };
+        let captures = self.captured_accesses(ctx, &contract.captures)?;
         let value = self.collecting_call_op(
             ctx,
             (target, operands, collector),
@@ -517,10 +513,7 @@ impl<'a> Emitter<'a> {
             (receiver_value, 0, None),
             &ty,
         )?;
-        let captures = CallCaptures {
-            accesses: self.captured_accesses(ctx, &contract.captures)?,
-            ..CallCaptures::default()
-        };
+        let captures = self.captured_accesses(ctx, &contract.captures)?;
         self.call_op(
             ctx,
             target,

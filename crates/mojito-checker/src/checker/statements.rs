@@ -1608,13 +1608,16 @@ impl Checker {
                 // `_ = e` discards the value: evaluate it so any move/effect still
                 // registers, but introduce no binding and require none.
                 if name == "_" {
-                    let found = self.infer(value)?;
+                    let found = self.infer_discarded(value)?;
                     self.record_discarded_metatype(value, &found);
                     // A discarded reference result is not read.
                     self.discarded_reference_results
                         .borrow_mut()
                         .insert(value.source_span());
-                    self.check_consuming(value, &found, "discard assignment")?;
+                    // A place is used where it lies, transferred or not.
+                    if !self.discards_place(value) {
+                        self.check_consuming(value, &found, "discard assignment")?;
+                    }
                     // The discard destroys the value implicitly: a linear
                     // one is abandoned there, as a statement expression's is.
                     self.record_unconsumed_temporary(value);
@@ -2701,7 +2704,18 @@ impl Checker {
                                 || mojito_types::types::owned_pointer_element(ty).is_some()
                         }) && is_bundled_collection_source(e.source.as_deref()))
                             || is_bundled_private_storage_source(e.source.as_deref());
-                    if !bundled_private_storage_bridge {
+                    // A reference to untracked storage returns at any origin
+                    // no more mutable than it is.
+                    let untracked = match actual.uncast() {
+                        mojito_types::origin::Origin::Untracked { mutable } => {
+                            *mutable
+                                || signature.mutability
+                                    == mojito_types::origin::SigMutability::Immutable
+                                || self.origin_is_immutable(&allowed)
+                        }
+                        _ => false,
+                    };
+                    if !bundled_private_storage_bridge && !untracked {
                         // The returned place must be the declared origin or
                         // a field or tuple element of it; an element interior
                         // of a declared container is a different origin.
@@ -2778,7 +2792,7 @@ impl Checker {
             }
             StmtKind::Expr(expr) => {
                 self.register_named_bindings(expr)?;
-                let found = self.infer(expr)?;
+                let found = self.infer_discarded(expr)?;
                 self.record_discarded_metatype(expr, &found);
                 // An expression statement discards its value: a reference
                 // result is not read, so it requires no copy.

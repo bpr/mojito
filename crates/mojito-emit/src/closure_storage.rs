@@ -13,9 +13,8 @@
 //! ([`Emitter::capture_storage_prologue`]).
 //!
 //! A call records the accesses it makes to the owners the closures it calls
-//! capture, and keeps those owners alive past its op ([`CallCaptures`]): a
-//! closure's captures are no loans of its own, so nothing else holds them
-//! through the call.
+//! capture ([`CapturedAccesses`]), each root slot an operand of its op, so
+//! they die after it with its other operands.
 
 use std::collections::HashSet;
 
@@ -24,19 +23,19 @@ use pliron::op::Op;
 use pliron::value::Value;
 
 use mojito_ast::ast::CaptureKind;
-use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmtId};
+use mojito_checked::checked::{CheckedExpr, CheckedOp, CheckedStmtId};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
+use mojito_hir::hir::VarId;
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{Place, PlaceLoan, Proj};
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
 use mojito_types::types::{Ty, TyKind};
 
-use crate::calls::{CallTarget, child};
+use crate::calls::CallTarget;
 use crate::closure_analysis::{
     CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
 };
@@ -67,16 +66,9 @@ impl StorageReceiver<'_> {
     }
 }
 
-/// What the closures a call reaches add to it: the accesses it makes to the
-/// owners they capture, each root slot one of its trailing operands, and
-/// the slots kept alive past its op, those its closure arguments capture,
-/// then those the closure it calls does.
-#[derive(Default)]
-pub struct CallCaptures {
-    pub accesses: Vec<(VarId, PayloadCaptureAccess)>,
-    pub arguments: Vec<VarId>,
-    pub callee: Vec<VarId>,
-}
+/// The accesses a call makes to the owners the closures it reaches capture,
+/// each root slot one of its trailing operands.
+pub type CapturedAccesses = Vec<(VarId, PayloadCaptureAccess)>;
 
 impl Emitter<'_> {
     /// Bind each capture slot of a body taking its closure's `storage`, at the
@@ -222,32 +214,22 @@ impl Emitter<'_> {
             .map(Some)
     }
 
-    /// What the closures call `node`, which `expression` evaluates, reaches
-    /// add to it, its arguments `args`: the accesses its contract records,
-    /// else its callee's, and the slots its closure arguments capture.
+    /// The accesses call `node` makes to the owners the closures it reaches
+    /// capture: those its contract records, else its callee's.
     pub fn call_captures(
         &self,
         ctx: &Context,
-        expression: &HirExpr,
         node: &CheckedExpr,
-        args: &[CheckedNodeId],
-    ) -> Result<CallCaptures, EmitError> {
+    ) -> Result<CapturedAccesses, EmitError> {
         let captures = node
             .op
             .selected_call()
             .map(|contract| &contract.captures)
             .or_else(|| node.op.callee()?.capture_accesses.as_ref());
-        Ok(CallCaptures {
-            accesses: match captures {
-                Some(captures) => self.captured_accesses(ctx, captures)?,
-                None => Vec::new(),
-            },
-            arguments: self.argument_keepalives(
-                args.iter()
-                    .filter_map(|argument| child(expression, *argument)),
-            ),
-            callee: Vec::new(),
-        })
+        captures.map_or_else(
+            || Ok(Vec::new()),
+            |captures| self.captured_accesses(ctx, captures),
+        )
     }
 
     /// The accesses `captures` records of the owners this frame holds, each on
@@ -256,7 +238,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         captures: &[CaptureOrigin],
-    ) -> Result<Vec<(VarId, PayloadCaptureAccess)>, EmitError> {
+    ) -> Result<CapturedAccesses, EmitError> {
         captures
             .iter()
             .filter_map(|capture| {
@@ -276,57 +258,6 @@ impl Emitter<'_> {
                 Ok((root, PayloadCaptureAccess { path, write }))
             })
             .collect()
-    }
-
-    /// The slots a call keeps alive for its closure arguments among `args`, a
-    /// name or a lambda: a closure's own slot, but one holding its storage,
-    /// which the argument copies or takes, and the owners its reference
-    /// captures reach.
-    pub fn argument_keepalives<'e>(&self, args: impl Iterator<Item = &'e HirExpr>) -> Vec<VarId> {
-        let mut owners = Vec::new();
-        for argument in args {
-            let mut argument = self.handled(argument);
-            if let Some(CheckedOp::Named { value, .. }) =
-                self.tables.expression(argument.node).map(|node| &node.op)
-                && let Some(value) = child(argument, *value)
-            {
-                argument = self.handled(value);
-            }
-            let Some(info) = self
-                .tables
-                .expression(argument.node)
-                .and_then(|node| self.named_closure(node))
-            else {
-                continue;
-            };
-            let mut seen = HashSet::new();
-            if info.storage.is_some() {
-                seen.insert(info.binding);
-            } else {
-                let own = closure_capture(info, Ty::error());
-                self.reach_capture(&own, &mut seen, &mut |slot, _| keep(&mut owners, slot));
-            }
-            for capture in &info.captures {
-                self.reach_capture(capture, &mut seen, &mut |slot, _| keep(&mut owners, slot));
-            }
-        }
-        owners
-    }
-
-    /// The slots a call of the closure `info` keeps alive: the one holding its
-    /// storage, then the owners its reference captures reach.
-    pub fn callee_keepalives(&self, info: &NestedInfo) -> Vec<VarId> {
-        let mut owners: Vec<VarId> = info
-            .storage
-            .as_ref()
-            .and_then(|_| self.owner_slots.get(&info.binding).copied())
-            .into_iter()
-            .collect();
-        let mut seen = HashSet::new();
-        for capture in &info.captures {
-            self.reach_capture(capture, &mut seen, &mut |slot, _| keep(&mut owners, slot));
-        }
-        owners
     }
 
     /// The loans the value of the closure `info` carries into its storage: one
@@ -437,12 +368,5 @@ fn closure_capture(info: &NestedInfo, ty: Ty) -> NestedCapture {
         ty,
         kind: CaptureKind::Imm,
         binds_reference: false,
-    }
-}
-
-/// Add `slot` to `owners` unless it is among them.
-fn keep(owners: &mut Vec<VarId>, slot: VarId) {
-    if !owners.contains(&slot) {
-        owners.push(slot);
     }
 }

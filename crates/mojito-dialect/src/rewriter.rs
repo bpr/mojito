@@ -98,17 +98,7 @@ impl<'a> PatternRewriter<'a> {
             };
             return self.constant_bool(ctx, field);
         }
-        match self.adaptor.constant(ctx, value)? {
-            Const::Bool(value) => Some(value),
-            Const::Value(CtValue::Simd {
-                dtype: Dtype::Bool,
-                lanes,
-            }) => match lanes.as_slice() {
-                [CtLane::Bool(value)] => Some(*value),
-                _ => None,
-            },
-            _ => None,
-        }
+        truth(&self.adaptor.constant(ctx, value)?)
     }
 
     /// Put the constant `k` where `op`, whose one result it is, stands;
@@ -677,6 +667,21 @@ pub fn region_block(ctx: &Context, op: Ptr<Operation>, index: usize) -> Ptr<Basi
     let region = op.deref(ctx).get_region(index);
     let block = region.deref(ctx).get_head();
     block.expect("a region op's regions hold one block each")
+}
+
+/// The truth of `constant`, when it is a `Bool` or one-lane `bool` storage.
+pub const fn truth(constant: &Const) -> Option<bool> {
+    match constant {
+        Const::Bool(value) => Some(*value),
+        Const::Value(CtValue::Simd {
+            dtype: Dtype::Bool,
+            lanes,
+        }) => match lanes.as_slice() {
+            [CtLane::Bool(value)] => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The terminator of `block`, its last op.

@@ -106,18 +106,11 @@ impl DropValues {
     }
 
     /// The deaths of `root` ([`ValueSet::deaths`]) whose bits in `dying`
-    /// die with `live` live after, whole only where `whole` admits it, each
-    /// with the value it destroys.
-    pub fn deaths(
-        &self,
-        root: VarId,
-        dying: &DenseSet,
-        live: &DenseSet,
-        whole: bool,
-        out: &mut Vec<Death>,
-    ) {
+    /// die, whole only where `whole` admits it, each with the value it
+    /// destroys.
+    pub fn deaths(&self, root: VarId, dying: &DenseSet, whole: bool, out: &mut Vec<Death>) {
         let mut deaths = Vec::new();
-        self.set.deaths(root, dying, live, whole, &mut deaths);
+        self.set.deaths(root, dying, whole, &mut deaths);
         out.extend(deaths.into_iter().map(|value| {
             Death {
                 root: value.root,
@@ -146,7 +139,8 @@ impl DropValues {
     }
 
     /// The layout of the generator `function`, read through `body`, whose
-    /// owned values `ends` classifies.
+    /// owned values `ends` classifies; `moved` also splits a slot along each
+    /// part the body moves out of it, as the check of holes reads them.
     ///
     /// # Errors
     ///
@@ -157,6 +151,7 @@ impl DropValues {
         function: Ptr<Operation>,
         body: &Body<'_>,
         ends: &RegisterEnds,
+        moved: bool,
     ) -> Result<Self> {
         let slots = body.slots;
         let types = body.reader.types;
@@ -178,7 +173,18 @@ impl DropValues {
         let droppable = |place: &PlaceAttr| -> Result<bool> {
             Ok(export(&place.ty)?.is_some_and(|ty| holds_droppable(&ty)))
         };
-        let mut parts = StoredParts::default();
+        let split = |parts: &mut StoredParts, reference: Value, place: &PlaceAttr| -> Result<()> {
+            let (root, path) = body.owned_path(reference)?;
+            if let Some(path) = path
+                && rules.splittable(root)
+            {
+                let root_ty = export(&place.root_ty)?
+                    .or_else(|| slot_types.get(root as usize).cloned().flatten());
+                parts.stored(root, root_ty.as_ref(), path);
+            }
+            Ok(())
+        };
+        let mut parts = StoredParts::new(&rules);
         for (var, ty) in slot_types.iter().enumerate() {
             let var = var as VarId;
             if rules.splittable(var)
@@ -200,22 +206,20 @@ impl DropValues {
         let mut handles: HashMap<Value, VarId> = HashMap::new();
         let mut places: HashMap<VarId, Ptr<Operation>> = HashMap::new();
         for &op in &ordered {
+            if moved
+                && let Some((reference, place)) = body.moved_part(op)?
+                && through(&place).is_none()
+            {
+                split(&mut parts, reference, &place)?;
+            }
             if let Some(declare) = Operation::get_op::<VarDeclareOp>(op, ctx) {
                 seen = seen.max(body.slot(declare.get_operand(ctx))? + 1);
             } else if Operation::is_op::<RefStoreOp>(op, ctx) {
                 let reference = op.deref(ctx).get_operand(1);
                 match &Access::carried(ctx, op)[..] {
                     [Access::Store(_)] => seen = seen.max(body.slot(reference)? + 1),
-                    [Access::Place(place)] if through(place).is_none() => {
-                        let (root, path) = body.owned_path(reference)?;
-                        if let Some(path) = path
-                            && rules.splittable(root)
-                            && droppable(place)?
-                        {
-                            let root_ty = export(&place.root_ty)?
-                                .or_else(|| slot_types.get(root as usize).cloned().flatten());
-                            parts.stored(root, root_ty.as_ref(), path);
-                        }
+                    [Access::Place(place)] if through(place).is_none() && droppable(place)? => {
+                        split(&mut parts, reference, place)?;
                     }
                     _ => {}
                 }
@@ -286,8 +290,8 @@ impl Death {
     }
 
     /// The sort key of drop order ([`ValueDeath::order`]).
-    pub fn order(&self, receiver: Option<VarId>) -> (bool, std::cmp::Reverse<(u32, u32)>, u32) {
-        self.value.order(receiver)
+    pub const fn order(&self) -> (std::cmp::Reverse<(bool, u32, u32)>, u32) {
+        self.value.order()
     }
 }
 

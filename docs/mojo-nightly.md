@@ -8,20 +8,110 @@ differential runner must likewise report its actual `mojo --version`. Advancing
 the audit boundary records work to do—it does not claim that Mojito already
 implements every change at that boundary.
 
-## Pinned Build — `ef5ce7a4dd` (2026-12-04)
+## Pinned Build — `ef1d1adc4f8` (2026-12-25)
 
-The pinned build is `Mojo 1.3.0.dev2026120405 (06742f62)`, in the Pixi
-environment `~/src/mojo/envs/mojo-2026120405`, and its sources are the
-worktree `~/src/mojo/repos/modular-ef5ce7a4` at upstream
-[`ef5ce7a4dd1523b7e3beaac244717a7fe64527dd`](https://github.com/modular/modular/commit/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd),
-whose lockfiles pin that build, the newest on the nightly channel at the
-re-pin (2026-12-06). The window since the last audit,
-[`a431ffa8af…ef5ce7a4dd`](https://github.com/modular/modular/compare/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb...ef5ce7a4dd1523b7e3beaac244717a7fe64527dd),
-takes in the never-audited `e6e596ce2c` pin (`1.3.0.dev2026111316`) and is
-recorded under **Current Audit** below. The `e6e596ce2c` environment and
-worktree are no longer used.
+The pinned build is `Mojo 1.4.0.dev2026122505 (4a28708a)`, in the Pixi
+environment `~/src/mojo/envs/mojo-2026122505`, and its sources are the
+worktree `~/src/mojo/repos/modular-ef1d1adc` at upstream
+[`ef1d1adc4f81980b6711b3968f6f65dfe4894c5a`](https://github.com/modular/modular/commit/ef1d1adc4f81980b6711b3968f6f65dfe4894c5a),
+whose lockfiles pin that build. The window since the last audit,
+[`ef5ce7a4dd…ef1d1adc4f8`](https://github.com/modular/modular/compare/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd...ef1d1adc4f81980b6711b3968f6f65dfe4894c5a),
+is recorded under **Current Audit** below.
 
-## Current Audit — `ef5ce7a4dd` (2026-12-06)
+## Current Audit — `ef1d1adc4f8` (2026-12-25)
+
+| Role | Immutable revision |
+|---|---|
+| Audited Mojo dev head | [`ef1d1adc4f81980b6711b3968f6f65dfe4894c5a`](https://github.com/modular/modular/commit/ef1d1adc4f81980b6711b3968f6f65dfe4894c5a), whose lockfiles pin `Mojo 1.4.0.dev2026122505` |
+| Previous upstream audit boundary | [`ef5ce7a4dd1523b7e3beaac244717a7fe64527dd`](https://github.com/modular/modular/commit/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd), `Mojo 1.3.0.dev2026120405` |
+| Mojito baseline audited | `6acbde192` (working tree at re-pin, 2026-12-25) |
+| Source delta | [Upstream comparison `ef5ce7a4dd…ef1d1adc4f8`](https://github.com/modular/modular/compare/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd...ef1d1adc4f81980b6711b3968f6f65dfe4894c5a) |
+
+The window has 1,703 upstream commits, 448 of them under `Mojo/`, and
+crosses the 1.3.0 release (2026-12-17). Its evidence is the entries
+`Mojo/docs/site/releases/v1.3.0.md` gained since the last audit and the
+1.4.0 nightly changelog reset after it. One large change is in neither:
+`4265ae9b681` removed every library API that 1.3 had deprecated. Each
+language item below was probed on both compilers and is restated in its
+entry. The stdlib diff of the bundled modules is not read yet (R3669).
+
+**Struct fields take default values.** This is the window's main addition
+to the language, and it has its own roadmap track, `field-defaults`:
+
+- `var retries: Int = 3` sets the field before every handwritten `__init__`
+  body, which may read or overwrite it (R3634).
+- The type may be left out and is inferred from the value (R3635).
+- `@fieldwise_init` makes a defaulted field's argument optional. Once a
+  field without a default follows one with a default, the arguments from the
+  first defaulted one on are keyword-only (R3636).
+- A default that the initializer always overwrites is never built (R3637).
+- A derived `Defaultable` uses the defaults (R3638), and
+  `reflect[T].field_default[idx]` reads them (R3639).
+
+The default is a compile-time expression that may name the struct's
+parameters but no other field. Upstream calls the design a prototype, to be
+discussed after the holidays, so its rules may still move. Until R3634
+lands, Mojito parses a typed default and ignores it.
+
+The other language changes:
+
+- `enum` and `union` are official declarations and reserved words (R3655).
+  An enum is always `Equatable` and `Hashable` and never `Comparable`
+  (R3656), and matching goes through one trait, `EnumLike` (R3657).
+- `Span(list)`, `StringSpan(string)`, and list iterators carry interior
+  origins, so growing the owner invalidates them (R3641).
+- A `var` pattern binding moves out of nested tuples, struct fields, and
+  union payloads (R3642), and a guard may not mutate the subject (R3645).
+- A call's result may be assigned over the place its argument views (R3643),
+  a trivially copyable `read` argument aliases nothing (R3644), and tuple
+  elements at two parametric indices may alias (R3646).
+- A lambda may leave out its parentheses and types (R3647), and its result
+  type and `raises` are inferred (R3648).
+- A reference-returning assignment target is evaluated before the right side
+  (R3649), a function type takes a `mut *args` pack (R3650), and a `finally`
+  keeps an error's type (R3652).
+- A conditional type refines under `and` and `or` (R3653), and `Array`
+  elements at constant indices have their own origins (R3654).
+- `__accesses` takes a parametric `nested_origins=` mode (R2959).
+- `__guard` and the `async` forms are gone. Mojito never accepted them.
+
+The library's breaking changes: `ptr[i]` and `ptr + i` are gone (R3660), the
+type generators are `PascalCase` (R3661), the triviality predicates are
+`is_trivially_*` (R3662), the other deprecated names are removed (R3663,
+R1826), `Pointer` holds a reference value (R3664), run-time `!kgen.string`
+is gone (R3665), and the untracked origins gained `Unsafe` names (R3666). A
+`bool` vector packs one bit per lane in memory (R3658), and `pop.cast` to
+`bool` compares with zero (R3659). `std.enums` is new (R3668).
+
+The re-pin turned up one Mojito bug: a field moved out before a nested loop
+and restored after it was freed twice. It is fixed the way upstream fixed its
+own in the window (`ab7c1134599`).
+
+**Close-out record (2026-12-25).** All four sweeps and the conformance cases
+ran against `Mojo 1.4.0.dev2026122505 (4a28708a)`.
+
+- The `_ok` sweep ran 2165 fixtures and the pin rejects 161. Fifteen were
+  respelled in place, `comptime_match_patterns` left the ledger, and
+  `conformance/assets-mojo-rejects.tsv` holds the other 146 with their
+  entries. Of the 2004 the pin accepts, 1977 print the same on both
+  compilers. Six of the other 27 are new, for R3642, R3658, R3659, R3669,
+  and one pin fault (`move_capture_of_value_bindings`).
+- `--extensions` found the pin accepting seven of 28, which moved to
+  `assets/ok`.
+- `--errors` ran 1544 fixtures. 29 verdicts changed: 21 fixtures now run at
+  the pin (`divergence` rows), and four now fail as Mojito says they should.
+  The other four, and 24 whose verdict held, now fail first on a removed or
+  changed API, so their own defect goes unexamined (`ledgered`).
+- `--benchmarks` is clean over its 11 programs.
+- Conformance passed 549 of 574 cases. The other 25 are the window's
+  movement: 21 became `mojito-only`, two `mojo-only`, and two `output-diff`.
+- The native CPU table has the same 79 CPUs and features. The pin's LLVM
+  adds `razorlake`, which Mojito's 23.1.8 does not have (R3671).
+- The Unicode case tables were regenerated for the first time since
+  `a79fbdf59f2`. `upper()` and `lower()` follow the pin's added special
+  mappings, and `isupper()` and `islower()` its rule for titlecase letters.
+
+## Historical Audit — `ef5ce7a4dd` (2026-12-06)
 
 | Role | Immutable revision |
 |---|---|

@@ -1,4 +1,4 @@
-# A user `Writer` implements `write_string(mut self, string: StringSlice)`:
+# A user `Writer` implements `write_string(mut self, string: StringSpan)`:
 # `write` formats each argument and hands its bytes to `write_string` as a
 # borrowed view, and a literal or a `String` converts to the view when passed
 # directly.
@@ -10,7 +10,7 @@ struct Sink(Writer):
         self.seen = 0
         self.text = String()
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         self.seen = self.seen + string.byte_length()
         self.text += String(string)
 

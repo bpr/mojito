@@ -118,7 +118,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
 use crate::closure_analysis::NestedInfo;
-use crate::closure_storage::CallCaptures;
+use crate::closure_storage::CapturedAccesses;
 use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
@@ -309,7 +309,7 @@ pub struct FunctionCall {
 pub struct CallTail<'a> {
     pub edge: Option<&'a RaiseEdge>,
     pub transfers: Option<(&'a CheckedExpr, &'a TransferRoots)>,
-    pub captures: CallCaptures,
+    pub captures: CapturedAccesses,
 }
 
 impl<'a>
@@ -327,7 +327,7 @@ impl<'a>
         Self {
             edge,
             transfers,
-            captures: CallCaptures::default(),
+            captures: Vec::new(),
         }
     }
 }
@@ -594,10 +594,7 @@ impl Emitter<'_> {
             .into_iter()
             .chain(filled.operands(&operands, &defaults))
             .collect();
-        let mut captures = self.call_captures(ctx, expression, node, &written)?;
-        if let Some(info) = &call.closure {
-            captures.callee = self.callee_keepalives(info);
-        }
+        let captures = self.call_captures(ctx, node)?;
         self.collecting_call_op(
             ctx,
             (
@@ -885,8 +882,8 @@ impl Emitter<'_> {
         }
         types.push(result_ty);
         results.push(dest);
-        let mut accesses = Vec::with_capacity(captures.accesses.len());
-        for (root, access) in captures.accesses {
+        let mut accesses = Vec::with_capacity(captures.len());
+        for (root, access) in captures {
             values.push(self.slot(root)?);
             accesses.push(access);
         }
@@ -928,14 +925,8 @@ impl Emitter<'_> {
                 self.postludes.insert(op, *last);
             }
         }
-        for slot in captures.arguments {
-            self.keep_alive(ctx, slot)?;
-        }
         if let Some((node, roots)) = transfers {
             self.install_call_transfers(ctx, node, roots)?;
-        }
-        for slot in captures.callee {
-            self.keep_alive(ctx, slot)?;
         }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
@@ -2184,16 +2175,23 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Whether `expression` is a parameter constant with no slot of its own, a
-    /// value an in-place read cannot read where it lies.
+    /// Whether `expression` is a parameter constant with no slot of its own, or
+    /// a literal one's materialization, a value an in-place read cannot read
+    /// where it lies.
     fn unplaced_constant(&self, expression: &HirExpr) -> bool {
         self.tables
             .materialized_temporary(expression.node)
             .is_none()
-            && self
-                .tables
-                .expression(expression.node)
-                .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }))
+            && self.tables.expression(expression.node).is_some_and(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::ParamConstant { .. }
+                        | CheckedOp::Implicit {
+                            op: ImplicitOp::Materialize { .. },
+                            ..
+                        }
+                )
+            })
     }
 
     /// Whether `expression`, under the uses over it, is a constant read out

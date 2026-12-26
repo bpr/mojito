@@ -120,7 +120,9 @@ impl LifetimeCheck {
     }
 
     /// Check the generator `function`: its moves and interior origins, in
-    /// one walk, and for the module initializer its module-scope refills.
+    /// one walk, then the holes its moves leave where its values die, and for
+    /// the module initializer its module-scope refills. Its calls' places are
+    /// classified by `callees`.
     ///
     /// The outer error is a shape the check cannot read; the inner one is
     /// the language's verdict.
@@ -132,6 +134,7 @@ impl LifetimeCheck {
         &self,
         ctx: &Context,
         function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
     ) -> Result<std::result::Result<(), OwnershipError>> {
         let constants = |_: &Context, _: Value| -> Option<Const> { None };
         let adaptor =
@@ -144,11 +147,25 @@ impl LifetimeCheck {
         let declarations = self.types.declarations();
         let signature = declarations.signature(&symbol);
         let body = facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Check)?;
-        if let Err(error) = moves::check_lifetimes(ctx, &body) {
+        let receiver = {
+            let slots = facts::Slots::of(ctx, function)?;
+            destructors::stores::receiver(ctx, &facts::Body::new(ctx, &slots, &reader))?
+        };
+        let moved = moves::check_lifetimes(ctx, &body, receiver);
+        // A hole an exit finds may be one a later use names better.
+        let judged = matches!(
+            moved,
+            Ok(()) | Err(OwnershipError::FieldDestroyedOutOfTheMiddle { .. })
+        );
+        if judged
+            && symbol != MODULE_INITIALIZER
+            && body.may_leave_a_hole()
+            && let Some(error) = Self::check_holes(ctx, function, &reader, &body, callees)?
+        {
             return Ok(Err(error));
         }
-        if symbol != MODULE_INITIALIZER {
-            return Ok(Ok(()));
+        if moved.is_err() || symbol != MODULE_INITIALIZER {
+            return Ok(moved);
         }
         let undeclared = Signature::undeclared();
         let body =
@@ -179,7 +196,7 @@ impl LifetimeCheck {
         let slots = facts::Slots::of(ctx, function)?;
         let body = facts::Body::new(ctx, &slots, &reader);
         let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
-        let values = values::DropValues::of(ctx, function, &body, &ends)?;
+        let values = values::DropValues::of(ctx, function, &body, &ends, false)?;
         Ok((ends, values))
     }
 
@@ -212,7 +229,7 @@ impl LifetimeCheck {
         let slots = facts::Slots::of(ctx, function)?;
         let body = facts::Body::new(ctx, &slots, &reader);
         let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
-        let values = values::DropValues::of(ctx, function, &body, &ends)?;
+        let values = values::DropValues::of(ctx, function, &body, &ends, false)?;
         let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
         let facts = register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
         Ok((ends, values, facts))
@@ -226,11 +243,10 @@ impl LifetimeCheck {
     /// ([`destructors::stores`]); then, over the body those deaths are in, a
     /// `mojito.destroy` of a slot or an owned part of one, or a
     /// `mojito.drop_reg` of an owned value, where each dies, a `deinit`
-    /// parameter's whole death its end; then each death of a partly built
-    /// initializer's receiver becomes its fields' ([`destructors::receiver`]).
-    /// Its calls' places are classified by `callees`. The module
-    /// initializer's values live to the program's end, so it gets the
-    /// deaths at its writes alone.
+    /// parameter's whole death its end, and an initializer's `out self` not
+    /// yet built destroyed field by field. Its calls' places are classified
+    /// by `callees`. The module initializer's values live to the program's
+    /// end, so it gets the deaths at its writes alone.
     ///
     /// # Errors
     ///
@@ -250,7 +266,7 @@ impl LifetimeCheck {
             adaptor: &adaptor,
         };
         let declarations = self.types.declarations();
-        let (stores, initializer) = {
+        let (stores, exits, initializer) = {
             let ctx: &Context = ctx;
             let slots = facts::Slots::of(ctx, function)?;
             let body = facts::Body::new(ctx, &slots, &reader);
@@ -259,7 +275,7 @@ impl LifetimeCheck {
                 None
             } else {
                 let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
-                Some(values::DropValues::of(ctx, function, &body, &ends)?)
+                Some(values::DropValues::of(ctx, function, &body, &ends, false)?)
             };
             let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
             let signature = declarations.signature(&slots.symbol);
@@ -267,7 +283,10 @@ impl LifetimeCheck {
                 facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
             let stores =
                 destructors::stores::plan(ctx, function, &body, values.as_ref(), &loans, &moves)?;
-            (stores, initializer)
+            let receiver = destructors::stores::receiver(ctx, &body)?;
+            let trap = |block| destructors::ends_in_never_call(ctx, &body, block);
+            let exits = moves::reached(ctx, &moves, receiver, &trap).unwrap_or_default();
+            (stores, exits, initializer)
         };
         destructors::stores::apply(ctx, stores)?;
         if initializer {
@@ -278,23 +297,13 @@ impl LifetimeCheck {
             let slots = facts::Slots::of(ctx, function)?;
             let body = facts::Body::new(ctx, &slots, &reader);
             let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
-            let values = values::DropValues::of(ctx, function, &body, &ends)?;
+            let values = values::DropValues::of(ctx, function, &body, &ends, false)?;
             let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
             let facts =
                 register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
-            destructors::plan(ctx, function, &body, &values, &facts)?
+            destructors::plan(ctx, function, &body, &values, &facts, exits)?
         };
-        destructors::splice::apply(ctx, function, edits)?;
-        let receiver = {
-            let ctx: &Context = ctx;
-            let slots = facts::Slots::of(ctx, function)?;
-            let body = facts::Body::new(ctx, &slots, &reader);
-            let signature = declarations.signature(&slots.symbol);
-            let moves =
-                facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
-            destructors::receiver::plan(ctx, function, &body, &moves)?
-        };
-        destructors::receiver::apply(ctx, receiver)
+        destructors::splice::apply(ctx, function, edits)
     }
 
     /// Elide the copies of the generator `function` whose sources die
@@ -441,6 +450,31 @@ impl LifetimeCheck {
         Ok(loans::check_loans(ctx, &facts))
     }
 
+    /// The first hole a move of a part leaves where the body `moves` reads
+    /// needs or destroys the rest of the value ([`destructors::holes`]).
+    fn check_holes(
+        ctx: &Context,
+        function: Ptr<Operation>,
+        reader: &facts::Reader<'_>,
+        moves: &facts::MoveFacts,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<Option<OwnershipError>> {
+        let slots = facts::Slots::of(ctx, function)?;
+        let body = facts::Body::new(ctx, &slots, reader);
+        let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+        let values = values::DropValues::of(ctx, function, &body, &ends, true)?;
+        let loans = loans::LoanFacts::of(ctx, function, reader, callees)?;
+        let facts = register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
+        let trap = |block| destructors::ends_in_never_call(ctx, &body, block);
+        let receiver = destructors::stores::receiver(ctx, &body)?;
+        let exits = match moves::reached(ctx, moves, receiver, &trap) {
+            Ok(exits) => exits,
+            Err(error) => return Ok(Some(error)),
+        };
+        let holes = destructors::holes(ctx, function, &body, &values, &facts, exits)?;
+        Ok(moves::hole_error(moves, holes))
+    }
+
     /// The whole check of the generator `function`:
     /// [`Self::check_function`], then [`Self::check_loans`].
     fn check(
@@ -449,7 +483,7 @@ impl LifetimeCheck {
         function: Ptr<Operation>,
         callees: &CalleeRefParams<'_>,
     ) -> Result<std::result::Result<(), OwnershipError>> {
-        match self.check_function(ctx, function)? {
+        match self.check_function(ctx, function, callees)? {
             Ok(()) => self.check_loans(ctx, function, callees),
             violation => Ok(violation),
         }

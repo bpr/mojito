@@ -736,10 +736,10 @@ enum_case: 'case' ','.NAME+ NEWLINE                                  # in an enu
 ```
 
 `enum` and `union` are the declarations of upstream's enum proposal
-(`Mojo/proposals/enums.md`). The pinned Mojo spells them with the experimental
-keywords `__enum` and `__union` (its library declares `__union Token` in
-`std/builtin/_enum.mojo`), which Mojito does not accept: both are kept extensions
-(`docs/non-goals.md`), and their fixtures live under `assets/extensions/`.
+(`Mojo/proposals/enums.md`). The pinned Mojo has both, takes one case per line,
+and reserves the two words; Mojito's case list and contextual keywords are
+extensions (`docs/non-goals.md`, R3655). Neither the pin's deprecated `__enum`
+nor `__union` is accepted.
 The header is a `struct_def` header, so its conformance list may opt an enum out of
 its implicit `ImplicitlyCopyable`, `Copyable`, `Movable`, or `Deinitable` conformance
 with `not` (`enum Token(not Copyable):`). The body holds `case` declarations, associated

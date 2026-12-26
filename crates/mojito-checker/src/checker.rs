@@ -971,6 +971,9 @@ pub struct Checker {
     /// statement, `_ = f.params(1)`): no value is read, so no copy is
     /// required (upstream only warns that the value is unused).
     discarded_reference_results: RefCell<FactSet<SourceSpan>>,
+    /// The transfers the statement being checked discards (`_ = x^`, `x^`),
+    /// which use their place and consume nothing.
+    discarded_transfers: RefCell<Vec<SourceSpan>>,
     /// Reference-result expressions used as method-call receivers or bound
     /// to a `mut` or `ref` parameter. The call borrows the referent for the
     /// convention (consuming receivers are gated separately), so the result
@@ -1275,6 +1278,7 @@ impl Checker {
             copyable_reference_result_reads: RefCell::new(FactSet::default()),
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_reference_results: RefCell::new(FactSet::default()),
+            discarded_transfers: RefCell::new(Vec::new()),
             borrowed_reference_receivers: RefCell::new(FactSet::default()),
             spelled_instances: RefCell::new(HashMap::new()),
             spelled_initializer_args: RefCell::new(HashMap::new()),
@@ -3301,15 +3305,31 @@ impl Checker {
     }
 
     /// Require `expr` to be usable as a condition (`if`/`while`/ternary/
-    /// comprehension filter/case guard), recording its truthiness test
-    /// where [`Self::condition_truthiness`] asks for one
-    /// ([`Self::record_truthiness`]).
+    /// comprehension filter/case guard), recording the constant it always is,
+    /// else its truthiness test where [`Self::condition_truthiness`] asks for
+    /// one ([`Self::record_truthiness`]).
     fn expect_bool(&self, expr: &Expr, context: &str) -> Result<(), TypeError> {
         let ty = self.infer(expr)?;
-        if self.condition_truthiness(&ty, context)? {
+        let tested = self.condition_truthiness(&ty, context)?;
+        if self.record_constant_condition(expr) {
+            return Ok(());
+        }
+        if tested {
             self.record_truthiness(expr, &ty)?;
         }
         Ok(())
+    }
+
+    /// Record condition `expr` as the `Bool` constant it always is
+    /// ([`Self::constant_condition`]). Whether it is one.
+    fn record_constant_condition(&self, expr: &Expr) -> bool {
+        let Some(value) = self.constant_condition(expr) else {
+            return false;
+        };
+        let span = expr.source_span();
+        self.record_param_read(span.clone(), self.param_context.boolean(value), None);
+        self.record_at(span).ty = Some(Ty::bool());
+        true
     }
 
     /// Record truthiness test `operand`, of type `ty` other than `Bool`, as

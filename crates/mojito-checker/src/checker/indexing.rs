@@ -413,6 +413,20 @@ impl Checker {
                     None => Err(TypeError::ImmutableExpression),
                 }
             }
+            // A conditional over two places is the one it selects, written
+            // through the reference it yields where both are mutable.
+            ExprKind::IfExpr { .. } => {
+                self.infer(place)?;
+                let span = place.source_span();
+                let reference = self.fact(&span, |facts| facts.reference_result.as_ref());
+                match reference {
+                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
+                        self.record_at(span).reference_value_use = Some(true);
+                        Ok(reference.referent)
+                    }
+                    _ => Err(TypeError::ImmutableExpression),
+                }
+            }
             // Upstream's `emitLValue` rejects any other expression.
             _ => Err(TypeError::ImmutableExpression),
         }

@@ -1,7 +1,5 @@
 # A `union` writes its own `__eq__` and `__hash__`, and keys a `Dict`, as
 # the pin's integration test does; the default `Writable` text feeds both.
-# `union` is the declaration upstream's enum proposal gives cases with
-# payloads, which the pin declares with `__enum` (`docs/non-goals.md`).
 from std.hash import Hasher
 
 

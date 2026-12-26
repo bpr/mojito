@@ -43,16 +43,14 @@ use mojito_ir::register_loan_lattice::{
 use mojito_ir::value_set::ValueRef;
 use mojito_types::types::{Ty, TyKind};
 
-use super::facts::{Body, VarId, place_step, through};
+use super::facts::{Body, VarId, call_operands, place_step, through};
 use super::loans::LoanFacts;
 use super::region_walk::{ForwardObserver, ForwardScan, region_op, walk_forward};
 use super::register_ends::{RegisterEnds, terminator};
 use super::values::DropValues;
 use crate::export::{ordered_ops, value_register};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
-use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
-};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, RefLoadOp, RefStoreOp};
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of, spread_position};
@@ -346,7 +344,7 @@ impl StepReader<'_> {
             .results()
             .filter(|value| value_register(ctx, *value).is_ok())
             .collect();
-        let split = call_split(ctx, op);
+        let split = call_operands(ctx, op);
         let raises = raise_flag(ctx, op);
         let dest = match &split {
             Some(_) => results
@@ -497,8 +495,13 @@ impl StepReader<'_> {
                 dest_ty,
                 declarations,
             );
-        let call_result =
-            split.is_some() || storage.is_some() || Operation::is_op::<OperatorCallOp>(op, ctx);
+        let copies = Operation::is_op::<ValueCopyOp>(op, ctx) && constructor(ctx, op).is_some();
+        // A copy whose type names no storage is its copy initializer's
+        // independent result.
+        let call_result = split.is_some()
+            || storage.is_some()
+            || Operation::is_op::<OperatorCallOp>(op, ctx)
+            || (copies && named.is_empty());
         let owned = results
             .iter()
             .filter_map(|value| {
@@ -524,7 +527,7 @@ impl StepReader<'_> {
             loads_bits,
             origin_operands,
             aliased,
-            copies: Operation::is_op::<ValueCopyOp>(op, ctx) && constructor(ctx, op).is_some(),
+            copies,
             single_hop,
             owns_bits: owns,
             ended,
@@ -599,7 +602,7 @@ impl StepReader<'_> {
         let mut loaded = Vec::new();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let (Some(callee), Some(gap), Some(split)) =
-                (call.callee(ctx), call.gap(ctx), call_split(ctx, op))
+                (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(loaded);
             };
@@ -621,7 +624,7 @@ impl StepReader<'_> {
             };
             self.arguments(arguments, spread, &declaration.into(), offset, &mut loaded)?;
         } else if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-            let (Some(gap), Some(split)) = (call.gap(ctx), call_split(ctx, op)) else {
+            let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(loaded);
             };
             let Some(receiver) = split.leading else {
@@ -646,7 +649,7 @@ impl StepReader<'_> {
             self.arguments(&split.arguments, spread, &callee.contract(), 1, &mut loaded)?;
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
             let (Some(witness), Some(gap), Some(split)) =
-                (call.callee(ctx), call.gap(ctx), call_split(ctx, op))
+                (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(loaded);
             };
@@ -692,7 +695,7 @@ impl StepReader<'_> {
                 );
             }
         } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
-            let (Some(gap), Some(split)) = (call.gap(ctx), call_split(ctx, op)) else {
+            let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(loaded);
             };
             let spread = spread_position(&gap.spread);
@@ -952,12 +955,6 @@ fn handed_values(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
     } else {
         Vec::new()
     }
-}
-
-/// The split operands of the call `op`; `None` for any other op.
-fn call_split(ctx: &Context, op: Ptr<Operation>) -> Option<CallOperands> {
-    let dynamic = Operation::get_op_dyn(op, ctx);
-    op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
 }
 
 /// The raise flag of the call `op`, when it raises.

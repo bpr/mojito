@@ -422,11 +422,16 @@ pub fn converted_pack_type(pack: &Ty, element: &Ty, decls: CollectorDecls<'_>) -
 ///
 /// They are each place among `kept` (where a borrowed element lies, or
 /// the owner a value element was read out of) and each value slot among
-/// `slots`, the latest-declared root first. A whole slot
-/// is kept alive (`None`), once per run of them; a part of one is
-/// referenced again (`Some`), so its other parts die where they are last
-/// used.
-pub fn kept_order(kept: Vec<Place>, slots: Vec<VarId>) -> Vec<(VarId, Option<Place>)> {
+/// `slots`, in the order values dying at one point die
+/// ([`crate::value_set::ValueSet::rank`]): the function's `arguments` leading
+/// slots first, then the others, the latest-declared root first in each. A
+/// whole slot is kept alive (`None`), once per run of them; a part of one is
+/// referenced again (`Some`), so its other parts die where they are last used.
+pub fn kept_order(
+    kept: Vec<Place>,
+    slots: Vec<VarId>,
+    arguments: usize,
+) -> Vec<(VarId, Option<Place>)> {
     let mut lived: Vec<(VarId, Option<Place>)> = kept
         .into_iter()
         .map(|place| {
@@ -435,7 +440,7 @@ pub fn kept_order(kept: Vec<Place>, slots: Vec<VarId>) -> Vec<(VarId, Option<Pla
         })
         .chain(slots.into_iter().map(|slot| (slot, None)))
         .collect();
-    lived.sort_by_key(|(var, _)| std::cmp::Reverse(*var));
+    lived.sort_by_key(|(var, _)| std::cmp::Reverse(((*var as usize) < arguments, *var)));
     lived.dedup_by(|left, right| left.0 == right.0 && left.1.is_none() && right.1.is_none());
     lived
 }
@@ -606,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_slots_are_kept_latest_first_once_and_parts_each_time() {
+    fn whole_slots_are_kept_arguments_then_latest_first_once_and_parts_each_time() {
         let part = |root| {
             let mut place = Place::root(root, Some(Ty::int()));
             place.project(Proj::Field("x".into()), Ty::int());
@@ -618,13 +623,20 @@ mod tests {
             Place::root(4, Some(Ty::int())),
             part(4),
         ];
-        let order: Vec<(u32, bool)> = kept_order(kept, vec![7, 1])
+        let order: Vec<(u32, bool)> = kept_order(kept, vec![7, 1, 0], 1)
             .into_iter()
             .map(|(var, place)| (var, place.is_some()))
             .collect();
         assert_eq!(
             order,
-            vec![(7, false), (4, true), (4, false), (4, true), (1, false)]
+            vec![
+                (0, false),
+                (7, false),
+                (4, true),
+                (4, false),
+                (4, true),
+                (1, false)
+            ]
         );
     }
 }

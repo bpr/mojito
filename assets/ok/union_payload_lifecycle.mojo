@@ -1,8 +1,6 @@
 # A `union` payload's lifecycle: construction moves the payload into the
 # storage once, a copy copies it, reassigning another case destroys it, and
 # a payload bound without `var` is borrowed, as the pin traces them.
-# `union` is the declaration upstream's enum proposal gives cases with
-# payloads, which the pin declares with `__enum` (`docs/non-goals.md`).
 
 
 struct Tracked(ImplicitlyCopyable, Movable):

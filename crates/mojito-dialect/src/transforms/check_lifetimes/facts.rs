@@ -19,11 +19,12 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Signature;
+use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::token::SourceSpan;
 use mojito_ir::OwnedStep;
 use mojito_ir::loan_lattice::LoanPlace;
 use mojito_ir::move_lattice::{Key, field_needs_drop};
+use mojito_ir::slots::out_self_slot_of;
 use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;
@@ -31,15 +32,16 @@ use super::region_walk::{known_terminator, region_op};
 use super::register_ends::RegisterEnds;
 use crate::export::{ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
-use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOperands, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::Signature as GeneratorSignature;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp};
+use crate::lit::origin::PayloadSeg;
+use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::RefPackCreateOp;
 use crate::lit::var::{Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
-use crate::location::{location_span, value_location};
-use crate::mojito::call::CallMethodOp;
+use crate::location::{location_span, op_spans, value_location};
+use crate::mojito::call::{CallMethodOp, captures};
 use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::slot::{
@@ -87,9 +89,6 @@ pub(super) struct OpFacts {
     /// the state reaching it.
     pub(super) uses: Vec<Use>,
     pub(super) effect: Option<Effect>,
-    /// Whether it moves a part out of its place, which widens a hole
-    /// rather than reading beside it.
-    pub(super) widens_hole: bool,
     /// The slot a definition redefines whole.
     pub(super) defines: Option<VarId>,
     /// A store into a static field or element of droppable type, not
@@ -229,6 +228,17 @@ pub(super) struct RegisterOperand {
 }
 
 impl MoveFacts {
+    /// Whether a value may die missing a part: some op moves a part out of a
+    /// slot, not the slot whole, or stores into a part of a part, which a
+    /// branch may do alone.
+    pub(super) fn may_leave_a_hole(&self) -> bool {
+        self.ops.values().any(|op| match &op.effect {
+            Some(Effect::Move(_, path)) => !path.is_empty(),
+            Some(Effect::Def(_, path)) => path.len() > 1,
+            None => false,
+        })
+    }
+
     /// The facts of the generator `function`, whose signature is
     /// `signature`, as `reading` reads them.
     ///
@@ -314,6 +324,11 @@ pub(super) struct Slots {
 }
 
 impl Slots {
+    /// The `out self`, when the body is an initializer's.
+    pub(super) fn receiver(&self, declarations: &Declarations) -> Option<VarId> {
+        out_self_slot_of(&self.symbol, self.params, &self.names, declarations)
+    }
+
     /// The slots of the generator `function`.
     ///
     /// # Errors
@@ -403,6 +418,33 @@ impl<'a> Body<'a> {
             reader,
             checks: false,
         }
+    }
+
+    /// The places the call `op`, whose captures' root slots are `roots`,
+    /// accesses through the closures it calls, and whether it writes each.
+    ///
+    /// A concrete field prefix improves precision. Abstract indices, element
+    /// projections (an access to the whole base, as upstream's
+    /// `CheckLifetimes` treats one), and interior-storage markers collapse to
+    /// their owner prefix, which is the conservative overlap relation
+    /// required for call-side effects.
+    pub(super) fn captured_places(
+        &self,
+        op: Ptr<Operation>,
+        roots: &[Value],
+    ) -> Result<Vec<(VarId, Vec<Key>, bool)>> {
+        let accesses = captures(self.ctx, op).map_or_else(Vec::new, |captures| captures.accesses);
+        accesses
+            .iter()
+            .zip(roots)
+            .map(|(access, root)| {
+                let path = access.path.iter().map_while(|segment| match segment {
+                    PayloadSeg::Field(field) => Some(Key::Field(field.clone())),
+                    _ => None,
+                });
+                Ok((self.slot(*root)?, path.collect(), access.write))
+            })
+            .collect()
     }
 
     /// The slot `reference` is.
@@ -636,6 +678,32 @@ impl<'a> Body<'a> {
         Ok(Vec::new())
     }
 
+    /// The place `op` moves out or ends, by its reference: a place's move, one
+    /// marked destroyed, and a `deinit`-receiver call's receiver.
+    pub(super) fn moved_part(&self, op: Ptr<Operation>) -> Result<Option<(Value, PlaceAttr)>> {
+        let ctx = self.ctx;
+        let reference = || op.deref(ctx).get_operand(0);
+        if Operation::is_op::<LoadConsumeOp>(op, ctx) {
+            return Ok(match &Access::carried(ctx, op)[..] {
+                [Access::Place(attr)] => Some((reference(), attr.clone())),
+                _ => None,
+            });
+        }
+        if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
+            return Ok(mark.place(ctx).map(|place| (reference(), place)));
+        }
+        let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations()) else {
+            return Ok(None);
+        };
+        if self.addressed(receiver)?.is_none() {
+            return Ok(None);
+        }
+        Ok(receiver
+            .defining_op()
+            .and_then(|make| Operation::get_op::<RefMakeOp>(make, ctx))
+            .and_then(|make| Some((make.get_operand(ctx), make.place(ctx)?))))
+    }
+
     /// The slot `op` defines whole: a `lit.ref.store` into a slot.
     pub(super) fn defined_slot(&self, op: Ptr<Operation>) -> Result<Option<VarId>> {
         let ctx = self.ctx;
@@ -742,8 +810,9 @@ impl<'a> Body<'a> {
         if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
             // A call's by-address operand reads the storage it addresses, as
             // upstream's call checks a `read` or `mut` argument initialized.
+            // One nothing reads is a discard's use of the place.
             let result = make.get_result(ctx);
-            if context.call_operands.contains(&result) {
+            if context.call_operands.contains(&result) || result.num_uses(ctx) == 0 {
                 let (root, path) = self.place_keys(make.get_operand(ctx))?;
                 facts.uses.push(read(root, path, self.span(result)?));
             }
@@ -787,7 +856,6 @@ impl<'a> Body<'a> {
                             .push(read(*owner, owner_path.clone(), span.clone()));
                     }
                     if consumes {
-                        facts.widens_hole = true;
                         consumed = Some((root, path.clone(), span));
                         facts.effect = Some(Effect::Move(root, path));
                     }
@@ -814,26 +882,39 @@ impl<'a> Body<'a> {
                 // A place write `p….f = e`: the parent place must be
                 // initialized; a field or statically selected private
                 // Tuple element is reinitialized, a dynamic-index write
-                // keeps the whole chain as the parent.
+                // keeps the whole chain as the parent. A place of no step
+                // (a pointer's `_mlir_value`) is the slot written whole.
                 [Access::Place(place)] => {
                     let (root, path) = self.place_keys(reference)?;
                     let span = self.span(value)?;
                     let (parent, independent) = parent_of(&path);
-                    if independent {
+                    let whole = path.is_empty() && through(place).is_none();
+                    if independent || whole {
                         facts.effect = Some(Effect::Def(root, path.clone()));
-                        if refills && through(place).is_none() && self.droppable(place)? {
-                            facts.refill = Some(read(root, path.clone(), span.clone()));
-                        }
                     }
-                    facts.uses.push(Use {
-                        root,
-                        path,
-                        touch: Touch::Write { parent },
-                        span,
-                    });
+                    if independent
+                        && refills
+                        && through(place).is_none()
+                        && self.droppable(place)?
+                    {
+                        facts.refill = Some(read(root, path.clone(), span.clone()));
+                    }
+                    if !whole {
+                        facts.uses.push(Use {
+                            root,
+                            path,
+                            touch: Touch::Write { parent },
+                            span,
+                        });
+                    }
                 }
                 _ => return self.shape(),
             }
+        } else if let Some(keep) = Operation::get_op::<OwnershipUseOp>(op, ctx) {
+            let (own, _) = op_spans(ctx, op.deref(ctx).loc(), 0)?;
+            let span = own.map_or_else(|| self.slots.register_zero.clone(), |own| own.span);
+            let var = self.slot(keep.get_operand(ctx))?;
+            facts.uses.push(read(var, Vec::new(), span));
         } else if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
             let loans = establish.loans(ctx).map_or_else(|| self.shape(), Ok)?;
             let span = self.span(establish.get_result(ctx))?;
@@ -879,11 +960,19 @@ impl<'a> Body<'a> {
             let (root, path) = self.place_keys(make.get_operand(ctx))?;
             let span = self.span(receiver)?;
             if !path.is_empty() {
-                facts.widens_hole = true;
                 facts.uses.push(read(root, path.clone(), span.clone()));
             }
             consumed = Some((root, path.clone(), span));
             facts.effect = Some(Effect::Move(root, path));
+        }
+        // A call uses what the closures it calls capture, as upstream's does
+        // through the origins their storage names.
+        if let Some(call) = call_operands(ctx, op)
+            && let Some(result) = op.deref(ctx).results().last()
+        {
+            for (root, path, _) in self.captured_places(op, &call.captures)? {
+                facts.uses.push(read(root, path, self.span(result)?));
+            }
         }
         Ok(Facts { facts, consumed })
     }
@@ -892,7 +981,6 @@ impl<'a> Body<'a> {
     /// span of `r0`, and moves it out.
     fn destroyed(&self, reference: Value, facts: &mut OpFacts) -> Result<()> {
         let (root, path) = self.place_keys(reference)?;
-        facts.widens_hole = true;
         facts.uses.push(Use {
             root,
             path: path.clone(),
@@ -954,6 +1042,12 @@ pub(super) const fn through(place: &PlaceAttr) -> Option<VarId> {
     }
 }
 
+/// The split operands of the call `op`; `None` for any other op.
+pub(super) fn call_operands(ctx: &Context, op: Ptr<Operation>) -> Option<CallOperands> {
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
+}
+
 /// The values `op` takes as call operands: a direct or indirect call's
 /// arguments, a method or witness call's receiver and arguments, and an
 /// array's or a reference pack's elements.
@@ -967,10 +1061,7 @@ fn call_operand_values(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
     if !method && !direct {
         return Vec::new();
     }
-    let dynamic = Operation::get_op_dyn(op, ctx);
-    let Some(split) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())
-        .and_then(|call| call.call_operands(ctx))
-    else {
+    let Some(split) = call_operands(ctx, op) else {
         return Vec::new();
     };
     let leading = split.leading.filter(|_| method);

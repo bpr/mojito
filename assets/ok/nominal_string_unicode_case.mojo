@@ -2,8 +2,9 @@
 # lookups (`scripts/gen-string-tables`): simple mappings across scripts,
 # the SpecialCasing multi-codepoint uppers (`ß` -> `SS`, `ﬁ` -> `FI`,
 # `ﬃ` -> `FFI`, `ŉ` -> `ʼN`, `և` -> `ԵՒ`, `ΐ` -> `Ϊ́`), titlecase
-# digraphs that map both ways, and the isupper/islower rule (at least one
-# cased character, none of the other case).
+# digraphs that map both ways, the two-codepoint lower of `İ`, and the
+# isupper/islower rule (at least one cased character, and none that changes
+# when converted to the asked case).
 def main():
     print(String("Hello, World! 123").upper(), String("Hello, World! 123").lower())
     print(String("éàü ÿ ß").upper(), String("ÉÀÜ Ÿ").lower())

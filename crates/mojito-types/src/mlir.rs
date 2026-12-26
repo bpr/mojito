@@ -1061,7 +1061,7 @@ impl MojoVersionOp {
 
 /// The Mojo language version Mojito follows, as `(major, minor, patch)`:
 /// the pinned build's (`conformance/parity.tsv`'s `reference-version`).
-pub const MOJO_VERSION: (i64, i64, i64) = (1, 3, 0);
+pub const MOJO_VERSION: (i64, i64, i64) = (1, 4, 0);
 
 /// The spelling every `#pop.fmf<flag>` attribute starts with.
 pub const FASTMATH_ATTRIBUTE_PREFIX: &str = "#pop.fmf<";

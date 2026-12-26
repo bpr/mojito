@@ -3,14 +3,19 @@
 //! body's variables and owned values out.
 //!
 //! A variable is one bit, except a root whose owned parts the body stores
-//! into, and a `deinit` parameter. That root is laid out as upstream lays
-//! out a value: at each struct or tuple level a stored path enters, every
-//! field in declaration order gets its own range (a further level where a
-//! stored path continues, one bit otherwise), and the level's whole-object
-//! bit comes last; a `deinit` parameter's every field enters its first
-//! level. A store into a laid-out part then defines that part alone, so the
-//! value it replaces dies at its own last use rather than at the store, and
-//! a `deinit` parameter's fields die one by one, each at its own last use.
+//! into, a `deinit` parameter, and an initializer's `out self`. That root is
+//! laid out as upstream lays out a value: at each struct or tuple level a
+//! stored path enters, every field in declaration order gets its own range (a
+//! further level where a stored path continues, one bit otherwise), and the
+//! level's whole-object bit comes last; every field of a `deinit` parameter
+//! or an `out self` enters its first level. A store into a laid-out part then
+//! defines that part alone, so the value it replaces dies at its own last use
+//! rather than at the store, and a `deinit` parameter's fields die one by
+//! one, each at its own last use.
+//!
+//! An `out self` enters its body with its whole-object bit live and no field
+//! built, upstream's `isFullObjectLiveOnEntry`: it dies whole only where all
+//! of it does, and otherwise field by field.
 //!
 //! Every owned register is one bit after the variables', as upstream's
 //! `ValueSet::addValue` numbers an owned SSA value: the `k`-th owned
@@ -47,6 +52,10 @@ pub struct ValueSet {
     /// For each register root, one past the highest variable defined or
     /// declared before its definition, upstream's discovery order.
     anchors: Vec<u32>,
+    /// An initializer's `out self`, upstream's `isFullObjectLiveOnEntry`.
+    receiver: Option<VarId>,
+    /// The number of arguments ([`RootRules::arguments`]).
+    arguments: VarId,
 }
 
 impl ValueSet {
@@ -61,7 +70,12 @@ impl ValueSet {
         anchors: Vec<u32>,
         declarations: &Declarations,
     ) -> Self {
-        let StoredParts { stored, unsplit } = parts;
+        let StoredParts {
+            stored,
+            unsplit,
+            receiver,
+            arguments,
+        } = parts;
         let mut starts = Vec::with_capacity(vars + registers + 1);
         let mut layouts = HashMap::new();
         let mut next = 0;
@@ -99,6 +113,8 @@ impl ValueSet {
             vars: vars as VarId,
             registers: registers as u32,
             anchors,
+            receiver,
+            arguments,
         }
     }
 
@@ -125,12 +141,13 @@ impl ValueSet {
         self.vars
     }
 
-    /// Where `root` dies among the deaths at one point: a variable `v` at
-    /// `(v + 1, 0)`, and a register after the variables declared after its
-    /// definition and before those declared before it, as upstream destroys
-    /// in descending discovery order.
-    pub fn rank(&self, root: VarId) -> (u32, u32) {
-        match root.checked_sub(self.vars) {
+    /// Where `root` was discovered: an argument after every other value, an
+    /// `out self` the last of them, a variable `v` at `(v + 1, 0)`, and a
+    /// register after the variables declared before its definition and before
+    /// those declared after it. The deaths at one point go in descending order
+    /// of it, as upstream's do.
+    pub fn rank(&self, root: VarId) -> (bool, u32, u32) {
+        let (declared, register) = match root.checked_sub(self.vars) {
             Some(index) => (
                 self.anchors
                     .get(index as usize)
@@ -139,13 +156,19 @@ impl ValueSet {
                 index + 1,
             ),
             None => (root + 1, 0),
-        }
+        };
+        (root < self.arguments, declared, register)
     }
 
     /// Mark `live` as reached by a path to an exit, as upstream's
     /// `checkTerminatorOp` sets slot 0 at a `return` or a raise.
     pub fn mark_reached(&self, live: &mut DenseSet) {
         live.insert(self.reached());
+    }
+
+    /// Whether a path to an exit reaches `live` ([`Self::mark_reached`]).
+    pub fn is_reached(&self, live: &DenseSet) -> bool {
+        live.contains(self.reached())
     }
 
     /// Whether `bit` is a variable's, not the sentinel.
@@ -247,6 +270,18 @@ impl ValueSet {
         }
     }
 
+    /// Remove the whole-object bit of a `v` split in parts from `live` where
+    /// no part of it is live.
+    pub fn clear_lone_whole_bit(&self, live: &mut DenseSet, v: VarId) {
+        if let Some(level) = self.layouts.get(&v) {
+            let whole = level.whole_bit();
+            let mut parts = self.range(v).filter(|bit| *bit != whole).peekable();
+            if parts.peek().is_some() && !parts.any(|bit| live.contains(bit)) {
+                live.remove(whole);
+            }
+        }
+    }
+
     /// The bits of the laid-out part of `root` at exactly `path`.
     pub fn part(&self, root: VarId, path: &[OwnedStep]) -> Option<Range<u32>> {
         self.layouts.get(&root)?.part(path)
@@ -254,10 +289,11 @@ impl ValueSet {
 
     /// The join of two live sets, upstream's `unifyConsumedSets`: the
     /// reached side when the other is unreached, else their union, except
-    /// that a level whose whole-object bit is live on one side only, with
-    /// any of its bits live, is live whole, so the side that does not keep
-    /// it destroys it whole and the other side destroys the parts it
-    /// redefines.
+    /// that a root whose whole-object bit is live on one side only, with any
+    /// of its bits live, is live whole, so the side that does not keep it
+    /// destroys it whole and the other side destroys the parts it redefines.
+    /// An `out self` is only united: a side raising demands nothing of it,
+    /// and the other may read it partly built.
     pub fn unify(&self, state: &mut DenseSet, other: &DenseSet) {
         if !other.contains(self.reached()) {
             return;
@@ -266,51 +302,78 @@ impl ValueSet {
             state.clone_from(other);
             return;
         }
-        let mut whole = Vec::new();
-        for level in self.layouts.values() {
-            level.unified(state, other, &mut whole);
-        }
+        let whole: Vec<Range<u32>> = self
+            .layouts
+            .iter()
+            .filter(|(root, level)| {
+                self.receiver != Some(**root)
+                    && !(state.contains(level.whole) && other.contains(level.whole))
+                    && level
+                        .range()
+                        .any(|bit| state.contains(bit) || other.contains(bit))
+            })
+            .map(|(_, level)| level.range())
+            .collect();
         state.union(other);
         for range in whole {
             state.extend(range);
         }
     }
 
-    /// The deaths of `root` whose bits in `dying` die here with `live`
-    /// live after, as `destroyValueIfNeeded` destroys them: the whole value
-    /// when its whole-object bit dies (only when `whole` admits it), and
-    /// otherwise each dying part under a live level, in declaration order,
-    /// parts whose destruction runs no code skipped.
-    pub fn deaths(
-        &self,
-        root: VarId,
-        dying: &DenseSet,
-        live: &DenseSet,
-        whole: bool,
-        out: &mut Vec<ValueDeath>,
-    ) {
+    /// The deaths of `root` whose bits in `dying` die here, as
+    /// `destroyValueIfNeeded` destroys them: the whole value when its
+    /// whole-object bit dies (only when `whole` admits it, and for an
+    /// `out self` only when every field dies with it), and otherwise each dying
+    /// part, in declaration order, parts whose destruction runs no code
+    /// skipped.
+    pub fn deaths(&self, root: VarId, dying: &DenseSet, whole: bool, out: &mut Vec<ValueDeath>) {
         match self.layouts.get(&root) {
-            Some(level) => {
-                if !level.range().any(|bit| dying.contains(bit)) {
-                    return;
+            Some(level) if self.dies_whole(root, level, dying) => {
+                if whole {
+                    out.push(self.death(root));
                 }
-                if !live.contains(level.whole_bit()) {
-                    if whole {
-                        out.push(ValueDeath::var(root, self.range(root)));
-                    }
-                    return;
-                }
-                level.part_deaths(root, dying, live, out);
             }
+            Some(level) => level.part_deaths(&self.death(root), dying, out),
             None => {
                 if whole && self.range(root).any(|bit| dying.contains(bit)) {
-                    out.push(ValueDeath {
-                        register: self.root_register(root),
-                        rank: self.rank(root),
-                        ..ValueDeath::var(root, self.range(root))
-                    });
+                    out.push(self.death(root));
                 }
             }
+        }
+    }
+
+    /// The part of `root` missing where the level holding it dies whole, its
+    /// bits in `dying` dying: what `destroyValueIfNeeded` diagnoses, since no
+    /// destructor runs on a value missing a part.
+    pub fn hole(&self, root: VarId, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+        let level = self.layouts.get(&root)?;
+        if self.dies_whole(root, level, dying) {
+            level.first_missing(dying)
+        } else {
+            level.field_hole(dying)
+        }
+    }
+
+    /// The path of the laid-out part of `root` whose bits are `bits`.
+    pub fn path(&self, root: VarId, bits: &Range<u32>) -> Option<Vec<OwnedStep>> {
+        self.layouts.get(&root)?.path(bits)
+    }
+
+    /// Whether `root`, laid out as `level`, dies whole where the bits `dying`
+    /// die.
+    fn dies_whole(&self, root: VarId, level: &Level, dying: &DenseSet) -> bool {
+        dying.contains(level.whole)
+            && (self.receiver != Some(root) || level.range().all(|bit| dying.contains(bit)))
+    }
+
+    /// The death of `root` whole.
+    fn death(&self, root: VarId) -> ValueDeath {
+        ValueDeath {
+            root,
+            bits: self.range(root),
+            part: None,
+            register: self.root_register(root),
+            rank: self.rank(root),
         }
     }
 
@@ -320,18 +383,31 @@ impl ValueSet {
     }
 }
 
-/// The owned parts a body stores into, by root, which [`ValueSet::new`]
-/// splits its roots along.
+/// The owned parts a body stores into, and for the check of holes those it
+/// moves out, by root, which [`ValueSet::new`] splits its roots along.
 #[derive(Default)]
 pub struct StoredParts {
     stored: BTreeMap<VarId, (Ty, Vec<Vec<OwnedStep>>)>,
     /// The roots a store names with no known root type, left whole.
     unsplit: BTreeSet<VarId>,
+    /// An initializer's `out self`.
+    receiver: Option<VarId>,
+    /// The number of arguments ([`RootRules::arguments`]).
+    arguments: VarId,
 }
 
 impl StoredParts {
-    /// Split the `deinit` parameter `var`, of type `ty`, along each of its
-    /// fields, when the declarations list them.
+    /// No stored part yet, of the body `rules` describes.
+    pub fn new(rules: &RootRules<'_>) -> Self {
+        Self {
+            receiver: rules.receiver,
+            arguments: rules.arguments(),
+            ..Self::default()
+        }
+    }
+
+    /// Split `var`, a `deinit` parameter or an `out self` of type `ty`, along
+    /// each of its fields, when the declarations list them.
     pub fn fielded(&mut self, var: VarId, ty: &Ty, declarations: &Declarations) {
         if let Some(fields) = level_fields(ty, declarations) {
             let paths = fields.into_iter().map(|(step, _)| vec![step]).collect();
@@ -386,20 +462,28 @@ impl<'a> RootRules<'a> {
         }
     }
 
-    /// Whether a store into an owned part of `v` splits it: no
-    /// initializer's `out self` nor owned pack, and a droppable root
-    /// ([`droppable_root`]) or a `mut` or `ref` parameter.
+    /// Whether a store into an owned part of `v` splits it: no owned pack, and
+    /// an initializer's `out self`, a droppable root ([`droppable_root`]), or
+    /// a `mut` or `ref` parameter.
     pub fn splittable(&self, v: VarId) -> bool {
-        Some(v) != self.receiver
-            && Some(v) != self.pack
-            && (droppable_root(self.params, self.names, self.signature, v)
+        Some(v) != self.pack
+            && (Some(v) == self.receiver
+                || droppable_root(self.params, self.names, self.signature, v)
                 || (self.parameter(v) && self.signature.is_ref(v as usize)))
     }
 
-    /// Whether `v` is split along each of its fields: a `deinit`
-    /// parameter.
+    /// Whether `v` is split along each of its fields: a `deinit` parameter,
+    /// or an initializer's `out self`.
     pub fn fielded(&self, v: VarId) -> bool {
-        self.parameter(v) && self.signature.is_deinit(v as usize)
+        Some(v) == self.receiver || (self.parameter(v) && self.signature.is_deinit(v as usize))
+    }
+
+    /// How many leading variables are the function's arguments, an `out self`
+    /// returned by value the last of them: upstream discovers every argument
+    /// after the values of the body.
+    fn arguments(&self) -> VarId {
+        let params = self.params as VarId;
+        self.receiver.map_or(params, |slot| params.max(slot + 1))
     }
 
     const fn parameter(&self, v: VarId) -> bool {
@@ -450,35 +534,19 @@ pub struct ValueDeath {
     /// The owned register's index, when the root is an owned register's.
     pub register: Option<usize>,
     /// Its place among the deaths at one point ([`ValueSet::rank`]).
-    rank: (u32, u32),
+    rank: (bool, u32, u32),
 }
 
 impl ValueDeath {
-    /// The death of variable `root`, whose bits are `bits`, whole.
-    pub const fn var(root: VarId, bits: Range<u32>) -> Self {
-        Self {
-            root,
-            bits,
-            part: None,
-            register: None,
-            rank: (root + 1, 0),
-        }
-    }
-
     /// Its bits.
     pub fn bits(&self) -> Range<u32> {
         self.bits.clone()
     }
 
-    /// The sort key of drop order: an initializer's receiver first, then
-    /// reverse discovery order ([`ValueSet::rank`]), a root's parts in
-    /// field order.
-    pub fn order(&self, receiver: Option<VarId>) -> (bool, std::cmp::Reverse<(u32, u32)>, u32) {
-        (
-            Some(self.root) != receiver,
-            std::cmp::Reverse(self.rank),
-            self.bits.start,
-        )
+    /// The sort key of drop order: reverse discovery order
+    /// ([`ValueSet::rank`]), a root's parts in field order.
+    pub const fn order(&self) -> (std::cmp::Reverse<(bool, u32, u32)>, u32) {
+        (std::cmp::Reverse(self.rank), self.bits.start)
     }
 }
 
@@ -598,6 +666,11 @@ pub fn droppable_root(params: usize, names: &[String], signature: Signature, v: 
     // recursively destroy borrowed fields (and, for pointer-backed
     // collections, free the caller's allocation).
     names.get(vi).is_none_or(|name| name != "self")
+}
+
+/// The path `path` below `step`.
+fn below(step: &OwnedStep, path: Vec<OwnedStep>) -> Vec<OwnedStep> {
+    std::iter::once(step.clone()).chain(path).collect()
 }
 
 /// Whether two ranges of bits share one.
@@ -736,34 +809,46 @@ impl Level {
         }
     }
 
-    /// Collect into `whole` this level's range, and its levels', where
-    /// [`ValueSet::unify`] makes it live whole.
-    fn unified(&self, state: &DenseSet, other: &DenseSet, whole: &mut Vec<Range<u32>>) {
-        let both = state.contains(self.whole) && other.contains(self.whole);
-        if !both
-            && self
-                .range()
-                .any(|bit| state.contains(bit) || other.contains(bit))
-        {
-            whole.push(self.range());
-            return;
+    /// The hole [`ValueSet::hole`] finds in this level or one below it.
+    fn hole(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+        if dying.contains(self.whole) {
+            return self.first_missing(dying);
         }
-        for field in &self.fields {
-            if let Node::Level(level) = &field.node {
-                level.unified(state, other, whole);
-            }
-        }
+        self.field_hole(dying)
     }
 
-    /// The deaths of the dying parts under this level, whose whole-object
-    /// bit stays live.
-    fn part_deaths(
-        &self,
-        root: VarId,
-        dying: &DenseSet,
-        live: &DenseSet,
-        out: &mut Vec<ValueDeath>,
-    ) {
+    /// The hole [`ValueSet::hole`] finds in a level below this one.
+    fn field_hole(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+        self.fields.iter().find_map(|field| match &field.node {
+            Node::Level(level) => Some(below(&field.step, level.hole(dying)?)),
+            Node::Leaf(_) => None,
+        })
+    }
+
+    /// The path of the first and largest part of this level none of which is
+    /// in `dying`.
+    fn first_missing(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+        self.fields.iter().find_map(|field| match &field.node {
+            Node::Leaf(bit) => (!dying.contains(*bit)).then(|| vec![field.step.clone()]),
+            Node::Level(level) if !level.range().any(|bit| dying.contains(bit)) => {
+                Some(vec![field.step.clone()])
+            }
+            Node::Level(level) => Some(below(&field.step, level.first_missing(dying)?)),
+        })
+    }
+
+    /// The path of the part whose bits are `bits`.
+    fn path(&self, bits: &Range<u32>) -> Option<Vec<OwnedStep>> {
+        self.fields.iter().find_map(|field| match &field.node {
+            Node::Leaf(bit) => (*bits == (*bit..*bit + 1)).then(|| vec![field.step.clone()]),
+            Node::Level(level) if level.range() == *bits => Some(vec![field.step.clone()]),
+            Node::Level(level) => Some(below(&field.step, level.path(bits)?)),
+        })
+    }
+
+    /// The deaths of the dying parts under this level, whose whole-object bit
+    /// does not die, of the root whose own death is `whole`.
+    fn part_deaths(&self, whole: &ValueDeath, dying: &DenseSet, out: &mut Vec<ValueDeath>) {
         for field in &self.fields {
             let death = || ValueDeath {
                 bits: match &field.node {
@@ -771,7 +856,7 @@ impl Level {
                     Node::Level(level) => level.range(),
                 },
                 part: Some(field.part.clone()),
-                ..ValueDeath::var(root, 0..0)
+                ..whole.clone()
             };
             match &field.node {
                 Node::Leaf(bit) => {
@@ -779,16 +864,12 @@ impl Level {
                         out.push(death());
                     }
                 }
-                Node::Level(level) => {
-                    if !level.range().any(|bit| dying.contains(bit)) {
-                        continue;
-                    }
-                    if live.contains(level.whole) {
-                        level.part_deaths(root, dying, live, out);
-                    } else if !field.trivial {
+                Node::Level(level) if dying.contains(level.whole) => {
+                    if !field.trivial {
                         out.push(death());
                     }
                 }
+                Node::Level(level) => level.part_deaths(whole, dying, out),
             }
         }
     }
@@ -934,21 +1015,14 @@ mod tests {
         let pair = tuple(vec![droppable(), droppable()]);
         let values = values(&pair, &[&[0]]);
         let dying: DenseSet = std::iter::once(0).collect();
-        let live: DenseSet = [1, 2].into_iter().collect();
         let mut deaths = Vec::new();
-        values.deaths(0, &dying, &live, true, &mut deaths);
+        values.deaths(0, &dying, true, &mut deaths);
         assert!(matches!(
             deaths.as_slice(),
             [ValueDeath { root: 0, part: Some(part), .. }] if part.steps.len() == 1
         ));
         let mut deaths = Vec::new();
-        values.deaths(
-            0,
-            &[0, 1, 2].into_iter().collect(),
-            &DenseSet::default(),
-            true,
-            &mut deaths,
-        );
+        values.deaths(0, &[0, 1, 2].into_iter().collect(), true, &mut deaths);
         assert!(matches!(
             deaths.as_slice(),
             [ValueDeath {
@@ -979,6 +1053,48 @@ mod tests {
         let mut state = DenseSet::default();
         values.unify(&mut state, &reached);
         assert!(state == reached);
+    }
+
+    #[test]
+    fn a_whole_object_bit_live_alone_is_cleared() {
+        let pair = tuple(vec![droppable(), droppable()]);
+        let values = values(&pair, &[&[0]]);
+        let mut live: DenseSet = std::iter::once(2).collect();
+        values.clear_lone_whole_bit(&mut live, 0);
+        assert!(!values.any_live(&live, 0));
+        let mut live: DenseSet = [1, 2].into_iter().collect();
+        values.clear_lone_whole_bit(&mut live, 0);
+        assert!(live == [1, 2].into_iter().collect());
+        let mut live: DenseSet = std::iter::once(3).collect();
+        values.clear_lone_whole_bit(&mut live, 1);
+        assert!(values.any_live(&live, 1));
+    }
+
+    #[test]
+    fn a_receiver_dies_whole_only_with_every_field() {
+        let pair = tuple(vec![droppable(), droppable()]);
+        let mut values = values(&pair, &[&[0]]);
+        let parts = |values: &ValueSet, dying: &[u32]| {
+            let mut deaths = Vec::new();
+            values.deaths(0, &dying.iter().copied().collect(), true, &mut deaths);
+            deaths.iter().map(|death| death.part.is_some()).collect()
+        };
+        let whole: Vec<bool> = parts(&values, &[1, 2]);
+        assert_eq!(whole, [false]);
+        values.receiver = Some(0);
+        let split: Vec<bool> = parts(&values, &[1, 2]);
+        assert_eq!(split, [true]);
+        let whole: Vec<bool> = parts(&values, &[0, 1, 2]);
+        assert_eq!(whole, [false]);
+    }
+
+    #[test]
+    fn arguments_are_discovered_after_locals() {
+        let pair = tuple(vec![droppable(), droppable()]);
+        let mut values = values(&pair, &[]);
+        assert!(values.rank(0) < values.rank(1));
+        values.arguments = 1;
+        assert!(values.rank(0) > values.rank(1));
     }
 
     #[test]

@@ -85,19 +85,196 @@
 # Judging a read receiver beside a `mut` argument (R2923) cleared
 # `template_method_reference_argument`'s `ledgered` row: its `mut` callee is
 # now static.
-# swept-count	2165
+# The 2026-12-25 re-pin (`1.4.0.dev2026122505`, upstream `ef1d1adc4f8`) added
+# 133 `ledgered` rows, nearly all for library names Mojo 1.4 removed. By
+# roadmap entry:
+# - R3641, the interior origins of `Span(list)` and `StringSpan(string)`
+#   (34): the rows whose error names an origin or evidence, and
+#   fieldwise_init_view_conversion, instance_constructor_symbols,
+#   loan_carrying_temporary_owned_argument,
+#   origin_parameter_before_value_parameter, static_call_origin_application,
+#   template_method_value_parameter, unbound_origin_parameter_binders,
+#   unspelled_loan_carrying_type_argument.
+# - R3661, the lowercase type generators and `Reflected.field` (28): the
+#   rows whose error says so.
+# - R3660, `ptr[i]` and `ptr + i` (22): the rows whose error says so.
+# - R3664, a `Pointer` built from an MLIR pointer (16):
+#   alias_partial_construction_infers_type, lit_ref_of_reference_result,
+#   lit_ref_struct_field_initializer, mlir_op_pointer_ops,
+#   mlir_op_pointer_ops_register_passable, mlir_pop_array_gep,
+#   origin_binder_ref_result_keeps_pointer_source, pointer_address_builtins,
+#   pointer_address_counts_bytes, pointer_address_space_generic,
+#   pointer_declared_casts, pointer_mlir_values,
+#   pointer_ref_place_address_space, pointer_unsafe_bitcast_reinterpret,
+#   rebind_reference_across_mut_argument,
+#   ref_keyword_constructor_keeps_owner.
+# - R3662, `IsTrivially*` (11): the rows whose error says so.
+# - R1826, `Layout(count=)` (6): allocation_tracked_unsafe_ptr,
+#   bundled_def_loan_carrying_argument, pointer_type_argument_clone_binder,
+#   pointer_uninit_lvalue, pointer_write_declared,
+#   template_def_var_parameter.
+# - R3665, run-time `!kgen.string` (5): bare_string_literal_argument,
+#   comptime_assert_static_string_message, kgen_string_call_parameter,
+#   kgen_string_runtime, reflected_names_static_string.
+# - R3669, smaller library changes (4): dict_keep_if_get_or_insert,
+#   std_numerics_nan_classes, string_literal_generic_instances,
+#   tempfile_mkdtemp.
+# - R3663, the other removed names (4): library_snake_case_members,
+#   path_operations, pointer_aliases_declared, sys_defines_mojo_version.
+# - R3651, a `@fieldwise_init` initializer's function type (1):
+#   initializer_value.
+# - R3645, a guard over a mutable subject (1): sequence_starred_forms.
+# - R3646, tuple elements at two parametric indices (1):
+#   tuple_elements_passed_mut.
+# Fourteen fixtures that named `StringSlice` were respelled `StringSpan`.
+# `comptime_match_patterns` left: the pin runs it again. Seven `enum` and
+# `union` fixtures moved in from `assets/extensions/ok`, since the pin now
+# has both declarations.
+# swept-count	2185
 fixture	family	first-error
-assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
+assets/ok/alias_partial_construction_infers_type.mojo	ledgered	error: no matching function in initialization
+assets/ok/allocation_tracked_unsafe_ptr.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
+assets/ok/always_inline_nodebug_binders.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/associated_value_type_name_read.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/bare_string_literal_argument.mojo	ledgered	error: unable to infer result type from MLIR operation 'pop.string.size'
+assets/ok/bool_alias_predicate_where.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/bound_member_list_generic_conformer.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/bundled_def_loan_carrying_argument.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
+assets/ok/bundled_instance_loan_carrying_argument.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: no matching function in initialization
+assets/ok/comptime_local_value_member_annotation.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/comptime_value_subscript_annotation.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/conditional_member_trivial_value_clauses.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/copyinit_moveinit.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
+assets/ok/dict_keep_if_get_or_insert.mojo	ledgered	error: 'Dict[String, Int]' value has no attribute 'get_or_insert'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
+assets/ok/element_field_borrow_evaluates_index_once.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/fieldwise_init_view_conversion.mojo	ledgered	error: no matching function in initialization
 assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
+assets/ok/free_function_origin_binder_result.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
-assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
+assets/ok/immutable_origin_struct_argument_exclusivity.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/implicit_constructor_own_origin_binder.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/initializer_list_symbolic_type.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/initializer_value.mojo	ledgered	error: no '__init__' candidates have type 'def(Int, Int) thin -> P'
+assets/ok/instance_constructor_symbols.mojo	ledgered	error: no matching function in initialization
+assets/ok/kgen_string_call_parameter.mojo	ledgered	error: no matching function in initialization
+assets/ok/kgen_string_runtime.mojo	ledgered	error: unable to locate module 'enum_like'
+assets/ok/layout_allocation.mojo	layout-alignment	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
+assets/ok/len_library_overloads.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/library_snake_case_members.mojo	ledgered	error: 'Int' value has no attribute 'MAX'
+assets/ok/list_to_span_conversion_borrows.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/list_unsafe_ptr_multi_element.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/list_unsafe_uninit_length.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/lit_ref_of_reference_result.mojo	ledgered	error: 'Pointer[Int, o]' value has no attribute '_mlir_lit_ref'
+assets/ok/lit_ref_struct_field_initializer.mojo	ledgered	error: 'Pointer[Int, o]' value has no attribute '_mlir_lit_ref'
+assets/ok/loan_carrying_copy_beside_source_append.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/loan_carrying_instance_clone.mojo	ledgered	error: invalid call to 'push': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/loan_carrying_temporary_owned_argument.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Maybe[Span[Int, origin_of(xs["element"])]]' to 'Maybe[Span[Int, origin_of(xs)]]'
+assets/ok/loop_binding_consuming_copy.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/maybe_uninit_predicates.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/member_read_through_construction.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/member_type_list_meets_requirement.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/mlir_attr_param_list.mojo	ledgered	error: 'TypeList[Ts.values]' value has no attribute '_get_type_at_index'
+assets/ok/mlir_op_pointer_ops.mojo	ledgered	error: unable to infer result type from MLIR operation 'pop.load'
+assets/ok/mlir_op_pointer_ops_register_passable.mojo	ledgered	error: unable to infer result type from MLIR operation 'pop.load'
+assets/ok/mlir_pop_array_gep.mojo	ledgered	error: no matching function in initialization
+assets/ok/mlir_pop_array_lifecycle_element.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
 assets/ok/mlir_pop_array_operand_bits.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
-assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
+assets/ok/nested_origin_binder_not_captured.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/nested_origins_read_only_decorator.mojo	ledgered	error: invalid call to 'push': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/nominal_string_bytes_peek_split.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/one_field_register_struct_value.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/operator_result_borrows_operand.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/origin_binder_ref_result_keeps_pointer_source.mojo	ledgered	error: 'Pointer[Int, o]' value has no attribute '_mlir_lit_ref'
+assets/ok/origin_parameter_before_value_parameter.mojo	ledgered	error: no matching function in initialization
+assets/ok/owned_pointer_api.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pack_reverse_concat_types.mojo	ledgered	error: 'TypeList[_]' value has no attribute '_concat'
+assets/ok/parameter_list_of_alias.mojo	ledgered	error: 'ParameterList[_]' value has no attribute 'of'
+assets/ok/parameterized_member_generator_read.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/parameterized_method_receiver_lifetimes.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/path_operations.mojo	ledgered	error: package 'pathlib' does not contain 'DIR_SEPARATOR'
+assets/ok/per_call_clone_loan_carrying_argument.mojo	ledgered	error: invalid call to 'keep': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/pliron_alloc_roundtrip.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_address_builtins.mojo	ledgered	error: 'Pointer[Int, o]' value has no attribute '_mlir_lit_ref'
+assets/ok/pointer_address_counts_bytes.mojo	ledgered	error: 'pop.pointer_to_index' op operand #0 must be parameterized pointer type, but got '!lit.ref<:trait<@std::@traits::@anytype::@AnyType> T, mut=#lit.struct.extract<:!lit.struct<@std::@builtin::@bool::@Bool> *"p.mut`", "_mlir_value">, *"p.origin._mlir_origin``1">'
+assets/ok/pointer_address_space_generic.mojo	ledgered	error: cannot implicitly convert 'ref[o] Int' value to 'Raw[Int, .generic].Address' in 'var' initializer
+assets/ok/pointer_aliases_declared.mojo	ledgered	error: use of unknown declaration 'OpaquePointer'; did you mean to import it from 'std.memory'? Add 'from std.memory import OpaquePointer'
+assets/ok/pointer_augmented_literal_offset.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_declared_casts.mojo	ledgered	error: no matching function in initialization
+assets/ok/pointer_deref_store_loan_carrying_pointee.mojo	ledgered	error: cannot implicitly convert 'Span[Int, origin_of(xs["element"])]' value to 'Span[Int, origin_of(xs)]'
+assets/ok/pointer_getitem_explicit_call.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_mlir_values.mojo	ledgered	error: 'Pointer[Int, o]' value has no attribute '_mlir_lit_ref'
+assets/ok/pointer_offset_by_address_generic.mojo	ledgered	error: `Pointer` does not support `ptr + i`. Offsetting a pointer is unsafe: a pointer does not know how many values follow it, so nothing checks that the result stays inside the memory it points into, and using an out-of-bounds pointer is undefined behavior. Use `ptr.unsafe_offset(i)` to offset the pointer by `i` elements, or prefer a `Span` over the memory, which knows its length and checks indices and slices against it.
+assets/ok/pointer_ref_place_address_space.mojo	ledgered	error: no matching function in initialization
+assets/ok/pointer_slot_is_its_pointer.mojo	ledgered	error: `Pointer` does not support `ptr + i`. Offsetting a pointer is unsafe: a pointer does not know how many values follow it, so nothing checks that the result stays inside the memory it points into, and using an out-of-bounds pointer is undefined behavior. Use `ptr.unsafe_offset(i)` to offset the pointer by `i` elements, or prefer a `Span` over the memory, which knows its length and checks indices and slices against it.
+assets/ok/pointer_subscript_operand_keeps_owner.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_subscript_reads_in_place.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_subtract_offset.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_to_place.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/pointer_type_argument_clone_binder.mojo	ledgered	error: no matching function in initialization
+assets/ok/pointer_uninit_lvalue.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
+assets/ok/pointer_unsafe_bitcast_reinterpret.mojo	ledgered	error: 'pop.pointer.bitcast' op operand #0 must be Type specified by a parameter expression (type domain) or parameterized pointer type or KGEN GeneratorType wrapping a FuncType, but got '!lit.ref<!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype ui8}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>>, mut *"y`42">'
+assets/ok/pointer_write_declared.mojo	ledgered	error: no matching function in initialization
+assets/ok/predicate_alias_value_over_type_parameter.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/raw_list_binder_typelist.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/rebind_reference_across_mut_argument.mojo	ledgered	error: 'Pointer[DestType, origin_of(src)]' value has no attribute '_mlir_lit_ref'
+assets/ok/receiver_origin_iterator_argument.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/ref_keyword_constructor_keeps_owner.mojo	ledgered	error: 'lit.ref.from_pointer' op requires attribute 'paramDecl'
+assets/ok/reference_result_view_conversion.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/reflected_names_static_string.mojo	ledgered	error: no matching function in initialization
+assets/ok/reflection_field_type_arguments.mojo	ledgered	error: 'Reflected[Q]' value has no attribute 'field_at'
+assets/ok/reflection_handle_annotation.mojo	ledgered	error: 'Reflected[P]' value has no attribute 'field_at'
+assets/ok/reflection_runtime_query.mojo	ledgered	error: 'Reflected[Point]' value has no attribute 'field'
+assets/ok/reflection_simd_subject.mojo	ledgered	error: 'Reflected[R]' value has no attribute 'field'
+assets/ok/self_hosted_vec.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/sequence_starred_forms.mojo	ledgered	error: cannot mutate origin 'values["element"]' in a read-only access scope
+assets/ok/span_generic_free_def_view.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/span_implicit_from_list.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/span_mutable_converts_to_immutable_view.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/ok/span_of_list_survives_clear.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
+assets/ok/span_pointer_construction.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/static_call_origin_application.mojo	ledgered	error: no matching function in initialization
+assets/ok/std_numerics_nan_classes.mojo	ledgered	error: module 'math' does not contain '_SQRT2'
+assets/ok/std_plugin_hooks.mojo	ledgered	error: no matching function in initialization
+assets/ok/std_traits_origin_imports.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyDeinitable'
+assets/ok/string_literal_generic_instances.mojo	ledgered	error: 'StringLiteral[_]' value has no attribute '_from'
+assets/ok/struct_del_is_trivial_hook.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/struct_parameter_comptime_read.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/sys_defines_mojo_version.mojo	ledgered	error: module 'defines' does not contain 'MOJO_VERSION'
+assets/ok/tempfile_mkdtemp.mojo	ledgered	error: execution exited with a non-zero result: 1
+assets/ok/template_def_var_parameter.mojo	ledgered	error: no matching function in initialization
+assets/ok/template_method_copied_receiver.mojo	ledgered	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'
-assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
+assets/ok/template_method_value_parameter.mojo	ledgered	error: no matching function in initialization
+assets/ok/template_view_over_loan_carrying_argument.mojo	ledgered	error: invalid call to 'push': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/trait_parameterized_comptime_default.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/trait_reads_module_struct_member.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/transferred_view_loan_stays_shared.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/tuple_elements_passed_mut.mojo	ledgered	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
+assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]': no implicit constructor found
+assets/ok/tuple_static_len_open_pack.mojo	ledgered	error: 'TypeList[_]' value has no attribute '_concat'
+assets/ok/type_argument_origin_method_alias.mojo	ledgered	error: invalid call to 'append': value passed to 'value' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/type_of_receiver_instance.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/type_pack_runtime_read.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/type_receiver_instance_call.mojo	ledgered	error: invalid call to '__len__': value passed to 'self' cannot be converted from 'Span[Int, origin_of(xs["element"])]' to 'Span[Int, origin_of(xs)]'
+assets/ok/typelist_comptime_vocabulary.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/typelist_element_through_bound.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/typelist_of_alias.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/typelist_over_earlier_member.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/typelist_reverse_concat.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/typelist_selection_meets_list_trait.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
+assets/ok/typelist_self_pack_member_clause.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/typelist_simd_length_index.mojo	ledgered	error: 'TypeList[values]' value has no attribute '_get_type_at_index'
+assets/ok/typelist_where_clauses.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
+assets/ok/unbound_origin_parameter_binders.mojo	ledgered	error: no matching function in initialization
+assets/ok/unsafe_pointer.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/ok/unspelled_loan_carrying_type_argument.mojo	ledgered	error: no matching method in call to 'unsafe_write'
 assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: call intrinsic signature i32 ({ i32 }) to overloaded intrinsic "llvm.ctpop" : !kgen.string does not match any of the overloads: intrinsic argument 0 type (matching overload type 0) expected i32, but got { i32 }
+assets/origin_ok/pointer_aggregate_loan.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/origin_ok/returned_pointer_deref.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
+assets/origin_ok/returned_pointer_deref_mut.mojo	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.

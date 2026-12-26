@@ -1,5 +1,5 @@
 # `MOJO_VERSION` and `MojoVersion()` read the language version the
-# compilation follows, at compile time and at run time: the pin's 1.3.0.
+# compilation follows, at compile time and at run time: the pin's 1.4.0.
 from std.sys.defines import MOJO_VERSION, MojoVersion
 
 

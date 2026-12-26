@@ -320,8 +320,8 @@ boundary.
 
 The current language target is recorded in
 [`docs/mojo-nightly.md`](mojo-nightly.md). Mojito presently tracks
-**Mojo 1.3.0.dev2026120405 (2026-12-04)**, whose window since the last audit
-(`1.3.0.dev2026110105`) was audited on 2026-12-06; the audit records nightly language
+**Mojo 1.4.0.dev2026122505 (2026-12-25)**, whose window since the last audit
+(`1.3.0.dev2026120405`) was audited on 2026-12-25; the audit records nightly language
 drift separately from claims of implemented parity.
 
 Shared cases in `conformance/cases.tsv` run under both implementations. They can

@@ -5,6 +5,7 @@
 //! A death after an op takes the op's location; a death at a region's entry or
 //! at the function's entry is unlocated.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
@@ -25,7 +26,7 @@ use super::super::facts::{VarId, place_step};
 use super::super::region_walk::region_op;
 use super::super::register_loans::accesses::OpAccesses;
 use super::super::values::Death;
-use super::{DropLiveness, DropPlan, Exit, effects, ends_in_never_call, loan_extras};
+use super::{DropLiveness, DropPlan, Exit, Hole, Need, ends_in_never_call, loan_extras};
 use crate::hlcf::ops::{ComptimeIfOp, IfOp};
 use crate::import::place_reference;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
@@ -327,6 +328,8 @@ pub(super) struct Splice<'a> {
     slots: Vec<Value>,
     /// Each rewritten parameter's whole referent through itself.
     referents: HashMap<VarId, PlaceAttr>,
+    /// The holes the deaths placed so far meet, for their check.
+    holes: RefCell<Vec<Hole>>,
 }
 
 impl<'a> Splice<'a> {
@@ -376,7 +379,18 @@ impl<'a> Splice<'a> {
             receiver,
             slots,
             referents,
+            holes: RefCell::default(),
         })
+    }
+
+    /// The holes the deaths [`Self::edits`] placed meet.
+    pub(super) fn into_holes(self) -> Vec<Hole> {
+        self.holes.into_inner()
+    }
+
+    /// Whether the splice is for the check of holes.
+    const fn checks(&self) -> bool {
+        self.liveness.checks
     }
 
     /// The edits placing every death of the body.
@@ -402,12 +416,12 @@ impl<'a> Splice<'a> {
                 .filter(|bit| !live.contains(*bit))
                 .collect();
             for v in parameters {
-                self.deaths(v, &dying, &live, &mut entry_dead);
+                self.deaths(v, &dying, &mut entry_dead);
             }
         }
         let mut edits = Vec::new();
         self.block(entry, &mut edits)?;
-        order_deaths(&mut entry_dead, self.receiver);
+        order_deaths(&mut entry_dead);
         edits.push(Edit::Entry {
             block: entry,
             deaths: self.unlocated(entry_dead),
@@ -434,17 +448,37 @@ impl<'a> Splice<'a> {
             || self.liveness.values.is_rewritten(v)
     }
 
-    /// The deaths of `root` whose bits in `dying` die with `live` live
-    /// after, whole only where it is droppable.
-    fn deaths(&self, root: VarId, dying: &DenseSet, live: &DenseSet, out: &mut Vec<Death>) {
+    /// The deaths of `root` whose bits in `dying` die, whole only where it is
+    /// droppable.
+    fn deaths(&self, root: VarId, dying: &DenseSet, out: &mut Vec<Death>) {
+        if self.checks()
+            && let Some(part) = self.liveness.set.hole(root, dying)
+        {
+            let need = Need::Destruction;
+            self.holes.borrow_mut().push(Hole { root, part, need });
+        }
         self.liveness
             .values
-            .deaths(root, dying, live, self.droppable(root), out);
+            .deaths(root, dying, self.droppable(root), out);
     }
 
-    /// The deaths of every root with bits in `dying`, with `live` live
-    /// after.
-    fn all_deaths(&self, dying: &DenseSet, live: &DenseSet) -> Vec<Death> {
+    /// Record as holes the parts `consumed` an op moves out while `live`,
+    /// live after it, still holds some of them: a path from the op needs the
+    /// value and does not restore them.
+    fn used_later(&self, consumed: &[(VarId, std::ops::Range<u32>)], live: &DenseSet) {
+        let set = self.liveness.set;
+        let need = Need::LaterUse;
+        self.holes.borrow_mut().extend(
+            consumed
+                .iter()
+                .filter(|(_, bits)| bits.clone().any(|bit| live.contains(bit)))
+                .filter_map(|(root, bits)| Some((*root, set.path(*root, bits)?)))
+                .map(|(root, part)| Hole { root, part, need }),
+        );
+    }
+
+    /// The deaths of every root with bits in `dying`.
+    fn all_deaths(&self, dying: &DenseSet) -> Vec<Death> {
         let set = self.liveness.set;
         let mut roots: Vec<VarId> = dying
             .iter()
@@ -454,7 +488,7 @@ impl<'a> Splice<'a> {
         roots.dedup();
         let mut deaths = Vec::new();
         for root in roots {
-            self.deaths(root, dying, live, &mut deaths);
+            self.deaths(root, dying, &mut deaths);
         }
         deaths
     }
@@ -551,12 +585,15 @@ impl<'a> Splice<'a> {
                 self.op(*unit, edits)?;
             }
         }
-        if ends_in_never_call(ctx, liveness.body, block) {
-            return Ok(());
-        }
+        let trapped = ends_in_never_call(ctx, liveness.body, block);
         let exit = Exit::of(ctx, terminator);
         let mut live_out = plan.live_out.clone();
-        liveness.demands.at_exit(liveness.set, &mut live_out, exit);
+        liveness
+            .demands
+            .at_exit(ctx, liveness.set, &mut live_out, terminator);
+        if trapped {
+            liveness.at_trap(&mut live_out, block);
+        }
         let replay = BlockReplay {
             units,
             steps,
@@ -658,8 +695,8 @@ impl<'a> Splice<'a> {
             .flat_map(ValueRef::bits)
             .filter(|bit| !live.contains(*bit))
             .collect();
-        let mut deaths = self.all_deaths(&dying, live);
-        order_deaths(&mut deaths, self.receiver);
+        let mut deaths = self.all_deaths(&dying);
+        order_deaths(&mut deaths);
         deaths
     }
 
@@ -715,8 +752,8 @@ impl<'a> Splice<'a> {
     /// order.
     fn dying(&self, live: &DenseSet, unified: &DenseSet) -> Vec<Death> {
         let dying: DenseSet = unified.iter().filter(|bit| !live.contains(*bit)).collect();
-        let mut deaths = self.all_deaths(&dying, live);
-        order_deaths(&mut deaths, self.receiver);
+        let mut deaths = self.all_deaths(&dying);
+        order_deaths(&mut deaths);
         deaths
     }
 
@@ -818,11 +855,7 @@ impl BlockReplay<'_> {
                 .chain(extra_before.iter())
                 .filter(|bit| !live_after.contains(*bit) && !term_ended.contains(*bit))
                 .collect();
-            splice.push_reversed(
-                &mut reversed,
-                splice.all_deaths(&dying, &live_after),
-                &Location::Unknown,
-            );
+            splice.push_reversed(&mut reversed, splice.all_deaths(&dying), &Location::Unknown);
         }
         live.union(&term_ended);
         // An in-place binding's deaths, held until its producer is reached
@@ -844,7 +877,7 @@ impl BlockReplay<'_> {
                     .flat_map(ValueRef::bits)
                     .filter(|bit| !live.contains(*bit))
                     .collect();
-                splice.push_reversed(&mut reversed, splice.all_deaths(&unread, &live), &location);
+                splice.push_reversed(&mut reversed, splice.all_deaths(&unread), &location);
                 live = live_in.clone();
                 reversed.push(Item::Op(op));
                 continue;
@@ -860,7 +893,13 @@ impl BlockReplay<'_> {
 
             // The backward step.
             let register_uses = step.uses;
-            let effects = effects(set, &mut live, step.accesses, register_uses);
+            let effects = splice
+                .liveness
+                .effects(&mut live, step.accesses, register_uses);
+            splice.liveness.demands.keep_unbuilt(set, &mut live, op);
+            if splice.checks() {
+                splice.used_later(&effects.consumed, &live_after);
+            }
             let extra_before = loan_extras(&live, generation_before, loan_roots, set);
 
             let retired: Vec<ValueRef> = if std::ptr::eq(generation_before, generation_after)
@@ -875,7 +914,7 @@ impl BlockReplay<'_> {
                     .collect()
             };
             let mut ended = DenseSet::default();
-            for range in &effects.consumed {
+            for (_, range) in &effects.consumed {
                 ended.extend(range.clone());
             }
             for v in &effects.moved {
@@ -898,7 +937,7 @@ impl BlockReplay<'_> {
                 )
                 .filter(|bit| !live_after.contains(*bit) && !ended.contains(*bit))
                 .collect();
-            let mut dying = splice.all_deaths(&dying, &live_after);
+            let mut dying = splice.all_deaths(&dying);
             // An owner whose last use is a scalar the op loads by value
             // dies at that load, before the op runs: the first loaded part
             // its bits hold ranks it.
@@ -914,7 +953,8 @@ impl BlockReplay<'_> {
                 register_uses
                     .loaded
                     .iter()
-                    .position(|part| part.overlaps(&bits))
+                    .find(|(_, part)| part.overlaps(&bits))
+                    .map(|(rank, _)| *rank)
             };
             let (mut loaded_deaths, kept): (Vec<Death>, Vec<Death>) = dying
                 .into_iter()
@@ -942,8 +982,9 @@ impl BlockReplay<'_> {
                 }
                 _ => splice.push_reversed(&mut reversed, dying, &location),
             }
-            // In the order the op loads them, before it.
-            loaded_deaths.sort_by_key(|death| load_rank(death).unwrap_or(usize::MAX));
+            // In the order the op loads them, before it, the owners one
+            // operand reads in drop order.
+            loaded_deaths.sort_by_key(|death| (load_rank(death), death.order()));
             reversed.push(Item::Op(op));
             reversed.extend(loaded_deaths.into_iter().rev().map(|death| {
                 Item::Death(Placed {
@@ -964,7 +1005,7 @@ impl Splice<'_> {
     /// Push `deaths` in drop order ([`order_deaths`]) onto a block being
     /// built back to front, each at `location`.
     fn push_reversed(&self, reversed: &mut Vec<Item>, mut deaths: Vec<Death>, location: &Location) {
-        order_deaths(&mut deaths, self.receiver);
+        order_deaths(&mut deaths);
         reversed.extend(deaths.into_iter().rev().map(|death| {
             Item::Death(Placed {
                 kill: self.kill(&death),
@@ -996,14 +1037,13 @@ impl InPlaceDeaths {
     /// Splice the binding's deaths and its producer's into `reversed`: the
     /// binding's slot first, the rest in drop order ([`order_deaths`]).
     fn splice(self, splice: &Splice<'_>, reversed: &mut Vec<Item>, producer: Vec<Death>) {
-        let receiver = splice.receiver;
         let var = self.var;
         let (mut own, rest): (Vec<Death>, Vec<Death>) =
             self.dying.into_iter().partition(|death| death.root == var);
         let mut rest: Vec<Death> = rest.into_iter().chain(producer).collect();
-        rest.sort_by_key(|death| death.order(receiver));
-        rest.dedup_by(|a, b| a.root == b.root && a.order(receiver) == b.order(receiver));
-        order_deaths(&mut own, receiver);
+        rest.sort_by_key(Death::order);
+        rest.dedup_by(|a, b| a.root == b.root && a.order() == b.order());
+        order_deaths(&mut own);
         let location = self.location;
         let deaths: Vec<Item> = rest
             .into_iter()
@@ -1020,10 +1060,9 @@ impl InPlaceDeaths {
     }
 }
 
-/// Sort the deaths at one point into the order they die: an
-/// initializer's receiver first, then reverse discovery order, a root's
-/// parts in the order its fields are declared, as `destroyValueIfNeeded`
-/// walks them.
-fn order_deaths(deaths: &mut [Death], receiver: Option<VarId>) {
-    deaths.sort_by_key(|death| death.order(receiver));
+/// Sort the deaths at one point into the order they die: reverse discovery
+/// order, a root's parts in the order its fields are declared, as
+/// `destroyValueIfNeeded` walks them.
+fn order_deaths(deaths: &mut [Death]) {
+    deaths.sort_by_key(Death::order);
 }

@@ -250,7 +250,7 @@ impl Node {
     /// Sub-places below an index, alternative, or payload key are
     /// compiler-private storage and are not holes.
     pub fn field_hole(&self) -> Option<Vec<Key>> {
-        self.moved_below(self.base, None)
+        self.moved_below(self.base)
     }
 
     /// The first hole below one of this node's direct fields: what a whole
@@ -263,23 +263,6 @@ impl Node {
                 full.extend(sub);
                 full
             })
-        })
-    }
-
-    /// A moved field-only sub-place disjoint from the place at `path`: at
-    /// every node along the path, a field child off the path that is more
-    /// moved than that node. `skip_root` leaves the node itself out, for a
-    /// `deinit` receiver whose direct fields are independent values.
-    pub fn disjoint_moved(&self, path: &[Key], skip_root: bool) -> Option<Vec<Key>> {
-        let (next, rest) = path.split_first()?;
-        if !skip_root && let Some(hole) = self.moved_below(self.base, Some(next)) {
-            return Some(hole);
-        }
-        let child = self.children.get(next)?;
-        child.disjoint_moved(rest, false).map(|sub| {
-            let mut full = vec![next.clone()];
-            full.extend(sub);
-            full
         })
     }
 
@@ -327,19 +310,17 @@ impl Node {
         }
     }
 
-    /// The first field child (other than one overlapping `skip`) moved beyond
-    /// `base`, or such a hole deeper under an intact field child.
-    fn moved_below(&self, base: Own, skip: Option<&Key>) -> Option<Vec<Key>> {
+    /// The first field child moved beyond `base`, or such a hole deeper under
+    /// an intact field child.
+    fn moved_below(&self, base: Own) -> Option<Vec<Key>> {
         self.children
             .iter()
-            .filter(|(key, _)| {
-                matches!(key, Key::Field(_)) && !skip.is_some_and(|skip| keys_overlap(key, skip))
-            })
+            .filter(|(key, _)| matches!(key, Key::Field(_)))
             .find_map(|(key, child)| {
                 let sub = if severity(child.base) > severity(base) {
                     Vec::new()
                 } else {
-                    child.moved_below(child.base, None)?
+                    child.moved_below(child.base)?
                 };
                 let mut full = vec![key.clone()];
                 full.extend(sub);

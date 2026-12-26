@@ -1,0 +1,2 @@
+[fused<mojito.span <613, 624, Some(0)>>["partial_move_before_abort.mojo": line: 33, column: 10]] Compilation error: invalid input program.
+value 'pair.first' cannot be consumed, because 'pair' is used later

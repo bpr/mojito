@@ -158,10 +158,14 @@ impl Checker {
         }
         if let Some(mut reference) = self.infer_reference_value(expr) {
             // A reference-returning call's result is at the origin its
-            // signature names, whatever its arguments carry.
+            // signature names, and a conditional's at its arms', whatever its
+            // arguments carry.
             if matches!(
                 expr.kind,
-                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::Invoke { .. }
+                    | ExprKind::IfExpr { .. }
             ) && self.has_fact(&expr.source_span(), |facts| {
                 facts.reference_result.is_some()
             }) {
@@ -878,9 +882,10 @@ impl Checker {
     /// The origin a returned pointer subscript (`p[]`, `p[i]`) supplies:
     /// the selected `Pointer.__getitem__`'s `ref[Self.origin]` result, as
     /// upstream reads it off the called getter's result type, with
-    /// `origin_of(self)` read at the enclosing receiver's place. `None` when
-    /// that origin designates no tracked storage (a binder, a static,
-    /// untracked or unsafe-any provenance, or a receiver origin with no
+    /// `origin_of(self)` read at the enclosing receiver's place, or the
+    /// untracked origin, which lies within every other. `None` when
+    /// that origin designates no tracked storage (a binder, a static or
+    /// unsafe-any provenance, or a receiver origin with no
     /// receiver place); the holder's place, which
     /// [`Self::reference_actual`] keeps for loans, is not the origin a
     /// return contract names.
@@ -892,7 +897,7 @@ impl Checker {
         use mojito_types::origin::Origin;
         fn designates_storage(origin: &Origin) -> bool {
             match origin {
-                Origin::Place(_) => true,
+                Origin::Place(_) | Origin::Untracked { .. } => true,
                 Origin::Union(members) => {
                     !members.is_empty() && members.iter().all(designates_storage)
                 }

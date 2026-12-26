@@ -5566,13 +5566,6 @@ fn hand_written_init_out_self() {
     ok(
         "struct P:\n    var x: Int\n    var y: Int\n    def __init__(out self, x: Int, y: Int):\n        self.x = x\n        self.y = y\n\ndef main():\n    var p: P = P(1, 2)\n    print(p.x)\n",
     );
-    // Definite initialization: every field must be assigned in the body.
-    assert!(matches!(
-        err(
-            "struct P:\n    var x: Int\n    var y: Int\n    def __init__(out self, x: Int):\n        self.x = x\n"
-        ),
-        TypeError::UninitializedField { .. }
-    ));
     // A struct cannot have both `@fieldwise_init` and a hand-written `__init__`.
     assert!(matches!(
         err(
@@ -5597,16 +5590,10 @@ fn handwritten_constructor_uses_default_and_keyword_binding() {
 }
 
 #[test]
-fn lifecycle_initialization_is_required_on_every_value_producing_path() {
+fn an_initializer_may_set_its_fields_on_each_path() {
     ok_std(
         "struct Choice:\n    var value: Int\n    def __init__(out self, choose: Bool):\n        if choose:\n            self.value = 1\n        else:\n            self.value = 2\n",
     );
-    assert!(matches!(
-        err_std(
-            "struct Choice:\n    var value: Int\n    def __init__(out self, choose: Bool):\n        if choose:\n            self.value = 1\n"
-        ),
-        TypeError::UninitializedField { .. }
-    ));
     ok_std(
         "struct Choice:\n    var value: Int\n    def __init__(out self, choose: Bool) raises:\n        if choose:\n            self.value = 1\n        else:\n            raise \"no value\"\n",
     );
@@ -7134,7 +7121,9 @@ fn borrowed_loop_element_reference_names_the_source_place() {
                 protocol
                     .borrowed_origin
                     .as_ref()
-                    .is_some_and(|place| place.root == root && place.path.contains(&element)),
+                    .is_some_and(|origin| origin
+                        .places()
+                        .any(|place| place.root == root && place.path.contains(&element))),
                 "loan {:?}",
                 protocol.borrowed_origin
             );
@@ -7568,13 +7557,6 @@ fn copyinit_makes_type_copyable_and_checks_di() {
             "struct P:\n    var a: Int\n    def __init__(out self):\n        self.a = 1\n\ndef main():\n    var p: P = P()\n    var q: P = p\n"
         ),
         TypeError::NonCopyable { .. }
-    ));
-    // Definite-init applies to `__copyinit__` too (must set every field).
-    assert!(matches!(
-        err(
-            "struct P:\n    var a: Int\n    var b: Int\n    def __init__(out self):\n        self.a = 0\n        self.b = 0\n    def __copyinit__(out self, e: P):\n        self.a = e.a\n\ndef main():\n    var p: P = P()\n    var q: P = P(copy: p)\n"
-        ),
-        TypeError::UninitializedField { .. }
     ));
 }
 

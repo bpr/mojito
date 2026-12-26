@@ -11,7 +11,7 @@ struct Marking(Writer):
     def __init__(out self):
         self.text = String()
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         self.text += "|"
         self.text += String(string)
 

@@ -3,7 +3,7 @@
 
 Usage: scripts/gen-string-tables [--upstream DIR] [--out FILE]
 
-DIR is upstream's `mojo/stdlib/std/collections/string` directory at the
+DIR is upstream's `Mojo/stdlib/std/collections/string` directory at the
 audited commit (`docs/mojo-nightly.md`); it defaults to the pinned worktree.
 The script reads the Unicode case-mapping lookups (`_unicode_lookups.mojo`)
 and the Eisel-Lemire power-of-five table (`_parsing_numbers/constants.mojo`)
@@ -12,9 +12,10 @@ lowercase-hex records inside string literals: record `i` of a table with
 record width `w` starts at byte `i * w`, so the bundled `string.mojo` can
 binary-search and decode records without a compile-time array constant.
 
-The script refuses to write when an array's literal count disagrees with its
-declared length or a `has_*` lookup is not strictly ascending (the runtime
-binary search depends on the order). Re-run it at every re-pin and review
+The script refuses to write when a `has_*` lookup and its mapping differ in
+length, the power table's literal count disagrees with its declared length, or
+a `has_*` lookup is not strictly ascending (the runtime binary search depends
+on the order). Re-run it at every re-pin and review
 the diff like any other stdlib change.
 """
 
@@ -27,7 +28,7 @@ import subprocess
 import sys
 
 DEFAULT_UPSTREAM = os.path.expanduser(
-    "~/src/mojo/repos/modular-a79fbdf5/mojo/stdlib/std/collections/string"
+    "~/src/mojo/repos/modular-ef1d1adc/Mojo/stdlib/std/collections/string"
 )
 DEFAULT_OUT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -37,8 +38,8 @@ DEFAULT_OUT = os.path.join(
 )
 
 ARRAY_RE = re.compile(
-    r"comptime\s+(?P<name>\w+)\s*:\s*Array\[(?P<ty>(?:[^\[\]]|\[[^\]]*\])*),\s*(?P<len>\d+)\]\s*=\s*\[(?P<body>.*?)\n\]",
-    re.S,
+    r"^comptime\s+(?P<name>\w+)\s*=\s*\[(?P<body>.*?)\n\]",
+    re.S | re.M,
 )
 TABLE_RE = re.compile(
     r"comptime\s+(?P<name>powers_of_5_table)\s*:\s*Array\[T=UInt64,\s*length=(?P<len>\d+)\]\s*=\s*\[(?P<body>.*?)\n\s*\]",
@@ -51,28 +52,33 @@ def strip_comments(text: str) -> str:
     return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
 
 
-def parse_arrays(text: str, pattern: re.Pattern[str]) -> dict[str, tuple[int, list[str]]]:
-    arrays: dict[str, tuple[int, list[str]]] = {}
-    for match in pattern.finditer(text):
-        body = strip_comments(match.group("body"))
-        arrays[match.group("name")] = (int(match.group("len")), HEX_RE.findall(body))
-    return arrays
+def parse_lookups(text: str) -> dict[str, str]:
+    return {m.group("name"): strip_comments(m.group("body")) for m in ARRAY_RE.finditer(text)}
 
 
-def scalar_list(arrays, name: str) -> list[int]:
-    declared, literals = arrays[name]
-    values = [int(lit, 16) for lit in literals]
-    if len(values) != declared:
-        sys.exit(f"{name}: found {len(values)} literals, declared {declared}")
+def scalar_list(lookups: dict[str, str], name: str) -> list[int]:
+    return [int(lit, 16) for lit in HEX_RE.findall(lookups[name])]
+
+
+def vector_list(lookups: dict[str, str], name: str, lanes: int) -> list[list[int]]:
+    """The first `lanes` elements of each vector; the rest are zero padding."""
+    rows = []
+    for vector in re.findall(r"SIMD\[[^\]]*\]\(([^)]*)\)", lookups[name]):
+        row = [int(item, 0) for item in vector.split(",") if item.strip()]
+        if len(row) < lanes or any(row[lanes:]):
+            sys.exit(f"{name}: expected {lanes} codepoints, found ({vector})")
+        rows.append(row[:lanes])
+    return rows
+
+
+def power_table(text: str) -> list[int]:
+    match = TABLE_RE.search(text)
+    if match is None:
+        sys.exit("powers_of_5_table: no declaration found")
+    values = [int(lit, 16) for lit in HEX_RE.findall(strip_comments(match.group("body")))]
+    if len(values) != int(match.group("len")):
+        sys.exit(f"powers_of_5_table: found {len(values)} literals, declared {match.group('len')}")
     return values
-
-
-def vector_list(arrays, name: str, lanes: int) -> list[list[int]]:
-    declared, literals = arrays[name]
-    values = [int(lit, 16) for lit in literals]
-    if len(values) != declared * lanes:
-        sys.exit(f"{name}: found {len(values)} literals, expected {declared}x{lanes}")
-    return [values[i : i + lanes] for i in range(0, len(values), lanes)]
 
 
 def check_ascending(name: str, keys: list[int]) -> None:
@@ -104,11 +110,11 @@ def main() -> None:
     args = parser.parse_args()
 
     with open(os.path.join(args.upstream, "_unicode_lookups.mojo"), encoding="utf-8") as f:
-        lookups = parse_arrays(f.read(), ARRAY_RE)
+        lookups = parse_lookups(f.read())
     with open(
         os.path.join(args.upstream, "_parsing_numbers", "constants.mojo"), encoding="utf-8"
     ) as f:
-        constants = parse_arrays(f.read(), TABLE_RE)
+        pow5 = power_table(f.read())
 
     has_upper = scalar_list(lookups, "has_uppercase_mapping")
     upper = scalar_list(lookups, "uppercase_mapping")
@@ -118,12 +124,14 @@ def main() -> None:
     upper2 = vector_list(lookups, "uppercase_mapping2", 2)
     has_upper3 = scalar_list(lookups, "has_uppercase_mapping3")
     upper3 = vector_list(lookups, "uppercase_mapping3", 3)
-    pow5 = scalar_list(constants, "powers_of_5_table")
+    has_lower2 = scalar_list(lookups, "has_lowercase_mapping2")
+    lower2 = vector_list(lookups, "lowercase_mapping2", 2)
     for name, keys, values in (
         ("uppercase", has_upper, upper),
         ("lowercase", has_lower, lower),
         ("uppercase2", has_upper2, upper2),
         ("uppercase3", has_upper3, upper3),
+        ("lowercase2", has_lower2, lower2),
     ):
         if len(keys) != len(values):
             sys.exit(f"{name}: {len(keys)} keys but {len(values)} mappings")
@@ -138,6 +146,8 @@ def main() -> None:
          [[k, *v] for k, v in zip(has_upper2, upper2)]),
         ("_upper3_table", "Three-codepoint SpecialCasing uppercase mappings: source, t1, t2, t3.", 24,
          [[k, *v] for k, v in zip(has_upper3, upper3)]),
+        ("_lower2_table", "Two-codepoint SpecialCasing lowercase mappings: source, t1, t2.", 18,
+         [[k, *v] for k, v in zip(has_lower2, lower2)]),
         ("_pow5_table", "Eisel-Lemire 128-bit powers of five, high then low word per power.", 16,
          [[v] for v in pow5]),
     ]

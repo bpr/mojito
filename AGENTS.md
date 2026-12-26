@@ -113,9 +113,9 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    extensions. Accepted programs use valid Mojo syntax and semantics; Mojito
    may reject valid Mojo but must not invent a different language. An
    extension is *kept* only when it tracks an announced upstream direction
-   (today: the `enum` and `union` declarations of upstream's enum
-   proposal, which the pin declares as `__enum` and `__union`) and is
-   listed in `docs/non-goals.md`; every other
+   (today: what upstream's enum proposal adds to the `enum` and `union`
+   declarations the pin has, a gap roadmap entries R3655 to R3657 close) and
+   is listed in `docs/non-goals.md`; every other
    Mojito-only acceptance is a divergence on `docs/roadmap.md`'s `divergences` track,
    waiting to be withdrawn. Both kinds keep their fixtures under
    `assets/extensions/`, where `scripts/sweep-assets-mojo --extensions`
@@ -134,7 +134,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram) -> declarations -> HIR region tree
           -> emitter: kgen.generator ops
-          -> lower-semantic-cf (each `finally` copied)
+          -> lower-semantic-cf (each `finally` copied, dead code erased)
           -> check-lifetimes (ownership/liveness, then drop elaboration,
              a function at a time) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops

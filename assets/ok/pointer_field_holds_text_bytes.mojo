@@ -9,7 +9,7 @@ struct Packed(Copyable, Movable):
     var c: Int
 
     def __init__(out self):
-        self.a = {unsafe_from_address = Int(0)}
+        self.a = {unsafe_from_address = Int(8)}
         self.b = 0
         self.c = 1 << 63
 

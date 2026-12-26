@@ -418,7 +418,7 @@ impl Emitter<'_> {
         let operands = std::iter::once(callee.value)
             .chain(filled.operands(&operands, &built))
             .collect();
-        let captures = self.call_captures(ctx, expression, node, &written)?;
+        let captures = self.call_captures(ctx, node)?;
         self.collecting_call_op(
             ctx,
             (target, operands, collector),

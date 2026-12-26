@@ -38,7 +38,7 @@ use mojito_ir::origin_loans::{
 };
 use mojito_ir::slots::CALL_REF_SLOT;
 use mojito_ir::{Place, PlaceLoan, Proj};
-use mojito_types::origin::{OriginPlace, OwnerId, RefTy};
+use mojito_types::origin::{Origin, OriginPlace, OwnerId, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::child;
@@ -80,8 +80,9 @@ impl<'a> Emitter<'a> {
     /// ([`Self::subscript_call_returning`]), a method's
     /// ([`Self::method_call_returning`]), or an invoked value's
     /// ([`Self::invocation`]), its result typed as the reference; an address
-    /// builtin's conversion ([`Self::address_op`]); or the reference to the
-    /// field a reflected `field_ref` names ([`Self::reflected_place`]). A
+    /// builtin's conversion ([`Self::address_op`]); the one a conditional over
+    /// two places selects ([`Self::conditional_reference`]); or the reference
+    /// to the field a reflected `field_ref` names ([`Self::reflected_place`]). A
     /// `rebind` of one (`reference.rebind`) and a reference to a reference are
     /// refused.
     pub fn reference_handle(
@@ -119,6 +120,12 @@ impl<'a> Emitter<'a> {
                 CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
                 CheckedOp::Address { op, .. } => {
                     this.address_op(ctx, (call, node), op, (false, handle_ty))
+                }
+                CheckedOp::IfExpr { comptime, .. }
+                    if let [cond, then, orelse] = call.children.as_slice() =>
+                {
+                    let condition = (cond, comptime.as_ref());
+                    this.conditional_reference(ctx, node, condition, [then, orelse], reference)
                 }
                 _ => this.refuse(&producer_label(node)),
             })
@@ -176,8 +183,9 @@ impl<'a> Emitter<'a> {
     /// referent and reached through the slot. A reference its consumer's setup
     /// awaits, unless a direct call returns it, lends through setup loans, its
     /// read beginning after them; a pointer's pointee is a shared alias of the
-    /// storage; a referent a view receiver reaches takes the view's own loans'
-    /// place, setup; and a setup read also lends the chain's root receiver.
+    /// storage; and a referent a view receiver reaches takes the view's own
+    /// loans' place, setup. A receiver the reference's origin does not name is
+    /// not lent: a pointer field's owner may die once the pointer is loaded.
     pub fn reference_result_place(
         &mut self,
         ctx: &mut Context,
@@ -268,18 +276,6 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        if setup
-            && let Some(receiver) = receiver
-            && !loans.iter().any(|loan| loan.place.root == receiver.root)
-        {
-            loans.push(PlaceLoan {
-                place: Place::root(receiver.root, self.slot_tys.get(&receiver.root).cloned()),
-                mutable: false,
-                interior: None,
-                shared: false,
-                setup,
-            });
-        }
         if !loans.is_empty() {
             self.establish_loans(ctx, slot, &loans, &node.location())?;
             self.aggregate_loans.insert(slot, loans);
@@ -294,7 +290,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The value of the referent the reference `expression` reads
-    /// ([`Self::read_reference`]): a direct call's, a method's whose origin
+    /// ([`Self::read_reference`]): a direct call's, a conditional's, a method's whose origin
     /// borrows an argument, and one its consumer's setup reads, the
     /// `lit.ref.load` of its place ([`Self::reference_result_place`]); any
     /// other, the `lit.ref.load` of its bare handle; then its copy, which
@@ -313,8 +309,10 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let placed = matches!(node.op, CheckedOp::Call { .. } | CheckedOp::Address { .. })
-            || self.reference_borrows_argument(node)
+        let placed = matches!(
+            node.op,
+            CheckedOp::Call { .. } | CheckedOp::Address { .. } | CheckedOp::IfExpr { .. }
+        ) || self.reference_borrows_argument(node)
             || setup
             || self.awaits_setup_read(node.id);
         let (read, ty) = if placed {
@@ -384,13 +382,14 @@ impl<'a> Emitter<'a> {
     /// then the setup loans the reference's origin and the call's interior
     /// references name, each on the place of the argument rooted at its owner,
     /// else on its owner's slot, mutable as the binding borrows (`mutable`).
+    /// The setup loans what `origin` names instead when it is given.
     /// An accessor's arguments are no candidates: its loans name the owners'
     /// slots.
     pub fn reference_binding(
         &mut self,
         ctx: &mut Context,
         (value, reference): (&HirExpr, VarId),
-        mutable: bool,
+        (mutable, origin): (bool, Option<&Origin>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
         let Some((result, call)) = self.read_reference(value) else {
@@ -421,7 +420,11 @@ impl<'a> Emitter<'a> {
             }
         }
         let mut loans = Vec::new();
-        for origin in checked_places(node, result) {
+        let named = origin.map_or_else(
+            || checked_places(node, result),
+            |origin| origin.places().cloned().collect(),
+        );
+        for origin in named {
             let fallback = candidates
                 .iter()
                 .find(|(owner, _)| *owner == Some(origin.root))
@@ -449,6 +452,21 @@ impl<'a> Emitter<'a> {
             self.aggregate_loans.insert(reference, loans);
         }
         Ok(())
+    }
+
+    /// The slots the reference result `expression` reads may point into:
+    /// each owner's that its origin names in this frame.
+    pub fn reference_roots(&self, expression: &HirExpr) -> Vec<VarId> {
+        let Some((reference, _)) = self.read_reference(expression) else {
+            return Vec::new();
+        };
+        let mut roots: Vec<VarId> = origin_place_roots(&reference.origin)
+            .iter()
+            .filter_map(|owner| self.owner_slots.get(owner).copied())
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
     }
 
     /// Store `handle`, a reference typed `ty`, into slot `slot`, a binding

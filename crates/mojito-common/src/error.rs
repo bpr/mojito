@@ -451,14 +451,6 @@ pub enum TypeError {
     },
     /// Constructing a struct that has no constructor (no `@fieldwise_init`).
     NoConstructor(String),
-    /// An `out self` lifecycle method (`__init__`/`__copyinit__`/`__moveinit__`)
-    /// leaves a declared field unassigned (definite initialization: every field must
-    /// be initialized in the body).
-    UninitializedField {
-        struct_name: String,
-        method: String,
-        field: String,
-    },
     /// A struct declares both `@fieldwise_init` and a hand-written `__init__`
     /// (each defines a constructor — the decorator *generates* `__init__`).
     ConflictingConstructor(String),
@@ -1202,16 +1194,6 @@ impl fmt::Display for TypeError {
                 write!(
                     f,
                     "struct '{name}' has no constructor (add @fieldwise_init)"
-                )
-            }
-            Self::UninitializedField {
-                struct_name,
-                method,
-                field,
-            } => {
-                write!(
-                    f,
-                    "'{struct_name}.{method}' does not initialize field '{field}'"
                 )
             }
             Self::ConflictingConstructor(name) => {

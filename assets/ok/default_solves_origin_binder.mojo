@@ -9,7 +9,7 @@ def label[o: ImmOrigin](s: StringSpan[o] = StaticString("d")) -> StringSpan[o]:
     return s
 
 
-def size[o: ImmOrigin](s: StringSlice[o] = "x") -> Int:
+def size[o: ImmOrigin](s: StringSpan[o] = "x") -> Int:
     return s.byte_length()
 
 

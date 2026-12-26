@@ -113,14 +113,14 @@ pub enum HirInstr {
         invalidations: Vec<mojito_checked::checked::InteriorInvalidation>,
     },
     /// Bind a concrete borrowed collection place without invoking its
-    /// value-copy lifecycle. `origin` is the checker-proven interior
+    /// value-copy lifecycle. `origin` names the checker-proven interior
     /// generation retained by the iterator. The emitter lowers this to an
     /// explicit place load plus a `mojito.loans_establish`; it is not a VM
     /// type-name special case.
     BorrowIter {
         dest: VarId,
         expr: HirExpr,
-        origin: mojito_types::origin::OriginPlace,
+        origin: mojito_types::origin::Origin,
         /// Whether the loop binds the yielded references mutably (`for ref x`
         /// over a mutable source): the retained loan is then exclusive against
         /// a whole-place loan of the same source, a value loop's is shared.
@@ -128,6 +128,9 @@ pub enum HirInstr {
     },
     /// A bare expression evaluated for its effect/value (`f(x)`).
     Eval(HirExpr),
+    /// A discard of a place, transferred or not (`_ = x.f^`): the place is
+    /// used where it lies, and nothing is bound.
+    Discard(HirExpr),
     /// Any other straight-line statement (assignment, member-write,
     /// declaration, …), kept whole for Stage 4 and refined by the emitter.
     Stmt(HirStmt),
@@ -1142,6 +1145,14 @@ impl Lower {
             {
                 let value = self.expr(*value);
                 self.push(HirInstr::Eval(value));
+            }
+            // `_ = x^` takes nothing out of the place `x`: upstream's
+            // `DiscardDLValue` stores nothing.
+            CheckedStmtOp::Assign { name, value, .. }
+                if name == "_" && is_place(&checked, *value) =>
+            {
+                let value = self.expr(*value);
+                self.push(HirInstr::Discard(value));
             }
             // `_` discards: each statement binds a fresh unnamed slot.
             CheckedStmtOp::Assign {
@@ -2339,6 +2350,18 @@ fn is_pointee_destroy(checked: &CheckedTables, id: CheckedNodeId) -> bool {
                 ..
             }
         )
+    })
+}
+
+/// Whether the expression `id`, under any implicit operation and transfer
+/// over it, is spelled as a place: a name, a field, or a walrus.
+fn is_place(checked: &CheckedTables, id: CheckedNodeId) -> bool {
+    checked.expression(id).is_some_and(|node| match &node.op {
+        CheckedOp::Transfer { value: operand, .. } | CheckedOp::Implicit { operand, .. } => {
+            is_place(checked, *operand)
+        }
+        CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Named { .. } => true,
+        _ => false,
     })
 }
 

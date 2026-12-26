@@ -5,8 +5,6 @@
 # whole payload, and a struct payload destructures by its fields. Case
 # patterns are refutable patterns `if case` takes too, and an unapplied case
 # is its constructor. `NoneType` is a payload type like any other.
-# `union` is the declaration upstream's enum proposal gives cases with
-# payloads, which the pin declares with `__enum` (`docs/non-goals.md`).
 
 
 @fieldwise_init

@@ -1160,6 +1160,43 @@ fn named_destructor_call_skips_the_whole_value_deinit() {
 }
 
 #[test]
+fn a_partly_built_self_dies_field_by_field() {
+    // Each field of an initializer's `self` dies on its own until `self` is
+    // built: at its store when nothing reads it, else where the call raises.
+    let out = vm(include_str!(
+        "../assets/ownership_ok/partly_built_self.mojo"
+    ));
+    assert_eq!(
+        out,
+        "stored\nbuilt 1 3\ndel 1\ndel 3\ndel 5\nraising\ncaught unread\ntake 8\ndel 8\nbuilt 10 9\ndel 10\ndel 9\nstored\ndel 2\ndel 3\ncaught risky\ndel 4\ndel 5\nraising\ncaught unread\ntake 8\ndel 8\ndel 9\ncaught risky\ndel 6\nfirst\nbuilt 7\ndel 7\ndel 1\ndel 0\nbuilt 11 12\ndel 11\ndel 12\ndel 13\ncaught risky\n"
+    );
+}
+
+#[test]
+fn a_discard_uses_its_place_and_takes_nothing() {
+    // `_ = x^` stores nothing: `x` keeps its value and dies after its last
+    // use, whole.
+    let out = vm(include_str!("../assets/ownership_ok/discarded_places.mojo"));
+    assert_eq!(
+        out,
+        "used 1\ndel 1\nwhole\ndel 2\ndel 3\nfields\ntake 4\ndel 4\nkept 6\ndel 6\ndel 5\ndel 8\nitem 7\nend 8\ndel 8\n"
+    );
+}
+
+#[test]
+fn arguments_die_before_locals_at_one_point() {
+    // The latest argument dies first, then the latest local, a closure's
+    // captures among them.
+    let out = vm(include_str!(
+        "../assets/ownership_ok/drop_order_arguments_first.mojo"
+    ));
+    assert_eq!(
+        out,
+        "show 1 2 3 4\ndel 2\ndel 1\ndel 4\ndel 3\nowned\ncaptured 7 5 8 6\ndel 6\ndel 5\ndel 8\ndel 7\ndone\ndel 10\ndel 9\ndel 11\nleave\nshow 12 13 11 11\ndel 13\ndel 12\ndel 11\n"
+    );
+}
+
+#[test]
 fn stored_span_iterator_keeps_the_span_alive() {
     let out = vm(
         "def main():\n    var xs: List[Int] = [1, 2, 3]\n    var sp = Span(xs)\n    var it = sp.__iter__()\n    print(it.__len__())\n    for y in it:\n        print(y)\n",

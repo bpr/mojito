@@ -39,7 +39,7 @@ fn only<T: Op>(ctx: &Context, generator: Ptr<Operation>) -> Ptr<Operation> {
 fn a_scalar_read_is_loaded_at_the_setup_of_a_call_taking_it_by_value() {
     let (facts, values, ctx, generator) = facts("passed_by_value");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
-    assert_eq!(uses.loaded, vec![values.set().whole(X)]);
+    assert_eq!(uses.loaded, vec![(0, values.set().whole(X))]);
     assert_eq!(uses.retained, [] as [mojito_ir::value_set::ValueRef; 0]);
 }
 
@@ -47,7 +47,10 @@ fn a_scalar_read_is_loaded_at_the_setup_of_a_call_taking_it_by_value() {
 fn an_address_is_retained_by_a_call_taking_it() {
     let (facts, values, ctx, generator) = facts("passed_by_address");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
-    assert_eq!(uses.loaded, [] as [mojito_ir::value_set::ValueRef; 0]);
+    assert_eq!(
+        uses.loaded,
+        [] as [(usize, mojito_ir::value_set::ValueRef); 0]
+    );
     assert_eq!(uses.retained, vec![values.set().whole(X)]);
 }
 
@@ -55,7 +58,7 @@ fn an_address_is_retained_by_a_call_taking_it() {
 fn a_scalar_read_through_a_handle_carries_the_handles_root() {
     let (facts, values, ctx, generator) = facts("read_through_a_handle");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
-    assert_eq!(uses.loaded, vec![values.set().whole(X)]);
+    assert_eq!(uses.loaded, vec![(0, values.set().whole(X))]);
     assert_eq!(uses.retained, [] as [mojito_ir::value_set::ValueRef; 0]);
 }
 

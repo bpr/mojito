@@ -47,7 +47,7 @@ mkdir -p "${LOG_ROOT}"
 # Debug assertions, overflow checks, and the verifier after each pass stay on.
 export CARGO_PROFILE_DEV_OPT_LEVEL=1
 RESULTS="${LOG_ROOT}/RESULTS.md"
-MOJO_PIXI_MANIFEST="${MOJO_PIXI_MANIFEST:-${HOME}/src/mojo/envs/mojo-2026120405/pixi.toml}"
+MOJO_PIXI_MANIFEST="${MOJO_PIXI_MANIFEST:-${HOME}/src/mojo/envs/mojo-2026122505/pixi.toml}"
 
 declare -a STEP_NAMES STEP_STATUSES STEP_SECONDS STEP_LOGS
 

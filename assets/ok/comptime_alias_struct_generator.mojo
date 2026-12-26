@@ -25,7 +25,7 @@ def bare(x: Q):
     print(x.n, x.m)
 
 
-def view(x: StringSlice[_]):
+def view(x: StringSpan[_]):
     print(x)
 
 
@@ -44,7 +44,7 @@ def main():
     var q = Q[5]()
     print(q.n, q.m)
     view(StaticString("a"))
-    var s: StringSlice[ImmStaticOrigin] = "b"
+    var s: StringSpan[ImmStaticOrigin] = "b"
     print(s)
     print("c" + String("d"))
     var l = [1, 2, 3]

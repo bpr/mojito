@@ -606,69 +606,69 @@ builtin.module @main
             
             {
               ^block108v1():
-                hlcf.break () [] [label: builtin.string "loop<0>"]: <() -> ()>
-            } !1;
-            mojito.var_declare (v3) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !2;
+                hlcf.unreachable () [] []: <() -> ()> !1
+            } !2;
+            mojito.var_declare (v3) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !3;
             lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Var(2)]>]: <() -> ()>
             {
               ^block109v1():
-                r1_v5 = lit.ref_load (v1) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !3;
+                r1_v5 = lit.ref_load (v1) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !4;
                 hlcf.if (r1_v5) [] []: <(lit.struct <"Bool" []>) -> ()>
                 {
                   ^block110v1():
-                    r7_v11 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !4;
-                    r8_v12 = mojito.literal_materialize (r7_v11) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !5;
-                    r9_v13 = kgen.struct_create (r8_v12) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !6;
-                    r10_v14 = kgen.call (r9_v13) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !7;
+                    r7_v11 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !5;
+                    r8_v12 = mojito.literal_materialize (r7_v11) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !6;
+                    r9_v13 = kgen.struct_create (r8_v12) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !7;
+                    r10_v14 = kgen.call (r9_v13) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !8;
                     hlcf.break () [] [label: builtin.string "loop<0>"]: <() -> ()>
                 }
                 
                 {
                   ^block111v1():
                     hlcf.yield () [] []: <() -> ()>
-                } !8;
-                r2_v6 = lit.ref_load (v2) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !9;
+                } !9;
+                r2_v6 = lit.ref_load (v2) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !10;
                 hlcf.if (r2_v6) [] []: <(lit.struct <"Bool" []>) -> ()>
                 {
                   ^block112v1():
-                    r11_v15 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !10;
-                    r12_v16 = mojito.literal_materialize (r11_v15) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !11;
-                    r13_v17 = kgen.struct_create (r12_v16) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !12;
-                    r14_v18 = kgen.call (r13_v17) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !13;
+                    r11_v15 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !11;
+                    r12_v16 = mojito.literal_materialize (r11_v15) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !12;
+                    r13_v17 = kgen.struct_create (r12_v16) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !13;
+                    r14_v18 = kgen.call (r13_v17) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !14;
                     hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()>
                 }
                 
                 {
                   ^block113v1():
                     hlcf.yield () [] []: <() -> ()>
-                } !14;
-                r3_v7 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !15;
-                r4_v8 = mojito.literal_materialize (r3_v7) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !16;
-                r5_v9 = kgen.struct_create (r4_v8) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !17;
-                r6_v10 = kgen.call (r5_v9) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !18;
+                } !15;
+                r3_v7 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !16;
+                r4_v8 = mojito.literal_materialize (r3_v7) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !17;
+                r5_v9 = kgen.struct_create (r4_v8) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !18;
+                r6_v10 = kgen.call (r5_v9) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !19;
                 lit.try_yield () [] []: <() -> ()>
             }
             
             {
               ^block114v1():
-                r15_v19 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !19;
-                r16_v20 = mojito.literal_materialize (r15_v19) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !20;
-                r17_v21 = kgen.struct_create (r16_v20) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !21;
-                r18_v22 = kgen.call (r17_v21) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !22;
+                r15_v19 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !20;
+                r16_v20 = mojito.literal_materialize (r15_v19) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !21;
+                r17_v21 = kgen.struct_create (r16_v20) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !22;
+                r18_v22 = kgen.call (r17_v21) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !23;
                 lit.try_yield () [] []: <() -> ()>
             }
             
             {
               ^block115v1():
-                hlcf.unreachable () [] []: <() -> ()> !23
+                hlcf.unreachable () [] []: <() -> ()> !24
             }
             
             {
               ^block116v1():
                 hlcf.unreachable () [] []: <() -> ()>
-            } !24;
+            } !25;
             hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()>
-        } !25;
+        } !26;
         hlcf.return 
     }
 }
@@ -676,27 +676,28 @@ builtin.module @main
 outlined_attributes:
 !0 = @[fused[fused<mojito.span <216, 220, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <216, 220, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
 !1 = @[fused[fused<mojito.span <216, 220, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
-!2 = @[fused[fused<mojito.span <230, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
-!3 = @[fused[fused<mojito.span <250, 251, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <250, 251, Some(0)>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
-!4 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
-!5 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r8]]
-!6 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r9]]
-!7 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r10]]
-!8 = @[fused[fused<mojito.span <250, 251, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
-!9 = @[fused[fused<mojito.span <290, 291, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <290, 291, Some(1)>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
-!10 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r11]]
-!11 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r12]]
-!12 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r13]]
-!13 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r14]]
-!14 = @[fused[fused<mojito.span <290, 291, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
-!15 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
-!16 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
-!17 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r5]]
-!18 = @[fused[fused<mojito.span <330, 334, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <330, 334, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r6]]
-!19 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r15]]
-!20 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r16]]
-!21 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r17]]
-!22 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r18]]
-!23 = @[fused[fused<mojito.span <230, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!2 = @[fused[fused<mojito.span <216, 220, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!3 = @[fused[fused<mojito.span <230, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!4 = @[fused[fused<mojito.span <250, 251, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <250, 251, Some(0)>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!5 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
+!6 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r8]]
+!7 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r9]]
+!8 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r10]]
+!9 = @[fused[fused<mojito.span <250, 251, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!10 = @[fused[fused<mojito.span <290, 291, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <290, 291, Some(1)>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!11 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r11]]
+!12 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r12]]
+!13 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r13]]
+!14 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r14]]
+!15 = @[fused[fused<mojito.span <290, 291, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!16 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
+!17 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
+!18 = @[fused[fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <332, 333, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r5]]
+!19 = @[fused[fused<mojito.span <330, 334, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <330, 334, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r6]]
+!20 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r15]]
+!21 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r16]]
+!22 = @[fused[fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <366, 367, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r17]]
+!23 = @[fused[fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0], fused<mojito.span <364, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r18]]
 !24 = @[fused[fused<mojito.span <230, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
-!25 = @[fused[fused<mojito.span <210, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!25 = @[fused[fused<mojito.span <230, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
+!26 = @[fused[fused<mojito.span <210, 368, Absent>>["break_and_continue_cross_finally.mojo": line: 0, column: 0]]], []
