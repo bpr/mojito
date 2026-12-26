@@ -49,8 +49,10 @@ use crate::consumes::is_destroy_requirement;
 use crate::effects::op_effects;
 use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
-use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::NoneType;
 use crate::lit::types::RefType;
@@ -63,7 +65,6 @@ use crate::pop::memory::{
 };
 use crate::rewriter::PatternRewriter;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type, isa};
-use crate::value::Const;
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -184,7 +185,8 @@ pub fn fold_destroy_witness(
     };
     let int = import_type(ctx, &Ty::int())?;
     let mut made = Vec::new();
-    materialize_constant(ctx, &Const::Int(0), int, &mut |_, op| made.push(op))?;
+    let zero = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
+    materialize_constant(ctx, zero.into(), &mut |_, op| made.push(op))?;
     let [constant] = made[..] else {
         return pliron::input_err_noloc!("an `Int` constant made of several ops");
     };
@@ -204,7 +206,7 @@ pub fn fold_destroy_witness(
 ///
 /// # Errors
 ///
-/// When the constant or the witness's type does not export.
+/// When the witness's type does not export.
 pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<bool> {
     let Some(constant) =
         Operation::get_op::<ParamConstantOp>(op, ctx).and_then(|constant| constant.constant(ctx))
@@ -219,10 +221,8 @@ pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation
     else {
         return Ok(false);
     };
-    Ok(
-        matches!(export_constant(ctx, params, &constant)?, Const::Int(0))
-            && !is_symbolic(&export_type(ctx, params, witness.type_value)?),
-    )
+    Ok(matches!(constant.closed(ctx), Some(PayloadValue::Int(0)))
+        && !is_symbolic(&export_type(ctx, params, witness.type_value)?))
 }
 
 /// The destroy `call` lowered as `destroy` says, in its place.
@@ -294,7 +294,8 @@ pub fn lower_destroy(
                 drop
             });
             let mut made = Vec::new();
-            materialize_constant(ctx, &Const::None, result.get_type(ctx), &mut |_, op| {
+            let none = ParamAttr::constant(ctx, result.get_type(ctx), PayloadValue::None);
+            materialize_constant(ctx, none.into(), &mut |_, op| {
                 made.push(op);
             })?;
             let [none] = made[..] else {

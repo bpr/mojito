@@ -332,9 +332,10 @@ impl SideEffects for LiteralMaterializeOp {
 #[op_interface_impl]
 impl FoldInterface for LiteralMaterializeOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let literal = adaptor.held(ctx, self.get_operand(ctx))?;
-        let target = adaptor.ty(ctx, self.get_result(ctx))?;
-        rules::literal_materialize(&literal.operand(), &target, &target).map(FoldResult::Constant)
+        let literal = adaptor.operand(ctx, self.get_operand(ctx))?;
+        let result = self.get_result(ctx);
+        rules::literal_materialize(ctx, &literal, &adaptor.ty(ctx, result)?)
+            .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 

@@ -77,11 +77,10 @@ impl Pass for CanonicalizePass {
         analyses: &mut AnalysisManager,
     ) -> Result<PassResult> {
         run_folding(PASS_NAME, op, ctx, analyses, |ctx, types, callees| {
-            let constants = |ctx: &Context, value| defining_constant(ctx, types, value);
             let driver = Driver {
                 function: op,
                 types,
-                adaptor: FoldAdaptor::new(types, callees, &constants),
+                adaptor: FoldAdaptor::new(types, callees, &defining_constant),
             };
             driver.run(ctx)
         })
@@ -190,7 +189,7 @@ impl Driver<'_> {
             let mut round = 0;
             for op in nested_ops(ctx, self.function) {
                 if let Some(FoldResult::Constant(k)) = fold(ctx, op, &self.adaptor) {
-                    rewriter.replace_by_constant(ctx, op, &k)?;
+                    rewriter.replace_by_constant(ctx, op, k)?;
                     round += 1;
                 }
             }

@@ -18,9 +18,8 @@
 //! ([`Instantiation::instantiate`], [`Instantiation::instantiate_constant`],
 //! and the rest), which the dialects' replacer
 //! (`transforms::instantiation`) applies to every value type and attribute
-//! of a cloned generator. The parameter constants it closed fold and a
-//! decided `comptime if` purges ([`parameter_constant`],
-//! [`fold_closed_value`], [`closed_comptime_condition`]).
+//! of a cloned generator, where the parameter constants it closed fold and
+//! a decided `comptime if` purges.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -695,42 +694,6 @@ impl Instantiation<'_> {
 /// requirement's defaults are lifted, a receiver's type at a call.
 pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
     rewrite_ty(ty, &mut SelfAs(replacement)).ok()
-}
-
-/// The constant a read of the parameter value `value` at `ty` is: its
-/// typed constant when closed, the parameter expression otherwise.
-pub fn parameter_constant(value: &ParamExpr, ty: Option<&Ty>) -> Const {
-    value
-        .as_constant()
-        .and_then(|constant| Const::of_parameter_value(constant, ty))
-        .unwrap_or_else(|| Const::Param(value.clone()))
-}
-
-/// `k` as the value it closed to, when it is a closed `Const::Param`: an
-/// LLVM intrinsic call's name and side-effect flag, an atomic ordering or
-/// scope, a fast-math flag.
-pub fn fold_closed_value(k: &mut Const) {
-    if let Const::Param(expr) = k
-        && let Some(value) = expr.as_constant()
-    {
-        *k = Const::Value(value.clone());
-    }
-}
-
-/// The value of a `comptime if`'s one condition among `values`, when the
-/// substitution decided it, the condition then closed to it; `None` for
-/// several conditions or an open one.
-pub fn closed_comptime_condition(values: &mut [Const]) -> Option<bool> {
-    let [value] = values else {
-        return None;
-    };
-    let closed = match value {
-        Const::Bool(closed) => *closed,
-        Const::Param(expr) => expr.as_bool()?,
-        _ => return None,
-    };
-    *value = Const::Bool(closed);
-    Some(closed)
 }
 
 /// The rewrite of a dependent type the substitution selected from a pack

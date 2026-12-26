@@ -178,6 +178,17 @@ pub fn fold_neg(value: &PayloadValue) -> Result<PayloadValue, ParamError> {
     }
 }
 
+/// Fold unary `~` over an exact integer literal, `-value - 1`.
+pub fn fold_invert(value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+    match value {
+        PayloadValue::IntLiteral(digits) => {
+            let inverted = literal(digits)?.neg().sub(&IntLiteral::from(1_i64));
+            Ok(PayloadValue::IntLiteral(inverted.to_string()))
+        }
+        _ => Err(unsupported("unary '~' expects a comptime integer value")),
+    }
+}
+
 /// Fold the source comparison `==`, `<`, or `<=` to a `Bool`.
 ///
 /// [`fold_infix`] compares two vectors lane by lane, and the dunder reads
@@ -285,15 +296,20 @@ pub fn lane_vector(
         }
         _ => return None,
     };
-    let hosted = match (dtype, &lane) {
-        (_, _) if width != 1 => None,
+    let hosted = (width == 1).then(|| host_scalar(dtype, &lane)).flatten();
+    let width = usize::try_from(width).ok()?;
+    Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
+}
+
+/// The host scalar that one `lane` of `dtype` is, an `Int`, a `UInt`, or a
+/// `Float64`; `None` for a lane of any other dtype, which its vector holds.
+pub fn host_scalar(dtype: Dtype, lane: &CtLane) -> Option<PayloadValue> {
+    match (dtype, lane) {
         (Dtype::Float64, CtLane::Float(bits)) => Some(PayloadValue::Float(*bits)),
         (Dtype::Int, CtLane::Int(lane)) => i64::try_from(*lane).ok().map(PayloadValue::Int),
         (Dtype::UInt, CtLane::Int(lane)) => u64::try_from(*lane).ok().map(PayloadValue::UInt),
         _ => None,
-    };
-    let width = usize::try_from(width).ok()?;
-    Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
+    }
 }
 
 /// Compare two constants numerically, by their exact values across the
@@ -343,7 +359,7 @@ pub fn integer_value(value: &PayloadValue) -> Option<IntLiteral> {
 }
 
 /// The vector constant of `lanes` of `dtype`.
-pub(super) fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
+pub fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
     PayloadValue::Simd {
         dtype: PayloadDtype(dtype),
         lanes: lanes.iter().map(PayloadLane::import).collect(),

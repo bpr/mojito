@@ -36,8 +36,8 @@ use pliron::verify_err;
 use mojito_types::types::erase_origins;
 
 use crate::kgen::ops::FunctionLikeInterface;
+use crate::kgen::param::ParamAttr;
 use crate::types::export_pair;
-use crate::value::Const;
 
 /// Where a control-flow edge goes, upstream's `ControlFlowTarget`: the
 /// start of region `region` of the node, or after the node (`None`), with
@@ -72,7 +72,11 @@ pub trait ControlFlowNode {
     /// The regions control enters when it reaches the op, with the values
     /// it enters each with, when its operands hold the constants `operands`
     /// gives (`getEntryTargets`).
-    fn entry_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget>;
+    fn entry_targets(
+        &self,
+        ctx: &Context,
+        operands: &[Option<ParamAttr>],
+    ) -> Vec<ControlFlowTarget>;
 
     /// The values an edge to `target` defines: the op's results for
     /// `None`, else the region's arguments (`getEntryArguments`).
@@ -140,7 +144,11 @@ pub trait ControlFlowTerminator {
 
     /// Where the terminator branches, relative to its node, when its
     /// operands hold the constants `operands` gives (`getBranchTargets`).
-    fn branch_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget>;
+    fn branch_targets(
+        &self,
+        ctx: &Context,
+        operands: &[Option<ParamAttr>],
+    ) -> Vec<ControlFlowTarget>;
 
     /// Append `values` to the values the terminator's edges carry
     /// (`insertVariants`).

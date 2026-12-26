@@ -31,9 +31,11 @@ use super::{Walk, kgen_pointer};
 use crate::export::value_register;
 use crate::import::builtin_cast;
 use crate::kgen::comptime::RebindOp;
-use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
+use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
+use crate::kgen::param::ParamAttr;
 use crate::kgen::param::export_param;
+use crate::kgen::param::value::PayloadValue;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
 use crate::mojito::aggregate::FieldGetOp;
@@ -45,7 +47,6 @@ use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp};
 use crate::pop::scalar::OffsetOp;
 use crate::pop::variant::VariantBitcastOp;
 use crate::types::import_type;
-use crate::value::Const;
 
 impl Walk<'_, '_> {
     /// The address the place `reference` reaches, `place` as the emitter names
@@ -361,9 +362,9 @@ impl Walk<'_, '_> {
                 }
                 let element = element.clone();
                 let int = import_type(ctx, &storage_ty(&Ty::int()))?;
-                let k = Const::Int(i64::try_from(index).unwrap_or(i64::MAX));
-                let constant = import_constant(ctx, &k, int)?;
-                let made = ParamConstantOp::new(ctx, constant, int).get_operation();
+                let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
+                let constant = ParamAttr::constant(ctx, int, k);
+                let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
                 let constant = self.define(ctx, op, made);
                 let pointer = import_type(ctx, &kgen_pointer(element.clone()))?;
                 let made = ArrayGepOp::new(ctx, address, constant, pointer).get_operation();

@@ -54,13 +54,16 @@ use crate::consumes::{
 };
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
+use crate::fold::defined_by;
 use crate::import::import_pop_binary;
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{CallOp, CallParamOp, GetWitnessAttr};
-use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::func::import_generator;
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::NoneType;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -82,7 +85,6 @@ use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_type;
-use crate::value::Const;
 
 /// The op phase over each body of `module`, whose declarations are
 /// `declarations`. Returns the symbol of each function it changed, in the
@@ -296,7 +298,7 @@ pub(crate) fn lower_consumes(
         let [pointer, index] = operands(ctx, site)[..] else {
             continue;
         };
-        if !is_zero_index(ctx, types, index)? {
+        if !is_zero_index(ctx, index) {
             continue;
         }
         let element = types.export(ctx, element_type)?;
@@ -345,7 +347,8 @@ pub(crate) fn lower_consumes(
                 call
             }
             (DestroyLowering::Nothing, _) => {
-                rewriter.replace_by_constant(ctx, site, &Const::None)?;
+                let none = ParamAttr::constant(ctx, result.get_type(ctx), PayloadValue::None);
+                rewriter.replace_by_constant(ctx, site, none)?;
                 count += 1;
                 continue;
             }
@@ -397,7 +400,9 @@ fn lower_truth_tests(
                 continue;
             }
             TruthLowering::Constant(truth) => {
-                rewriter.replace_by_constant(ctx, site, &Const::Bool(truth))?;
+                let truth = PayloadValue::Bool(truth);
+                let truth = ParamAttr::constant(ctx, result.get_type(ctx), truth);
+                rewriter.replace_by_constant(ctx, site, truth)?;
                 continue;
             }
             TruthLowering::Compare {
@@ -411,11 +416,15 @@ fn lower_truth_tests(
         // `Self(0)` at a symbolic `dtype` is `#pop.int_literal_convert<0>`
         // at the storage, which each instance folds.
         let (literal, zero) = if let Some(zero) = zero {
-            (None, constant(ctx, &zero, storage)?)
+            (None, constant(ctx, zero, storage))
         } else {
             let literal = zero_literal();
             let literal_type = import_type(ctx, &Ty::int_literal_of(&literal))?;
-            let literal = constant(ctx, &Const::IntLiteral(literal), literal_type)?;
+            let literal = constant(
+                ctx,
+                PayloadValue::IntLiteral(literal.to_string()),
+                literal_type,
+            );
             let value = literal.deref(ctx).get_result(0);
             let zero = LiteralMaterializeOp::new(ctx, value, storage).get_operation();
             (Some(literal), zero)
@@ -493,18 +502,10 @@ pub(crate) fn erase_dead_steps(ctx: &mut Context, mut values: Vec<Value>) {
 
 /// Whether `index` is the `Int` 0 a constant defines, the only index a
 /// consuming load lowers at.
-fn is_zero_index(ctx: &Context, types: &TrivialTypes, index: Value) -> Result<bool> {
-    let Some(constant) = index
-        .defining_op()
-        .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
+fn is_zero_index(ctx: &Context, index: Value) -> bool {
+    defined_by::<ParamConstantOp>(ctx, index)
         .and_then(|constant| constant.constant(ctx))
-    else {
-        return Ok(false);
-    };
-    Ok(matches!(
-        export_constant(ctx, types.params(), &constant)?,
-        Const::Int(0)
-    ))
+        .is_some_and(|constant| matches!(constant.closed(ctx), Some(PayloadValue::Int(0))))
 }
 
 /// The `kgen.call_param` of `Deinitable.__deinit__`'s witness at `element` on
@@ -553,7 +554,7 @@ fn destroy_witness_call(
 }
 
 /// The `kgen.param_constant` of `k`, typed `ty`, unlinked.
-fn constant(ctx: &mut Context, k: &Const, ty: TypeHandle) -> Result<Ptr<Operation>> {
-    let constant = import_constant(ctx, k, ty)?;
-    Ok(ParamConstantOp::new(ctx, constant, ty).get_operation())
+fn constant(ctx: &mut Context, k: PayloadValue, ty: TypeHandle) -> Ptr<Operation> {
+    let constant = ParamAttr::constant(ctx, ty, k);
+    ParamConstantOp::new(ctx, constant.into(), ty).get_operation()
 }

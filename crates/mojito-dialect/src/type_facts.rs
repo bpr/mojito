@@ -9,13 +9,15 @@
 //! ([`is_untranslatable`], [`llvm_index_finding`]).
 
 use mojito_types::ct::CtValue;
+use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{
     FuncTy, Ty, TyArg, TyKind, has_no_llvm_type, literal_struct_elements, tuple_elements,
 };
 
-use crate::value::{Const, IntrinsicSubscript};
+use crate::kgen::param::value::{PayloadLane, PayloadValue};
+use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
 /// written through ([`reference_capability`]).
@@ -621,20 +623,17 @@ pub fn contains_runtime_pack(ty: &Ty) -> bool {
     }
 }
 
-/// What LLVM translation rejects in a call of `intrinsic` returning
+/// What LLVM translation rejects in a call of `called` returning
 /// `result`, each of whose `operands` is its type and the integer a
 /// constant defines it as ([`integer_constant`]).
 ///
 /// It rejects an `immarg` index no constant defines, and an index
 /// [`LlvmIntrinsic::index_error`] refuses.
-///
-/// [`LlvmIntrinsic::index_error`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_error
 pub fn llvm_index_finding(
-    intrinsic: &Const,
+    called: LlvmIntrinsic,
     result: Option<&Ty>,
     operands: &[(Option<Ty>, Option<i128>)],
 ) -> Option<String> {
-    let called = intrinsic.llvm_intrinsic()?;
     let (position, _) = called.index_operand()?;
     let head = format!("'{}'", called.name());
     let Some(index) = operands.get(position).and_then(|(_, constant)| *constant) else {
@@ -659,16 +658,14 @@ pub fn llvm_index_finding(
 }
 
 /// The integer a constant of one integer lane holds.
-pub fn integer_constant(k: &Const) -> Option<i128> {
-    use mojito_types::ct::{CtLane, CtValue};
-
-    match k {
-        Const::Int(value) => Some(i128::from(*value)),
-        Const::Value(CtValue::Simd { lanes, .. }) => match lanes.as_slice() {
-            [CtLane::Int(value)] => Some(*value),
+pub fn integer_constant(value: &PayloadValue) -> Option<i128> {
+    match value {
+        PayloadValue::Int(value) => Some(i128::from(*value)),
+        PayloadValue::Simd { lanes, .. } => match lanes.as_slice() {
+            [PayloadLane::Int(value)] => Some(value.0),
             _ => None,
         },
-        Const::Value(CtValue::UInt(value)) => Some(i128::from(*value)),
+        PayloadValue::UInt(value) => Some(i128::from(*value)),
         _ => None,
     }
 }

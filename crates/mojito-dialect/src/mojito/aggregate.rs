@@ -114,11 +114,12 @@ impl SideEffects for FieldGetOp {
 impl FoldInterface for FieldGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let (base, field) = (self.get_operand(ctx), self.field(ctx)?);
-        let container = adaptor.held(ctx, base)?;
+        let container = adaptor.operand(ctx, base)?;
         if container.constant.is_some() {
-            let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-            return rules::field_get(&container.operand(), &field, &dest, adaptor.declarations())
-                .map(FoldResult::Constant);
+            let result = self.get_result(ctx);
+            let dest = adaptor.ty(ctx, result)?;
+            return rules::field_get(ctx, &container, &field, &dest, adaptor.declarations())
+                .map(|k| FoldResult::constant(ctx, k, result));
         }
         let created = defined_by::<StructCreateOp>(ctx, base)?;
         if literal_struct_elements(&container.ty).is_some() {

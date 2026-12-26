@@ -17,6 +17,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
@@ -164,13 +165,65 @@ impl PayloadValue {
     }
 
     /// The field `wanted` of a frozen struct instance.
-    fn field(&self, wanted: &str) -> Option<&Self> {
+    pub fn field(&self, wanted: &str) -> Option<&Self> {
         match self {
             Self::Struct { fields, .. } => fields
                 .iter()
                 .find(|field| field.name == wanted)
                 .map(|field| &field.value),
             _ => None,
+        }
+    }
+
+    /// The truth of a `Bool` or a one-lane `bool` vector, as upstream's
+    /// `SIMDAttr::getAsBool` reads one.
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            Self::Simd { dtype, lanes } if matches!(dtype.0, Dtype::Bool) => match lanes.as_slice()
+            {
+                [PayloadLane::Bool(value)] => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The dtype and lanes of a constant of a lane type: a vector's own, or
+    /// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
+    pub fn lanes(&self) -> Option<(Dtype, Vec<CtLane>)> {
+        let (dtype, lane) = match self {
+            Self::Simd { dtype, lanes } => {
+                return Some((dtype.0, lanes.iter().map(PayloadLane::lane).collect()));
+            }
+            Self::Int(value) | Self::Index(value) => (Dtype::Int, CtLane::Int((*value).into())),
+            Self::UInt(value) => (Dtype::UInt, CtLane::Int((*value).into())),
+            Self::Float(bits) => (Dtype::Float64, CtLane::Float(*bits)),
+            Self::Bool(value) => (Dtype::Bool, CtLane::Bool(*value)),
+            _ => return None,
+        };
+        Some((dtype, vec![lane]))
+    }
+
+    /// Whether this is a constant an op's fold reads: a built-in scalar or
+    /// literal, a vector, or a struct or `!pop.array` constant of scalars and
+    /// vectors.
+    pub fn is_folded(&self) -> bool {
+        match self {
+            Self::IntLiteral(_) | Self::FloatLiteral(_) => true,
+            Self::Index(_) => false,
+            value => value.is_folded_part(),
+        }
+    }
+
+    /// Whether an aggregate a fold reads may hold this value.
+    fn is_folded_part(&self) -> bool {
+        match self {
+            Self::Int(_) | Self::UInt(_) | Self::Index(_) | Self::Float(_) | Self::Bool(_) => true,
+            Self::Simd { lanes, .. } => !lanes.is_empty(),
+            Self::Struct { fields, .. } => fields.iter().all(|field| field.value.is_folded_part()),
+            Self::PopArray { elements, .. } => elements.iter().all(Self::is_folded_part),
+            _ => false,
         }
     }
 

@@ -248,14 +248,7 @@ pub fn image(
 
 /// The truth a closed value of either domain holds.
 pub fn truth(ctx: &Context, key: ParamKey) -> Option<bool> {
-    match key.get(ctx).node.as_constant()? {
-        PayloadValue::Bool(value) => Some(*value),
-        PayloadValue::Simd { dtype, lanes } if dtype.0 == Dtype::Bool => match lanes.as_slice() {
-            [PayloadLane::Bool(value)] => Some(*value),
-            _ => None,
-        },
-        _ => None,
-    }
+    key.get(ctx).node.as_constant()?.as_bool()
 }
 
 /// The constant `value` of `domain`.

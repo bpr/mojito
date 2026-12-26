@@ -24,14 +24,14 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HSet;
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_ast::ast::Dtype;
-use mojito_types::ct::{CtLane, CtValue};
-
 use crate::export::value_register;
 use crate::fold::{FoldAdaptor, defined_by, materialize_constant};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, MatchOp, YieldOp, new_op};
 use crate::import::register_name;
 use crate::kgen::aggregate::StructCreateOp;
+use crate::kgen::constant::Constant;
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
     is_placed, value_location, with_unknown_span, with_unknown_span_at, without_arguments,
@@ -41,7 +41,6 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
-use crate::value::Const;
 
 /// A pattern over one op, under its `--timings` counter: it rewrites the op
 /// and returns whether it did.
@@ -98,7 +97,7 @@ impl<'a> PatternRewriter<'a> {
             };
             return self.constant_bool(ctx, field);
         }
-        truth(&self.adaptor.constant(ctx, value)?)
+        self.adaptor.constant(ctx, value)?.as_bool()
     }
 
     /// Put the constant `k` where `op`, whose one result it is, stands;
@@ -107,11 +106,11 @@ impl<'a> PatternRewriter<'a> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        k: &Const,
+        k: ParamAttr,
     ) -> Result<Vec<Ptr<Operation>>> {
         let (result, loc) = (op.deref(ctx).get_result(0), op.deref(ctx).loc().clone());
         let mut made = Vec::new();
-        let constant = materialize_constant(ctx, k, result.get_type(ctx), &mut |ctx, part| {
+        let constant = materialize_constant(ctx, k.into(), &mut |ctx, part| {
             part.deref_mut(ctx).set_loc(loc.clone());
             part.insert_before(ctx, op);
             made.push(part);
@@ -128,17 +127,18 @@ impl<'a> PatternRewriter<'a> {
         Ok(made)
     }
 
-    /// The constant `k` of the type of `like`, whose span it takes, right
+    /// The constant `value` of the type of `like`, whose span it takes, right
     /// before `op` and at its location; `None` for a type that holds none.
     pub fn constant_before(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        k: &Const,
+        value: PayloadValue,
         like: Value,
     ) -> Option<Value> {
         let location = self.location(ctx, op, vec![self.fresh_span(ctx, like)]);
-        let constant = materialize_constant(ctx, k, like.get_type(ctx), &mut |ctx, made| {
+        let constant = ParamAttr::constant(ctx, like.get_type(ctx), value);
+        let constant = materialize_constant(ctx, constant.into(), &mut |ctx, made| {
             made.deref_mut(ctx).set_loc(location.clone());
             made.insert_before(ctx, op);
         })
@@ -384,17 +384,16 @@ impl<'a> PatternRewriter<'a> {
         block.deref_mut(ctx).set_loc(location);
     }
 
-    /// The constant `k` of type `ty`, with no span, right before `op` and at
+    /// The constant `k`, with no span, right before `op` and at
     /// its location.
     pub fn typed_constant_before(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        k: &Const,
-        ty: TypeHandle,
+        k: Constant,
     ) -> Result<Value> {
         let location = self.location(ctx, op, vec![Location::Unknown]);
-        let constant = materialize_constant(ctx, k, ty, &mut |ctx, made| {
+        let constant = materialize_constant(ctx, k, &mut |ctx, made| {
             made.deref_mut(ctx).set_loc(location.clone());
             made.insert_before(ctx, op);
         })?;
@@ -667,21 +666,6 @@ pub fn region_block(ctx: &Context, op: Ptr<Operation>, index: usize) -> Ptr<Basi
     let region = op.deref(ctx).get_region(index);
     let block = region.deref(ctx).get_head();
     block.expect("a region op's regions hold one block each")
-}
-
-/// The truth of `constant`, when it is a `Bool` or one-lane `bool` storage.
-pub const fn truth(constant: &Const) -> Option<bool> {
-    match constant {
-        Const::Bool(value) => Some(*value),
-        Const::Value(CtValue::Simd {
-            dtype: Dtype::Bool,
-            lanes,
-        }) => match lanes.as_slice() {
-            [CtLane::Bool(value)] => Some(*value),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 /// The terminator of `block`, its last op.

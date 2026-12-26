@@ -44,7 +44,7 @@ use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::param::value::{export_value, import_value};
+use crate::kgen::param::value::{PayloadValue, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::types::{ExportContext, PayloadDtype, dyn_cast, import_type, isa};
@@ -83,12 +83,11 @@ impl SplatOp {
 impl FoldInterface for SplatOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        let scalar = adaptor.held(ctx, self.get_operand(ctx))?;
-        let constant = known_slots(&dest).and_then(|slots| {
-            rules::simd_make(slots, std::iter::once(Some(scalar.operand())), &dest)
-        });
+        let scalar = adaptor.operand(ctx, self.get_operand(ctx))?;
+        let constant =
+            known_slots(&dest).and_then(|slots| rules::simd_splat(ctx, slots, &scalar, &dest));
         match constant {
-            Some(k) => Some(FoldResult::Constant(k)),
+            Some(k) => Some(FoldResult::constant(ctx, k, self.get_result(ctx))),
             None if dest == scalar.ty => adaptor.forward(ctx, self.get_operand(ctx)),
             None => None,
         }
@@ -146,13 +145,13 @@ impl CastOp {
 impl FoldInterface for CastOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        let value = adaptor.held(ctx, self.get_operand(ctx))?;
+        let value = adaptor.operand(ctx, self.get_operand(ctx))?;
         let constant = match known_slots(&dest) {
-            Some((dtype, 1)) => rules::simd_cast(&value.operand(), dtype, &dest),
+            Some((dtype, 1)) => rules::simd_cast(ctx, &value, dtype, &dest),
             _ => None,
         };
         match constant {
-            Some(k) => Some(FoldResult::Constant(k)),
+            Some(k) => Some(FoldResult::constant(ctx, k, self.get_result(ctx))),
             None if dest == value.ty => adaptor.forward(ctx, self.get_operand(ctx)),
             None => None,
         }
@@ -434,8 +433,12 @@ impl FoldInterface for ExtractElementOp {
         if adaptor.ty(ctx, vector)? == dest {
             return adaptor.forward(ctx, vector);
         }
-        let (vector, position) = (adaptor.held(ctx, vector)?, adaptor.held(ctx, position)?);
-        rules::simd_extract(&vector.operand(), &position.operand(), &dest).map(FoldResult::Constant)
+        let (vector, position) = (
+            adaptor.operand(ctx, vector)?,
+            adaptor.operand(ctx, position)?,
+        );
+        rules::simd_extract(ctx, (&vector, &position), &dest)
+            .map(|k| FoldResult::constant(ctx, k, self.get_result(ctx)))
     }
 }
 
@@ -688,14 +691,11 @@ fn verify_lane(
 
 /// The lanes of a known mask: a constant `!pop.array` of `index` lanes.
 fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
-    let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
-        return None;
-    };
-    match export_value(ctx, &ExportContext::default(), value).ok()? {
-        CtValue::PopArray { elements, .. } => elements
+    match attr.value(ctx)? {
+        PayloadValue::PopArray { elements, .. } => elements
             .iter()
             .map(|lane| match lane {
-                CtValue::Index(lane) => usize::try_from(*lane).ok(),
+                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
                 _ => None,
             })
             .collect(),

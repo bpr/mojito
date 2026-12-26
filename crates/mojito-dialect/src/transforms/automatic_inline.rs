@@ -74,11 +74,9 @@ use super::trivial_types::TrivialTypes;
 use crate::call_order::{BottomUp, bottom_up};
 use crate::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 use crate::kgen::call::{CallOp, CallOpInterface};
-use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature};
-use crate::mojito::aggregate::ClosureMakeOp;
 use crate::rewriter::{named_register_bound, region_blocks};
-use crate::value::Const;
+use crate::transforms::callee_reads::function_value;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "automatic-inline";
@@ -169,7 +167,7 @@ impl Pass for AutomaticInlinePass {
         let types = TrivialTypes::compute(op, ctx, analyses)?;
         let callees = Callees::compute(op, ctx, analyses)?;
         let level = self.optimization_level;
-        let graph = CallGraph::build(ctx, module, level, (&types, &callees))?;
+        let graph = CallGraph::build(ctx, module, level, &callees)?;
         let called = graph.called(ctx);
         let walk = bottom_up(&graph.edges, &graph.followed);
         let threshold = automatic_inline_threshold(level);
@@ -224,7 +222,7 @@ impl CallGraph {
         ctx: &Context,
         module: ModuleOp,
         optimization_level: u8,
-        (types, callees): (&TrivialTypes, &Callees),
+        callees: &Callees,
     ) -> Result<Self> {
         let mut nodes = Vec::new();
         for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
@@ -249,7 +247,7 @@ impl CallGraph {
         for (_, function) in &nodes {
             let mut named = Vec::new();
             for op in post_order(ctx, *function) {
-                if let Some(symbol) = function_named(ctx, op, types)?
+                if let Some(symbol) = function_named(ctx, op)
                     && let Some(&row) = rows.get(&symbol)
                     && followed.contains(&row)
                     && !named.contains(&row)
@@ -375,28 +373,11 @@ fn should_inline_callee(
 /// The function `op` names, upstream's `KGENCallOpInterface` edge: a
 /// `kgen.call`'s callee, a `mojito.closure_make`'s, or the function a
 /// `kgen.param_constant` holds.
-fn function_named(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    types: &TrivialTypes,
-) -> Result<Option<String>> {
+fn function_named(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
-        return Ok(call.callee(ctx).map(|callee| callee.symbol));
+        return call.callee(ctx).map(|callee| callee.symbol);
     }
-    if let Some(closure) = Operation::get_op::<ClosureMakeOp>(op, ctx) {
-        return Ok(closure.callee(ctx).map(|callee| callee.symbol));
-    }
-    let Some(constant) =
-        Operation::get_op::<ParamConstantOp>(op, ctx).and_then(|constant| constant.constant(ctx))
-    else {
-        return Ok(None);
-    };
-    Ok(match export_constant(ctx, types.params(), &constant)? {
-        Const::Function(function) | Const::FunctionInstance { function, .. } => {
-            Some(function.to_string())
-        }
-        _ => None,
-    })
+    function_value(ctx, op)
 }
 
 /// Every op in the body of `function`, each after the ops of its regions,

@@ -63,18 +63,16 @@ use crate::hlcf::ops::{
     new_op,
 };
 use crate::import::register_name;
-use crate::kgen::constant::{ParamConstantOp, constant_bool, export_constant};
+use crate::kgen::constant::{ParamConstantOp, constant_bool};
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
 use crate::lit::ownership::OwnershipUseOp;
 use crate::rewriter::{
-    named_register_bound, only_terminates, region_block, region_blocks, terminator, truth,
+    named_register_bound, only_terminates, region_block, region_blocks, terminator,
 };
 use crate::transforms::check_lifetimes::region_walk::{frame_exit, normal_terminator};
-use crate::types::ExportContext;
-use crate::value::Const;
 use crate::{rename_error_slots, rewriter::nested_ops};
 
 /// The pass's name, upstream's `LowerSemanticCF`'s argument.
@@ -351,11 +349,7 @@ fn lower_if(
 /// materialized constant.
 fn constant_condition(ctx: &Context, value: Value) -> Option<bool> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
-    let constant = export_constant(ctx, &ExportContext::default(), &constant).ok()?;
-    match constant.as_closed_param() {
-        Some(value) => truth(&Const::Value(value)),
-        None => truth(&constant),
-    }
+    constant.folded(ctx)?.value(ctx)?.as_bool()
 }
 
 /// Upstream's `markRegionDeadDueToConstantCond`: leave region `index` of `op`

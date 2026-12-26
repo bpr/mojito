@@ -58,7 +58,6 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_types::ct::CtValue;
 
 use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_uses};
@@ -66,7 +65,8 @@ use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::export::value_register;
 use crate::fold::{FoldAdaptor, defined_by};
-use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
+use crate::kgen::constant::{Constant, ParamConstantOp};
+use crate::kgen::param::value::PayloadValue;
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     GlobalConstantOp, LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
@@ -76,7 +76,6 @@ use crate::read_only_memory::promotable;
 use crate::rewriter::{
     PatternRewriter, error_slots, nested_ops, operands, region_blocks, remove_operands,
 };
-use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "stack-reuse";
@@ -196,7 +195,7 @@ fn optimize_read_only_memory(
             }
         }
     }
-    let promoted: Vec<(Value, Const)> = analysis
+    let promoted: Vec<(Value, Constant)> = analysis
         .allocations
         .iter()
         .filter_map(|&alloc| {
@@ -207,11 +206,10 @@ fn optimize_read_only_memory(
                 return None;
             }
             let constant = defined_by::<ParamConstantOp>(ctx, *value)?.constant(ctx)?;
-            let k = export_constant(ctx, types.params(), &constant).ok()?;
             let ty = types.export(ctx, value.get_type(ctx)).ok()?;
-            (matches!(k, Const::Value(CtValue::PopArray { .. }))
+            (matches!(constant.closed(ctx), Some(PayloadValue::PopArray { .. }))
                 && promotable(&ty, types.declarations()))
-            .then_some((alloc, k))
+            .then_some((alloc, constant))
         })
         .collect();
     if promoted.is_empty() {
@@ -237,7 +235,7 @@ fn optimize_read_only_memory(
         };
         let ty = alloc.get_type(ctx);
         let element = pointee(ctx, *alloc).unwrap_or(ty);
-        let constant = import_constant(ctx, k, element)?;
+        let constant = k.retyped(ctx, element);
         let made = GlobalConstantOp::new(ctx, constant, ty).get_operation();
         made.insert_before(ctx, at);
         rewriter.replace_result(ctx, at, *alloc, made);

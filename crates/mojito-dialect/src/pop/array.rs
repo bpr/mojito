@@ -29,7 +29,7 @@ use mojito_types::types::TyKind;
 use super::memory::accessible_as;
 use super::types::ArrayType;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, rules};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::index_value;
@@ -74,12 +74,10 @@ impl FoldInterface for ArrayCreateOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let elements: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
         let elements = adaptor.constants(ctx, &elements)?;
-        rules::array_create(
-            elements.iter().map(Held::operand).map(Some),
-            &adaptor.ty(ctx, self.get_result(ctx))?,
-            adaptor.declarations(),
-        )
-        .map(FoldResult::Constant)
+        let result = self.get_result(ctx);
+        let dest = adaptor.ty(ctx, result)?;
+        rules::array_create(ctx, &elements, &dest, adaptor.declarations())
+            .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 
@@ -210,13 +208,11 @@ impl SideEffects for ArrayGetOp {
 impl FoldInterface for ArrayGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let array = adaptor.constants(ctx, &[self.get_operand(ctx)])?;
-        rules::array_get(
-            &array.first()?.operand(),
-            &adaptor.attribute(ctx, &self.index(ctx)?)?,
-            &adaptor.ty(ctx, self.get_result(ctx))?,
-            adaptor.declarations(),
-        )
-        .map(FoldResult::Constant)
+        let index = self.index(ctx)?.index(ctx)?;
+        let result = self.get_result(ctx);
+        let dest = adaptor.ty(ctx, result)?;
+        rules::array_get(ctx, array.first()?, index, &dest, adaptor.declarations())
+            .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 

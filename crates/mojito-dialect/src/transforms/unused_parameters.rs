@@ -215,7 +215,7 @@ impl<'b> ReducedBody<'b> {
                 named.called.insert(name.clone());
             }
             named.targets.extend(target);
-            if let Some(name) = function_value(ctx, params, op)?
+            if let Some(name) = function_value(ctx, op)
                 && nested(&name)?
             {
                 named.valued.insert(name);

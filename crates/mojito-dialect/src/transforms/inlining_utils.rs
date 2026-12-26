@@ -117,7 +117,10 @@ use crate::import::{pointer_conversion, register_name};
 use crate::inline_cost::{FreshSplice, is_address};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
+use crate::kgen::constant::Constant;
 use crate::kgen::constant::SourceLocOp;
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{
     SourcePoint, inlined_location, location_span, value_location, without_origin,
@@ -140,7 +143,6 @@ use crate::rewriter::{
 };
 use crate::splice::{CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty};
 use crate::types::import_type;
-use crate::value::Const;
 
 /// The scope [`inline_region`] built in place of a call.
 pub struct InlinedScope {
@@ -696,12 +698,8 @@ impl<'a> Splice<'a> {
                 Returned::None => {
                     let span = at.value_span(ctx, value);
                     let mut made = Vec::new();
-                    let none = materialize_constant(
-                        ctx,
-                        &Const::None,
-                        value.get_type(ctx),
-                        &mut |_, op| made.push(op),
-                    )?;
+                    let none = ParamAttr::constant(ctx, value.get_type(ctx), PayloadValue::None);
+                    let none = materialize_constant(ctx, none.into(), &mut |_, op| made.push(op))?;
                     for op in made {
                         at.place(ctx, op, vec![span.clone()]);
                     }
@@ -1039,7 +1037,7 @@ impl ScopeExit {
         } else if raised && self.raises {
             match (self.returned, self.value_ty) {
                 (Returned::Value, Some(ty)) => {
-                    vec![at.constant(ctx, term, &Const::UninitMem, ty, next)?]
+                    vec![at.constant(ctx, term, Constant::uninit_mem(ty), next)?]
                 }
                 _ => Vec::new(),
             }
@@ -1047,7 +1045,7 @@ impl ScopeExit {
             return Ok(());
         };
         if let Some(flag_ty) = self.flag_ty {
-            values.push(at.constant(ctx, term, &Const::Bool(raised), flag_ty, next)?);
+            values.push(at.constant(ctx, term, flag_constant(ctx, flag_ty, raised), next)?);
         }
         let exit = new_op::<BreakOp>(ctx, Vec::new(), values, 0).get_operation();
         set_label(ctx, exit, Some(INLINED_CF_SCOPE.to_string()));
@@ -1180,12 +1178,12 @@ fn lift_scoped_raises(
             .deref(ctx)
             .get_head()
             .unwrap_or_else(|| terminator(ctx, body));
-        let normal = at.constant(ctx, head, &Const::Bool(false), flag_ty, next)?;
+        let normal = at.constant(ctx, head, flag_constant(ctx, flag_ty, false), next)?;
         let mut raised = Vec::new();
         for ty in result_types {
-            raised.push(at.constant(ctx, head, &Const::UninitMem, ty, next)?);
+            raised.push(at.constant(ctx, head, Constant::uninit_mem(ty), next)?);
         }
-        raised.push(at.constant(ctx, head, &Const::Bool(true), flag_ty, next)?);
+        raised.push(at.constant(ctx, head, flag_constant(ctx, flag_ty, true), next)?);
         for exit in breaks {
             Operation::push_operand(exit, ctx, normal);
         }
@@ -1510,19 +1508,18 @@ impl CallSite {
         Ok(address)
     }
 
-    /// The constant `k` of type `ty` right before `before`, named after the
+    /// The constant `k` right before `before`, named after the
     /// next register, located at the call's result's span, which it spans
     /// too.
     fn constant(
         &self,
         ctx: &mut Context,
         before: Ptr<Operation>,
-        k: &Const,
-        ty: TypeHandle,
+        k: Constant,
         next: &mut Option<u32>,
     ) -> Result<Value> {
         let mut made = Vec::new();
-        let value = materialize_constant(ctx, k, ty, &mut |_, op| made.push(op))?;
+        let value = materialize_constant(ctx, k, &mut |_, op| made.push(op))?;
         let location = self.located(self.span.clone(), vec![self.span.clone()]);
         for op in made {
             op.deref_mut(ctx).set_loc(location.clone());
@@ -1862,4 +1859,9 @@ fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation
         }
         current = parent;
     }
+}
+
+/// The `Bool` constant `raised` of the error flag's type `ty`.
+fn flag_constant(ctx: &Context, ty: TypeHandle, raised: bool) -> Constant {
+    ParamAttr::constant(ctx, ty, PayloadValue::Bool(raised)).into()
 }

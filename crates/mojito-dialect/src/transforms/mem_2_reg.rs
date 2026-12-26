@@ -50,6 +50,7 @@ use crate::export::value_register;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::cfg::CfgAnalysis;
 use crate::hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator};
+use crate::kgen::constant::Constant;
 use crate::lit::ops::{ELSE_REGION, TryOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::atomic::is_atomic_access;
@@ -59,7 +60,6 @@ use crate::pop::memory::{
 use crate::rewriter::{
     PatternRewriter, error_slots, indexed_region_blocks, operands, region_blocks, remove_operands,
 };
-use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "mem-2-reg";
@@ -422,7 +422,7 @@ impl PromotionState<'_> {
         let ty = self.element(alloc)?;
         let undef = self
             .rewriter
-            .typed_constant_before(ctx, user, &Const::UninitMem, ty)?;
+            .typed_constant_before(ctx, user, Constant::uninit_mem(ty))?;
         self.bind(alloc, Some(undef));
         Ok(undef)
     }

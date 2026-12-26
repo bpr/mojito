@@ -45,14 +45,12 @@ use mojito_types::types::{
     pointer_struct_pointees, storage_value_ty,
 };
 
-use super::constant::{
-    Constant, ConstantAttr, constant_of, export_constant, replace_constant, set_constant,
-};
+use super::constant::{Constant, ConstantAttr, constant_of, replace_constant, set_constant};
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::export::{ScalarForm, scalar_form};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, defined_by, rules};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::lit::structs::{StructDeclOp, StructFieldOp};
@@ -179,11 +177,10 @@ impl FoldInterface for StructCreateOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let fields: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
         let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        if let Some(fields) = adaptor.constants(ctx, &fields) {
-            let fields = fields.iter().map(Held::operand).map(Some);
-            if let Some(k) = rules::struct_create(fields, &dest, adaptor.declarations()) {
-                return Some(FoldResult::Constant(k));
-            }
+        if let Some(fields) = adaptor.constants(ctx, &fields)
+            && let Some(k) = rules::struct_create(ctx, &fields, &dest, adaptor.declarations())
+        {
+            return Some(FoldResult::constant(ctx, k, self.get_result(ctx)));
         }
         self.host_comparison(ctx, adaptor, &fields, &dest)
             .map(FoldResult::RetypedOperand)
@@ -309,9 +306,7 @@ impl SideEffects for StructExtractOp {
 #[op_interface_impl]
 impl FoldInterface for StructExtractOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let index = adaptor
-            .attribute(ctx, &self.index(ctx)?)?
-            .index_attribute()?;
+        let index = self.index(ctx)?.index(ctx)?;
         let mut container = self.get_operand(ctx);
         while let Some(copy) = defined_by::<ValueCopyOp>(ctx, container) {
             container = copy.get_operand(ctx);
@@ -553,9 +548,7 @@ pub(crate) fn index_value(
             ty.disp(ctx)
         );
     }
-    Ok(index
-        .and_then(|index| export_constant(ctx, &ExportContext::default(), &index).ok())
-        .and_then(|index| index.index_attribute()))
+    Ok(index.and_then(|index| index.index(ctx)))
 }
 
 /// Check each `kgen.struct_create` of a nominal `!lit.struct` beneath

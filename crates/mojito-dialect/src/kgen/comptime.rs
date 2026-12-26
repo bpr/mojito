@@ -33,11 +33,11 @@ use pliron::verify_err;
 use mojito_types::types::{TyKind, is_nominal_string, is_stdlib_string_span_struct};
 
 use super::constant::{
-    Constant, ConstantAttr, constant_of, export_const, import_const, import_constant, set_constant,
+    Constant, ConstantAttr, constant_of, decided_condition, import_const, import_constant,
+    set_constant,
 };
 use super::param::ParamAttr;
 use super::types::StringType;
-use crate::fold::rules::is_true;
 use crate::fold::{Canonicalize, FoldAdaptor};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::types::{ExportContext, export_type, isa};
@@ -173,11 +173,11 @@ impl SideEffects for ParamAssertOp {
 /// `ParamAssertOp::canonicalize`: an assertion of `True` goes. A false one
 /// stays for the elaborator to diagnose.
 impl Canonicalize for ParamAssertOp {
-    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+    fn canonicalize(&self, ctx: &mut Context, _adaptor: &FoldAdaptor<'_>) -> Result<bool> {
         let Some(cond) = self.cond(ctx) else {
             return Ok(false);
         };
-        let holds = is_true(&export_const(ctx, adaptor.params(), &cond)?);
+        let holds = decided_condition(ctx, &cond) == Some(true);
         if holds {
             Operation::erase(self.get_operation(), ctx);
         }

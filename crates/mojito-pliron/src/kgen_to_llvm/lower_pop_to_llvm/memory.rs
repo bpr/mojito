@@ -34,7 +34,6 @@ use pliron_llvm::op_interfaces::{CastOpInterface, IntBinArithOpWithOverflowFlag}
 use pliron_llvm::ops::{AddrSpaceCastOp, GepIndex, GetElementPtrOp, MulOp, PtrToIntOp, UndefOp};
 use pliron_llvm::types::PointerType;
 
-use mojito_dialect::kgen::constant::export_constant;
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayReplaceOp};
 use mojito_native::native::layout::Layout;
 use mojito_types::types::{Ty, TyKind};
@@ -351,8 +350,7 @@ impl Site<'_, '_> {
                     .and_then(|replace| replace.index(ctx))
             });
         index
-            .and_then(|index| export_constant(ctx, self.converter.params(), &index).ok())
-            .and_then(|index| index.index_attribute())
+            .and_then(|index| index.index(ctx))
             .and_then(|index| u64::try_from(index).ok())
             .ok_or_else(|| self.refuse(ctx, "whose element index is not a known integer"))
     }

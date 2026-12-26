@@ -198,17 +198,18 @@ pub(crate) fn fold_operator(
     let dest = op.deref(ctx).get_result(0);
     match (scalar_form(ctx, op)?, operands.as_slice()) {
         (ScalarForm::Binary(operator), &[lhs, rhs]) => {
-            let (left, right) = (adaptor.held(ctx, lhs)?, adaptor.held(ctx, rhs)?);
+            let (left, right) = (adaptor.operand(ctx, lhs)?, adaptor.operand(ctx, rhs)?);
             if lhs != rhs && left.constant.is_none() && right.constant.is_none() {
                 return None;
             }
-            let dest = adaptor.ty(ctx, dest)?;
-            let (left, right) = (left.operand(), right.operand());
+            let result = dest;
+            let dest = adaptor.ty(ctx, result)?;
             let itself = (lhs == rhs)
-                .then(|| rules::self_comparison(operator, left.ty, &dest))
+                .then(|| rules::self_comparison(ctx, operator, &left.ty, &dest))
                 .flatten();
-            if let Some(k) = itself.or_else(|| rules::binary(operator, &left, &right, &dest)) {
-                return Some(FoldResult::Constant(k));
+            let folded = itself.or_else(|| rules::binary(ctx, operator, (&left, &right), &dest));
+            if let Some(k) = folded {
+                return Some(FoldResult::constant(ctx, k, result));
             }
             let kept = match rules::binary_operand(operator, &left, &right, &dest)? {
                 Side::Left => lhs,
@@ -217,9 +218,9 @@ pub(crate) fn fold_operator(
             adaptor.forward(ctx, kept)
         }
         (ScalarForm::Unary(operator), &[operand]) => {
-            let operand = adaptor.held(ctx, operand)?;
-            rules::unary(operator, &operand.operand(), &adaptor.ty(ctx, dest)?)
-                .map(FoldResult::Constant)
+            let operand = adaptor.operand(ctx, operand)?;
+            rules::unary(ctx, operator, &operand, &adaptor.ty(ctx, dest)?)
+                .map(|k| FoldResult::constant(ctx, k, dest))
         }
         _ => None,
     }
@@ -472,9 +473,7 @@ impl FoldInterface for SelectOp {
         let op = self.get_operation().deref(ctx);
         let (condition, on_true, on_false) =
             (op.get_operand(0), op.get_operand(1), op.get_operand(2));
-        let picked = if on_true == on_false
-            || rules::select_condition(&adaptor.constant(ctx, condition)?)?
-        {
+        let picked = if on_true == on_false || adaptor.constant(ctx, condition)?.as_bool()? {
             on_true
         } else {
             on_false

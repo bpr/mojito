@@ -38,9 +38,9 @@ use crate::hlcf::ops::{
     UnreachableOp, enclosing_function, is_unreachable_block, label, new_op, set_label,
 };
 use crate::kgen::ops::{FuncOp, FunctionLikeInterface, Signature, signature_func};
+use crate::kgen::param::ParamAttr;
 use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
 use crate::place::TryLabel;
-use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `lit.try_raise`'s handler index, an `i64`.
@@ -165,7 +165,11 @@ impl TryOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for TryOp {
-    fn entry_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
+    fn entry_targets(
+        &self,
+        ctx: &Context,
+        _operands: &[Option<ParamAttr>],
+    ) -> Vec<ControlFlowTarget> {
         let arguments = region_arguments(ctx, self.get_operation(), TRY_REGION);
         vec![ControlFlowTarget::region(TRY_REGION, arguments)]
     }
@@ -231,7 +235,11 @@ impl ControlFlowTerminator for TryYieldOp {
         Operation::is_op::<TryOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
+    fn branch_targets(
+        &self,
+        ctx: &Context,
+        _operands: &[Option<ParamAttr>],
+    ) -> Vec<ControlFlowTarget> {
         let values = self.get_operation().deref(ctx).operands().collect();
         match self.region(ctx) {
             Some(TRY_REGION) => vec![ControlFlowTarget::region(ELSE_REGION, values)],
@@ -308,7 +316,11 @@ impl ControlFlowTerminator for TryRaiseOp {
             && label(ctx, node) == label(ctx, self.get_operation())
     }
 
-    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
+    fn branch_targets(
+        &self,
+        ctx: &Context,
+        _operands: &[Option<ParamAttr>],
+    ) -> Vec<ControlFlowTarget> {
         let (Some(found), Some(handler)) = (self.matching_try(ctx), self.handler(ctx)) else {
             return Vec::new();
         };
@@ -371,7 +383,7 @@ impl ControlFlowTerminator for ErrorReturnOp {
     fn branch_targets(
         &self,
         _ctx: &Context,
-        _operands: &[Option<Const>],
+        _operands: &[Option<ParamAttr>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(Vec::new())]
     }

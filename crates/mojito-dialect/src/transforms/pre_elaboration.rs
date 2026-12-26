@@ -55,14 +55,13 @@ use crate::export::body_removals;
 use crate::inline_cost::FreshSplice;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::comptime::ParamAssertOp;
-use crate::kgen::constant::export_const;
+use crate::kgen::constant::decided_condition;
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
 use crate::parameter_rules::has_parameters;
 use crate::rewriter::{named_register_bound, named_values, nested_ops};
 use crate::types::ExportContext;
-use crate::value::Const;
 use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
 
@@ -572,16 +571,10 @@ fn verify_asserted(ctx: &Context, module: ModuleOp, error: Error) -> Result<()> 
 /// Whether `function` holds a `kgen.param_assert` whose condition is not known
 /// to hold, which the elaborator judges.
 fn awaits_assertion(ctx: &Context, function: Ptr<Operation>) -> bool {
-    let params = ExportContext::default();
     nested_ops(ctx, function).into_iter().any(|op| {
         Operation::get_op::<ParamAssertOp>(op, ctx)
             .and_then(|assert| assert.cond(ctx))
-            .and_then(|cond| export_const(ctx, &params, &cond).ok())
-            .is_some_and(|cond| match cond {
-                Const::Bool(holds) => !holds,
-                Const::Param(cond) => cond.as_bool() != Some(true),
-                _ => false,
-            })
+            .is_some_and(|cond| decided_condition(ctx, &cond) != Some(true))
     })
 }
 

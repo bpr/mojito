@@ -47,7 +47,6 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_types::ct::CtValue;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
 
 use super::callees::Callees;
@@ -58,7 +57,8 @@ use crate::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
-use crate::kgen::constant::{Constant, export_constant, import_constant};
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp};
@@ -67,7 +67,6 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{PatternRewriter, error_slots, nested_ops, operands};
 use crate::types::import_type;
-use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "sroa";
@@ -212,21 +211,6 @@ impl<'a> Census<'a> {
             .is_some_and(|found| lit_lowered_type(&found) == lit_lowered_type(ty))
     }
 
-    /// The closed index a constant defining `value` holds.
-    fn constant(&self, ctx: &Context, value: Value) -> Option<i64> {
-        match defining_constant(ctx, self.types, value)? {
-            Const::Int(at) | Const::Value(CtValue::Int(at) | CtValue::Index(at)) => Some(at),
-            _ => None,
-        }
-    }
-
-    /// The index an extraction's attribute names, when it is a closed one.
-    fn element_index(&self, ctx: &Context, index: Option<&Constant>) -> Option<i64> {
-        export_constant(ctx, self.types.params(), index?)
-            .ok()?
-            .index_attribute()
-    }
-
     /// Whether `allocation` is an error slot, which a raise hands out.
     fn escapes(&self, ctx: &Context, allocation: Value) -> bool {
         value_register(ctx, allocation).is_ok_and(|reg| self.error_slots.contains(&reg))
@@ -251,8 +235,7 @@ impl<'a> Census<'a> {
                 }
                 PointerUse::ArrayGep { index } => {
                     array
-                        && self
-                            .constant(ctx, *index)
+                        && constant_index(ctx, *index)
                             .is_some_and(|at| usize::try_from(at).is_ok_and(|at| at < parts.len()))
                         && self.element_users_safe(ctx, result(ctx, *user))
                 }
@@ -324,7 +307,7 @@ impl<'a> Census<'a> {
                     self.round_trips(ctx, result(ctx, *user), slot)
                 }
                 PointerUse::ArrayGep { index } => {
-                    self.constant(ctx, *index) == Some(0)
+                    constant_index(ctx, *index) == Some(0)
                         && self.round_trips(ctx, result(ctx, *user), slot)
                 }
                 _ => false,
@@ -426,9 +409,9 @@ impl Rewrite {
         for (user, used) in census.uses_of(ctx, allocation) {
             let at = match used {
                 PointerUse::StructGep { index } => usize::try_from(index).ok(),
-                PointerUse::ArrayGep { index } => census
-                    .constant(ctx, index)
-                    .and_then(|at| usize::try_from(at).ok()),
+                PointerUse::ArrayGep { index } => {
+                    constant_index(ctx, index).and_then(|at| usize::try_from(at).ok())
+                }
                 PointerUse::Load => {
                     let split =
                         self.load_split(ctx, rewriter, census, user, &parts, &allocations)?;
@@ -476,7 +459,8 @@ impl Rewrite {
                     |part| matches!(&part.extract, Extract::Field(field) if field == name),
                 ),
                 PointerUse::Element { index } => {
-                    census.element_index(ctx, index.as_ref()).and_then(|index| {
+                    let index = index.as_ref().and_then(|index| index.index(ctx));
+                    index.and_then(|index| {
                         parts.iter().position(
                             |part| matches!(part.extract, Extract::Element(at) if at == index),
                         )
@@ -679,7 +663,8 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Result<Ptr<Operat
     Ok(match &part.extract {
         Extract::Field(field) => FieldGetOp::new(ctx, value, field, ty).get_operation(),
         Extract::Element(index) => {
-            let index = import_constant(ctx, &Const::Int(*index), IndexType::get(ctx).into())?;
+            let index = PayloadValue::Int(*index);
+            let index = ParamAttr::constant(ctx, IndexType::get(ctx).into(), index).into();
             if part.array {
                 ArrayGetOp::new(ctx, value, index, ty).get_operation()
             } else {
@@ -687,4 +672,12 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Result<Ptr<Operat
             }
         }
     })
+}
+
+/// The closed index a constant defining `value` holds.
+fn constant_index(ctx: &Context, value: Value) -> Option<i64> {
+    match defining_constant(ctx, value)?.value(ctx)? {
+        PayloadValue::Int(at) => Some(*at),
+        _ => None,
+    }
 }

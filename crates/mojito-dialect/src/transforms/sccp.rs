@@ -50,10 +50,10 @@ use crate::hlcf::interfaces::{
 };
 use crate::hlcf::ops::{IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::constant::ParamConstantOp;
+use crate::kgen::param::ParamAttr;
 use crate::rewriter::{
     PatternRewriter, arguments, nested_ops, operands, region_block, region_blocks, results,
 };
-use crate::value::Const;
 
 /// The pass's name, MLIR's.
 pub const PASS_NAME: &str = "sccp";
@@ -113,7 +113,7 @@ fn propagate(
     let mut rewriter = PatternRewriter::new(ctx, function, adaptor);
     let mut created = HSet::default();
     for (op, k) in folded {
-        created.extend(rewriter.replace_by_constant(ctx, op, &k)?);
+        created.extend(rewriter.replace_by_constant(ctx, op, k)?);
     }
     OperationFolder::materialize(ctx, function, types, Some(&created))?;
     Ok(true)
@@ -123,7 +123,7 @@ fn propagate(
 /// without an element has.
 #[derive(Clone)]
 enum Element {
-    Constant(Const),
+    Constant(ParamAttr),
     Overdefined,
 }
 
@@ -158,11 +158,11 @@ impl Solver<'_> {
     /// each executable one.
     fn visit_node(&mut self, ctx: &Context, op: Ptr<Operation>, node: &dyn ControlFlowNode) {
         if !enters_by_target(ctx, op) {
-            self.overdefine(results(ctx, op));
+            self.overdefine(ctx, results(ctx, op));
             return self.visit_every_region(ctx, op);
         }
         if Operation::is_op::<MatchOp>(op, ctx) {
-            self.overdefine(results(ctx, op));
+            self.overdefine(ctx, results(ctx, op));
         }
         if !self.awaits_condition(ctx, op) {
             let constants = self.constants(ctx, op);
@@ -197,7 +197,7 @@ impl Solver<'_> {
     fn visit_operation(&mut self, ctx: &Context, op: Ptr<Operation>, folds: bool) {
         let results = results(ctx, op);
         let constant = if Operation::is_op::<ParamConstantOp>(op, ctx) {
-            defining_constant(ctx, self.types, results[0])
+            defining_constant(ctx, results[0])
         } else {
             let constants = |_: &Context, value| self.constant(value);
             let adaptor = FoldAdaptor::new(self.types, self.callees, &constants);
@@ -207,14 +207,14 @@ impl Solver<'_> {
             }
         };
         if let (Some(k), [result]) = (constant, results.as_slice()) {
-            return self.meet(*result, Element::Constant(k));
+            return self.meet(ctx, *result, Element::Constant(k));
         }
         let waits = folds
             && operands(ctx, op)
                 .iter()
                 .any(|operand| !self.lattice.contains_key(operand));
         if !waits {
-            self.overdefine(results);
+            self.overdefine(ctx, results);
         }
     }
 
@@ -222,7 +222,7 @@ impl Solver<'_> {
     /// generic path, and how it starts on a function.
     fn visit_every_region(&mut self, ctx: &Context, op: Ptr<Operation>) {
         for block in region_blocks(ctx, op) {
-            self.overdefine(arguments(ctx, block));
+            self.overdefine(ctx, arguments(ctx, block));
             self.visit_block(ctx, block);
         }
     }
@@ -242,7 +242,7 @@ impl Solver<'_> {
             };
             for (value, carried) in defined.into_iter().zip(target.inputs) {
                 if let Some(element) = self.lattice.get(&carried).cloned() {
-                    self.meet(value, element);
+                    self.meet(ctx, value, element);
                 }
             }
         }
@@ -257,7 +257,7 @@ impl Solver<'_> {
     }
 
     /// The constant of each operand of `op`, where its element is one.
-    fn constants(&self, ctx: &Context, op: Ptr<Operation>) -> Vec<Option<Const>> {
+    fn constants(&self, ctx: &Context, op: Ptr<Operation>) -> Vec<Option<ParamAttr>> {
         operands(ctx, op)
             .into_iter()
             .map(|operand| self.constant(operand))
@@ -265,25 +265,26 @@ impl Solver<'_> {
     }
 
     /// The constant the element of `value` is.
-    fn constant(&self, value: Value) -> Option<Const> {
+    fn constant(&self, value: Value) -> Option<ParamAttr> {
         match self.lattice.get(&value)? {
             Element::Constant(k) => Some(k.clone()),
             Element::Overdefined => None,
         }
     }
 
-    fn overdefine(&mut self, values: Vec<Value>) {
+    fn overdefine(&mut self, ctx: &Context, values: Vec<Value>) {
         for value in values {
-            self.meet(value, Element::Overdefined);
+            self.meet(ctx, value, Element::Overdefined);
         }
     }
 
-    /// Raise the element of `value` to its meet with `element`.
-    fn meet(&mut self, value: Value, element: Element) {
+    /// Raise the element of `value` to its meet with `element`. Two constants
+    /// meet by their values, as an edge may carry one of a type held alike.
+    fn meet(&mut self, ctx: &Context, value: Value, element: Element) {
         let met = match (self.lattice.get(&value), element) {
             (Some(Element::Overdefined), _) => return,
             (Some(Element::Constant(held)), Element::Constant(new))
-                if held.is_same_folded(&new) =>
+                if held.value(ctx) == new.value(ctx) =>
             {
                 return;
             }

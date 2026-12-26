@@ -39,7 +39,6 @@ use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron::verify_err;
@@ -47,12 +46,11 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
-use mojito_types::param_expr::ParamKind;
-use mojito_types::types::{Ty, is_nominal_instance};
+use mojito_types::types::{Ty, TyKind, has_no_llvm_type, is_nominal_instance, is_nominal_string};
 
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::value::{PayloadValue, export_value, import_value};
-use super::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
+use super::param::{ParamAttr, PayloadNode, export_param, import_param};
 use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
@@ -62,7 +60,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
-use crate::location::{SourcePoint, inline_frames};
+use crate::location::SourcePoint;
 use crate::mojito::MetaTupleType;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
@@ -87,6 +85,174 @@ pub struct Constant {
     pub form: Option<ConstFormAttr>,
 }
 
+impl Constant {
+    /// `#interp.uninitmem` of the type `ty`.
+    pub const fn uninit_mem(ty: TypeHandle) -> Self {
+        Self {
+            value: ConstantAttr::UninitMem(UninitMemAttr { ty }),
+            form: None,
+        }
+    }
+
+    /// The value the constant is; `None` for an expression, a closed one
+    /// whose form gap still says expression among them, and for
+    /// `#interp.uninitmem`.
+    pub fn closed<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
+        (!self.is_expression_form())
+            .then(|| self.value.value(ctx))
+            .flatten()
+    }
+
+    /// The attribute, when a fold may read its value: a constant node, but
+    /// for a scalar whose form gap says it is not read as that scalar.
+    pub fn folded(&self, ctx: &Context) -> Option<&ParamAttr> {
+        let ConstantAttr::Param(attr) = &self.value else {
+            return None;
+        };
+        let value = attr.value(ctx)?;
+        (self.form.is_none() || !closed_form(value)).then_some(attr)
+    }
+
+    /// The element a closed `index` attribute names (`pop.array_get`'s,
+    /// `pop.array_replace`'s); `None` for an expression.
+    pub fn index(&self, ctx: &Context) -> Option<i64> {
+        match self.closed(ctx)? {
+            PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
+            _ => None,
+        }
+    }
+
+    /// The symbol of the function a function constant names, and whether it
+    /// names a parametric function's instance.
+    pub fn function<'c>(&self, ctx: &'c Context) -> Option<(&'c str, bool)> {
+        let instance = match self.form.as_ref().map(|form| &form.0) {
+            None => false,
+            Some(PayloadConstForm::FunctionInstance(_)) => true,
+            Some(_) => return None,
+        };
+        match self.value.value(ctx)? {
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                Some((symbol, instance || !arguments.is_empty()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The constant once its expression closed, as an intrinsic call's name
+    /// and side-effect flag, an atomic ordering or scope, and a fast-math
+    /// flag read it: its value. `None` where it is an open expression or
+    /// reads as its value already.
+    pub fn closed_expression(&self, ctx: &Context) -> Option<Self> {
+        let value = self.closed_node(ctx)?;
+        Some(Self {
+            value: self.value.clone(),
+            form: closed_form(value).then_some(ConstFormAttr(PayloadConstForm::Value)),
+        })
+    }
+
+    /// The constant a `kgen.param_constant` of type `ty`, `slot` as the rules
+    /// read it, holds once its expression closed, as
+    /// [`Const::of_parameter_value`] reads the value at `slot`; `None` where
+    /// it is an open expression, reads as its value already, or has a value
+    /// `slot` reads none of.
+    pub fn read_at(&self, ctx: &Context, ty: TypeHandle, slot: &Ty) -> Option<Self> {
+        let value = self.closed_node(ctx)?;
+        let kind = slot.kind();
+        let reads = match value {
+            PayloadValue::Int(_)
+            | PayloadValue::UInt(_)
+            | PayloadValue::Index(_)
+            | PayloadValue::Float(_)
+            | PayloadValue::Bool(_)
+            | PayloadValue::None
+            | PayloadValue::Dtype(_)
+            | PayloadValue::FuncSymbol { .. }
+            | PayloadValue::Str(_)
+            | PayloadValue::Simd { .. }
+            | PayloadValue::Struct { .. }
+            | PayloadValue::Tuple(_)
+            | PayloadValue::PopArray { .. } => true,
+            PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_) => has_no_llvm_type(kind),
+            PayloadValue::KgenString(_) => matches!(kind, TyKind::KgenString),
+            PayloadValue::IntLiteral(_) => kind.is_int_literal(),
+            PayloadValue::FloatLiteral(_) => kind.is_float_literal(),
+            PayloadValue::Generator { .. } => matches!(kind, TyKind::Generator(_)),
+            PayloadValue::Pointer { .. } => kind.is_pointer(),
+            _ => false,
+        };
+        let nominal = matches!(value, PayloadValue::Str(_)) && is_nominal_string(slot);
+        reads.then(|| Self {
+            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value.clone())),
+            form: nominal.then_some(ConstFormAttr(PayloadConstForm::Value)),
+        })
+    }
+
+    /// The constant at the type `ty`, which the op's result now has. An
+    /// expression keeps its own type, but for a string list read at an
+    /// `Array`.
+    #[must_use]
+    pub fn retyped(&self, ctx: &Context, ty: TypeHandle) -> Self {
+        let ConstantAttr::Param(attr) = &self.value else {
+            return Self::uninit_mem(ty);
+        };
+        if self.closed(ctx).is_some() {
+            return Self {
+                value: ConstantAttr::Param(attr.retyped(ctx, ty)),
+                form: self.form.clone(),
+            };
+        }
+        match &self.form {
+            Some(ConstFormAttr(PayloadConstForm::NameList(meta))) => {
+                Self::expression(ctx, attr.retyped(ctx, *meta), ty)
+            }
+            _ => Self::expression(ctx, attr.clone(), ty),
+        }
+    }
+
+    /// The expression `attr`, of its own type, read at the type `ty`.
+    fn expression(ctx: &Context, attr: ParamAttr, ty: TypeHandle) -> Self {
+        let meta = attr.get_type(ctx);
+        if meta != ty && is_string_list(ctx, meta) && is_array(ctx, ty) {
+            return Self {
+                value: ConstantAttr::Param(attr.retyped(ctx, ty)),
+                form: Some(ConstFormAttr(PayloadConstForm::NameList(meta))),
+            };
+        }
+        let closed = attr.value(ctx).is_some();
+        Self {
+            value: ConstantAttr::Param(attr),
+            form: closed.then_some(ConstFormAttr(PayloadConstForm::Param)),
+        }
+    }
+
+    /// The value of a closed expression that still reads as one.
+    fn closed_node<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
+        self.is_expression_form()
+            .then(|| self.value.value(ctx))
+            .flatten()
+    }
+
+    /// Whether the form gap says the value is an expression's.
+    const fn is_expression_form(&self) -> bool {
+        matches!(
+            self.form,
+            Some(ConstFormAttr(
+                PayloadConstForm::Param | PayloadConstForm::NameList(_)
+            ))
+        )
+    }
+}
+
+/// A constant that reads as its attribute says.
+impl From<ParamAttr> for Constant {
+    fn from(value: ParamAttr) -> Self {
+        Self {
+            value: ConstantAttr::Param(value),
+            form: None,
+        }
+    }
+}
+
 /// The typed attributes a constant op's value is: upstream's
 /// `TypedAttrInterface` slot, narrowed to the two Mojito spells.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -103,6 +269,14 @@ impl ConstantAttr {
         match self {
             Self::Param(attr) => attr.get_type(ctx),
             Self::UninitMem(attr) => attr.get_type(ctx),
+        }
+    }
+
+    /// The value of a constant node.
+    pub fn value<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
+        match self {
+            Self::Param(attr) => attr.value(ctx),
+            Self::UninitMem(_) => None,
         }
     }
 }
@@ -128,11 +302,17 @@ impl ConstantAttr {
 /// is the `Array` value its `field_names()` built, with the list's own
 /// meta-type in the gap ([`PayloadConstForm::NameList`]).
 pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Constant> {
+    let closed = match k {
+        Const::Param(expr) => return Ok(Constant::expression(ctx, import_param(ctx, expr)?, ty)),
+        Const::UninitMem => return Ok(Constant::uninit_mem(ty)),
+        closed => closed_value(closed),
+    };
+    let value = closed.map_or_else(
+        || input_err_noloc!("a closed constant has a value"),
+        |value| import_value(ctx, &value),
+    )?;
     let form = match k {
-        Const::Value(value) if closed_form(value) => Some(PayloadConstForm::Value),
-        Const::Param(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
-            Some(PayloadConstForm::Param)
-        }
+        Const::Value(_) if closed_form(&value) => Some(PayloadConstForm::Value),
         Const::FunctionInstance {
             arguments,
             receiver,
@@ -145,35 +325,8 @@ pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Const
         }
         _ => None,
     };
-    let value = match k {
-        Const::Param(expr) => {
-            let attr = import_param(ctx, expr)?;
-            let meta = attr.get_type(ctx);
-            if meta != ty && is_string_list(ctx, meta) && is_array(ctx, ty) {
-                return Ok(Constant {
-                    value: ConstantAttr::Param(attr.retyped(ctx, ty)),
-                    form: Some(ConstFormAttr(PayloadConstForm::NameList(meta))),
-                });
-            }
-            ConstantAttr::Param(attr)
-        }
-        Const::UninitMem => ConstantAttr::UninitMem(UninitMemAttr { ty }),
-        closed => {
-            let value = closed_value(closed).map_or_else(
-                || input_err_noloc!("a closed constant has a value"),
-                |value| import_value(ctx, &value),
-            )?;
-            ConstantAttr::Param(ParamAttr(Uniqued::new(
-                ctx,
-                ParamPayload {
-                    ty,
-                    node: PayloadNode::Constant(value),
-                },
-            )))
-        }
-    };
     Ok(Constant {
-        value,
+        value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
         form: form.map(ConstFormAttr),
     })
 }
@@ -500,7 +653,7 @@ impl SourceLocOp {
     pub fn reached(&self, ctx: &Context) -> Option<SourcePoint> {
         let count = self.closed_count(ctx)?;
         let frames = usize::try_from(self.inlined_frames(ctx)?).ok()?;
-        (frames > inline_frames(&count)).then(|| self.reported(ctx))
+        (frames > count).then(|| self.reported(ctx))
     }
 
     /// The point the op reports where nothing inlines its function further:
@@ -508,9 +661,7 @@ impl SourceLocOp {
     /// at the outermost, as upstream's `ConvertKGENSourceLoc` reports a
     /// survivor's.
     pub fn reported(&self, ctx: &Context) -> SourcePoint {
-        let frames = self
-            .closed_count(ctx)
-            .map_or(0, |count| inline_frames(&count));
+        let frames = self.closed_count(ctx).unwrap_or(0);
         self.sites(ctx)
             .and_then(|sites| {
                 let site = sites.0.get(frames).or_else(|| sites.0.last())?;
@@ -519,11 +670,16 @@ impl SourceLocOp {
             .unwrap_or_else(SourcePoint::unknown)
     }
 
-    /// The inline count, when it is closed.
-    fn closed_count(self, ctx: &Context) -> Option<Const> {
-        let count = self.inline_count(ctx)?;
-        let count = export_constant(ctx, &ExportContext::default(), &count).ok()?;
-        (!matches!(count, Const::Param(_))).then_some(count)
+    /// How many frames out the inline count names, when it is closed: none
+    /// for a negative count.
+    fn closed_count(self, ctx: &Context) -> Option<usize> {
+        Some(match self.inline_count(ctx)?.closed(ctx)? {
+            PayloadValue::Index(count) | PayloadValue::Int(count) => {
+                usize::try_from(*count).unwrap_or(0)
+            }
+            PayloadValue::UInt(count) => usize::try_from(*count).unwrap_or(usize::MAX),
+            _ => 0,
+        })
     }
 }
 
@@ -531,9 +687,8 @@ impl SourceLocOp {
 #[op_interface_impl]
 impl FoldInterface for SourceLocOp {
     fn fold(&self, ctx: &Context, _adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        Some(FoldResult::Constant(Const::Value(
-            self.reached(ctx)?.value(),
-        )))
+        let point = self.reached(ctx)?.payload();
+        Some(FoldResult::constant(ctx, point, self.get_result(ctx)))
     }
 }
 
@@ -603,7 +758,8 @@ pub fn resolve_source_loc(
     place: &mut dyn FnMut(&Context, Ptr<Operation>),
 ) -> Result<Value> {
     let (point, ty) = (op.reported(ctx), op.result_type(ctx));
-    materialize_constant(ctx, &Const::Value(point.value()), ty, place)
+    let point = ParamAttr::constant(ctx, ty, point.payload());
+    materialize_constant(ctx, point.into(), place)
 }
 
 /// The attribute standing for the compile-time condition `value`. A
@@ -611,13 +767,7 @@ pub fn resolve_source_loc(
 /// refused, as export would read it back as a `Const::Bool`.
 pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
     match value {
-        Const::Bool(value) => Ok(ParamAttr(Uniqued::new(
-            ctx,
-            ParamPayload {
-                ty: bool_scalar(ctx),
-                node: PayloadNode::Constant(PayloadValue::Bool(*value)),
-            },
-        ))),
+        Const::Bool(value) => Ok(bool_condition(ctx, *value)),
         Const::Param(expr) => {
             let attr = import_param(ctx, expr)?;
             if constant_bool(ctx, &attr).is_some() {
@@ -647,6 +797,20 @@ pub fn constant_bool(ctx: &Context, attr: &ParamAttr) -> Option<bool> {
         PayloadNode::Constant(PayloadValue::Bool(value)) if is_bool_scalar(ctx, payload.ty) => {
             Some(value)
         }
+        _ => None,
+    }
+}
+
+/// The compile-time condition `value`, a `!kgen.scalar<bool>` constant.
+pub fn bool_condition(ctx: &Context, value: bool) -> ParamAttr {
+    ParamAttr::constant(ctx, bool_scalar(ctx), PayloadValue::Bool(value))
+}
+
+/// What the compile-time condition `cond` is decided to be; `None` for one
+/// that still names a parameter.
+pub fn decided_condition(ctx: &Context, cond: &ParamAttr) -> Option<bool> {
+    match cond.value(ctx)? {
+        PayloadValue::Bool(value) => Some(*value),
         _ => None,
     }
 }
@@ -742,18 +906,18 @@ fn closed_value(k: &Const) -> Option<CtValue> {
 }
 
 /// Whether a closed form other than `Const::Value` spells `value`.
-const fn closed_form(value: &CtValue) -> bool {
+const fn closed_form(value: &PayloadValue) -> bool {
     matches!(
         value,
-        CtValue::Int(_)
-            | CtValue::Float(_)
-            | CtValue::IntLiteral(_)
-            | CtValue::FloatLiteral(_)
-            | CtValue::Bool(_)
-            | CtValue::Str(_)
-            | CtValue::FuncSymbol(_)
-            | CtValue::Dtype(_)
-            | CtValue::None
+        PayloadValue::Int(_)
+            | PayloadValue::Float(_)
+            | PayloadValue::IntLiteral(_)
+            | PayloadValue::FloatLiteral(_)
+            | PayloadValue::Bool(_)
+            | PayloadValue::Str(_)
+            | PayloadValue::FuncSymbol { .. }
+            | PayloadValue::Dtype(_)
+            | PayloadValue::None
     )
 }
 

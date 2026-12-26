@@ -58,7 +58,7 @@ use pliron::verify_err;
 
 use mojito_types::symbol_ref::SymbolRef;
 
-use super::constant::{ParamConstantOp, export_constant};
+use super::constant::ParamConstantOp;
 use super::decl::{import_declaration, passes_byref_result};
 use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
@@ -82,7 +82,7 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::mojito::slot::verify::verify_place_uses;
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
-use crate::value::{Const, GetWitness};
+use crate::value::GetWitness;
 
 pub(crate) use verify::verify_call_method;
 
@@ -500,7 +500,7 @@ impl Canonicalize for CallIndirectOp {
         let Some(callee) = operands.leading.filter(|_| plain) else {
             return Ok(false);
         };
-        let Some(symbol) = known_function(ctx, adaptor, callee) else {
+        let Some(symbol) = known_function(ctx, callee) else {
             return Ok(false);
         };
         let (Some(function), Some(contract)) =
@@ -950,14 +950,14 @@ pub fn verify_attribute_arguments(
 
 /// The function the callable `callee` is known to hold: a constant's, or the
 /// one a closure without compile-time arguments is made of.
-fn known_function(ctx: &Context, adaptor: &FoldAdaptor<'_>, callee: Value) -> Option<String> {
+fn known_function(ctx: &Context, callee: Value) -> Option<String> {
     if let Some(closure) = defined_by::<ClosureMakeOp>(ctx, callee) {
         let function = closure.callee(ctx)?;
         return function.arguments.is_empty().then_some(function.symbol);
     }
     let constant = defined_by::<ParamConstantOp>(ctx, callee)?.constant(ctx)?;
-    match export_constant(ctx, adaptor.params(), &constant).ok()? {
-        Const::Function(symbol) => Some(symbol.as_str().to_string()),
+    match constant.function(ctx)? {
+        (symbol, false) => Some(symbol.to_string()),
         _ => None,
     }
 }

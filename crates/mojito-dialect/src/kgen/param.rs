@@ -86,6 +86,16 @@ impl ParamAttr {
         self.0.get(ctx)
     }
 
+    /// The constant `value` of the type `ty`.
+    pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
+        Self(value::constant(ctx, ty, value))
+    }
+
+    /// The value this attribute is; `None` for an expression.
+    pub fn value<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
+        self.payload(ctx).node.as_constant()
+    }
+
     /// The same node typed `ty`.
     #[must_use]
     pub fn retyped(&self, ctx: &Context, ty: TypeHandle) -> Self {

@@ -644,8 +644,7 @@ fn verify_ordering(
     let Ordering::Constant(constant) = ordering else {
         return Ok(());
     };
-    let constant = export_constant(ctx, &ExportContext::default(), constant)?;
-    if matches!(constant, Const::Value(_)) || constant.as_closed_param().is_some() {
+    if constant.value.value(ctx).is_some() {
         return verify_err!(
             op.loc(ctx),
             "'{}' op requires attribute '{attribute}'",

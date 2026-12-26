@@ -40,9 +40,9 @@ use super::memory::index_attr;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
-    Constant, ConstantAttr, constant_of, export_constant, import_constant, replace_constant,
+    Constant, ConstantAttr, constant_of, import_constant, replace_constant,
 };
-use crate::kgen::param::value::{export_value, import_value};
+use crate::kgen::param::value::{PayloadValue, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
 use crate::kgen::types::{StringType, StructType};
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
@@ -109,12 +109,8 @@ impl ExternalCallOp {
     pub fn callee(&self, ctx: &Context) -> Result<String> {
         let operation = self.get_operation().deref(ctx);
         let func = operation.attributes.get::<ParamAttr>(&ATTR_KEY_FUNC);
-        let value = func.and_then(|func| match &func.payload(ctx).node {
-            PayloadNode::Constant(value) => Some(value.clone()),
-            _ => None,
-        });
-        match value.map(|value| export_value(ctx, &ExportContext::default(), &value)) {
-            Some(Ok(CtValue::KgenString(symbol))) => Ok(symbol),
+        match func.and_then(|func| func.value(ctx)) {
+            Some(PayloadValue::KgenString(symbol)) => Ok(symbol.clone()),
             _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),
         }
     }
@@ -305,27 +301,11 @@ impl CallLlvmIntrinsicOp {
                 &ATTR_KEY_HAS_SIDE_EFFECTS,
                 &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
             )?;
-            match export_constant(ctx, &ExportContext::default(), &constant).ok()? {
-                Const::Value(CtValue::Bool(flag)) | Const::Bool(flag) => Some(flag),
+            match constant.closed(ctx)? {
+                PayloadValue::Bool(flag) => Some(*flag),
                 _ => None,
             }
         })
-    }
-
-    /// The side-effect flag as a constant.
-    pub fn has_side_effect(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
-        if let Some(flag) = self.flag(ctx) {
-            return Ok(Const::Value(CtValue::Bool(flag)));
-        }
-        let Some(constant) = constant_of(
-            ctx,
-            self.get_operation(),
-            &ATTR_KEY_HAS_SIDE_EFFECTS,
-            &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-        ) else {
-            return input_err_noloc!("a `pop.call_llvm_intrinsic` carries its `hasSideEffects`");
-        };
-        export_constant(ctx, params, &constant)
     }
 
     /// The operand the call spreads as its elements.

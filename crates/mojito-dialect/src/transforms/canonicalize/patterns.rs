@@ -24,6 +24,7 @@ use crate::hlcf::interfaces::region_index_holding;
 use crate::hlcf::ops::YieldOp;
 use crate::kgen::call::RaiseEdgeInterface;
 use crate::kgen::constant::bool_scalar;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::variant::VariantGetOp;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::pop::scalar::{CastFromBuiltinOp, SelectOp};
@@ -31,7 +32,6 @@ use crate::rewriter::{
     Pattern, PatternRewriter, operands, region_block, remove_operands, remove_results, results,
     terminator,
 };
-use crate::value::Const;
 
 /// `ConditionPropagation`, which upstream tries right after the static
 /// conditions (`benefit` 9).
@@ -67,7 +67,8 @@ fn propagate_condition(
         if uses.is_empty() {
             continue;
         }
-        let Some(constant) = rewriter.constant_before(ctx, op, &Const::Bool(value), cond) else {
+        let Some(constant) = rewriter.constant_before(ctx, op, PayloadValue::Bool(value), cond)
+        else {
             continue;
         };
         for using in uses {

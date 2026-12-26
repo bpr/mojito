@@ -69,14 +69,12 @@ use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
 use crate::import::repick_pointer_conversion;
-use crate::instantiation::{
-    Instantiation, closed_comptime_condition, fold_closed_value, parameter_constant,
-};
+use crate::instantiation::Instantiation;
 use crate::kgen::comptime::ATTR_KEY_MESSAGE;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
-    ATTR_KEY_INLINE_COUNT, Constant, ParamConstantOp, constant_of, export_const, export_constant,
-    import_const, import_constant, replace_constant,
+    ATTR_KEY_INLINE_COUNT, ParamConstantOp, bool_condition, constant_of, decided_condition,
+    replace_constant,
 };
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::memory::PointerConvertOp;
@@ -87,7 +85,6 @@ use crate::transforms::lifecycle_calls::{destroy_witness, fold_destroy_witness};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::witness_folds::{fold_witnesses, record_selecting_bounds, settle_contracts};
 use crate::types::{ExportContext, export_type};
-use crate::value::Const;
 
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
@@ -196,7 +193,7 @@ fn fold_parameter_constants(
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     for op in ops {
         if let Some(comptime_if) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
-            purge_closed_arm(ctx, comptime_if, params)?;
+            purge_closed_arm(ctx, comptime_if);
         }
         for region in region_blocks(ctx, op) {
             fold_parameter_constants(ctx, region, params)?;
@@ -223,24 +220,14 @@ fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> 
         let Some(constant) = constant_of(ctx, op, value_key, form_key) else {
             continue;
         };
-        let k = export_constant(ctx, params, &constant)?;
-        let mut folded = k.clone();
-        let ty = if is_constant {
-            let result = op.deref(ctx).get_result(0);
-            if let Const::Param(expr) = &folded
-                && expr.as_constant().is_some()
-            {
-                let ty = export_type(ctx, params, result.get_type(ctx))?;
-                folded = parameter_constant(expr, Some(&ty));
-            }
-            result.get_type(ctx)
+        let folded = if is_constant {
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            constant.read_at(ctx, ty, &export_type(ctx, params, ty)?)
         } else {
-            fold_closed_value(&mut folded);
-            constant.value.ty(ctx)
+            constant.closed_expression(ctx)
         };
-        if folded != k {
-            let constant: Constant = import_constant(ctx, &folded, ty)?;
-            replace_constant(ctx, op, value_key, form_key, constant);
+        if let Some(folded) = folded {
+            replace_constant(ctx, op, value_key, form_key, folded);
         }
     }
     Ok(())
@@ -248,26 +235,18 @@ fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> 
 
 /// Close the one condition of `comptime_if` the substitution decided, and
 /// make its dead arm one block holding `hlcf.unreachable`.
-fn purge_closed_arm(
-    ctx: &mut Context,
-    comptime_if: ComptimeIfOp,
-    params: &ExportContext,
-) -> Result<()> {
+fn purge_closed_arm(ctx: &mut Context, comptime_if: ComptimeIfOp) {
     let Some(conds) = comptime_if.conds(ctx) else {
-        return Ok(());
+        return;
     };
-    let mut values = conds
-        .iter()
-        .map(|cond| export_const(ctx, params, cond))
-        .collect::<Result<Vec<Const>>>()?;
-    let Some(closed) = closed_comptime_condition(&mut values) else {
-        return Ok(());
+    let [cond] = conds.as_slice() else {
+        return;
+    };
+    let Some(closed) = decided_condition(ctx, cond) else {
+        return;
     };
     let op = comptime_if.get_operation();
-    let conds = values
-        .iter()
-        .map(|value| import_const(ctx, value).map(Into::into))
-        .collect::<Result<Vec<pliron::attribute::AttrObj>>>()?;
+    let conds = vec![bool_condition(ctx, closed).into()];
     op.deref_mut(ctx)
         .attributes
         .set(ATTR_KEY_CONDS.clone(), VecAttr::new(conds));
@@ -288,7 +267,6 @@ fn purge_closed_arm(
         let unreachable: UnreachableOp = new_op(ctx, Vec::new(), Vec::new(), 0);
         unreachable.get_operation().insert_at_back(entry, ctx);
     }
-    Ok(())
 }
 
 /// Mint the index constant of each destroy through `Deinitable`'s witness at a

@@ -28,8 +28,11 @@ use pliron::value::Value;
 use mojito_types::mlir::AtomicOp;
 
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
-use crate::kgen::constant::{ParamConstantOp, export_constant};
+use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};
+use crate::kgen::param::value::PayloadValue;
 use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
@@ -202,28 +205,27 @@ impl Check<'_> {
         else {
             return Ok(None);
         };
-        let intrinsic = export_constant(ctx, &self.params, &intrinsic)?;
+        let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx) else {
+            return Ok(None);
+        };
+        let Some(called) = LlvmIntrinsic::parse(name) else {
+            return Ok(None);
+        };
         let ty = |value: Value| export_type(ctx, &self.params, value.get_type(ctx));
         let result = op.deref(ctx).results().next().map(ty).transpose()?;
         let operands = op
             .deref(ctx)
             .operands()
-            .map(|operand| Ok((Some(ty(operand)?), self.integer(operand)?)))
+            .map(|operand| Ok((Some(ty(operand)?), integer(ctx, operand))))
             .collect::<Result<Vec<_>>>()?;
-        Ok(llvm_index_finding(&intrinsic, result.as_ref(), &operands))
+        Ok(llvm_index_finding(called, result.as_ref(), &operands))
     }
+}
 
-    /// The integer the constant defining `value` holds.
-    fn integer(&self, value: Value) -> Result<Option<i128>> {
-        let ctx = self.ctx;
-        let constant = value
-            .defining_op()
-            .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
-            .and_then(|constant| constant.constant(ctx))
-            .map(|constant| export_constant(ctx, &self.params, &constant))
-            .transpose()?;
-        Ok(constant.as_ref().and_then(integer_constant))
-    }
+/// The integer the constant defining `value` holds.
+fn integer(ctx: &Context, value: Value) -> Option<i128> {
+    let op = Operation::get_op::<ParamConstantOp>(value.defining_op()?, ctx)?;
+    integer_constant(op.constant(ctx)?.closed(ctx)?)
 }
 
 /// The finding of a value of no LLVM type that `op` defines: a call's

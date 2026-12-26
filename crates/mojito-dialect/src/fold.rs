@@ -24,31 +24,38 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 
 use crate::fold::rules::Operand;
 use crate::kgen::aggregate::StructCreateOp;
-use crate::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
+use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::module::Callee;
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StructType as LiteralStructType;
 use crate::lit::types::StructType;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
-use crate::value::Const;
+use crate::types::{PayloadTyArg, dyn_cast};
 
 /// What an op's one result always is: MLIR's `OpFoldResult`.
 #[derive(Debug, Clone)]
 pub enum FoldResult {
-    /// A constant, upstream's attribute.
-    Constant(Const),
+    /// A constant attribute of the result's type.
+    Constant(ParamAttr),
     /// A value the op reads, or one it is computed from.
     Operand(Value),
     /// A value that takes the result's type: a host scalar's comparison,
     /// which defines its `Bool` directly.
     RetypedOperand(Value),
+}
+
+impl FoldResult {
+    /// The constant `value`, of the type of `result`.
+    pub fn constant(ctx: &Context, value: PayloadValue, result: Value) -> Self {
+        Self::Constant(ParamAttr::constant(ctx, result.get_type(ctx), value))
+    }
 }
 
 /// An op with a `fold`, as upstream's `hasFolder` declares one.
@@ -77,7 +84,7 @@ pub trait Canonicalize: Op {
 pub struct FoldAdaptor<'a> {
     types: &'a TrivialTypes,
     callees: &'a Callees,
-    constants: &'a dyn Fn(&Context, Value) -> Option<Const>,
+    constants: &'a dyn Fn(&Context, Value) -> Option<ParamAttr>,
     declared: bool,
 }
 
@@ -87,7 +94,7 @@ impl<'a> FoldAdaptor<'a> {
     pub fn new(
         types: &'a TrivialTypes,
         callees: &'a Callees,
-        constants: &'a dyn Fn(&Context, Value) -> Option<Const>,
+        constants: &'a dyn Fn(&Context, Value) -> Option<ParamAttr>,
     ) -> Self {
         Self {
             types,
@@ -118,41 +125,31 @@ impl<'a> FoldAdaptor<'a> {
         self.types.declarations()
     }
 
-    /// What exporting the module's types and constants interns into.
-    pub const fn params(&self) -> &'a ExportContext {
-        self.types.params()
-    }
-
     /// The [`Ty`] `value` has; `None` for one no [`Ty`] stands for.
     pub fn ty(&self, ctx: &Context, value: Value) -> Option<Ty> {
         self.types.export(ctx, value.get_type(ctx)).ok()
     }
 
-    /// The constant `value` holds, when it is one a fold reads.
-    pub fn constant(&self, ctx: &Context, value: Value) -> Option<Const> {
-        (self.constants)(ctx, value)
-    }
-
-    /// The constant the attribute `constant` is.
-    pub fn attribute(&self, ctx: &Context, constant: &Constant) -> Option<Const> {
-        export_constant(ctx, self.params(), constant).ok()
+    /// The value of the constant `value` holds, when it is one a fold reads.
+    pub fn constant<'c>(&self, ctx: &'c Context, value: Value) -> Option<&'c PayloadValue> {
+        (self.constants)(ctx, value)?.value(ctx)
     }
 
     /// `value` as a fold rule reads it.
-    pub fn held(&self, ctx: &Context, value: Value) -> Option<Held> {
-        Some(Held {
+    pub fn operand<'c>(&self, ctx: &'c Context, value: Value) -> Option<Operand<'c>> {
+        Some(Operand {
             ty: self.ty(ctx, value)?,
             constant: self.constant(ctx, value),
         })
     }
 
     /// Each of `values`, every one a constant.
-    pub fn constants(&self, ctx: &Context, values: &[Value]) -> Option<Vec<Held>> {
+    pub fn constants<'c>(&self, ctx: &'c Context, values: &[Value]) -> Option<Vec<Operand<'c>>> {
         values
             .iter()
             .map(|value| {
                 let constant = self.constant(ctx, *value)?;
-                Some(Held {
+                Some(Operand {
                     ty: self.ty(ctx, *value)?,
                     constant: Some(constant),
                 })
@@ -197,23 +194,6 @@ impl<'a> FoldAdaptor<'a> {
     }
 }
 
-/// A value's type, and the constant it holds.
-#[derive(Debug, Clone)]
-pub struct Held {
-    pub ty: Ty,
-    pub constant: Option<Const>,
-}
-
-impl Held {
-    /// The operand a fold rule reads.
-    pub fn operand(&self) -> Operand<'_> {
-        Operand {
-            ty: &self.ty,
-            constant: self.constant.clone(),
-        }
-    }
-}
-
 /// What `op` folds to; `None` for an op without a fold too.
 pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
     let dynamic = Operation::get_op_dyn(op, ctx);
@@ -221,16 +201,11 @@ pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Opt
 }
 
 /// The constant a `kgen.param_constant` defining `value` is, when it is one
-/// a fold reads ([`Const::is_folded`]).
-pub fn defining_constant(ctx: &Context, types: &TrivialTypes, value: Value) -> Option<Const> {
+/// a fold reads ([`PayloadValue::is_folded`]).
+pub fn defining_constant(ctx: &Context, value: Value) -> Option<ParamAttr> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
-    export_constant(ctx, types.params(), &constant)
-        .ok()
-        .map(|constant| match constant.as_closed_param() {
-            Some(value) => Const::Value(value),
-            None => constant,
-        })
-        .filter(Const::is_folded)
+    let attr = constant.folded(ctx)?;
+    attr.value(ctx)?.is_folded().then(|| attr.clone())
 }
 
 /// The `T` defining `value`, if one does.
@@ -238,8 +213,8 @@ pub fn defined_by<T: Op>(ctx: &Context, value: Value) -> Option<T> {
     Operation::get_op::<T>(value.defining_op()?, ctx)
 }
 
-/// A value of `ty` holding the constant `k`, each op made for it given to
-/// `place` in order.
+/// A value holding `constant`, of the constant's type, each op made for it
+/// given to `place` in order.
 ///
 /// It is a `kgen.param_constant`, but for a `Tuple`'s: a `kgen.source_loc`
 /// yields one where upstream's has a result per element, so each element is
@@ -247,18 +222,25 @@ pub fn defined_by<T: Op>(ctx: &Context, value: Value) -> Option<T> {
 /// holds.
 pub fn materialize_constant(
     ctx: &mut Context,
-    k: &Const,
-    ty: TypeHandle,
+    constant: Constant,
     place: &mut dyn FnMut(&Context, Ptr<Operation>),
 ) -> Result<Value> {
+    let ty = constant.value.ty(ctx);
     let elements = tuple_elements(ctx, ty);
-    if let Const::Value(CtValue::Tuple(values)) = k
-        && elements.len() == values.len()
-    {
-        let mut items = Vec::with_capacity(values.len());
-        for (element, value) in elements.iter().zip(values) {
-            let item = Const::Value(value.clone());
-            items.push(materialize_constant(ctx, &item, *element, place)?);
+    let parts = match constant.closed(ctx) {
+        Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => Some(
+            elements
+                .iter()
+                .zip(values)
+                .map(|(element, value)| ParamAttr::constant(ctx, *element, value.clone()))
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+    if let Some(parts) = parts {
+        let mut items = Vec::with_capacity(parts.len());
+        for part in parts {
+            items.push(materialize_constant(ctx, part.into(), place)?);
         }
         let storage = LiteralStructType::get(ctx, elements).into();
         let storage = StructCreateOp::new(ctx, items, storage).get_operation();
@@ -268,7 +250,6 @@ pub fn materialize_constant(
         place(ctx, tuple);
         return Ok(tuple.deref(ctx).get_result(0));
     }
-    let constant = import_constant(ctx, k, ty)?;
     let constant = ParamConstantOp::new(ctx, constant, ty).get_operation();
     place(ctx, constant);
     Ok(constant.deref(ctx).get_result(0))

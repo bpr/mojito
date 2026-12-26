@@ -53,12 +53,12 @@ use crate::hlcf::ops::{
     BreakOp, ContinueOp, INLINED_CF_SCOPE, IfOp, LoopOp, ReturnOp, UnreachableOp, label,
 };
 use crate::kgen::constant::ParamConstantOp;
+use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp};
 use crate::rewriter::{
     PatternRewriter, arguments, erase_ops_after, forget_removed_slots, nested_ops, operands,
     ops_after, region_block, region_blocks, replace_results, terminator,
 };
-use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "simplify-cf";
@@ -334,9 +334,9 @@ impl Implication<'_, '_> {
         if !read {
             return;
         }
-        let Some(constant) = self
-            .rewriter
-            .constant_before(ctx, op, &Const::Bool(value), cond)
+        let Some(constant) =
+            self.rewriter
+                .constant_before(ctx, op, PayloadValue::Bool(value), cond)
         else {
             return;
         };

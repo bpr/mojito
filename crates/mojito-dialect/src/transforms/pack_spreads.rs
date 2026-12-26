@@ -32,7 +32,8 @@ use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
-use crate::kgen::constant::import_constant;
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::IndexType;
 use crate::mojito::call::CallMethodOp;
@@ -41,7 +42,6 @@ use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::PatternRewriter;
 use crate::types::{ExportContext, export_type, import_type};
-use crate::value::Const;
 
 /// Why an instance's packs were not expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,8 +118,8 @@ fn extract_before(
     let position = i64::try_from(index).map_err(|_| {
         Unexpanded::Refused(format!("a pack's element {index} does not fit an `index`"))
     })?;
-    let index = import_constant(ctx, &Const::Int(position), IndexType::get(ctx).into())
-        .map_err(|error| Unexpanded::Refused(error.disp(ctx).to_string()))?;
+    let index = PayloadValue::Int(position);
+    let index = ParamAttr::constant(ctx, IndexType::get(ctx).into(), index).into();
     let made = StructExtractOp::new(ctx, container, index, element).get_operation();
     let value = rewriter.define_like(ctx, site, made, like);
     made.insert_before(ctx, site);

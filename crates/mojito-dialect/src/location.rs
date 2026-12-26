@@ -43,9 +43,9 @@ use pliron::value::{DefiningEntity, Value};
 use mojito_common::token::{SourceSpan, Span};
 use mojito_types::ct::CtValue;
 
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::{SpanAttr, UniquedLocAttr};
-use crate::value::Const;
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -74,12 +74,22 @@ impl SourcePoint {
         }
     }
 
-    /// The `(line, column, file)` tuple a `kgen.source_loc` holds.
-    pub fn value(&self) -> CtValue {
+    /// The `(line, column, file)` tuple a `kgen.source_loc` holds, as the
+    /// compile-time interpreter reads it.
+    pub fn value(self) -> CtValue {
         CtValue::Tuple(vec![
             CtValue::Index(self.line),
             CtValue::Index(self.column),
-            CtValue::KgenString(self.file.clone()),
+            CtValue::KgenString(self.file),
+        ])
+    }
+
+    /// The constant a `kgen.source_loc` folds to, the same tuple.
+    pub fn payload(self) -> PayloadValue {
+        PayloadValue::Tuple(vec![
+            PayloadValue::Index(self.line),
+            PayloadValue::Index(self.column),
+            PayloadValue::KgenString(self.file),
         ])
     }
 }
@@ -93,18 +103,6 @@ pub fn unknown_source_location() -> CtValue {
         file: PARAMETER_CONTEXT_FILE.to_string(),
     }
     .value()
-}
-
-/// How many frames out along its call-site chain a `kgen.source_loc` of
-/// `inline_count` reports: none when the count is negative or not closed.
-pub fn inline_frames(inline_count: &Const) -> usize {
-    match inline_count {
-        Const::Value(CtValue::Index(count) | CtValue::Int(count)) | Const::Int(count) => {
-            usize::try_from(*count).unwrap_or(0)
-        }
-        Const::Value(CtValue::UInt(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
-        _ => 0,
-    }
 }
 
 /// An op's location, as MLIR's: the source span it lowered from, inside

@@ -141,9 +141,8 @@ pub enum Const {
     /// A closed typed value read as a runtime value: upstream's
     /// `kgen.param.constant` over a constant attribute. The elaborator folds
     /// a binder read to it (`Self.key` of an `AHasher[key: U256]` instance,
-    /// a `UInt` parameter), and `sccp` folds a literal materialized to `UInt`
-    /// or a one-lane SIMD type, or a splat or per-lane construction of a SIMD type of any width, to it. It holds a `CtValue::UInt`, a
-    /// `CtValue::Simd`, or a `CtValue::Struct` of such values and scalars.
+    /// a `UInt` parameter), and an op's fold gives one: a literal materialized
+    /// to `UInt` or to a SIMD type, or a vector or struct made of constants.
     Value(mojito_types::ct::CtValue),
     /// The value of a promoted slot that holds nothing on this edge:
     /// upstream's `kgen.param.constant #interp.uninitmem`, which `mem-2-reg`
@@ -198,64 +197,6 @@ impl Const {
                 mojito_types::llvm_intrinsic::LlvmIntrinsic::parse(name)
             }
             _ => None,
-        }
-    }
-
-    /// The value of a parameter expression that is a constant.
-    pub fn as_closed_param(&self) -> Option<CtValue> {
-        match self {
-            Self::Param(expr) => expr.as_constant().cloned(),
-            _ => None,
-        }
-    }
-
-    /// Whether this is a scalar constant `sccp` tracks: a built-in scalar or
-    /// literal, a `UInt` value, or a one-lane SIMD value.
-    pub const fn is_folded_scalar(&self) -> bool {
-        match self {
-            Self::Int(_)
-            | Self::Float(_)
-            | Self::Bool(_)
-            | Self::IntLiteral(_)
-            | Self::FloatLiteral(_)
-            | Self::Value(CtValue::UInt(_)) => true,
-            Self::Value(CtValue::Simd { lanes, .. }) => lanes.len() == 1,
-            _ => false,
-        }
-    }
-
-    /// Whether this is a constant `sccp` tracks: a folded scalar, a SIMD
-    /// value of any width, or a struct or `!pop.array` constant of them,
-    /// upstream's `#kgen.struct` and `#pop.array` attributes.
-    pub fn is_folded(&self) -> bool {
-        fn folded(value: &CtValue) -> bool {
-            match value {
-                CtValue::Struct { fields, .. } => fields.iter().all(|(_, field)| folded(field)),
-                CtValue::PopArray { elements, .. } => elements.iter().all(folded),
-                CtValue::Int(_) | CtValue::Float(_) | CtValue::Bool(_) | CtValue::Index(_) => true,
-                value => Const::Value(value.clone()).is_folded(),
-            }
-        }
-        match self {
-            Self::Value(CtValue::Simd { lanes, .. }) => !lanes.is_empty(),
-            Self::Value(value @ (CtValue::Struct { .. } | CtValue::PopArray { .. })) => {
-                folded(value)
-            }
-            _ => self.is_folded_scalar(),
-        }
-    }
-
-    /// Whether this and `other`, constants `sccp` tracks, are one value;
-    /// floats compare by bits.
-    pub fn is_same_folded(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Int(a), Self::Int(b)) => a == b,
-            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
-            (Self::Bool(a), Self::Bool(b)) => a == b,
-            (Self::IntLiteral(a), Self::IntLiteral(b)) => a == b,
-            (Self::FloatLiteral(a), Self::FloatLiteral(b)) => a == b,
-            (Self::Value(a), Self::Value(b)) => a == b,
-            _ => false,
         }
     }
 

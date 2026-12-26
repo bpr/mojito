@@ -81,8 +81,10 @@ use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
-use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
@@ -114,7 +116,6 @@ use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{dyn_cast, import_type};
-use crate::value::Const;
 
 mod places;
 
@@ -1140,8 +1141,8 @@ impl Walk<'_, '_> {
         }
         let reference = self.untracked_reference(ctx, op, address, ty, true)?;
         let int = import_type(ctx, &Ty::int())?;
-        let constant = import_constant(ctx, &Const::Int(0), int)?;
-        let index = ParamConstantOp::new(ctx, constant, int).get_operation();
+        let constant = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
+        let index = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
         let index_value = self.rewriter.define_unspanned(ctx, op, index);
         index.insert_before(ctx, op);
         let none = import_type(ctx, &Ty::none())?;

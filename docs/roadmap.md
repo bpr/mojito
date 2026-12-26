@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3716**.
+Next free ID: **R3717**.
 
 ## Ordered Work
 
@@ -1323,17 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3543 A constant an op holds is read back as a `CtValue`**
-
-  Slice W6.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Move the `value`, `fold::rules`, `scalar_truth`, and `read_only_memory`
-    modules onto the constant attributes, as upstream folds an op over its
-    operands' attributes.
-  - An `Operand`'s type stays a `Ty` here. R3703 (W6.16a) moves it.
-  - Done when no pass exports a constant to fold an op.
-  - Depends on R3539 (W6.2), R3707 (W6.5b).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3544 A place is read out of its op as a Rust `Place`, its types and
   origins exported**
 
@@ -1341,6 +1330,8 @@ has one type.
   - Hold `Place` and `PlaceLoan` over type handles and the origin attributes
     of `lit/origin.rs`. The emitter imports before it builds one.
   - Every lattice of `check-lifetimes` reads `Place`, so it moves before them.
+  - Probe: `index_constant` (`lower_lit_types/places.rs`) exports a step's
+    constant index, since a `FieldIndex` holds a `ParamExpr` (R3543).
   - Done when the `place` module names no `Ty` and no `mojito_types::origin`
     type.
   - Depends on R3539 (W6.2).
@@ -1520,10 +1511,10 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 - [ ] **R3703 A fold reads its operands' types as `Ty`**
 
   Slice W6.16a of `docs/pliron-backend-pivot-plan.md`.
-  - `FoldAdaptor::{ty, held, constants}` (`fold.rs`) export a type for each fold
-    that asks, 60 times in 15 files.
-  - `Operand` and `Held` hold a type handle instead, as an upstream fold reads
-    its op's `getType()`.
+  - `FoldAdaptor::{ty, operand, constants}` (`fold.rs`) export a type for each
+    fold that asks, 60 times in 15 files.
+  - `fold::rules::Operand` holds a type handle instead, as an upstream fold
+    reads its op's `getType()`.
   - Sites: `pop/simd.rs` (10), `pop/scalar.rs` (7), `kgen/aggregate.rs` (6),
     `spliced_lifecycles.rs` (6), and the other 11 files.
   - Done when `FoldAdaptor::ty` returns a type handle.
@@ -1553,9 +1544,12 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     `spliced_lifecycles.rs` (7), `lower_arg_conventions.rs` (6), and
     `inlining_utils.rs` (5) first. `inline_cost.rs` wraps it in an `export` of
     its own.
+  - Three sites export a constant and fold nothing (R3543): `symbol_uses.rs`,
+    `inline_cost.rs`'s price of a body and its counted assertion, and the
+    readers of `attr_type_walker.rs`'s `AttrPart::Constant`.
   - 40 files export, so the plan sizes the work first.
-  - Done when nothing under `transforms/` calls `export_type` or
-    `TrivialTypes::export`.
+  - Done when nothing under `transforms/` calls `export_type`,
+    `export_const`, `export_constant`, or `TrivialTypes::export`.
   - Depends on R3550 (W6.13), R3551 (W6.14), R3703 (W6.16a).
   - Model: Opus, Planned.
 
@@ -16627,9 +16621,27 @@ follow-ups the landed producer stages filed come last.
     --calls`).
   - Probe: a `fastmathFlags` records its `Const` form the same way, in
     `mojito_fastmath_form` (23 in the corpus, R3056).
+  - Probe: a scalar whose form is recorded does not fold, where upstream folds
+    any constant. `Constant::folded` (`kgen/constant.rs`) is the one place
+    that asks (R3543).
   - Lever: normalize each constant to its value's one spelling where
     lowering builds it, then drop `mojito.const_form`.
   - Found while landing R3053 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3716 An op does not fold over a lone `index` constant, where
+  upstream's does**
+
+  `PayloadValue::is_folded` (`kgen/param/value.rs`) refuses an `index`
+  constant, though it takes one inside a struct or an array. Upstream's
+  `fold` reads any attribute.
+  - Probe: with the refusal removed, 120 of 121 sampled fixtures print the same
+    `emit-dialect` module. `simd_dtype_alias.mojo` has two equal `index`
+    constants made one.
+  - Lever: remove the refusal, then update the goldens that change.
+  - Done when `PayloadValue::is_folded` has no case for `index`.
+  - Found while landing R3543 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

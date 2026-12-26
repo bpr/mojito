@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An op folds over its operands' constant attributes, as upstream's `fold`
+  does, where each pass exported a constant to a `Const` first (R3543).
+  `FoldResult::Constant` holds a `ParamAttr`, `fold::rules` reads and returns a
+  `PayloadValue`, and `materialize_constant` takes a `Constant`. `Const` stays
+  for the emitter, the elaborator, and the VM. No behavior changes.
+
 - A parameter node that is no operator is built and folded on the parameter
   attribute too (R3708): a parameter list and a read of its element, a type, a
   proposition (`conforms_to`, `IsTrivially*`), a reflection or pack query, a

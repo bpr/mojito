@@ -2804,7 +2804,10 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   private `rewriter::PatternRewriter`. `fold::{FoldInterface, Canonicalize,
   FoldResult, FoldAdaptor, fold, materialize_constant}` is an op's own fold and
   rewrite, over the rules the emitter's ops also ask
-  (`mojito_dialect::fold::rules`), and `kgen::constant::resolve_source_loc` the
+  (`mojito_dialect::fold::rules`). An operand's constant is its attribute's
+  `kgen::param::value::PayloadValue`, and a folded one a `ParamAttr`.
+  `kgen::constant::Constant::{closed, folded, function, index}` read what an op
+  holds with no `Const` built, and `kgen::constant::resolve_source_loc` the
   constants a `kgen.source_loc` no fold resolved converts to.
   `hlcf::interfaces::is_branch_input` answers whether a control-flow edge
   carries a value, and `hlcf::interfaces::alike_along_edge` whether two types

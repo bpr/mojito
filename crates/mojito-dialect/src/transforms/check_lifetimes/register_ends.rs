@@ -20,7 +20,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declarations::receiver_value_ty;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::Ty;
 
 use super::facts::{Body, Reader, call_operands};
 use crate::call_bindings::passes_receiver;
@@ -32,7 +32,8 @@ use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, Loo
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use crate::kgen::comptime::RebindOp;
-use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::constant::{ConstantAttr, ParamConstantOp};
+use crate::kgen::param::domain::is_function;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::ops::TryOp;
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -45,7 +46,6 @@ use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::rewriter::{operands, region_blocks};
-use crate::value::Const;
 
 /// The owned values of one generator and the operands that end them.
 ///
@@ -346,11 +346,9 @@ impl Ends<'_> {
                 if self.owned_typed(result)?
                     && let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx)
                     && let Some(k) = constant.constant(ctx)
-                    && let Const::Param(value) =
-                        export_constant(ctx, self.reader.types.params(), &k)?
-                    && value.meta().as_value().is_some_and(|ty| {
-                        matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-                    })
+                    && k.closed(ctx).is_none()
+                    && matches!(k.value, ConstantAttr::Param(_))
+                    && is_function(ctx, k.value.ty(ctx))
                 {
                     Vec::new()
                 } else {

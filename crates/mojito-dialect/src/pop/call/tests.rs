@@ -66,7 +66,7 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
 
 /// A flag closed as a constant expression, as a splice binding std's
 /// `llvm_intrinsic` leaves it, declares no side effect when false, so the call
-/// yielding nothing is dead; the flag's spelling still crosses back.
+/// yielding nothing is dead.
 #[test]
 fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     let (ctx, module) = verifier_case("pop/call");
@@ -75,11 +75,6 @@ fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     call.set_side_effect(&ctx, &Const::Bool(false)).unwrap();
     assert_eq!(call.known_side_effect(&ctx), Some(false));
     assert!(would_be_trivially_dead(&ctx, call.get_operation()));
-    let params = ExportContext::default();
-    assert_eq!(
-        call.has_side_effect(&ctx, &params).unwrap(),
-        Const::Bool(false)
-    );
 }
 
 /// The intrinsic calls of `module`, in order.

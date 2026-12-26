@@ -47,7 +47,7 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use crate::import::pointer_conversion;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::comptime::RebindOp;
-use crate::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
+use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::ops::FuncOp;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::{
@@ -158,7 +158,7 @@ pub fn discharge_rebinds(
             .defining_op()
             .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
         {
-            constants.push((constant, retyped_constant(ctx, params, constant, handle)?));
+            constants.push((constant, retyped_constant(ctx, constant, handle)?));
         }
         roots.insert(root, (handle, ty));
     }
@@ -341,21 +341,13 @@ fn exported(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<Ty,
 /// result now has, as a constant is imported at its register's type.
 fn retyped_constant(
     ctx: &Context,
-    params: &ExportContext,
     constant: ParamConstantOp,
     ty: TypeHandle,
 ) -> Result<Constant, Undischarged> {
-    let refused = |error: pliron::result::Error| {
-        Undischarged::Refused(format!(
-            "a retyped `kgen.param_constant` does not hold its value: {}",
-            error.disp(ctx)
-        ))
-    };
     let value = constant.constant(ctx).ok_or_else(|| {
         Undischarged::Refused("a retyped `kgen.param_constant` holds no value".to_string())
     })?;
-    let k = export_constant(ctx, params, &value).map_err(refused)?;
-    import_constant(ctx, &k, ty).map_err(refused)
+    Ok(value.retyped(ctx, ty))
 }
 
 /// The type `ty` imports to, or its refusal.

@@ -1251,7 +1251,7 @@ package's checked syntax.
 | W6.5a | R3706 (landed 2026-12-26) | A `Bool`, comparison, or `SIMD` operator folds only as a `ParamExpr`. Landed as `kgen::param::{boolean, comparison, literal, struct_value}`, over `kgen::param::domain`, which asks of a type handle what `IntDomain::of`, `BoolDomain::of`, and `MetaTy` ask of a `Ty`. `struct_value::{field, struct_value}` are the constructors of `Field` and `StructValue`. Contrary to the entry: `and` is on a `ui8` storage in all but 18 of its 49,414 calls, `eq` is mostly over two `DType`s and `cond` over arms of any type, and an operator with no algebra also takes a `!kgen.dtype`, an `i1`, and a literal. `operator::get` answers `None` only for the operators of W6.5b, which one arm names. | Each of them folds alike in both forms. What was measured is below. | W6.5 |
 | W6.5b | R3707 (landed 2026-12-26) | A string, literal, target, dtype, or memory operator folds only as a `ParamExpr`. Landed as `kgen::param::{dtype, string, target, memory, list}`, with `simd_splat`, `cast`, and the attributes over one literal in `literal` and `rebind` in `operator`. `operator::{get, rebuild}` return no `Option`. `variadic_to_array` is typed by its list's length, so `list::length`, a constructor of W6.5c, landed here. | `mojito-dialect` no longer calls `ParamContext::rebuild`. What was measured is below. | W6.5a |
 | W6.5c | R3708 (landed 2026-12-26) | A parameter node that is no operator is built canonical only as a `ParamExpr`. Landed as `kgen::param::{list, proposition, type_value}`, with `current_target` and `layout_query` in `target` and `construction` in `struct_value`. Contrary to the entry: a read of a tabulation's element binds its index through types, and most fixtures have one, so `list_get` and `elements` export that element through one private function until W6.8; and `list_tabulate`, `list_pointer_map`, `list_pointer_remove`, `type_expr`, `bind_shape_origins`, and `bind_value_origins`, which no entry named, move in W6.8 too. | Each builds alike in both forms. What was measured is below. | W6.5b |
-| W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5b |
+| W6.6 | R3543 (landed 2026-12-26) | A constant an op holds is read back as a `CtValue`. Landed as `FoldResult::Constant` and `FoldAdaptor`'s constants over a `ParamAttr`, and `fold::rules`, `scalar_truth`, `type_facts::{integer_constant, llvm_index_finding}`, and the passes over its `PayloadValue`. A rule computes with the parameter folds of `kgen::param::scalar`. `Constant::{closed, folded, function, index}` answer what a pass asked of a `Const`. Contrary to the entry: `read_only_memory` reads only a type, so its caller moved and it did not; and `Const` stays for the emitter, the elaborator, and the VM. | No pass exports a constant to fold an op. What was measured is below. | W6.2, W6.5b |
 | W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2 |
 | W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
@@ -1514,6 +1514,17 @@ package's checked syntax.
     `TypeParamAttr::get` unwraps a type that is only a parameter.
   - The run output of the 2,198 fixtures and the module `emit-mir` prints for
     460 of them are byte-identical.
+- What R3543 (W6.6) found, on 2026-12-26:
+  - `mojito-dialect` called `export_const` and `export_constant` 34 times
+    outside the tests, and calls them 11 times now. None of the 11 folds an op:
+    the replacer's are R3545 (W6.8)'s, a place's index R3544 (W6.7)'s, the
+    walker's, `symbol_uses`', and `inline_cost`'s R3555 (W6.18)'s, and an
+    atomic ordering's, which the LLVM lowering reads, R3563 (W6.26)'s.
+  - Two constants still do not fold where upstream's would: a scalar with a
+    `mojito.const_form` (R3093) and a lone `index` (R3716).
+  - The run output, the modules of `emit-mir` and `emit-dialect`, and the LLVM
+    text of 121 fixtures are byte-identical, as is what each of the 598 pass
+    cases prints. One compile takes the same time before and after, 0.55 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

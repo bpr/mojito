@@ -22,7 +22,7 @@ use mojito_types::types::Ty;
 use crate::attr_type_walker::attribute_parts;
 use crate::export::binary_operator;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
-use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lifecycle_rules::destroyed_by;
@@ -36,7 +36,6 @@ use crate::rewriter::{arguments, nested_ops, region_blocks, results};
 use crate::struct_reads::StructReads;
 use crate::transforms::lifecycle_calls::destroy_witness;
 use crate::types::{ExportContext, export_type};
-use crate::value::Const;
 
 /// The edges a pre-elaboration call-graph pass walks from the function op
 /// `function`, which `name` names: each callee `followed` accepts, once.
@@ -74,7 +73,7 @@ pub fn followed_callees(
             Some(call) => call.gap(ctx).map(|gap| gap.resolved),
             None => direct_callee(ctx, op),
         });
-        callees.extend(function_value(ctx, params, op)?);
+        callees.extend(function_value(ctx, op));
         for part in attribute_parts(ctx, params, op)? {
             lifted.value(&part);
         }
@@ -146,29 +145,12 @@ pub fn call_target(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
 
 /// The function whose closure `op` makes, or whose constant it
 /// materializes.
-///
-/// # Errors
-///
-/// A constant that does not export.
-pub fn function_value(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-) -> Result<Option<String>> {
+pub fn function_value(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
     if let Some(closure) = Operation::get_op::<ClosureMakeOp>(op, ctx) {
-        return Ok(closure.callee(ctx).map(|callee| callee.symbol));
+        return closure.callee(ctx).map(|callee| callee.symbol);
     }
-    let Some(constant) =
-        Operation::get_op::<ParamConstantOp>(op, ctx).and_then(|constant| constant.constant(ctx))
-    else {
-        return Ok(None);
-    };
-    Ok(match export_constant(ctx, params, &constant)? {
-        Const::Function(function) | Const::FunctionInstance { function, .. } => {
-            Some(function.to_string())
-        }
-        _ => None,
-    })
+    let constant = Operation::get_op::<ParamConstantOp>(op, ctx)?.constant(ctx)?;
+    constant.function(ctx).map(|(symbol, _)| symbol.to_string())
 }
 
 /// The values `op` defines: its results and its regions' entry arguments.

@@ -36,7 +36,6 @@ use pliron_llvm::ops::{AddrSpaceCastOp, AddressOfOp, StoreOp, UndefOp, ZeroOp};
 
 use mojito_dialect::hlcf::interfaces::op_name;
 use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp};
-use mojito_dialect::kgen::constant::export_constant;
 use mojito_dialect::kgen::memory::{GepIndex, StructGepOp};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_native::native::layout::{Layout, StructLayout};
@@ -163,8 +162,7 @@ impl AggregateSite<'_, '_> {
         };
         let index = Operation::get_op::<StructExtractOp>(self.op, ctx)
             .and_then(|extract| extract.index(ctx))
-            .and_then(|index| export_constant(ctx, self.pass.converter.params(), &index).ok())
-            .and_then(|index| index.index_attribute())
+            .and_then(|index| index.index(ctx))
             .and_then(|index| usize::try_from(index).ok())
             .filter(|index| *index < elements.len());
         let Some(index) = index else {

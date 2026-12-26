@@ -22,15 +22,15 @@
 //! `mojito.scalar_truth`.
 
 use mojito_common::literal::IntLiteral;
-use mojito_types::ct::{CtLane, CtValue, ScalarConversion};
+use mojito_types::param_expr::ParamOp;
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, kgen_simd_slots, simd_storage};
 
-use crate::fold::rules::ct_const;
-use crate::value::Const;
+use crate::kgen::param::scalar::lane_vector;
+use crate::kgen::param::value::PayloadValue;
 
 /// What the truth test of a value of type `operand` lowers to; `None` for a literal of a symbolic
 /// value, and for a type with no one-lane storage.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TruthLowering {
     /// A `Bool`'s test, whose `__bool__` returns `self`: a copy of the
     /// value itself.
@@ -45,7 +45,7 @@ pub enum TruthLowering {
     Compare {
         storage: Ty,
         in_storage: bool,
-        zero: Option<Const>,
+        zero: Option<PayloadValue>,
     },
 }
 
@@ -54,10 +54,9 @@ pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
     if operand.is_bool() {
         return Some(TruthLowering::Itself);
     }
-    if let Some(literal) = literal_value(operand) {
-        let CtValue::Bool(truth) = literal.folded_conversion(ScalarConversion::Bool)? else {
-            return None;
-        };
+    let literal = operand.int_literal_value().map(|value| !value.is_zero());
+    let literal = literal.or_else(|| operand.float_literal_value().map(|value| !value.is_zero()));
+    if let Some(truth) = literal {
         return Some(TruthLowering::Constant(truth));
     }
     let in_storage = kgen_simd_slots(operand.kind()).is_some();
@@ -71,14 +70,8 @@ pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
     };
     let zero = match dtype {
         SimdDtype::Known(dtype) => {
-            let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
-            Some(ct_const(
-                CtValue::Simd {
-                    dtype,
-                    lanes: vec![lane],
-                },
-                &storage,
-            )?)
+            let zero = PayloadValue::PopIntLiteral(zero_literal().to_string());
+            Some(lane_vector(ParamOp::IntLiteralConvert, &zero, dtype, 1)?)
         }
         SimdDtype::Expr(_) => None,
     };
@@ -92,15 +85,4 @@ pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
 /// The literal `Self(0)` materializes at a symbolic `dtype`.
 pub fn zero_literal() -> IntLiteral {
     IntLiteral::from(0)
-}
-
-/// The value a numeric literal type carries, `None` for any other type and
-/// for a literal of a symbolic value.
-fn literal_value(ty: &Ty) -> Option<CtValue> {
-    ty.int_literal_value()
-        .map(|value| CtValue::IntLiteral(value.clone()))
-        .or_else(|| {
-            ty.float_literal_value()
-                .map(|value| CtValue::FloatLiteral(value.clone()))
-        })
 }
