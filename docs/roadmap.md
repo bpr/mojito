@@ -1155,9 +1155,9 @@ entry names its slice there.
   `waist-w4c`, `waist-w4c-tests`, and `waist-w4d` tracks,
   and W5 the `waist-w5` track, so each loop run lands in a day.
 - W6 to W10 replace the checked program and its types with the dialects'
-  own, in 13 tracks, `waist-w6a` to `waist-w10b`. W6's backends and all of
-  W7 wait for the owner to approve crate edges (decision 10 of the plan). From
-  W9.18 on they need packages that hold ops (R3290).
+  own, in 13 tracks, `waist-w6a` to `waist-w10b`. The owner approved their
+  crate edges on 2026-12-25 (decision 10 of the plan). From W9.18 on they need
+  packages that hold ops (R3290).
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1628,13 +1628,12 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - Move the four functions R3539 (W6.2) left with them, and delete
     `mojito-ir`.
   - `mojito-dialect` gains a direct edge to `mojito-native-core`, which it
-    reaches through `mojito-ir` today.
+    reaches through `mojito-ir` today. The owner approved it on 2026-12-25
+    (decision 10 of the pivot plan).
   - Update the owners named in `docs/native-abi.md`, and the crate list of
     `AGENTS.md`.
   - Done when `mojito-native-core` names no `Ty` and `mojito-ir` is gone from
     the workspace.
-  - Waits on the owner's approval of the direct crate edge, which `AGENTS.md`
-    reserves (decision 10 of the pivot plan).
   - Depends on R3540 (W6.3), R3543 (W6.6), R3548 (W6.11).
   - Model: Opus, Not Planned.
 
@@ -1712,8 +1711,8 @@ copies.
     check, the emitter, and the elaborator.
   - Correct the entries of `waist-w7a`, `waist-w7b`, and `waist-w7c`.
   - Done when the checker holds the context the emitter builds in.
-  - Waits on the owner's approval of the crate edges of stages W7 and W9,
-    which `AGENTS.md` reserves (decision 10 of the pivot plan).
+  - The owner approved the crate edges of stages W7 and W9 on 2026-12-25
+    (decision 10 of the pivot plan).
   - Depends on R3565 (W6.28), R609 (one context reaches every phase that
     builds a type), R610 (a type has no part its identity ignores).
   - Model: Opus, Planned.

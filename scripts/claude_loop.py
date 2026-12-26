@@ -66,7 +66,9 @@ Pliron release, is never run, nor is any entry that depends on one. A session
 whose entry needs such an event adds that bullet, which counts as finishing
 the task for this run.
 `--track` and `--task` narrow the entries the run is for; their prerequisites
-still run first. `--only` runs exactly the named entries, in work order. `--start` and
+still run first. `--only` runs exactly the named entries, in work order. A named
+entry or track an earlier session already landed is skipped with a note, and one
+the roadmap never had is an error. `--start` and
 `--until` cut a range out of the work order as it stands at launch, and the run
 keeps to that range: an entry filed while it runs waits for a later run, even
 one that sorts inside the range.
@@ -221,6 +223,24 @@ def held_back(rm: roadmap.Roadmap, troubled) -> dict[str, set[str]]:
 
 def on_roadmap(task: Task) -> bool:
     return any(e.id == task.id and not e.checked for e in roadmap.parse().entries)
+
+
+def was_on_roadmap(text: str) -> bool:
+    """Whether a commit ever added or removed `text` in the roadmap."""
+    return bool(git("log", "-1", "--format=%h", f"-S{text}", "--", str(ROADMAP)))
+
+
+def still_listed(rm: roadmap.Roadmap, idents: list[str]) -> list[str]:
+    """The IDs of `idents` still on the roadmap, noting each that has landed
+    and exiting on one the roadmap never had."""
+    listed = []
+    for ident in idents:
+        ident = "R" + ident.upper().removeprefix("R")
+        if ident not in rm.by_id() and was_on_roadmap(f"**{ident} "):
+            print(f"claude_loop: {ident} has already landed; skipped", file=sys.stderr)
+        else:
+            listed.append(rm.find(ident).id)
+    return listed
 
 
 def waits(task: Task) -> bool:
@@ -783,9 +803,17 @@ def main() -> int:
     if not (args.list or args.dry_run or args.memory_max == "none"):
         enter_memory_scope(args.memory_max)
     rm = roadmap.parse()
+    if args.track and args.track not in {t.slug for t in rm.tracks} and was_on_roadmap(
+            f"Track: `{args.track}`"):
+        print(f"claude_loop: track {args.track} has already landed; nothing to run")
+        return 0
     rm.track_roots(args.track)  # exits when there is no such track
-    args.task = [rm.find(i).id for i in args.task or []]
-    args.only = [rm.find(i).id for i in args.only or []]
+    named = bool(args.task or args.only)
+    args.task = still_listed(rm, args.task or [])
+    args.only = still_listed(rm, args.only or [])
+    if named and not (args.task or args.only):
+        print("claude_loop: every named entry has already landed; nothing to run")
+        return 0
     args.start, args.until = (rm.find(i).id if i else None for i in (args.start, args.until))
     held = rm.waiting()
     for ident in [i for i in args.task + args.only if i in held]:

@@ -365,11 +365,11 @@ above `lit` (R3287, planned 2026-12-24).
     - Defining the types in `mojito-types`, on `pliron` alone, would avoid the
       move. It is rejected, since it puts the dialects' types outside the
       dialects.
-    - **These edges wait for the owner's approval**, as decision 6's did:
-      `mojito-dialect` to `mojito-native-core` (W6.24), and, asked together at
-      W7.1, `mojito-checker` to `mojito-dialect` and `pliron`,
-      `mojito-checked` to `mojito-dialect` (W7.2), `mojito-comptime` to
-      `mojito-dialect` (W7.19), and `mojito-checker` to `mojito-emit` (W9.1).
+    - **The owner approved these edges on 2026-12-25**, as decision 6's were:
+      `mojito-dialect` to `mojito-native-core` (W6.24), `mojito-checker` to
+      `mojito-dialect` and `pliron` (W7.1), `mojito-checked` to
+      `mojito-dialect` (W7.2), `mojito-comptime` to `mojito-dialect` (W7.19),
+      and `mojito-checker` to `mojito-emit` (W9.1).
 11. **The seam still moves up from the back** in W6 and W7. W6 ends the exports
     before W7 touches the checker. Starting with the checker would leave every
     reader below converting back.
@@ -1263,7 +1263,7 @@ package's checked syntax.
 | W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.20 |
 | W6.22 | R3559 | An instance is keyed by its parameters as Rust values. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.13, W6.21 |
 | W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22 |
-| W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11; waits on the owner's approval |
+| W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24 |
 | W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
@@ -1273,7 +1273,7 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W7.1 | R3566 | The checker sits below the dialects, where upstream's parser sits above them. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores); waits on the owner's approval |
+| W7.1 | R3566 | The checker sits below the dialects, where upstream's parser sits above them. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
 | W7.2 | R3567 | The checked facts sit below the dialects, so none can hold a dialect's type. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 | The checker has no wrapper over a dialect type. | Each query answers as `Ty`'s does over the types of the corpus's checked programs. | W7.2 |
 | W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
