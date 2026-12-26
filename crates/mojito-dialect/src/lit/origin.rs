@@ -17,6 +17,8 @@
 //! origin), so a round trip is exact: export rebuilds each node raw and
 //! canonicalizes nothing.
 
+use std::cmp::Ordering;
+
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::result::Result;
@@ -31,7 +33,8 @@ use mojito_types::origin::{
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
-use crate::kgen::param::{ParamKey, export_key, import_key};
+use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
+use crate::kgen::param::{ParamKey, export_key, import_key, order};
 use crate::types::{ExportContext, dyn_cast};
 
 /// One origin's node in a Pliron context. Equal keys of one context are
@@ -247,6 +250,14 @@ impl OriginMutSlot {
             None => Self::Expr(import_key(ctx, &mutability.mut_argument())?),
         })
     }
+
+    /// The mutability of a closed slot.
+    pub const fn known(&self) -> Option<bool> {
+        match self {
+            Self::Known(mutable) => Some(*mutable),
+            Self::Expr(_) => None,
+        }
+    }
 }
 
 /// The segments of `path` saved in `ctx`.
@@ -254,6 +265,157 @@ pub fn import_path(ctx: &Context, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>>
     path.iter()
         .map(|segment| PayloadSeg::import(ctx, segment))
         .collect()
+}
+
+/// The slot a reference as mutable as the `Bool`, or the `!kgen.scalar<bool>`
+/// storage of one, `mutability` holds: a known one, or a binder's read. `None`
+/// for any other parameter.
+pub fn reference_mutability(ctx: &Context, mutability: ParamKey) -> Option<OriginMutSlot> {
+    let read = as_bool(ctx, mutability);
+    truth(ctx, read)
+        .map(OriginMutSlot::Known)
+        .or_else(|| reads_binder(ctx, read).then_some(OriginMutSlot::Expr(read)))
+}
+
+/// `origin_of` a place whose reference is at `origin`: [`OriginPayload::OriginOf`]
+/// over an origin binder, and any other origin itself.
+pub fn origin_of(ctx: &Context, origin: OriginKey) -> OriginKey {
+    match origin.get(ctx) {
+        OriginPayload::Binder(id) => Uniqued::new(ctx, OriginPayload::OriginOf(*id)),
+        _ => origin,
+    }
+}
+
+/// `origin` cast to `mutability`, upstream's `MutCastOriginAttr::get`.
+///
+/// A cast of a cast is the outer cast of the base, a known cast to the
+/// mutability the origin already has is the origin itself, an untracked or
+/// unsafe-any origin takes the mutability, and an unbound slot stays unbound.
+pub fn mut_cast(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> OriginKey {
+    let operand = uncast(ctx, origin);
+    let known = mutability.known();
+    let ty = OriginType::get(ctx, mutability).into();
+    let node = match operand.get(ctx) {
+        OriginPayload::Unbound => return operand,
+        OriginPayload::Untracked(_) if known.is_some() => OriginPayload::Untracked(ty),
+        OriginPayload::Any(_) if known.is_some() => OriginPayload::Any(ty),
+        _ if known.is_some() && static_mutability(ctx, operand) == known => return operand,
+        _ => OriginPayload::MutCast { operand, ty },
+    };
+    Uniqued::new(ctx, node)
+}
+
+/// The union of `origins`, upstream's `OriginUnionAttr::get`.
+///
+/// Nested unions flatten, the members sort and lose their duplicates, and a
+/// member absorbs the elements projected from it. One member is that member.
+pub fn union(ctx: &Context, origins: impl IntoIterator<Item = OriginKey>) -> OriginKey {
+    let mut members = Vec::new();
+    for origin in origins {
+        match origin.get(ctx) {
+            OriginPayload::Union(inner) => members.extend(inner.iter().copied()),
+            _ => members.push(origin),
+        }
+    }
+    members.sort_by(|left, right| compare_members(ctx, *left, *right));
+    members.dedup_by(|left, right| compare_members(ctx, *left, *right).is_eq());
+    let element_base = |member: &OriginKey| match member.get(ctx) {
+        OriginPayload::Element { base, .. } => Some(*base),
+        _ => None,
+    };
+    let mut kept: Vec<OriginKey> = members
+        .iter()
+        .copied()
+        .filter(|member| {
+            !std::iter::successors(element_base(member), element_base).any(|base| {
+                members
+                    .iter()
+                    .any(|member| compare_members(ctx, *member, base).is_eq())
+            })
+        })
+        .collect();
+    if kept.len() == 1 {
+        kept.remove(0)
+    } else {
+        Uniqued::new(ctx, OriginPayload::Union(kept))
+    }
+}
+
+/// `base` one projection step further down, through unions and casts, the
+/// projection of `origin_of(o)` being `o`'s. `None` below a subtree and
+/// below an origin that names no tracked storage.
+pub fn projected(ctx: &Context, base: OriginKey, segment: &PayloadSeg) -> Option<OriginKey> {
+    match base.get(ctx) {
+        OriginPayload::OriginOf(id) => {
+            let binder = Uniqued::new(ctx, OriginPayload::Binder(*id));
+            projected(ctx, binder, segment)
+        }
+        OriginPayload::Union(members) => members
+            .iter()
+            .map(|member| projected(ctx, *member, segment))
+            .collect::<Option<Vec<_>>>()
+            .map(|members| union(ctx, members)),
+        OriginPayload::MutCast { operand, ty } => {
+            let mutability = dyn_cast::<OriginType>(ctx, *ty)?.0.clone();
+            projected(ctx, *operand, segment).map(|origin| mut_cast(ctx, origin, mutability))
+        }
+        OriginPayload::Subtree(_)
+        | OriginPayload::StaticRoot
+        | OriginPayload::Untracked(_)
+        | OriginPayload::Any(_)
+        | OriginPayload::Unbound => None,
+        _ if is_static(ctx, base) => None,
+        _ => Some(step(ctx, base, segment.clone())),
+    }
+}
+
+/// The mutability `origin` alone decides: a known cast's, `false` for the
+/// static origin, and an untracked or unsafe-any origin's. `None` where the
+/// storage it names, or a binder, decides it.
+pub fn static_mutability(ctx: &Context, origin: OriginKey) -> Option<bool> {
+    let ty = match origin.get(ctx) {
+        OriginPayload::MutCast { ty, .. }
+        | OriginPayload::Untracked(ty)
+        | OriginPayload::Any(ty) => *ty,
+        _ => return is_static(ctx, origin).then_some(false),
+    };
+    dyn_cast::<OriginType>(ctx, ty)?.0.known()
+}
+
+/// The origin and the mutability a pointer holding `origin` at `mutability`
+/// is spelled with.
+///
+/// A known cast is its operand at the cast's mutability, but for the static
+/// origin's, and a symbolic one its operand at `mutability`.
+///
+/// `None` for an origin no pointer holds, and for a mutability its origin
+/// contradicts ([`mojito_types::origin::Origin::canonical_pointer_parts`]).
+pub fn pointer_parts(
+    ctx: &Context,
+    origin: OriginKey,
+    mutability: OriginMutSlot,
+) -> Option<(OriginKey, OriginMutSlot)> {
+    if let OriginPayload::MutCast { operand, ty } = origin.get(ctx) {
+        let cast = dyn_cast::<OriginType>(ctx, *ty)?.0.clone();
+        return match cast {
+            OriginMutSlot::Known(_) if is_static(ctx, *operand) => Some((origin, cast)),
+            OriginMutSlot::Known(_) => pointer_parts(ctx, *operand, cast),
+            OriginMutSlot::Expr(_) => pointer_parts(ctx, *operand, mutability),
+        };
+    }
+    let own = static_mutability(ctx, origin);
+    match origin.get(ctx) {
+        OriginPayload::Unbound | OriginPayload::StaticRoot => None,
+        OriginPayload::OriginOf(id) => {
+            Some((Uniqued::new(ctx, OriginPayload::Binder(*id)), mutability))
+        }
+        _ if own.is_some() => (own == mutability.known()).then_some((origin, mutability)),
+        OriginPayload::Union(members) => members
+            .iter()
+            .all(|member| is_closed(ctx, *member))
+            .then_some((origin, mutability)),
+        _ => is_pointer_place(ctx, origin).then_some((origin, mutability)),
+    }
 }
 
 /// Whether a pointer under `origin` holds a loan on the storage it names,
@@ -474,6 +636,130 @@ fn uncast(ctx: &Context, origin: OriginKey) -> OriginKey {
     }
 }
 
+/// Whether `origin` is `StaticConstantOrigin`, the one field of the static
+/// root.
+fn is_static(ctx: &Context, origin: OriginKey) -> bool {
+    matches!(origin.get(ctx), OriginPayload::Field { base, .. }
+        if matches!(base.get(ctx), OriginPayload::StaticRoot))
+}
+
+/// `base` with the step `segment` applied.
+fn step(ctx: &Context, base: OriginKey, segment: PayloadSeg) -> OriginKey {
+    let node = match segment {
+        PayloadSeg::Field(name) => OriginPayload::Field { base, name },
+        PayloadSeg::AnyIndex => OriginPayload::AnyIndex(base),
+        PayloadSeg::Element(index) => OriginPayload::Element { base, index },
+        PayloadSeg::Interior(tag) => OriginPayload::Interior { base, tag },
+        PayloadSeg::Subtree => OriginPayload::Subtree(base),
+    };
+    Uniqued::new(ctx, node)
+}
+
+/// `origin` as its root and the steps below it, the static origin being a
+/// root.
+fn root_and_path(ctx: &Context, origin: OriginKey) -> (OriginKey, Vec<PayloadSeg>) {
+    let mut path = Vec::new();
+    let mut root = origin;
+    while !is_static(ctx, root) {
+        let (base, segment) = match root.get(ctx) {
+            OriginPayload::Field { base, name } => (*base, PayloadSeg::Field(name.clone())),
+            OriginPayload::Element { base, index } => (*base, PayloadSeg::Element(index.clone())),
+            OriginPayload::Interior { base, tag } => (*base, PayloadSeg::Interior(tag.clone())),
+            OriginPayload::Subtree(base) => (*base, PayloadSeg::Subtree),
+            OriginPayload::AnyIndex(base) => (*base, PayloadSeg::AnyIndex),
+            _ => break,
+        };
+        path.push(segment);
+        root = base;
+    }
+    path.reverse();
+    (root, path)
+}
+
+/// Whether `origin` is a place, a binder, or the receiver, or a projection of
+/// a binder or the receiver through interiors and elements alone, a subtree
+/// its last step.
+fn is_pointer_place(ctx: &Context, origin: OriginKey) -> bool {
+    let (root, path) = root_and_path(ctx, origin);
+    match root.get(ctx) {
+        OriginPayload::Local(_) => true,
+        OriginPayload::Binder(_) | OriginPayload::SelfRef => path
+            .strip_suffix(&[PayloadSeg::Subtree])
+            .unwrap_or(&path)
+            .iter()
+            .all(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Element(_))),
+        _ => false,
+    }
+}
+
+/// The order of two union members, as
+/// [`Origin::union`](mojito_types::origin::Origin::union) sorts them.
+fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    let (left, left_path) = root_and_path(ctx, left);
+    let (right, right_path) = root_and_path(ctx, right);
+    let rank = |root: OriginKey, path: &[PayloadSeg]| match root.get(ctx) {
+        OriginPayload::Local(_) => 1,
+        _ if !path.is_empty() => 8,
+        OriginPayload::Binder(_) => 0,
+        OriginPayload::Untracked(_) => 3,
+        OriginPayload::Union(_) => 4,
+        OriginPayload::SelfRef => 5,
+        OriginPayload::Unbound => 6,
+        OriginPayload::MutCast { .. } => 7,
+        OriginPayload::Any(_) => 9,
+        OriginPayload::OriginOf(_) => 10,
+        _ => 2,
+    };
+    let roots = || match (left.get(ctx), right.get(ctx)) {
+        (OriginPayload::Binder(left), OriginPayload::Binder(right))
+        | (OriginPayload::OriginOf(left), OriginPayload::OriginOf(right))
+        | (OriginPayload::Local(left), OriginPayload::Local(right)) => left.cmp(right),
+        (OriginPayload::Untracked(left), OriginPayload::Untracked(right))
+        | (OriginPayload::Any(left), OriginPayload::Any(right)) => {
+            compare_mutability(ctx, *left, *right)
+        }
+        (
+            OriginPayload::MutCast { operand: left, ty },
+            OriginPayload::MutCast {
+                operand: right,
+                ty: other,
+            },
+        ) => compare_members(ctx, *left, *right).then_with(|| compare_mutability(ctx, *ty, *other)),
+        (OriginPayload::Union(left), OriginPayload::Union(right)) => {
+            left.len().cmp(&right.len()).then_with(|| {
+                left.iter()
+                    .zip(right)
+                    .map(|(left, right)| compare_members(ctx, *left, *right))
+                    .find(|ordering| ordering.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
+        }
+        _ => rank(left, &[]).cmp(&rank(right, &[])),
+    };
+    rank(left, &left_path)
+        .cmp(&rank(right, &right_path))
+        .then_with(roots)
+        .then_with(|| order::compare_paths(ctx, &left_path, &right_path))
+}
+
+/// The order of the mutabilities two `!lit.origin<m>` types hold, a known one
+/// first.
+fn compare_mutability(ctx: &Context, left: TypeHandle, right: TypeHandle) -> Ordering {
+    let slot = |ty| dyn_cast::<OriginType>(ctx, ty).map(|ty| ty.0.clone());
+    match (slot(left), slot(right)) {
+        (Some(OriginMutSlot::Known(left)), Some(OriginMutSlot::Known(right))) => left.cmp(&right),
+        (Some(OriginMutSlot::Known(_)), _) => Ordering::Less,
+        (_, Some(OriginMutSlot::Known(_))) => Ordering::Greater,
+        (Some(OriginMutSlot::Expr(left)), Some(OriginMutSlot::Expr(right))) => {
+            order::compare(ctx, left, right)
+        }
+        _ => Ordering::Equal,
+    }
+}
+
 /// Whether a union member designates storage no call site substitutes: a
 /// place, or the static, an untracked, or an unsafe-any origin, under any
 /// cast.
@@ -527,14 +813,7 @@ fn extend(base: Origin, segment: OriginSeg) -> Origin {
 /// `base` with `path`'s steps applied in order, each a projection node.
 fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginKey> {
     path.iter().try_fold(base, |base, segment| {
-        let node = match PayloadSeg::import(ctx, segment)? {
-            PayloadSeg::Field(name) => OriginPayload::Field { base, name },
-            PayloadSeg::AnyIndex => OriginPayload::AnyIndex(base),
-            PayloadSeg::Element(index) => OriginPayload::Element { base, index },
-            PayloadSeg::Interior(tag) => OriginPayload::Interior { base, tag },
-            PayloadSeg::Subtree => OriginPayload::Subtree(base),
-        };
-        Ok(Uniqued::new(ctx, node))
+        Ok(step(ctx, base, PayloadSeg::import(ctx, segment)?))
     })
 }
 

@@ -1,8 +1,8 @@
 //! The canonicalizing constructors of a parameter list and of what reads one.
 //!
 //! A length is upstream's `ParamListSizeAttr::get`, an element its
-//! `ParamListGetAttr::get`, a concatenation its `ParamListConcatAttr::get`,
-//! and the array of a list its `VariadicToArrayAttr::get`.
+//! `ParamListGetAttr::get`, a tabulation its `ParamListTabulateAttr::get`, a
+//! concatenation its `ParamListConcatAttr::get`, and the array of a list its `VariadicToArrayAttr::get`.
 //!
 //! `mojito_types::param_expr::ParamContext` holds the check's copies, and a
 //! change to one goes in both.
@@ -26,15 +26,16 @@ use super::operator::{closed_value, get, node};
 use super::proposition::conforms;
 use super::scalar::integer_value;
 use super::struct_value::{apply, create, field};
-use super::type_value::{resolve, type_shape};
+use super::type_value::{resolve, type_expr, type_shape};
 use super::value::{PayloadValue, constant, constant_of, type_of};
 use super::{
-    ParamAttr, ParamKey, ParamPayload, PayloadNode, PayloadPackQuery, export_key, import_key, order,
+    ParamAttr, ParamKey, ParamPayload, PayloadNode, PayloadPackQuery, order, spelled_param,
 };
-use crate::kgen::types::{ParamListType, TypeType};
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
+use crate::kgen::types::{ParamListType, PointerType, TypeType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
-use crate::types::{ExportContext, dyn_cast, isa};
+use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 
 /// The length of the parameter list `list`, an `Int`.
 ///
@@ -265,6 +266,88 @@ pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey 
     }
 }
 
+/// The list of `count` elements, upstream's `ParamListTabulateAttr::get`: each
+/// is `element` with its scope's index bound to the position.
+///
+/// `tabulate(length(L), L[i])` is `L`, and a constant count of constants the
+/// constant list.
+pub fn tabulate(ctx: &Context, count: ParamKey, element: ParamKey) -> Result<ParamKey, ParamError> {
+    if !is_index(ctx, count) {
+        return Err(ParamError::TypeMismatch {
+            operation: "parameter list tabulation".to_string(),
+            expected: "an Int element count".to_string(),
+            found: spelled(ctx, count.get(ctx).ty),
+        });
+    }
+    if let PayloadNode::ListGet { list, index } = &element.get(ctx).node
+        && order::same(ctx, *index, tabulate_index(ctx))
+        && raised(ctx, *list, 1).is_ok_and(|raised| raised == *list)
+        && length(ctx, *list).is_ok_and(|length| order::same(ctx, length, count))
+    {
+        return Ok(*list);
+    }
+    let list = tabulation(ctx, count, element);
+    let constants = elements(ctx, list)?.and_then(|elements| {
+        elements
+            .iter()
+            .map(|element| element.get(ctx).node.as_constant().cloned())
+            .collect::<Option<Vec<_>>>()
+    });
+    constants.map_or(Ok(list), |values| {
+        constant_of(ctx, PayloadValue::Tuple(values))
+    })
+}
+
+/// The list `list` reversed, upstream's `TypeList.reverse`: a tabulation
+/// whose element `i` is `list[length - 1 - i]`.
+pub fn reverse(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
+    let length = length(ctx, list)?;
+    let minus_one = constant_of(ctx, PayloadValue::Int(-1))?;
+    let backward = get(ctx, ParamOp::Mul, &[tabulate_index(ctx), minus_one])?;
+    let last = raised(ctx, length, 1)?;
+    let index = get(ctx, ParamOp::Add, &[last, minus_one, backward])?;
+    let element = list_get(ctx, raised(ctx, list, 1)?, index, None)?;
+    tabulate(ctx, length, element)
+}
+
+/// KGEN's `variadic_ptr_map` at `address_space`: the list of `!kgen.pointer`s
+/// to `list`'s types.
+pub fn pointer_map(
+    ctx: &Context,
+    list: ParamKey,
+    address_space: PayloadAddressSpace,
+) -> Result<ParamKey, ParamError> {
+    let length = length(ctx, list)?;
+    let element = list_get(ctx, raised(ctx, list, 1)?, tabulate_index(ctx), None)?;
+    let pointer = PointerType::get(ctx, resolve(ctx, element), address_space).into();
+    let pointer = type_shape(ctx, pointer, TypeType::get(ctx).into());
+    tabulate(ctx, length, pointer)
+}
+
+/// KGEN's `variadic_ptrremove_map`: the pointees of a list of
+/// `!kgen.pointer` types, through the element of a tabulation of pointers, so
+/// it undoes [`pointer_map`] while the list is still a parameter.
+pub fn pointer_remove(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
+    let not_pointers = || ParamError::TypeMismatch {
+        operation: "variadic_ptrremove_map".to_string(),
+        expected: "a list of `!kgen.pointer` types".to_string(),
+        found: spelled_param(ctx, list),
+    };
+    if let PayloadNode::ListTabulate { count, element } = &list.get(ctx).node {
+        let pointee = pointee(ctx, *element).ok_or_else(not_pointers)?;
+        return tabulate(ctx, *count, type_expr(ctx, pointee));
+    }
+    let pointees = elements(ctx, list)?
+        .and_then(|elements| {
+            elements
+                .into_iter()
+                .map(|element| pointee(ctx, element))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(not_pointers)?;
+    Ok(type_list(ctx, &pointees))
+}
+
 /// The elements of `lists` in order.
 ///
 /// Nested concatenations flatten, empty constants drop, and adjacent
@@ -370,9 +453,8 @@ pub fn type_list(ctx: &Context, elements: &[TypeHandle]) -> ParamKey {
     }
     let int = closed_type(ctx, &Ty::int());
     let count = constant(ctx, int, PayloadValue::Int(elements.len() as i64));
-    let node = PayloadNode::IndexRef { depth: 0, index: 0 };
-    let index = Uniqued::new(ctx, ParamPayload { ty: int, node });
-    tabulation(ctx, count, open_select(ctx, elements, index, kind))
+    let element = open_select(ctx, elements, tabulate_index(ctx), kind);
+    tabulation(ctx, count, element)
 }
 
 /// The parameter list of a value pack's `elements`, upstream's one
@@ -424,6 +506,26 @@ pub fn pack_query(ctx: &Context, pack: ParamKey, query: PayloadPackQuery) -> Par
     let ty = closed_type(ctx, &ty);
     let node = PayloadNode::PackQuery { pack, query };
     Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
+pub(crate) fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
+    let count = field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?;
+    let storage = get(ctx, ParamOp::CastFromBuiltin, &[count])?;
+    create(ctx, IntDomain::Int, storage, None)
+}
+
+/// The size slot of a `!pop.array` holding the `index` `size`: a count once
+/// it is closed.
+pub(crate) fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamError> {
+    let known = closed_value(ctx, size)
+        .and_then(|closed| closed.get(ctx).node.as_constant().and_then(integer_value));
+    match known.and_then(|known| known.to_i64()) {
+        Some(known) => u64::try_from(known)
+            .map(ArraySizeSlot::Known)
+            .map_err(|_| ParamError::NotConstant(format!("a negative array size {known}"))),
+        None => Ok(ArraySizeSlot::Expr(size)),
+    }
 }
 
 /// The integer the constant `key` is.
@@ -490,17 +592,22 @@ fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
 }
 
 /// The element `element` of a tabulation at `index`.
-///
-/// The index is bound through the types the element holds, which only the
-/// check's copy replaces in, so the element is exported.
 fn tabulated(ctx: &Context, element: ParamKey, index: ParamKey) -> Result<ParamKey, ParamError> {
-    let params = ExportContext::default();
-    let unsupported = |error: pliron::result::Error| ParamError::Unsupported(error.to_string());
-    let exported = |key| export_key(ctx, &params, key).map_err(unsupported);
-    let bound = params
-        .params
-        .tabulate_element(&exported(element)?, &exported(index)?)?;
-    import_key(ctx, &bound).map_err(unsupported)
+    let mut bindings = ParameterEvaluator::new();
+    bindings.append_index_binding(vec![Some(index)]);
+    bindings.rebound_param(ctx, element)
+}
+
+/// The type the element `element` of a list of `!kgen.pointer`s points to.
+fn pointee(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
+    dyn_cast::<PointerType>(ctx, resolve(ctx, element)).map(|pointer| pointer.element)
+}
+
+/// The index of a tabulation's own scope, which its element is a function of.
+fn tabulate_index(ctx: &Context) -> ParamKey {
+    let ty = closed_type(ctx, &Ty::int());
+    let node = PayloadNode::IndexRef { depth: 0, index: 0 };
+    Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
 /// The list of `count` elements, each `element` at its index, typed by the
@@ -572,13 +679,6 @@ fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     })
 }
 
-/// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
-fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
-    let count = field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?;
-    let storage = get(ctx, ParamOp::CastFromBuiltin, &[count])?;
-    create(ctx, IntDomain::Int, storage, None)
-}
-
 /// The types of the list `list`, when each is known.
 fn known_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
     let payload = list.get(ctx);
@@ -607,17 +707,4 @@ fn conforms_each(
         .map(|ty| conforms(ctx, type_shape(ctx, *ty, kind), trait_name))
         .reduce(|left, right| get(ctx, ParamOp::BoolAnd, &[left?, right?]))
         .unwrap_or_else(|| Ok(bool_constant(ctx, BoolDomain::Bool, true)))
-}
-
-/// The size slot of a `!pop.array` holding the `index` `size`: a count once
-/// it is closed.
-fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamError> {
-    let known = closed_value(ctx, size)
-        .and_then(|closed| closed.get(ctx).node.as_constant().and_then(integer_value));
-    match known.and_then(|known| known.to_i64()) {
-        Some(known) => u64::try_from(known)
-            .map(ArraySizeSlot::Known)
-            .map_err(|_| ParamError::NotConstant(format!("a negative array size {known}"))),
-        None => Ok(ArraySizeSlot::Expr(size)),
-    }
 }

@@ -15,11 +15,14 @@
 //!
 //! Each node is built and folded over keys by the constructor of its kind:
 //! [`operator`] an operator, [`struct_value`] a struct's field and a struct
-//! value, [`list`] a parameter list and what reads one,
-//! [`proposition`] a proposition, [`type_value`] a type and what reads one,
-//! and [`target`] what reads the compilation. [`order`] compares two keys.
-//! Tabulating a list, binding a generator's parameters, and replacement stay
-//! with [`ParamContext`](mojito_types::param_expr::ParamContext).
+//! value, [`list`] a parameter list and what reads one, [`generator`] a
+//! generator's application, [`proposition`] a proposition, [`type_value`] a
+//! type and what reads one, and [`target`] what reads the compilation.
+//! [`conversion`] types a constant by its declaration, and [`order`] compares
+//! two keys. A parameter is replaced by
+//! [`parameter_evaluator`](crate::kgen::parameter_evaluator), and the queries
+//! the elaborator answers stay with
+//! [`ParamContext`](mojito_types::param_expr::ParamContext).
 //! Import saves the node as it is; export rebuilds it raw
 //! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
 //! and folds nothing.
@@ -30,6 +33,7 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
     pliron_attr,
 };
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
@@ -50,8 +54,10 @@ use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 pub mod boolean;
 pub mod comparison;
+pub mod conversion;
 pub mod domain;
 pub mod dtype;
+pub mod generator;
 pub mod list;
 pub mod literal;
 pub mod memory;
@@ -578,6 +584,14 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
 /// rather than given another identity.
 pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<ParamExpr> {
     export_key(ctx, params, attr.0)
+}
+
+/// `key` as a diagnostic spells it.
+pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
+    export_key(ctx, &ExportContext::default(), key).map_or_else(
+        |_| ParamAttr(key).disp(ctx).to_string(),
+        |key| key.to_string(),
+    )
 }
 
 pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {

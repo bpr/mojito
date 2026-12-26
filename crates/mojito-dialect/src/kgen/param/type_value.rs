@@ -1,8 +1,8 @@
 //! A type as a parameter, upstream's `TypeParamAttr::get`, the type a
 //! parameter denotes, and the queries over a type the elaborator answers.
 //!
-//! `mojito_types::param_expr::ParamContext::{type_shape_as, reflect_query,
-//! type_member}` and `mojito_types::types::DependentType::resolve` are the
+//! `mojito_types::param_expr::ParamContext::{type_shape_as, type_expr,
+//! reflect_query, type_member}` and `mojito_types::types::DependentType::resolve` are the
 //! check's copies, and a change to one goes in both.
 
 use pliron::context::Context;
@@ -16,6 +16,7 @@ use super::value::{PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::lit::types::TraitType;
+use crate::types::dyn_cast;
 
 /// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait:
 /// a constant once `ty` is closed, and a shape while it has a free
@@ -38,6 +39,15 @@ pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
             TraitType::get(ctx, traits.clone()).into()
         }
         _ => ParamType::get(ctx, ParamTypeBody::Expr(key)).into(),
+    }
+}
+
+/// The parameter whose type value `ty` is, the inverse of [`resolve`]: a
+/// `!kgen.param`'s own, and any other type's [`type_shape`].
+pub fn type_expr(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    match dyn_cast::<ParamType>(ctx, ty).as_deref() {
+        Some(ParamType(ParamTypeBody::Expr(key))) => *key,
+        _ => type_shape(ctx, ty, TypeType::get(ctx).into()),
     }
 }
 

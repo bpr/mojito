@@ -1,0 +1,214 @@
+//! The canonical application of a struct to its parameter arguments.
+//!
+//! Upstream reads a closed slot of a type's attribute as its constant, so
+//! `Int`, `Scalar[DType.int]`, and `SIMD[DType.int, SIMDLength(1)]` are one
+//! type. [`application`] folds the slots of a `SIMD`, a `Pointer`, and a
+//! literal's type so, and [`dtype_slot`], [`width_slot`], and
+//! [`address_space_slot`] fold those of the storage types.
+//!
+//! `mojito_types::types::Ty::new` is the check's copy, and a change to one
+//! goes in both.
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
+use mojito_types::ct::CtValue;
+use mojito_types::param_expr::ParamError;
+use mojito_types::param_expr::domain::BoolDomain;
+use mojito_types::types::{
+    ADDRESS_SPACE_VALUE_FIELD, address_space_value, dtype_value, simd_length_ty, simd_length_value,
+};
+
+use super::origin::{is_symbolic_cast, pointer_parts, reference_mutability};
+use super::types::{OriginMutSlot, StructType};
+use crate::kgen::param::boolean::bool_constant;
+use crate::kgen::param::domain::{
+    closed_type, dtype_value as dtype_of_value, is_simd_length, is_struct, spelled,
+};
+use crate::kgen::param::list::lane_count;
+use crate::kgen::param::operator::closed_value;
+use crate::kgen::param::scalar::integer_value;
+use crate::kgen::param::struct_value::field;
+use crate::kgen::param::value::{PayloadValue, constant_of, import_value, spelled_value};
+use crate::kgen::param::{ParamKey, PayloadNode};
+use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
+
+/// The struct `symbol` applied to `args`.
+///
+/// A `SIMD`'s known dtype and width, a literal's known value, and a
+/// `Pointer`'s mutability, origin, and address space are the ones its values
+/// alone spell. Any other application, one with a slot of another shape among
+/// them, holds its arguments as they are.
+pub fn application(ctx: &Context, symbol: &str, args: Vec<PayloadTyArg>) -> TypeHandle {
+    let canonical = if symbol == LangItem::Simd.linked() {
+        vector_arguments(ctx, &args)
+    } else if symbol == LangItem::Pointer.linked() {
+        pointer_arguments(ctx, &args)
+    } else {
+        literal_argument(ctx, symbol, &args)
+    };
+    StructType::get(ctx, symbol.to_string(), canonical.unwrap_or(args)).into()
+}
+
+/// The slot holding the `DType` value `dtype`, known once it is constant.
+pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, ParamError> {
+    let payload = dtype.get(ctx);
+    let mismatch = |found| ParamError::TypeMismatch {
+        operation: format!("{} element type", LangItem::Simd.name()),
+        expected: LangItem::DType.name().to_string(),
+        found,
+    };
+    match payload.node.as_constant() {
+        Some(value) => dtype_of_value(value)
+            .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
+            .ok_or_else(|| mismatch(spelled_value(ctx, value))),
+        None => Ok(SimdDtypeSlot::Expr(dtype)),
+    }
+}
+
+/// The slot holding the `SIMDLength` value `length`, known once its lane
+/// count is closed.
+pub fn width_slot(ctx: &Context, length: ParamKey) -> Result<SimdWidthSlot, ParamError> {
+    let ty = length.get(ctx).ty;
+    if !is_simd_length(ctx, ty) {
+        return Err(ParamError::TypeMismatch {
+            operation: format!("{} width", LangItem::Simd.name()),
+            expected: LangItem::SimdLength.name().to_string(),
+            found: spelled(ctx, ty),
+        });
+    }
+    Ok(known_count(ctx, lane_count(ctx, length)?)
+        .map_or(SimdWidthSlot::Expr(length), SimdWidthSlot::Known))
+}
+
+/// The slot holding the `AddressSpace` value `space`, known once its index is
+/// closed.
+pub fn address_space_slot(
+    ctx: &Context,
+    space: ParamKey,
+) -> Result<PayloadAddressSpace, ParamError> {
+    let ty = space.get(ctx).ty;
+    if !is_struct(ctx, ty, LangItem::AddressSpace) {
+        return Err(ParamError::TypeMismatch {
+            operation: "pointer address space".to_string(),
+            expected: LangItem::AddressSpace.name().to_string(),
+            found: spelled(ctx, ty),
+        });
+    }
+    let length_ty = closed_type(ctx, &simd_length_ty());
+    let known = field(ctx, space, ADDRESS_SPACE_VALUE_FIELD, length_ty)
+        .and_then(|index| match known_count(ctx, index) {
+            Some(_) => Ok(index),
+            None => lane_count(ctx, index),
+        })
+        .ok()
+        .and_then(|index| u32::try_from(known_count(ctx, index)?).ok());
+    Ok(known.map_or(PayloadAddressSpace::Expr(space), PayloadAddressSpace::Known))
+}
+
+/// The arguments of `SIMD[dtype, length]`, each known slot the constant its
+/// value alone types.
+fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
+    let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = args else {
+        return None;
+    };
+    let symbolic = dtype.get(ctx).node.as_constant().is_none();
+    if symbolic && !is_struct(ctx, dtype.get(ctx).ty, LangItem::DType) {
+        return None;
+    }
+    let dtype = match dtype_slot(ctx, *dtype).ok()? {
+        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, known)?,
+        _ => *dtype,
+    };
+    let length = match width_slot(ctx, *length).ok()? {
+        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(lanes))?,
+        SimdWidthSlot::Expr(length) => length,
+    };
+    Some(vec![PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)])
+}
+
+/// The arguments of `Pointer[mut, element, origin, address_space]` in the form
+/// every pointer to `element` with its provenance has.
+///
+/// `None` for a `mut` that is neither known nor a binder's read, for a
+/// binder's over a symbolic cast, whose own mutability the application keeps
+/// until it folds, and for an origin no pointer holds.
+fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
+    let [
+        PayloadTyArg::Val(mutability),
+        element @ PayloadTyArg::Ty(_),
+        PayloadTyArg::Origin { origin, .. },
+        PayloadTyArg::Val(space),
+    ] = args
+    else {
+        return None;
+    };
+    let mutability = reference_mutability(ctx, *mutability)?;
+    if mutability.known().is_none() && is_symbolic_cast(ctx, *origin) {
+        return None;
+    }
+    let (origin, mutability) = pointer_parts(ctx, *origin, mutability)?;
+    let space = match address_space_slot(ctx, *space).ok()? {
+        PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(known))?,
+        PayloadAddressSpace::Expr(space) => space,
+    };
+    let mutability = match mutability {
+        OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
+        OriginMutSlot::Expr(read) => read,
+    };
+    Some(vec![
+        PayloadTyArg::Val(mutability),
+        element.clone(),
+        PayloadTyArg::Origin {
+            origin,
+            kind: PayloadOriginKind::Origin,
+        },
+        PayloadTyArg::Val(space),
+    ])
+}
+
+/// The known `value` argument of a string's or a number's literal type, as its
+/// value alone types it.
+fn literal_argument(
+    ctx: &Context,
+    symbol: &str,
+    args: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
+    let [PayloadTyArg::Val(slot)] = args else {
+        return None;
+    };
+    let PayloadNode::Constant(value) = &slot.get(ctx).node else {
+        return None;
+    };
+    let literal = match value {
+        PayloadValue::KgenString(_) => LangItem::StringLiteral,
+        PayloadValue::PopIntLiteral(_) => LangItem::IntLiteral,
+        PayloadValue::PopFloatLiteral(_) => LangItem::FloatLiteral,
+        _ => return None,
+    };
+    if symbol != literal.linked() {
+        return None;
+    }
+    constant_of(ctx, value.clone())
+        .ok()
+        .map(|slot| vec![PayloadTyArg::Val(slot)])
+}
+
+fn dtype_constant(ctx: &Context, dtype: Dtype) -> Option<ParamKey> {
+    closed(ctx, &dtype_value(dtype))
+}
+
+/// The constant the closed `value` is, typed by itself.
+fn closed(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
+    constant_of(ctx, import_value(ctx, value).ok()?).ok()
+}
+
+/// The integer a closed count is, that of an operator kept unfolded
+/// (`4 // 2`) among them.
+fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
+    let closed = closed_value(ctx, count)?;
+    integer_value(closed.get(ctx).node.as_constant()?)?.to_i64()
+}

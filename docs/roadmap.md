@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3717**.
+Next free ID: **R3720**.
 
 ## Ordered Work
 
@@ -1323,23 +1323,46 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3545 A parameter is replaced in a type by exporting the type**
+- [ ] **R3717 An inlined call's parameters are replaced by exporting each type**
 
-  Slice W6.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Write upstream's `ParameterReplacer` over handles and attributes, on the
-    walkers in `attr_type_walker.rs` and `attr_type_replacer.rs`.
-  - It takes the replacing half of the `instantiation` module
-    (`Instantiation::instantiate` and its siblings).
-  - `attr_type_replacer.rs` replaces through 9 exports of its own.
-  - The folds of `ParamContext` that replace move with it: `tabulate_element`,
-    `list_tabulate`, `list_reverse`, `list_pointer_map`,
-    `list_pointer_remove`, `type_expr`, `bind_params`, `bind_shape_origins`,
-    `bind_value_origins`, and `shift`. So do the `answer_*` queries,
-    upstream's `evaluateWithContext`.
-  - `tabulated` of `kgen/param/list.rs` exports a tabulation's element to bind
-    its index. It exports nothing when this entry is done.
-  - Done when no pass substitutes through a `Ty`.
-  - Depends on R3543 (W6.6), R3544 (W6.7).
+  Slice W6.8b of `docs/pliron-backend-pivot-plan.md`.
+  - `attr_type_replacer.rs` replaces through 9 exports. Its trait `Replacement`
+    takes handles instead, for both implementations, over the replacer of
+    W6.8 (`kgen::parameter_replacer`).
+  - `Instantiation` binds a `kgen::parameter_evaluator::ParameterEvaluator`.
+    Its other steps move too: `defer_mutability_reads`,
+    `settle_symbolic_cast_pointers`, `bind_origin_params`, `SelectedShapes`,
+    and `ClosedProjections`.
+  - `ClosedProjections` asks `Declarations::associated_type`. Write that over
+    `KgenModule::lookup_struct` and the struct's `lit.alias_decl`s.
+  - `StorageBinders` of `mojito-emit` imports its bindings for
+    `replace_generator`. Its `Ty` half stays for `declare::nested` until R3551
+    (W6.14).
+  - `argument_ty` of `verify_parameters.rs` replaces through a `Ty` too.
+  - Delete `instantiate_alternatives`, `instantiate_lane_mask`, and
+    `instantiate_sequence`, which have no caller.
+  - Done when `attr_type_replacer.rs` exports nothing and no `instantiate*`
+    function takes a `Ty`.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3718 A query in a parameter is answered over a `ParamExpr`**
+
+  Slice W6.8c of `docs/pliron-backend-pivot-plan.md`.
+  - Give the evaluator of W6.8 upstream's `ParameterEvaluationContext`, asked as
+    `evaluateWithContext` asks it.
+  - It takes the folds of `ParamContext`: `evaluate`, `fold`,
+    `answer_reflections`, `answer_conformances`, `answer_propositions`,
+    `answer_type_conformances`, `answer_type_members`, `expand_type_members`,
+    `answer_builtin_applications`, `answer_applications`, and `answer_queries`.
+  - Upstream replaces only the arm of a `cond` that is taken, and stops a chain
+    of propositions at the first false one. Probe whether a program can see the
+    difference before changing both copies.
+  - The elaborator asks it from R3558 (W6.21), and the checker from R3583
+    (W7.18).
+  - Done when each query has a handle form that agrees with the check's over the
+    corpus.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3704 A rule that classifies a struct type reads the struct from
@@ -1352,7 +1375,7 @@ has one type.
     `struct_gep_fields`, `struct_instance`, `field_position`,
     `field_types_in`, and the private ones they call.
   - Write them over a type handle and `KgenModule`. A field at a type's
-    arguments goes through the replacer of R3545 (W6.8).
+    arguments goes through `kgen::parameter_evaluator::ParameterEvaluator`.
   - The emitter, the elaborator, and the backends keep the methods until their
     own entries. A change to one copy goes in both until then.
   - Sites under `transforms/`: `trivial_types.rs`, `inline_cost.rs` (5),
@@ -1367,7 +1390,7 @@ has one type.
     `mojito/aggregate.rs`, `read_only_memory.rs`, and `value_set.rs`. A file
     whose own entry is in `waist-w6b` may keep the call until then.
   - Done when no file under `transforms/` asks `Declarations` about a type.
-  - Depends on R3541 (W6.4), R3545 (W6.8).
+  - Depends on R3541 (W6.4).
   - Model: Opus, Planned.
 
 ### Dialect Types Below The Check: Rules And Verifiers
@@ -1423,18 +1446,21 @@ holds the stage's rules.
     Its `reference_depth` and `call_bindings`' become one.
   - `owned_in_memory` still takes a `Ty` until R3561 (W6.24). Ask it at one
     place, which exports.
+  - `callable_contract` substitutes a signature's parameters through a walk of
+    its own, its values by name. That becomes the `ParameterEvaluator`'s, bound
+    by identity.
   - Done when no other function of the four takes or returns a `Ty`.
-  - Depends on R3541 (W6.4), R3545 (W6.8), R3546 (W6.9).
+  - Depends on R3541 (W6.4), R3546 (W6.9).
   - Model: Opus, Not Planned.
 
 - [ ] **R3549 The rules for instantiating and inlining a call take a `Ty`**
 
   Slice W6.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: what R3545 (W6.8) left of `instantiation`,
+  - Modules: what R3717 (W6.8b) left of `instantiation`,
     `replace_abstract_self`, `splice`, `binder_scopes`, `inline_cost`, and
     `symbol_table`.
   - Done when no function of them takes or returns a `Ty`.
-  - Depends on R3548 (W6.11).
+  - Depends on R3717 (W6.8b), R3548 (W6.11).
   - Model: Opus, Not Planned.
 
 - [ ] **R3550 The rules for the parameters a callee reads take a `Ty`**
@@ -1558,7 +1584,7 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     policy (invariant 6).
   - Done when every symbol of the corpus's modules mangles alike both ways,
     and the elaborator calls only the handle form.
-  - Depends on R3545 (W6.8).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3557 The elaborator matches and infers parameters over `Ty`**
@@ -1573,10 +1599,10 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 - [ ] **R3558 The elaborator substitutes an instance's parameters over `Ty`**
 
   Slice W6.21 of `docs/pliron-backend-pivot-plan.md`.
-  - `mono/substitute.rs` (1,120 lines) becomes calls of R3545 (W6.8)'s
-    replacer. `mono/symbolic.rs` and `mono/availability.rs` move with it.
+  - `mono/substitute.rs` (1,120 lines) becomes calls of the
+    `ParameterEvaluator`. `mono/symbolic.rs` and `mono/availability.rs` move with it.
   - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
-  - Depends on R3557 (W6.20).
+  - Depends on R3718 (W6.8c), R3557 (W6.20).
   - Model: Opus, Not Planned.
 
 - [ ] **R3559 An instance is keyed by its parameters as Rust values**
@@ -5173,6 +5199,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `SIMD.__mul__`: expected `SIMD[dtype, length]`, found `SIMDLength`";
     the pin prints `8`.
   - Found while landing R1687 (2026-11-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3719 A module `comptime` alias cannot be annotated with a type naming its
+  own parameters**
+
+  `comptime mk[n: Int, m: Int]: S[n] = S[n](m)` is rejected, where the pin
+  accepts it. The same declaration as a struct's member runs.
+  - `Checker::check_generic_comptime_alias` (`checker/statements.rs`) resolves
+    the annotation through `ct_member_req_from_anno` before it brings the
+    alias's parameters into scope.
+  - Probe: `comptime v = mk[3, 4]` stops with "Undefined variable 'n'", as do a
+    partial binding `mk[3, _]` at module scope and `mk[Self.a, _]` in a struct.
+    The pin builds the `S[3]`.
+  - Probe: `comptime g[T: Copyable, x: Int]: Optional[T] = None` stops with "not
+    a compile-time Int constant: T"; the pin's `Bool(g[Int, 2])` is `False`.
+  - Found while landing R3545 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

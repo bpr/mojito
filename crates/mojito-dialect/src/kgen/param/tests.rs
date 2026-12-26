@@ -2206,3 +2206,5 @@ fn integer_operators_are_canonical_on_the_attribute() {
         (ParamOp::Div, &[n, int(0)][..])
     );
 }
+
+mod replacement;

@@ -264,6 +264,17 @@ pub fn is_list_of(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
         .all(|member| same_kind(ctx, *member, list.0) || is_unresolved_struct(ctx, *member, list.0))
 }
 
+/// Whether `found`, a frozen struct's type, names the template `declared`
+/// applies.
+pub fn is_unresolved_struct(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, found)
+        .zip(dyn_cast::<StructType>(ctx, declared))
+        .is_some_and(|(found, declared)| {
+            let pointer = found.symbol == LangItem::Pointer.linked() && !found.args.is_empty();
+            !pointer && struct_template(&found.symbol) == struct_template(&declared.symbol)
+        })
+}
+
 /// Whether `ty` is a trait composition, or a parameter whose value is one.
 pub fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
     if isa::<TraitType>(ctx, ty) {
@@ -299,6 +310,14 @@ pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn has_free_parameters(ctx: &Context, ty: TypeHandle) -> bool {
     export_type(ctx, &ExportContext::default(), ty)
         .is_ok_and(|ty| mojito_types::types::has_free_parameters(&ty))
+}
+
+/// Whether a type binder types a value of the type `ty`, at any depth: a bare
+/// `T`, or one inside a callable's signature, as
+/// [`MetaTy::has_free_parameters`](mojito_types::param_expr::MetaTy::has_free_parameters)
+/// asks it.
+pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
+    export_meta(ctx, &ExportContext::default(), ty).is_ok_and(|meta| meta.has_free_parameters())
 }
 
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values
@@ -358,17 +377,6 @@ pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
     dyn_cast::<StructType>(ctx, ty)
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
-}
-
-/// Whether `found`, a frozen struct's type, names the template `declared`
-/// applies.
-fn is_unresolved_struct(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
-    dyn_cast::<StructType>(ctx, found)
-        .zip(dyn_cast::<StructType>(ctx, declared))
-        .is_some_and(|(found, declared)| {
-            let pointer = found.symbol == LangItem::Pointer.linked() && !found.args.is_empty();
-            !pointer && struct_template(&found.symbol) == struct_template(&declared.symbol)
-        })
 }
 
 fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {

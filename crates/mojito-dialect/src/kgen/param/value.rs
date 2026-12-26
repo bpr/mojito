@@ -21,13 +21,13 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
-use mojito_types::param_expr::{MetaTy, ParamError};
+use mojito_types::param_expr::ParamError;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     GeneratorTy, Ty, TyKind, canonical_simd_ty, ct_value_is_symbolic, is_nominal_instance,
 };
 
-use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, import_key, import_meta};
+use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
 use crate::kgen::memory::is_parametric;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
 use crate::lit::types::{MetaType, StructType, TraitType};
@@ -755,24 +755,24 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
             let size = ArraySizeSlot::Known(elements.len() as u64);
             ArrayType::get(ctx, size, *element).into()
         }
-        // The value's type names its own binders and its type's the
-        // positional ones, a renaming `Ty::generator` alone does.
-        PayloadValue::Generator { .. } => {
-            let value = export_value(ctx, &ExportContext::default(), value)?;
-            import_meta(ctx, &MetaTy::of_value(&value))?
-        }
+        // The value holds its parameters as declared, and its type owns them
+        // by position.
+        PayloadValue::Generator { ty, .. } => match generator::signature_of(ctx, *ty) {
+            Some(signature) => generator::generator_type(ctx, signature),
+            None => return input_err_noloc!("`{}` is no generator type", ty.disp(ctx)),
+        },
     })
 }
 
 /// The constant `value` of the type `ty`.
-pub(super) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     let node = PayloadNode::Constant(value);
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
 /// The constant `value`, typed by [`type_of`]. One that names a parameter
 /// is refused, since a constant has none anywhere below it.
-pub(super) fn constant_of(
+pub(crate) fn constant_of(
     ctx: &Context,
     value: PayloadValue,
 ) -> std::result::Result<ParamKey, ParamError> {
@@ -783,45 +783,9 @@ pub(super) fn constant_of(
     Ok(constant(ctx, ty, value))
 }
 
-/// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
-/// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
-/// lane. Any other type leaves the value typed by itself.
-pub(super) fn typed_constant(
-    ctx: &Context,
-    value: PayloadValue,
-    ty: TypeHandle,
-) -> std::result::Result<ParamKey, ParamError> {
-    let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
-    let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
-    if holds && !is_symbolic(ctx, &value) {
-        return Ok(constant(ctx, ty, value));
-    }
-    constant_of(ctx, value)
-}
-
-/// `value` as a diagnostic spells it.
-pub(super) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
-    export_value(ctx, &ExportContext::default(), value)
-        .map_or_else(|_| value.disp(ctx).to_string(), |value| value.to_string())
-}
-
-pub(crate) fn int_literal(digits: &str) -> Result<IntLiteral> {
-    IntLiteral::parse_radix(digits, 10).map_or_else(
-        || input_err_noloc!("`{digits}` is no decimal integer literal"),
-        Ok,
-    )
-}
-
-pub(crate) fn float_literal(text: &str) -> Result<FloatLiteral> {
-    FloatLiteral::parse_exact(text).map_or_else(
-        || input_err_noloc!("`{text}` is no exact float literal"),
-        Ok,
-    )
-}
-
 /// Whether `value` names a parameter, as
 /// [`ct_value_is_symbolic`] asks it.
-fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
+pub(super) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
     let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value));
     match value {
         PayloadValue::Pointer { memory, .. } => match memory {
@@ -856,4 +820,40 @@ fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
             .is_ok_and(|value| ct_value_is_symbolic(&value)),
         _ => false,
     }
+}
+
+/// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
+/// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
+/// lane. Any other type leaves the value typed by itself.
+pub(super) fn typed_constant(
+    ctx: &Context,
+    value: PayloadValue,
+    ty: TypeHandle,
+) -> std::result::Result<ParamKey, ParamError> {
+    let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
+    let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
+    if holds && !is_symbolic(ctx, &value) {
+        return Ok(constant(ctx, ty, value));
+    }
+    constant_of(ctx, value)
+}
+
+/// `value` as a diagnostic spells it.
+pub(crate) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
+    export_value(ctx, &ExportContext::default(), value)
+        .map_or_else(|_| value.disp(ctx).to_string(), |value| value.to_string())
+}
+
+pub(crate) fn int_literal(digits: &str) -> Result<IntLiteral> {
+    IntLiteral::parse_radix(digits, 10).map_or_else(
+        || input_err_noloc!("`{digits}` is no decimal integer literal"),
+        Ok,
+    )
+}
+
+pub(crate) fn float_literal(text: &str) -> Result<FloatLiteral> {
+    FloatLiteral::parse_exact(text).map_or_else(
+        || input_err_noloc!("`{text}` is no exact float literal"),
+        Ok,
+    )
 }

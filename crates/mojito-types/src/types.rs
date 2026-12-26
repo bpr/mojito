@@ -8666,10 +8666,11 @@ pub struct EraseDefaults;
 
 /// Rebuild `ty` through `rewrite`.
 ///
-/// Origins, conventions, and transfer effects pass through: they are
-/// checked decorations, not parameter positions. A reference's or
-/// pointer's symbolic mutability is its binder's read, a parameter
-/// position like any `mut=` argument.
+/// Conventions, transfer effects, and an origin's own binder pass through:
+/// they are checked decorations, not parameter positions. An expression
+/// within an origin (`o._get_element[i]`) is one, and so is a reference's or
+/// pointer's symbolic mutability, its binder's read like any `mut=`
+/// argument.
 pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError> {
     if let Some(replacement) = rewrite.whole(ty) {
         return Ok(replacement);
@@ -8715,7 +8716,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         kind if let Some(reference) = kind.pointer_lit_ref() => pointer_application(
             rewrite_mut_argument(&reference.mutability, rewrite)?,
             rewrite_ty(&reference.referent, rewrite)?,
-            reference.origin,
+            rewrite_origin(&reference.origin, rewrite)?,
             reference
                 .address_space
                 .try_map(|space| rewrite.expr(space))?,
@@ -8790,6 +8791,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
             reference.address_space = reference
                 .address_space
                 .try_map(|space| rewrite.expr(space))?;
+            reference.origin = rewrite_origin(&reference.origin, rewrite)?;
             reference.mutability = rewrite_mutability(&reference.mutability, rewrite)?;
             TyKind::Ref(reference).into()
         }
@@ -8799,7 +8801,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
             mutability,
         } => TyKind::LitRefPack {
             elements: list(elements, rewrite)?,
-            origin: origin.clone(),
+            origin: rewrite_origin(origin, rewrite)?,
             mutability: rewrite_mutability(mutability, rewrite)?,
         }
         .into(),
@@ -8914,9 +8916,16 @@ fn rewrite_mutability(
     )
 }
 
-/// [`rewrite_ty`] over a parameter-argument list. An origin's symbolic
-/// cast mutabilities and interior tags are rewritten; the rest of an origin
-/// passes through.
+/// The expressions within `origin` through `rewrite`: a cast's mutability, an
+/// interior's tag, and an element's index. The rest of it passes through.
+fn rewrite_origin(
+    origin: &crate::origin::Origin,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<crate::origin::Origin, ParamError> {
+    origin.try_map_symbolic_exprs(&mut |expr| rewrite.expr(expr))
+}
+
+/// [`rewrite_ty`] over a parameter-argument list.
 pub fn rewrite_tyargs(
     arguments: &[TyArg],
     rewrite: &mut dyn TyRewrite,
@@ -8927,10 +8936,9 @@ pub fn rewrite_tyargs(
             Ok(match argument {
                 TyArg::Ty(ty) => TyArg::Ty(rewrite_ty(ty, rewrite)?),
                 TyArg::Val(expr) => rewrite_value_argument(expr, rewrite)?,
-                TyArg::Origin(origin, kind) => TyArg::Origin(
-                    origin.try_map_symbolic_exprs(&mut |mutability| rewrite.expr(mutability))?,
-                    *kind,
-                ),
+                TyArg::Origin(origin, kind) => {
+                    TyArg::Origin(rewrite_origin(origin, rewrite)?, *kind)
+                }
             })
         })
         .collect()
@@ -9047,6 +9055,22 @@ pub fn replace_parameters(
         depth,
     };
     rewrite_ty(ty, &mut replacer)
+}
+
+/// `ty` with every signature index free at `cutoff` raised by `by`, upstream's
+/// `IndexDepthAdjuster` over a type.
+pub(crate) fn shift_indices(
+    context: &ParamContext,
+    ty: &Ty,
+    cutoff: u32,
+    by: u32,
+) -> Result<Ty, ParamError> {
+    let mut adjuster = IndexAdjuster {
+        context,
+        cutoff,
+        by,
+    };
+    rewrite_ty(ty, &mut adjuster)
 }
 
 /// [`replace_parameters`] over one compile-time value.
@@ -9883,7 +9907,7 @@ impl TyRewrite for Replacer<'_> {
     fn enter_signature(&mut self, decls: &[ParamDecl]) {
         let mut inner = self.bindings().clone();
         inner.mask(decls.iter().map(ParamDecl::name));
-        inner.mask_types(decls.iter().map(ParamDecl::id));
+        inner.mask_ids(decls.iter().map(ParamDecl::id));
         self.scopes.push(inner);
         self.depth += 1;
     }
@@ -9891,6 +9915,27 @@ impl TyRewrite for Replacer<'_> {
     fn exit_signature(&mut self) {
         self.scopes.pop();
         self.depth -= 1;
+    }
+}
+
+/// The [`TyRewrite`] raising each signature index free in a type.
+struct IndexAdjuster<'a> {
+    context: &'a ParamContext,
+    cutoff: u32,
+    by: u32,
+}
+
+impl TyRewrite for IndexAdjuster<'_> {
+    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        self.context.shift(expr, self.cutoff, self.by)
+    }
+
+    fn enter_signature(&mut self, _decls: &[ParamDecl]) {
+        self.cutoff += 1;
+    }
+
+    fn exit_signature(&mut self) {
+        self.cutoff -= 1;
     }
 }
 
@@ -13306,6 +13351,53 @@ mod type_list_tests {
             list.as_value(),
             Some(&CtValue::Tuple(vec![CtValue::Int(3), CtValue::Int(4)]))
         );
+    }
+
+    #[test]
+    fn an_expression_within_an_origin_is_replaced_where_a_type_holds_it() {
+        use crate::origin::{ElementIndex, Mutability, Origin, OriginParamId, OriginSeg, RefTy};
+        let context = ParamContext::new();
+        let id = crate::param_expr::ParamId::new("f", 0);
+        let held = |index| -> [Ty; 3] {
+            let origin = Origin::Projected(
+                Box::new(Origin::Param(OriginParamId(2))),
+                vec![OriginSeg::Element(index)],
+            );
+            let (address_space, mutability) = (AddressSpaceSlot::GENERIC, Mutability::Mutable);
+            let elements = vec![Ty::int()];
+            [
+                raw_pointer(
+                    Ty::int(),
+                    origin.clone(),
+                    &mutability,
+                    address_space.clone(),
+                ),
+                TyKind::Ref(RefTy {
+                    referent: Ty::int(),
+                    origin: origin.clone(),
+                    mutability,
+                    address_space,
+                })
+                .into(),
+                TyKind::LitRefPack {
+                    elements,
+                    origin,
+                    mutability: Mutability::Mutable,
+                }
+                .into(),
+            ]
+        };
+        let index = context.register(id.clone(), "i", MetaTy::int());
+        let mut bindings = ParamBindings::new();
+        bindings.bind(id, context.constant(CtValue::Int(3)).expect("a constant"));
+        let known = held(ElementIndex::Known(3));
+        for (open, known) in held(ElementIndex::Expr(index)).iter().zip(known) {
+            assert_eq!(
+                replace_parameters(&context, open, &bindings, 0),
+                Ok(known),
+                "{open}"
+            );
+        }
     }
 
     #[test]

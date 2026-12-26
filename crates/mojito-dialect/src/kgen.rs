@@ -3,7 +3,9 @@
 //! The parameter expression ([`param`]) is upstream's family of
 //! `KGEN_ExprAttr` classes (`#kgen.param.expr`, `#kgen.param.decl.ref`,
 //! `#kgen.param_list`, …), carried as one uniqued attribute over one payload;
-//! a compile-time test's constant is one ([`constant`]). The types ([`types`])
+//! a compile-time test's constant is one ([`constant`]). Parameters are
+//! replaced in a type or a parameter by a [`parameter_replacer`], and by their
+//! bound values by the [`parameter_evaluator`]. The types ([`types`])
 //! are `KGENTypes.td`'s; a callable type is a `!kgen.func` or a
 //! `!kgen.generator` ([`func`]), over the argument and parameter lists
 //! ([`pog`]). A function body is a `kgen.generator`, a concrete one a
@@ -31,6 +33,8 @@ pub mod memory;
 pub mod module;
 pub mod ops;
 pub mod param;
+pub mod parameter_evaluator;
+pub mod parameter_replacer;
 pub mod pog;
 pub mod types;
 pub mod variant;

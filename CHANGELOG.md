@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A parameter is replaced in a type or a parameter over the dialects' own
+  handles, as upstream's `ParameterReplacer` and `ParameterEvaluator` do
+  (R3545): `kgen::parameter_replacer`, `kgen::parameter_evaluator`, and
+  `kgen::param::generator::bind_params`. A read of a tabulated list exports
+  nothing now. The passes replace through a `Ty` until R3717. The check's copy
+  now replaces an expression within a reference's, a pointer's, or a reference
+  pack's origin, so a tuple instance's element no longer names the template's
+  pack length. No program's output changes.
+
 - A place holds the types and origins its ops hold, as upstream's `LValue`
   holds a value of a `!lit.ref` (R3544): `Place` and `PlaceLoan` hold type
   handles, a step's index is the op's own attribute, and an interior origin's

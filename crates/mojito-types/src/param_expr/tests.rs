@@ -1826,6 +1826,85 @@ fn bind_params_reads_a_bound_argument_outside_the_generator() {
     assert_eq!(applied, infix(&context, InfixOp::Add, &three, &a));
 }
 
+/// A partial binding reads what it binds in all it leaves: the result of a
+/// generator still unbound, and an open parameter's default.
+#[test]
+fn a_partial_binding_is_read_in_what_it_leaves_open() {
+    let context = ParamContext::new();
+    let a = int_param(&context, "G", 0, "a");
+    let mut b = int_decl("G", 1, "b");
+    if let crate::types::ParamDecl::Value { default, .. } = &mut b {
+        *default = Some(a.clone());
+    }
+    let result = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(a)]);
+    let ty = Ty::generator(vec![int_decl("G", 0, "a"), b], result.into());
+    let g = context.register(ParamId::new("f", 0), "g", MetaTy::value(ty));
+    let three = context.constant(CtValue::Int(3)).expect("a constant");
+    let partial = context
+        .bind_params(&g, &[Some(three.clone()), None])
+        .expect("a partial binding");
+    let rest = partial.meta().as_value().and_then(Ty::as_generator);
+    let rest = rest.expect("a generator over the open slot");
+    assert_eq!(
+        rest.result,
+        TyKind::Struct(SymbolRef::new("S"), vec![TyArg::value(CtValue::Int(3))])
+    );
+    assert!(matches!(
+        rest.params.as_slice(),
+        [crate::types::ParamDecl::Value { default: Some(default), .. }] if *default == three
+    ));
+}
+
+/// A generator type inside another declares its parameters at the same slots,
+/// so a binding of the outer one's names none of them.
+#[test]
+fn a_nested_generators_own_parameters_are_not_replaced() {
+    let context = ParamContext::new();
+    let owner = crate::types::GENERATOR_BINDER_OWNER;
+    let own = int_param(&context, owner, 0, "n");
+    let result = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(own.clone())]);
+    let inner = Ty::generator(vec![int_decl(owner, 0, "n")], result.into());
+    let outer = TyKind::Struct(
+        SymbolRef::new("P"),
+        vec![TyArg::expr(own), TyArg::Ty(inner.clone())],
+    );
+    let mut bindings = ParamBindings::new();
+    let three = context.constant(CtValue::Int(3)).expect("a constant");
+    bindings.bind(ParamId::new(owner, 0), three);
+    let replaced = crate::types::replace_parameters(&context, &outer.into(), &bindings, 0);
+    let expected = vec![TyArg::value(CtValue::Int(3)), TyArg::Ty(inner)];
+    assert_eq!(
+        replaced,
+        Ok(TyKind::Struct(SymbolRef::new("P"), expected).into())
+    );
+}
+
+/// Upstream's `IndexDepthAdjuster` enters every attribute, a type and a
+/// question asked of one among them.
+#[test]
+fn an_index_is_raised_inside_a_type_and_a_proposition() {
+    let context = ParamContext::new();
+    let ts = context.register(ParamId::new("f", 0), "Ts", MetaTy::type_list());
+    let build = |index: &ParamExpr| -> Vec<ParamExpr> {
+        let element = context.list_get(&ts, index).expect("an element");
+        let held = crate::types::DependentType::resolve(element.clone());
+        let boxed = TyKind::Struct(SymbolRef::new("Box"), vec![TyArg::Ty(held)]);
+        let lifecycle = crate::types::TrivialLifecycle::Copyable;
+        vec![
+            context.type_shape(boxed.clone().into()),
+            context
+                .select(vec![Ty::int(), boxed.into()], index)
+                .expect("a selection"),
+            context.conforms(&element, "Copyable").expect("a test"),
+            context.trivial(lifecycle, &element).expect("a test"),
+        ]
+    };
+    let raised = build(&context.index_ref(1, 0, MetaTy::int()));
+    for (expr, raised) in build(&context.tabulate_index()).iter().zip(raised) {
+        assert_eq!(context.shift(expr, 0, 1), Ok(raised), "{expr}");
+    }
+}
+
 #[test]
 fn bind_params_applies_a_member_read_and_waits_on_a_parameter() {
     let context = ParamContext::new();

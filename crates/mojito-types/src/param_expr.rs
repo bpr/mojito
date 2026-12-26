@@ -1659,16 +1659,18 @@ impl ParamContext {
                 // The body names the value's own binders; its type's are
                 // the generator type's positional ones ([`Ty::generator`]).
                 let own = generator_bindings(&value.params, &args);
-                if complete {
+                let own_origins = generator_origins(&value.params, &args);
+                let applied = || -> Result<ParamExpr, ParamError> {
                     let body = self.fold(&self.replace(&value.body, &own)?)?;
-                    return Ok(
-                        self.bind_shape_origins(body, &generator_origins(&value.params, &args))
-                    );
+                    Ok(self.bind_shape_origins(body, &own_origins))
+                };
+                if complete {
+                    return applied();
                 }
                 // A partial binding over a parameter still unbound stays a
                 // node, so a later replacement reaches that argument.
                 if args.iter().flatten().all(ParamExpr::is_closed) {
-                    let body = self.fold(&self.replace(&value.body, &own)?)?;
+                    let body = applied()?;
                     let unbound: Vec<_> = value
                         .params
                         .iter()
@@ -1676,7 +1678,7 @@ impl ParamContext {
                         .filter(|(_, slot)| slot.is_none())
                         .map(|(decl, _)| decl.clone())
                         .collect();
-                    let params = bound_generator_params(&unbound, &own);
+                    let params = bound_generator_params(self, &unbound, &own, &own_origins)?;
                     return self.constant(CtValue::Generator(Box::new(
                         crate::ct::GeneratorValue { params, body },
                     )));
@@ -1719,17 +1721,20 @@ impl ParamContext {
             }
             _ => {}
         }
-        let meta = if complete {
-            MetaTy::value(crate::types::bind_origin_params(
-                &crate::types::replace_parameters(self, &ty.result, &bindings, 0)?,
-                &generator_origins(&ty.params, &args),
-            ))
+        let origins = generator_origins(&ty.params, &args);
+        let result = crate::types::bind_origin_params(
+            &crate::types::replace_parameters(self, &ty.result, &bindings, 0)?,
+            &origins,
+        );
+        let meta = MetaTy::value(if complete {
+            result
         } else {
-            MetaTy::value(Ty::generator(
-                bound_generator_params(&ty.unbound_params(&args), &bindings),
-                ty.result.clone(),
-            ))
-        };
+            let open = ty.unbound_params(&args);
+            Ty::generator(
+                bound_generator_params(self, &open, &bindings, &origins)?,
+                result,
+            )
+        });
         Ok(self.make(meta, ParamKind::BindParams { generator, args }))
     }
 
@@ -4268,7 +4273,12 @@ impl ParamContext {
     }
 
     /// Raise every signature index free at `cutoff` by `by`.
-    fn shift(&self, expr: &ParamExpr, cutoff: u32, by: u32) -> Result<ParamExpr, ParamError> {
+    pub(crate) fn shift(
+        &self,
+        expr: &ParamExpr,
+        cutoff: u32,
+        by: u32,
+    ) -> Result<ParamExpr, ParamError> {
         Ok(match expr.kind() {
             ParamKind::IndexRef { depth, index } if *depth >= cutoff => {
                 self.index_ref(depth + by, *index, expr.meta().clone())
@@ -4284,6 +4294,25 @@ impl ParamContext {
                 &self.shift(left, cutoff, by)?,
                 &self.shift(right, cutoff, by)?,
             ),
+            ParamKind::Conforms {
+                subject,
+                trait_name,
+            } => self.conforms(&self.shift(subject, cutoff, by)?, trait_name)?,
+            ParamKind::Trivial { lifecycle, subject } => {
+                self.trivial(*lifecycle, &self.shift(subject, cutoff, by)?)?
+            }
+            ParamKind::TypeShape(ty) => self.type_shape_as(
+                crate::types::shift_indices(self, ty, cutoff, by)?,
+                expr.meta(),
+            ),
+            ParamKind::Select { elements, index } => self.select_as(
+                elements
+                    .iter()
+                    .map(|ty| crate::types::shift_indices(self, ty, cutoff, by))
+                    .collect::<Result<_, _>>()?,
+                &self.shift(index, cutoff, by)?,
+                expr.meta(),
+            )?,
             ParamKind::ListGet { list, index } => self.list_get_as(
                 &self.shift(list, cutoff, by)?,
                 &self.shift(index, cutoff, by)?,
@@ -6535,9 +6564,11 @@ impl ParamBindings {
         }
     }
 
-    /// Drop the type entries of a nested signature's own binders.
-    pub fn mask_types<'a>(&mut self, ids: impl IntoIterator<Item = &'a ParamId>) {
+    /// Drop the entries of a nested signature's own binders, which a generator
+    /// type inside another declares at the same slots.
+    pub fn mask_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a ParamId>) {
         for id in ids {
+            self.by_id.remove(id);
             self.types.remove(id);
         }
     }
@@ -7980,20 +8011,41 @@ fn generator_bindings(
     bindings
 }
 
-/// A partial binding's open parameters, their declared types read at the
-/// bound slots' arguments.
+/// A partial binding's open parameters, their declared types and defaults read
+/// at the bound slots' arguments.
 fn bound_generator_params(
+    context: &ParamContext,
     params: &[crate::types::ParamDecl],
     bindings: &ParamBindings,
-) -> Vec<crate::types::ParamDecl> {
+    origins: &HashMap<u32, crate::origin::Origin>,
+) -> Result<Vec<crate::types::ParamDecl>, ParamError> {
+    let bound = |ty: &Ty| -> Result<Ty, ParamError> {
+        let ty = crate::types::replace_parameters(context, ty, bindings, 0)?;
+        Ok(crate::types::bind_origin_params(&ty, origins))
+    };
     params
         .iter()
         .map(|decl| {
             let mut decl = decl.clone();
-            if let crate::types::ParamDecl::Value { ty, .. } = &mut decl {
-                *ty = crate::types::substitute(ty, bindings.types());
+            match &mut decl {
+                crate::types::ParamDecl::Type {
+                    callable_bound,
+                    default,
+                    ..
+                } => {
+                    for ty in callable_bound.iter_mut().chain(default) {
+                        *ty = bound(ty)?;
+                    }
+                }
+                crate::types::ParamDecl::Value { ty, default, .. } => {
+                    *ty = bound(ty)?;
+                    if let Some(default) = default {
+                        *default = context.replace(default, bindings)?;
+                    }
+                }
+                crate::types::ParamDecl::Origin { .. } => {}
             }
-            decl
+            Ok(decl)
         })
         .collect()
 }

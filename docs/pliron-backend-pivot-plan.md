@@ -1253,12 +1253,14 @@ package's checked syntax.
 | W6.5c | R3708 (landed 2026-12-26) | A parameter node that is no operator is built canonical only as a `ParamExpr`. Landed as `kgen::param::{list, proposition, type_value}`, with `current_target` and `layout_query` in `target` and `construction` in `struct_value`. Contrary to the entry: a read of a tabulation's element binds its index through types, and most fixtures have one, so `list_get` and `elements` export that element through one private function until W6.8; and `list_tabulate`, `list_pointer_map`, `list_pointer_remove`, `type_expr`, `bind_shape_origins`, and `bind_value_origins`, which no entry named, move in W6.8 too. | Each builds alike in both forms. What was measured is below. | W6.5b |
 | W6.6 | R3543 (landed 2026-12-26) | A constant an op holds is read back as a `CtValue`. Landed as `FoldResult::Constant` and `FoldAdaptor`'s constants over a `ParamAttr`, and `fold::rules`, `scalar_truth`, `type_facts::{integer_constant, llvm_index_finding}`, and the passes over its `PayloadValue`. A rule computes with the parameter folds of `kgen::param::scalar`. `Constant::{closed, folded, function, index}` answer what a pass asked of a `Const`. Contrary to the entry: `read_only_memory` reads only a type, so its caller moved and it did not; and `Const` stays for the emitter, the elaborator, and the VM. | No pass exports a constant to fold an op. What was measured is below. | W6.2, W6.5b |
 | W6.7 | R3544 (landed 2026-12-26) | A place is read out of its op as a Rust `Place`, its types and origins exported. Landed as `Place` over type handles, `Proj::{Variant, FieldAt}` over the index attribute their ops hold, and `InteriorOrigin` over `lit::origin::PayloadSeg`. `RefType::untracked`, `TypedOrigin::mutability`, and `PointerStruct::lent_mutability` answer what a place asked of a `Ty`, and `memory_rules::index_constant` reads a `Constant`. Contrary to the entry: `interior_lattice` and `pack_deaths` moved with it, since each holds only what a place does; and the emitter also exports, to read the type of a place it built, until W6.14. | The `place` module names no `Ty` and no `mojito_types::origin` type. What was measured is below. | W6.2 |
-| W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.5c, W6.6, W6.7 |
+| W6.8 | R3545 (landed 2026-12-26) | A parameter is replaced in a type by exporting the type. Landed as `kgen::parameter_replacer`, upstream's `ParameterReplacer`, `kgen::parameter_evaluator`, its `ParameterEvaluator` and `IndexDepthAdjuster`, and `kgen::param::generator::bind_params`, its `BindParamsAttr::get`, with the folds of a list that map its elements. Contrary to the entry: it held three slices, and what the passes do and the queries are W6.8b and W6.8c; and `bind_shape_origins` and `bind_value_origins` have no handle form, since the evaluator binds an origin as it binds any parameter. | Each replacement agrees in both forms over the corpus, and `kgen/param/list.rs` exports nothing. What was measured is below. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
+| W6.8b | R3717 | An inlined call's parameters are replaced by exporting each type. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function takes a `Ty`. | W6.8 |
+| W6.8c | R3718 | A query in a parameter is answered over a `ParamExpr`. | Each query has a handle form that agrees with the check's over the corpus. | W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
-| W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
+| W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.8b, W6.11 |
 | W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
 | W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
 | W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
@@ -1268,7 +1270,7 @@ package's checked syntax.
 | W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
 | W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
-| W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.20 |
+| W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.8c, W6.20 |
 | W6.22 | R3559 | An instance is keyed by its parameters as Rust values. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.13, W6.21 |
 | W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22 |
 | W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
@@ -1517,7 +1519,7 @@ package's checked syntax.
 - What R3543 (W6.6) found, on 2026-12-26:
   - `mojito-dialect` called `export_const` and `export_constant` 34 times
     outside the tests, and calls them 11 times now. None of the 11 folds an op:
-    the replacer's are R3545 (W6.8)'s, a place's index R3544 (W6.7)'s, the
+    the replacer's are R3717 (W6.8b)'s, a place's index R3544 (W6.7)'s, the
     walker's, `symbol_uses`', and `inline_cost`'s R3555 (W6.18)'s, and an
     atomic ordering's, which the LLVM lowering reads, R3563 (W6.26)'s.
   - Two constants still do not fold where upstream's would: a scalar with a
@@ -1541,6 +1543,30 @@ package's checked syntax.
     byte-identical. Six fixtures take the same time in a release build, warm,
     0.36 to 1.6 s, and a compile that checks the bundled library first still
     takes 8.0 s.
+- What R3545 (W6.8) found, on 2026-12-26:
+  - Recording the outermost replacements of the check's copy and repeating them
+    over handles gives one result for each of 4,531,552 calls over 2,198
+    fixtures, and for each of a compile that checks the bundled library. The
+    12,025 calls that bind by name are left out: the evaluator binds by
+    identity alone.
+  - A pass or the check may bind a type parameter in one of `ParamBindings`'
+    two maps. The replay fills the other, since the evaluator holds one value,
+    and the callers of W6.8b must bind both.
+  - The replay found three faults in the new copy or the old. The evaluator
+    gave a forwarded pack (`f[*Us]()`) as its list and not as its spread.
+    `lit::application` left a vector's width open over a kept quotient
+    (`4 // 2`). The check's copy did not replace an expression within the
+    origin of a `Pointer`, a reference, or a `!lit.ref.pack`.
+  - Writing the second copy found three more in the check's: `shift` skipped a
+    type and a proposition, a partial binding left its result and its open
+    parameters' defaults unreplaced, and a nested generator's own parameters
+    were replaced by the outer one's values.
+  - The run output of the 2,198 fixtures is byte-identical, and so is the
+    module `emit-mir` prints for 457 of 460. The three others are tuples, whose
+    element's origin now holds the instance's length and no longer the
+    template's `Ts`, as `inline-parametric`'s case `tuple_reverse_closed` shows.
+  - Six fixtures take the same time in a release build, warm, 0.26 to 0.89 s,
+    and a compile that checks the bundled library first still takes 8.4 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

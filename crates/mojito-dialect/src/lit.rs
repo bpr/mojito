@@ -2,7 +2,8 @@
 //!
 //! The origin attributes ([`origin`]) and a function type's origin metadata
 //! ([`signature`]) are `LITAttrs.td`'s. Nominal structs, traits, metatypes,
-//! origins, and references ([`types`]) are `LITTypes.td`'s. `lit.try` and
+//! origins, and references ([`types`]) are `LITTypes.td`'s, and a struct is
+//! applied to its arguments by [`application`]. `lit.try` and
 //! its terminators ([`ops`]) and its canonicalization patterns
 //! (`canonicalizers`), the struct declaration ([`structs`]), and the
 //! trait declaration with its `lit.fn` requirements ([`traits`]), and a
@@ -11,6 +12,7 @@
 //! the reference packs ([`pack`]), and the use that keeps a slot live
 //! ([`ownership`]) are `LITOps.td`'s.
 
+pub mod application;
 pub(crate) mod canonicalizers;
 pub mod ops;
 pub mod origin;

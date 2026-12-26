@@ -2482,10 +2482,27 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `kgen::param::target::{current_target, layout_query}` the applications that
   read the target, and
   `kgen::param::struct_value::{field, struct_value, construction}` the `Field`
-  and `StructValue` nodes. `list::list_get` and `list::elements` export a
-  tabulation's element to bind its index
-  (`ParamContext::tabulate_element`), and tabulating a list and binding a
-  generator's parameters stay with `ParamContext`.
+  and `StructValue` nodes.
+  `kgen::param::list::{tabulate, reverse, pointer_map, pointer_remove}` map a
+  list, `kgen::param::type_value::type_expr` is the inverse of `resolve`,
+  `kgen::param::generator::{bind_params, generator_type}` apply a generator to
+  its parameters (upstream's `BindParamsAttr::get`) and own its signature's
+  slots by position, and `kgen::param::conversion::{constant_as, bool_at}`
+  give a constant at a declared type.
+  `kgen::parameter_replacer::{ParameterReplacer, Replacing}` is upstream's
+  `ParameterReplacer`: the one walk of a type's and a parameter's parts, whose
+  client answers for a parameter reference, a type binder, and an origin
+  binder, and which hides a nested signature's own parameters.
+  `kgen::parameter_evaluator::ParameterEvaluator` is its client that binds a
+  declared parameter by identity, a signature's slot by position, and an
+  origin binder (`set_decl_binding`, `append_index_binding`,
+  `set_origin_binding`, `rebound_type`, `rebound_param`, `rebound_signature`),
+  and `raised` is upstream's `IndexDepthAdjuster`. The folds of a parameter
+  read them. The passes replace through `instantiation` until R3717 (W6.8b),
+  and a query is answered over a `ParamExpr` until R3718 (W6.8c).
+  `lit::application::application` is the canonical application of a struct,
+  whose `SIMD`, `Pointer`, and literal slots are known once closed, as
+  `Ty::new` makes it.
   `kgen::param::domain` answers what a fold asks of a type (`int_domain`,
   `bool_domain`, `vector`, `storage`, `same_kind`, `is_trait`, `is_function`,
   `has_free_parameters`) and the type a parameter names (`named_type`,

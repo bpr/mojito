@@ -1,0 +1,353 @@
+//! Parameter references replaced by their bound values.
+//!
+//! This is upstream's `ParameterEvaluator` (`ParameterEvaluator.h`), beside the
+//! raising of a parameter's free signature indices, its `IndexDepthAdjuster`
+//! (`KGENParameters.h`).
+//!
+//! [`ParameterEvaluator`] binds a declared parameter by its identity, a
+//! signature's slot by its position, and an origin binder by its number. A
+//! type parameter is bound to the parameter that is its type, and a pack to
+//! its list.
+//!
+//! `mojito_types::param_expr::ParamContext::{bound_value, shift}` and
+//! `mojito_types::param_expr::ParamBindings` are the check's copies, and a
+//! change to one goes in both.
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+use pliron::utils::table::HMap;
+
+use mojito_types::param_expr::ParamError;
+use mojito_types::types::generator_converts;
+
+use super::param::conversion::{bool_at, constant_as};
+use super::param::domain::{
+    LiteralKind, holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot,
+    same_kind, spelled, typed_by_binder,
+};
+use super::param::list::{elements, list_at};
+use super::param::type_value::resolve;
+use super::param::value::PayloadValue;
+use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order, spelled_param};
+use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
+use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
+use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
+use crate::lit::types::{MetaType, TraitType};
+use crate::mojito::RuntimePackType;
+use crate::types::{dyn_cast, export_pair, isa};
+
+/// The values bound to parameters, which a type's or a parameter's references
+/// to them are replaced by.
+#[derive(Default)]
+pub struct ParameterEvaluator {
+    decls: HMap<(String, u64), ParamKey>,
+    origins: HMap<u32, OriginKey>,
+    /// One frame per signature, the outermost first.
+    frames: Vec<Vec<Option<ParamKey>>>,
+}
+
+impl ParameterEvaluator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Bind the parameter `owner` declares at `slot` to `value`.
+    pub fn set_decl_binding(&mut self, owner: &str, slot: u64, value: ParamKey) {
+        self.decls.insert((owner.to_string(), slot), value);
+    }
+
+    /// Bind the origin binder `id` to `origin`.
+    pub fn set_origin_binding(&mut self, id: u32, origin: OriginKey) {
+        self.origins.insert(id, origin);
+    }
+
+    /// Bind the slots of a signature inside every one already bound.
+    pub fn append_index_binding(&mut self, slots: Vec<Option<ParamKey>>) {
+        self.frames.push(slots);
+    }
+
+    /// The type `ty` at the bound values.
+    pub fn rebound_type(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        Replacing::new(ctx, self).ty(ty)
+    }
+
+    /// The parameter `key` at the bound values.
+    pub fn rebound_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        Replacing::new(ctx, self).param(key)
+    }
+
+    /// The declarations and the body of `generator` at the bound values, its own
+    /// parameters among those bound.
+    pub fn rebound_signature(
+        &self,
+        ctx: &Context,
+        generator: &GeneratorType,
+    ) -> Result<GeneratorType, ParamError> {
+        Replacing::new(ctx, self).signature(generator)
+    }
+
+    /// The value of the binder a part names, unless a signature around the
+    /// part redeclares it.
+    fn declared(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<ParamKey> {
+        let id = (binder.owner.clone(), binder.slot);
+        let value = *self.decls.get(&id)?;
+        let (owner, slot) = id;
+        (!walk.hides(&ScopedBinder::Param { owner, slot })).then_some(value)
+    }
+
+    /// The value of slot `index` of the signature `outer` scopes out of the
+    /// innermost bound one.
+    fn indexed(&self, outer: u32, index: u32) -> Option<ParamKey> {
+        let innermost = self.frames.len().checked_sub(1)?;
+        let frame = innermost.checked_sub(usize::try_from(outer).ok()?)?;
+        *self.frames[frame].get(usize::try_from(index).ok()?)?
+    }
+}
+
+impl ParameterReplacer for ParameterEvaluator {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let value = match &key.get(walk.context()).node {
+            PayloadNode::DeclRef(binder) => self.declared(walk, binder),
+            PayloadNode::IndexRef { depth, index } => depth
+                .checked_sub(walk.depth())
+                .and_then(|outer| self.indexed(outer, *index)),
+            _ => None,
+        };
+        value.map(|value| bound(walk, key, value)).transpose()
+    }
+
+    /// A type binder's reference is the type it is bound to, and a pack's the
+    /// types of its list, held together until the spread naming them.
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let value = match dyn_cast::<ParamType>(ctx, ty).as_deref() {
+            Some(ParamType(ParamTypeBody::Binder { binder, .. })) => self.declared(walk, binder),
+            _ => None,
+        };
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let value = raised(ctx, value, walk.depth())?;
+        let held = value.get(ctx).ty;
+        if holds_value(ctx, held) || is_type(ctx, held) {
+            return Ok(Some(resolve(ctx, value)));
+        }
+        Ok(Some(if let Some(types) = elements(ctx, value)? {
+            let types = types.into_iter().map(|ty| resolve(ctx, ty)).collect();
+            RuntimePackType::get(ctx, types).into()
+        } else {
+            let body = spread(ctx, value).unwrap_or(ParamTypeBody::Expr(value));
+            ParamType::get(ctx, body).into()
+        }))
+    }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let ctx = walk.context();
+        let (id, place) = match origin.get(ctx) {
+            OriginPayload::Binder(id) => (*id, false),
+            OriginPayload::OriginOf(id) => (*id, true),
+            _ => return Ok(None),
+        };
+        if walk.hides(&ScopedBinder::Origin(id)) {
+            return Ok(None);
+        }
+        self.origins
+            .get(&id)
+            .map(|bound| {
+                let bound = raised_by(walk.depth()).map_or(Ok(*bound), |adjuster| {
+                    Replacing::new(ctx, &adjuster).origin(*bound)
+                })?;
+                Ok(if place { origin_of(ctx, bound) } else { bound })
+            })
+            .transpose()
+    }
+
+    fn try_replace_binder(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        binder: &PayloadBinder,
+    ) -> Replaced<ParamKey> {
+        self.declared(walk, binder)
+            .map(|value| raised(walk.context(), value, walk.depth()))
+            .transpose()
+    }
+
+    fn binds(&self, binder: &ScopedBinder) -> bool {
+        match binder {
+            ScopedBinder::Param { owner, slot } => self.decls.contains_key(&(owner.clone(), *slot)),
+            ScopedBinder::Origin(id) => self.origins.contains_key(id),
+        }
+    }
+}
+
+/// `key` inside `by` more parameter scopes: each signature index free in it
+/// names a scope that many further out.
+pub fn raised(ctx: &Context, key: ParamKey, by: u32) -> Result<ParamKey, ParamError> {
+    raised_by(by).map_or(Ok(key), |adjuster| {
+        Replacing::new(ctx, &adjuster).param(key)
+    })
+}
+
+/// Upstream's `IndexDepthAdjuster`: raises the depth of each index reference
+/// free in what it walks.
+struct IndexDepthAdjuster {
+    by: u32,
+}
+
+impl ParameterReplacer for IndexDepthAdjuster {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        let payload = key.get(ctx);
+        let PayloadNode::IndexRef { depth, index } = payload.node else {
+            return Ok(None);
+        };
+        if depth < walk.depth() {
+            return Ok(Some(key));
+        }
+        let ty = walk.declared(payload.ty)?;
+        let node = PayloadNode::IndexRef {
+            depth: depth + self.by,
+            index,
+        };
+        Ok(Some(Uniqued::new(ctx, ParamPayload { ty, node })))
+    }
+}
+
+/// The adjuster raising by `by` scopes, `None` for none.
+fn raised_by(by: u32) -> Option<IndexDepthAdjuster> {
+    (by > 0).then_some(IndexDepthAdjuster { by })
+}
+
+/// The spread of the pack whose list `list` names, which a forwarded pack
+/// (`f[*Us]()`) binds: the inverse of `MetaTy::type_pack_of`, which types that
+/// list by the pack's bound.
+fn spread(ctx: &Context, list: ParamKey) -> Option<ParamTypeBody> {
+    let payload = list.get(ctx);
+    let PayloadNode::DeclRef(pack) = &payload.node else {
+        return None;
+    };
+    let element = dyn_cast::<ParamListType>(ctx, payload.ty)?.0;
+    let traits = |ty| dyn_cast::<TraitType>(ctx, ty).map(|traits| traits.0.clone());
+    let (bounds, trait_param) = match dyn_cast::<ParamType>(ctx, element).as_deref() {
+        Some(ParamType(ParamTypeBody::Expr(bound))) => {
+            let bound = bound.get(ctx);
+            let PayloadNode::DeclRef(binder) = &bound.node else {
+                return None;
+            };
+            let declared = dyn_cast::<MetaType>(ctx, bound.ty)?.0;
+            (traits(declared)?, Some(binder.clone()))
+        }
+        _ => (traits(element)?, None),
+    };
+    Some(ParamTypeBody::Binder {
+        binder: PayloadBinder {
+            name: format!("*{}", pack.name),
+            ..pack.clone()
+        },
+        bounds,
+        callable_bound: None,
+        trait_param,
+    })
+}
+
+/// `value` where the reference `key` was: at the type the reference declares,
+/// and raised past the scopes the walk is in.
+///
+/// A reference typed by an earlier parameter (`c: Scalar[dtype]`) is typed at
+/// that one's value. One a type binder still types takes the value as it is
+/// typed, since its declaration's application solved the type from it.
+fn bound(
+    walk: &mut Replacing<'_, ParameterEvaluator>,
+    key: ParamKey,
+    value: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let ctx = walk.context();
+    let declared = walk.declared(key.get(ctx).ty)?;
+    let value = if typed_by_binder(ctx, declared) {
+        value
+    } else {
+        typed(ctx, key, value, declared)?
+    };
+    raised(ctx, value, walk.depth())
+}
+
+/// `value` as a value of the type `declared` of the reference `key`.
+fn typed(
+    ctx: &Context,
+    key: ParamKey,
+    value: ParamKey,
+    declared: TypeHandle,
+) -> Result<ParamKey, ParamError> {
+    let value = bool_at(ctx, value, declared)?;
+    let payload = value.get(ctx);
+    let literal = |ty| literal_slot(ctx, ty).map(|(kind, _)| kind);
+    let value = match &payload.node {
+        // A literal bound at a literal's type is that literal, whose own type
+        // carries the value the binding of the type's slot keys.
+        PayloadNode::Constant(held)
+            if literal(declared).is_some_and(|kind| match held {
+                PayloadValue::Str(_) => {
+                    kind == LiteralKind::String && literal(payload.ty) == Some(kind)
+                }
+                PayloadValue::IntLiteral(_) => kind == LiteralKind::Int,
+                PayloadValue::FloatLiteral(_) => kind == LiteralKind::Float,
+                _ => false,
+            }) =>
+        {
+            return Ok(value);
+        }
+        PayloadNode::Constant(held) => {
+            let function_list = matches!(held, PayloadValue::Tuple(_))
+                && dyn_cast::<ParamListType>(ctx, declared)
+                    .is_some_and(|list| is_function(ctx, list.0));
+            if (holds_value(ctx, declared) || function_list)
+                && !order::same_type(ctx, payload.ty, declared)
+            {
+                constant_as(ctx, held, declared)?
+            } else {
+                value
+            }
+        }
+        _ => list_at(ctx, value, declared),
+    };
+    let found = value.get(ctx).ty;
+    if converts(ctx, found, declared) {
+        return Ok(value);
+    }
+    Err(ParamError::TypeMismatch {
+        operation: format!("binding of '{}'", spelled_param(ctx, key)),
+        expected: spelled(ctx, declared),
+        found: spelled(ctx, found),
+    })
+}
+
+/// Whether a parameter declared at the type `declared` holds a value of the
+/// type `found`: one of its kind, a generator or a trait its own converts to,
+/// a frozen struct named by its template, or a list of its elements.
+fn converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
+    let trait_metatype =
+        |ty| dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0));
+    same_kind(ctx, found, declared)
+        || is_unresolved_struct(ctx, found, declared)
+        || is_list_of(ctx, found, declared)
+        || trait_metatype(found) && trait_metatype(declared)
+        || export_pair(ctx, found, declared)
+            .is_some_and(|(found, declared)| generator_converts(&found, &declared))
+}
