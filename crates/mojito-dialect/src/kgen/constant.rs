@@ -46,6 +46,7 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
+use mojito_types::param_expr::ParamError;
 use mojito_types::types::{Ty, TyKind, has_no_llvm_type, is_nominal_instance, is_nominal_string};
 
 use super::conformance::ATTR_KEY_VALUE;
@@ -55,6 +56,7 @@ use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
+use crate::attr_type_replacer::Replacement;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
@@ -207,6 +209,48 @@ impl Constant {
             }
             _ => Self::expression(ctx, attr.clone(), ty),
         }
+    }
+
+    /// The constant with its value and the receiver of its form replaced by
+    /// `replacement`, at the type it had: [`Self::retyped`] gives it another.
+    pub fn replaced(
+        &self,
+        ctx: &Context,
+        replacement: &impl Replacement,
+    ) -> std::result::Result<Self, ParamError> {
+        let ConstantAttr::Param(attr) = &self.value else {
+            return Ok(self.clone());
+        };
+        let form = self.form.as_ref().map(|form| &form.0);
+        if let Some(value) = self.closed(ctx) {
+            let replaced = replacement.value(ctx, value)?;
+            let form = match form {
+                Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) => {
+                    let receiver = OptionalType::Some(replacement.ty(ctx, *receiver)?);
+                    Some(ConstFormAttr(PayloadConstForm::FunctionInstance(receiver)))
+                }
+                _ => self.form.clone(),
+            };
+            return Ok(Self {
+                value: ConstantAttr::Param(if replaced == *value {
+                    attr.clone()
+                } else {
+                    ParamAttr::constant(ctx, attr.get_type(ctx), replaced)
+                }),
+                form,
+            });
+        }
+        Ok(if let Some(PayloadConstForm::NameList(meta)) = form {
+            let names = replacement.param(ctx, attr.retyped(ctx, *meta).0)?;
+            Self::expression(ctx, ParamAttr(names), attr.get_type(ctx))
+        } else {
+            let replaced = ParamAttr(replacement.param(ctx, attr.0)?);
+            let closed = replaced.value(ctx).is_some();
+            Self {
+                value: ConstantAttr::Param(replaced),
+                form: closed.then_some(ConstFormAttr(PayloadConstForm::Param)),
+            }
+        })
     }
 
     /// The expression `attr`, of its own type, read at the type `ty`.

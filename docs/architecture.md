@@ -6831,8 +6831,11 @@ parameter site through the second.
 parts of one type or parameter over Pliron handles, and
 `kgen::parameter_evaluator` its `ParameterEvaluator`, which gives each bound
 parameter its value there. A generator's binding (`kgen::param::generator`)
-and a tabulated list's read (`kgen::param::list`) replace through them. The
-passes still replace through a `Ty` in `instantiation` (R3717).
+and a tabulated list's read (`kgen::param::list`) replace through them, and so
+do a call's binding (`instantiation::Instantiation`) and the move of a closure
+storage's binders (`mojito_emit::storage_binders`). Every parameter is replaced
+at once, an origin among them, so an argument that names the caller's own
+parameters is never replaced again.
 
 The emitter builds `and`/`or`, conditional expressions, comparison chains, and
 comprehensions as `hlcf.if` and `hlcf.loop`, each region one block (a

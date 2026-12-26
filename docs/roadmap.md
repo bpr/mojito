@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3720**.
+Next free ID: **R3722**.
 
 ## Ordered Work
 
@@ -1323,29 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3717 An inlined call's parameters are replaced by exporting each type**
-
-  Slice W6.8b of `docs/pliron-backend-pivot-plan.md`.
-  - `attr_type_replacer.rs` replaces through 9 exports. Its trait `Replacement`
-    takes handles instead, for both implementations, over the replacer of
-    W6.8 (`kgen::parameter_replacer`).
-  - `Instantiation` binds a `kgen::parameter_evaluator::ParameterEvaluator`.
-    Its other steps move too: `defer_mutability_reads`,
-    `settle_symbolic_cast_pointers`, `bind_origin_params`, `SelectedShapes`,
-    and `ClosedProjections`.
-  - `ClosedProjections` asks `Declarations::associated_type`. Write that over
-    `KgenModule::lookup_struct` and the struct's `lit.alias_decl`s.
-  - `StorageBinders` of `mojito-emit` imports its bindings for
-    `replace_generator`. Its `Ty` half stays for `declare::nested` until R3551
-    (W6.14).
-  - `argument_ty` of `verify_parameters.rs` replaces through a `Ty` too.
-  - Delete `instantiate_alternatives`, `instantiate_lane_mask`, and
-    `instantiate_sequence`, which have no caller.
-  - Done when `attr_type_replacer.rs` exports nothing and no `instantiate*`
-    function takes a `Ty`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3718 A query in a parameter is answered over a `ParamExpr`**
 
   Slice W6.8c of `docs/pliron-backend-pivot-plan.md`.
@@ -1360,6 +1337,8 @@ has one type.
     difference before changing both copies.
   - The elaborator asks it from R3558 (W6.21), and the checker from R3583
     (W7.18).
+  - `ClosedProjections` (`instantiation.rs`), which closes an associated type
+    after each replacement, becomes an answer of that context.
   - Done when each query has a handle form that agrees with the check's over the
     corpus.
   - Depends on nothing.
@@ -1456,11 +1435,15 @@ holds the stage's rules.
 - [ ] **R3549 The rules for instantiating and inlining a call take a `Ty`**
 
   Slice W6.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: what R3717 (W6.8b) left of `instantiation`,
-    `replace_abstract_self`, `splice`, `binder_scopes`, `inline_cost`, and
+  - Modules: `instantiation`, `splice`, `binder_scopes`, `inline_cost`, and
     `symbol_table`.
+  - Of `instantiation`, a `Ty` is left in `Instantiation::{new, bind,
+    declaration}`, `call_owner`, `owner_instance`, `witness_instantiation`,
+    `peel_refs`, and `replace_abstract_self`. `new` pairs a callee's
+    declarations with a call's arguments, which
+    `kgen::declared_params::DeclaredParams` does over handles.
   - Done when no function of them takes or returns a `Ty`.
-  - Depends on R3717 (W6.8b), R3548 (W6.11).
+  - Depends on R3548 (W6.11).
   - Model: Opus, Not Planned.
 
 - [ ] **R3550 The rules for the parameters a callee reads take a `Ty`**
@@ -13627,10 +13610,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     bound origin's `static_mutability` (a symbolic cast's `m`) in the same
     `map_origins` walk, then delete the pointer arm and
     `symbolic_cast_pointer`.
-  - Callers: `generics.rs::substitute_assoc`,
-    `mojito-types/src/param_expr.rs`, and
-    `mojito-dialect/src/instantiation.rs`, which the dialects'
-    `inline-parametric` reaches.
+  - Callers: `generics.rs::substitute_assoc` and
+    `mojito-types/src/param_expr.rs`. The passes bind an origin with the other
+    parameters (`kgen::parameter_replacer`).
   - The end state moves the checker's `OriginBindings` and its one pass
     down to `mojito-types`, which both then call.
   - Found while landing R2487 (2026-11-22).
@@ -13881,9 +13863,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     fixture's module holds one (2026-12-24).
   - The lever: show that no reader meets one before the emitter either,
     then delete the erased-spelling readers.
-  - Probe: `StructDeclaration::associated_type`
-    (`mojito-checked/src/declaration.rs`) returns `None` for such a
-    spelling, its last erased-spelling exit.
+  - Probe: `DeclaredParams::instance`
+    (`mojito-dialect/src/kgen/declared_params.rs`), which
+    `StructDeclOp::associated_type` asks, returns `None` for such a spelling,
+    its last erased-spelling exit.
   - Probe: `ParamDecl::instance_argument_view` filters origins out for
     it.
   - Probe: `types_compatible` (`mojito-dialect/src/type_facts.rs`) compares
@@ -16513,6 +16496,58 @@ follow-ups the landed producer stages filed come last.
     §Gaps).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3720 An inlined indirect call names its callee's contract, not the
+  call's**
+
+  `mojito.call_indirect`'s `resolved` is a symbol spelled from the contract's
+  types (`__trait_dispatch.__call__$ov$T$Copyable`). `inline-parametric`
+  replaces the callee's type and copies the name, so the two disagree.
+  Upstream's `kgen.call_indirect` holds no name.
+  - Probe: the pin prints `5`. A debug build refuses it after
+    `inline-parametric`: "names the target
+    `__trait_dispatch.__call__$ov$T$Copyable`, but its callable contract is
+    `__trait_dispatch.__call__$ov$Int`". A release build, which does not verify
+    after each pass, prints `5`.
+
+    ```mojo
+    def ident(x: Int) -> Int:
+        return x + 1
+
+    @always_inline
+    def app[T: Copyable](f: def(T) thin -> T, x: T) -> T:
+        return f(x)
+
+    def main():
+        print(app(ident, 4))
+    ```
+
+  - Probe: `var g = ident[T]; return g(x)` in an `@always_inline` generic is
+    refused alike.
+  - The refusal is `verify_call_indirect`'s
+    (`mojito-dialect/src/kgen/call/verify.rs`).
+  - Lever: hold no name on the op where the callee's type decides it, as
+    `callable_contract_target` does.
+  - Found while planning R3717 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3721 An inlined generic call substitutes its callee's parameters,
+  where upstream declares them in the caller**
+
+  Upstream's `inlineGeneratorCall` renames the callee's parameters and emits a
+  `ParamDeclareOp` for each, holding the call's argument. The inlined body
+  keeps naming the parameter. Mojito's `inline-parametric` replaces each
+  parameter by its argument through the cloned body.
+  - The code: `Mojo/lib/Transforms/InlineParametric.cpp`, and
+    `transforms/instantiation.rs` here.
+  - `kgen` has no `ParamDeclareOp`. Add it, with the elaborator's evaluation of
+    one, before the splice emits it.
+  - The passes after the splice, and its price (`inline_cost`), read a body whose
+    parameters are closed. Record what each reads before changing it.
+  - Found while planning R3717 (2026-12-26).
+  - Depends on R3549 (W6.12).
+  - Model: Opus, Planned.
 
 - [ ] **R3140 An operator or a `def(...)` bound's call through a trait
   bound stays a MIR method form, where upstream calls the requirement's

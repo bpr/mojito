@@ -109,6 +109,13 @@ pub fn address_space_slot(
     Ok(known.map_or(PayloadAddressSpace::Expr(space), PayloadAddressSpace::Known))
 }
 
+/// The integer a closed count is, that of an operator kept unfolded
+/// (`4 // 2`) among them.
+pub(crate) fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
+    let closed = closed_value(ctx, count)?;
+    integer_value(closed.get(ctx).node.as_constant()?)?.to_i64()
+}
+
 /// The arguments of `SIMD[dtype, length]`, each known slot the constant its
 /// value alone types.
 fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
@@ -204,11 +211,4 @@ fn dtype_constant(ctx: &Context, dtype: Dtype) -> Option<ParamKey> {
 /// The constant the closed `value` is, typed by itself.
 fn closed(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
     constant_of(ctx, import_value(ctx, value).ok()?).ok()
-}
-
-/// The integer a closed count is, that of an operator kept unfolded
-/// (`4 // 2`) among them.
-fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
-    let closed = closed_value(ctx, count)?;
-    integer_value(closed.get(ctx).node.as_constant()?)?.to_i64()
 }

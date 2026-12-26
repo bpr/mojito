@@ -1255,12 +1255,12 @@ package's checked syntax.
 | W6.7 | R3544 (landed 2026-12-26) | A place is read out of its op as a Rust `Place`, its types and origins exported. Landed as `Place` over type handles, `Proj::{Variant, FieldAt}` over the index attribute their ops hold, and `InteriorOrigin` over `lit::origin::PayloadSeg`. `RefType::untracked`, `TypedOrigin::mutability`, and `PointerStruct::lent_mutability` answer what a place asked of a `Ty`, and `memory_rules::index_constant` reads a `Constant`. Contrary to the entry: `interior_lattice` and `pack_deaths` moved with it, since each holds only what a place does; and the emitter also exports, to read the type of a place it built, until W6.14. | The `place` module names no `Ty` and no `mojito_types::origin` type. What was measured is below. | W6.2 |
 | W6.8 | R3545 (landed 2026-12-26) | A parameter is replaced in a type by exporting the type. Landed as `kgen::parameter_replacer`, upstream's `ParameterReplacer`, `kgen::parameter_evaluator`, its `ParameterEvaluator` and `IndexDepthAdjuster`, and `kgen::param::generator::bind_params`, its `BindParamsAttr::get`, with the folds of a list that map its elements. Contrary to the entry: it held three slices, and what the passes do and the queries are W6.8b and W6.8c; and `bind_shape_origins` and `bind_value_origins` have no handle form, since the evaluator binds an origin as it binds any parameter. | Each replacement agrees in both forms over the corpus, and `kgen/param/list.rs` exports nothing. What was measured is below. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
-| W6.8b | R3717 | An inlined call's parameters are replaced by exporting each type. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function takes a `Ty`. | W6.8 |
+| W6.8b | R3717 (landed 2026-12-26) | An inlined call's parameters are replaced by exporting each type. Landed as the trait `Replacement` over handles, `Instantiation` over a `ParameterEvaluator`, `kgen::declared_params::DeclaredParams`, which pairs a generator's parameters with an application's arguments, `StructDeclOp::associated_type`, and `StorageBinders::replacement`. Contrary to the entry: `SelectedShapes` has no handle form, since the evaluator folds a type's shape as it replaces one; and `bind_origin_params` is no later step, since an origin is bound with the other parameters at once, which changes what the splice of some calls prints. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function of `instantiation` takes a `Ty`; those of `callable_contract` are W6.11's. What was measured is below. | W6.8 |
 | W6.8c | R3718 | A query in a parameter is answered over a `ParamExpr`. | Each query has a handle form that agrees with the check's over the corpus. | W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
-| W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.8b, W6.11 |
+| W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
 | W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
 | W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
 | W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
@@ -1567,6 +1567,33 @@ package's checked syntax.
     template's `Ts`, as `inline-parametric`'s case `tuple_reverse_closed` shows.
   - Six fixtures take the same time in a release build, warm, 0.26 to 0.89 s,
     and a compile that checks the bundled library first still takes 8.4 s.
+- What R3717 (W6.8b) found, on 2026-12-26:
+  - The old path replaced a callee's types and values first and its owner's
+    origins after. An argument that held the caller's origin numbered as the
+    owner's own was then rebound: `View[Pointer[Int, a], b]` read back a
+    `Pointer[Int, b]` (`inline-parametric`'s case
+    `argument_names_caller_origin`). An origin within a `kgen.struct_gep`'s
+    result, a place, or a call's argument kept the callee's own number
+    (`owner_origin_argument`). Both are the caller's origins now.
+  - It also left a function an inlined body names at the callee's own
+    parameters (`ident[T]`), which the elaborator refused. It is the call's
+    instance now (`function_instance`,
+    `assets/ok/always_inline_function_instance.mojo`).
+  - The canonical `Pointer[True, T, o]` drops the cast it stands for,
+    `o.unsafe_mut_cast[True]()`. A replacement of `o` by an origin that decides
+    another mutability, the static one, casts it again (`lit::origin::recast`).
+    `Pointer.unsafe_mut_cast[False]` over a static origin cast to mutable
+    declared a mutable result, and declares an immutable one now.
+  - A reference's `mut` slot holds one form of a binder's read, which
+    `Mutability::mut_argument` spells. An export made it canonical, and
+    `lit::origin::reference_mutability` does now.
+  - The inlined instances of the 2,198 fixtures were compared op by op. They
+    differ in the origins above, and in `VariadicList.__init__`, which lost a
+    pointer cast of 4 ops now that both sides name one origin. The run output of
+    all is byte-identical, and so is the module of 83 fixtures before the passes
+    run.
+  - Six fixtures take 0.99 of the time in a release build, warm, 0.42 to 3.3 s,
+    and a compile that checks the bundled library first still takes 9.1 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

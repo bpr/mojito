@@ -2225,7 +2225,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   enclosing binders to its own at each kind of site (`moved`, `moved_expr`,
   `move_decls`, `retype`, and the rest): the declaration pass applies it to
   what is declared under a storage (`declare::nested`'s `own_storage_binders`),
-  and `Emitter::own_storage_binders` to the bodies, as the policy
+  and `Emitter::own_storage_binders` to the bodies, over handles
+  (`StorageBinders::replacement`, a `StorageReplacement`), as the policy
   (`Replacement`) of the dialects' `attr_type_replacer::replace_generator`. The
   emitter's `closures.rs` owns nested-function lifting over it; each lifted
   declaration without storage names the declaration it is nested in
@@ -2498,8 +2499,15 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   origin binder (`set_decl_binding`, `append_index_binding`,
   `set_origin_binding`, `rebound_type`, `rebound_param`, `rebound_signature`),
   and `raised` is upstream's `IndexDepthAdjuster`. The folds of a parameter
-  read them. The passes replace through `instantiation` until R3717 (W6.8b),
-  and a query is answered over a `ParamExpr` until R3718 (W6.8c).
+  read them, and so do the passes (`attr_type_replacer::Replacement`).
+  `parameter_references` is upstream's `collectParameterReferences`. A query is
+  answered over a `ParamExpr` until R3718 (W6.8c).
+  `kgen::declared_params::{DeclaredParams, DeclaredParam}` pairs a generator's
+  declared parameters with an application's arguments (`aligned`, `instance`,
+  `origins`) and says what each is (`is_origin`, `is_mutability`,
+  `is_argument`), as the check's `ParamDecl` does, and
+  `StructDeclOp::associated_type` (`lit::structs`) reads a struct's associated
+  type at an instance through it.
   `lit::application::application` is the canonical application of a struct,
   whose `SIMD`, `Pointer`, and literal slots are known once closed, as
   `Ty::new` makes it.
@@ -3389,13 +3397,12 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   built by `ParameterizedMember::checked_fact`) (`declared_associated_type`
   over `struct_instance`, `native/mono/substitute.rs`, reading the row through
   `StructDeclaration::associated_member` / `AssociatedMember` /
-  `AssociatedLookupError`, the one member lookup `associated_type` shares,
-  which pairs the member's type and value parameters with the application's
+  `AssociatedLookupError`, which pairs the member's type and value parameters with the application's
   arguments; the template's origins, the struct's own included, bind through
   `mojito_types::types::substitute_origin_params`, and a deferred `mut=`
   argument stays its own reference). A struct's origin binders, in place in its
   `param_decls` (`ParamDecl::instance_origins`), key an instance's origin
-  arguments, so `StructDeclaration::associated_type` binds a member template's
+  arguments, so `StructDeclOp::associated_type` binds a member template's
   `Self.o` with the member's own origins. A struct instance's layout is owned
   by `ParamDecl` (`types.rs`): an instance holds one argument per declared
   parameter, each origin and each origin's `mut=` value in place;

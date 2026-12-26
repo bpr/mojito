@@ -150,3 +150,5 @@ fn an_empty_table_beside_an_answer_is_refused() {
     let message = refusal(|declaration| declaration.witness_tables[0].witnesses.clear());
     assert!(message.contains("empty witness table"), "{message}");
 }
+
+mod associated_type;

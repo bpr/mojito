@@ -28,6 +28,7 @@ pub mod comptime;
 pub mod conformance;
 pub mod constant;
 pub mod decl;
+pub mod declared_params;
 pub mod func;
 pub mod memory;
 pub mod module;

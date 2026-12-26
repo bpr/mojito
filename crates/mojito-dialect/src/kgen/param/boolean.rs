@@ -7,8 +7,9 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
-use mojito_ast::ast::Dtype;
+use mojito_ast::ast::{Dtype, is_ref_mutability_binder};
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
 use mojito_types::param_expr::domain::BoolDomain;
@@ -19,7 +20,7 @@ use super::domain::{bool_domain, closed_type, erased, same_kind, spelled};
 use super::operator::node;
 use super::struct_value::{apply, creation, one_field, read};
 use super::value::{PayloadLane, PayloadValue, constant};
-use super::{ParamKey, PayloadNode, order};
+use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
 use crate::types::PayloadDtype;
 
 /// `and` or `or`: flattened, constants folded, duplicates dropped, and
@@ -260,10 +261,15 @@ pub fn as_bool(ctx: &Context, key: ParamKey) -> ParamKey {
     }
 }
 
-/// Whether `key` reads exactly one declared parameter: its read, or the
-/// `Bool` a storage binder's read creates, which upstream prints as the
-/// binder.
+/// Whether `key` reads exactly one declared parameter ([`read_binder`]).
 pub fn reads_binder(ctx: &Context, key: ParamKey) -> bool {
+    read_binder(ctx, key).is_some()
+}
+
+/// The declared parameter `key` reads, when it is exactly one: its read, or
+/// the `Bool` a storage binder's read creates, which upstream prints as the
+/// binder.
+pub fn read_binder(ctx: &Context, key: ParamKey) -> Option<&PayloadBinder> {
     let payload = key.get(ctx);
     let read = match &payload.node {
         PayloadNode::StructValue { fields, .. }
@@ -274,7 +280,26 @@ pub fn reads_binder(ctx: &Context, key: ParamKey) -> bool {
         }
         _ => Some(key),
     };
-    read.is_some_and(|read| matches!(read.get(ctx).node, PayloadNode::DeclRef(_)))
+    match &read?.get(ctx).node {
+        PayloadNode::DeclRef(binder) => Some(binder),
+        _ => None,
+    }
+}
+
+/// The `Bool` the declared parameter `binder` decides an origin's mutability
+/// as: its read, or the `Bool` the storage a `ref` argument's own `mut`
+/// parameter holds creates.
+///
+/// `mojito_types::param_expr::ParamRef::mutability_read` is the check's copy.
+pub fn mutability_read(ctx: &Context, binder: &PayloadBinder) -> ParamKey {
+    let domain = if is_ref_mutability_binder(&binder.name) {
+        BoolDomain::Storage
+    } else {
+        BoolDomain::Bool
+    };
+    let ty = domain_type(ctx, domain);
+    let node = PayloadNode::DeclRef(binder.clone());
+    as_bool(ctx, Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
 /// The constant `value` of `domain`.

@@ -468,8 +468,8 @@ fn parity_exe_manifest_and_differential() {
     let excluded = count("excluded");
     if !focused {
         assert!(
-            differential == 2217,
-            "exe-differential coverage must cover the complete runnable inventory: {differential} != 2215"
+            differential == 2218,
+            "exe-differential coverage must cover the complete runnable inventory: {differential} != 2218"
         );
         assert!(
             errors == 29,

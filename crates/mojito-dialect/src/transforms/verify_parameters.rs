@@ -55,12 +55,11 @@ use mojito_checked::declaration::{
 };
 use mojito_symbol::symbol::is_inflated_function_name;
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
+use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId, ParamKind, ParamRef};
 use mojito_types::types::{
     AddressSpaceSlot, ArraySize, ConstraintOperand, DependentType, FuncTy, GenericConstraint,
-    LitOriginMut, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind, TySubst, address_space_ty,
-    binds_pack_elementwise, list_spread, names_binder, replace_parameters, simd_length_ty,
-    struct_argument_bindings,
+    LitOriginMut, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind, address_space_ty,
+    binds_pack_elementwise, list_spread, simd_length_ty,
 };
 
 use crate::attr_type_walker::{AttrPart, attribute_parts};
@@ -68,9 +67,13 @@ use crate::export::{body_removals, export_declarations, export_function_declarat
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::verify_symbol_uses;
+use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::{export_meta, export_param};
+use crate::kgen::parameter_evaluator::ParameterEvaluator;
+use crate::kgen::pog::DeclExtra;
+use crate::kgen::types::GeneratorType;
 use crate::lit::structs::export_struct;
 use crate::lit::traits::export_trait;
 use crate::lit::var::VarDeclOp;
@@ -84,7 +87,7 @@ use crate::transforms::forward_view::Body;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
-use crate::types::ExportContext;
+use crate::types::{ExportContext, import_ty_args};
 use crate::value::Const;
 
 /// The name the pass is registered under.
@@ -755,7 +758,7 @@ impl<'a> ParameterCollector<'a> {
                     .param_decls(self.ctx, self.types.params())
                     .map_err(|error| error.disp(self.ctx).to_string())?;
                 misplaced_argument(name, binders, args).map_or(Ok(()), Err)?;
-                self.arguments(Some(binders), args)
+                self.arguments(structure.generator(self.ctx).as_ref(), args)
             }
             TyKind::GenericFunc(generic) => {
                 self.param_decls(&generic.decls, |uses| uses.function_ty(&generic.func))
@@ -854,17 +857,20 @@ impl<'a> ParameterCollector<'a> {
         Ok(())
     }
 
-    /// The arguments `args` bind, to the parameters `binders` when the
+    /// The arguments `args` bind, to the parameters `declared` lists when the
     /// struct holding them declares some.
     ///
     /// A list computed from packs still open stands for every argument its
-    /// pack binds, so the ones beside it are at no position of `binders`.
-    fn arguments(&mut self, binders: Option<&[ParamDecl]>, args: &[TyArg]) -> Held {
+    /// pack binds, so the ones beside it are at no position of the list.
+    fn arguments(&mut self, declared: Option<&GeneratorType>, args: &[TyArg]) -> Held {
         let spread = |argument: &TyArg| match argument {
             TyArg::Ty(ty) => list_spread(ty).cloned(),
             _ => None,
         };
-        let binders = binders.filter(|_| !args.iter().any(|argument| spread(argument).is_some()));
+        let types = declared
+            .filter(|_| !args.iter().any(|argument| spread(argument).is_some()))
+            .filter(|_| args.iter().any(|argument| argument.as_residual().is_some()))
+            .and_then(|declared| ArgumentTypes::new(self.ctx, declared, args));
         for (position, argument) in args.iter().enumerate() {
             if let Some(list) = spread(argument) {
                 self.slot("spread list", &list, &[MetaTy::type_list()])?;
@@ -874,7 +880,9 @@ impl<'a> ParameterCollector<'a> {
                 TyArg::Ty(ty) => self.ty(ty)?,
                 TyArg::Origin(..) => {}
                 TyArg::Val(_) => {
-                    let expected = binders.and_then(|binders| argument_ty(binders, args, position));
+                    let expected = types
+                        .as_ref()
+                        .and_then(|types| types.at(self.ctx, self.types.params(), position));
                     self.value_argument(argument, expected)?;
                 }
             }
@@ -1065,34 +1073,40 @@ fn is_value_or_values(meta: &MetaTy) -> bool {
     }
 }
 
-/// The type the value parameter at `position` of `binders` has once `args`
-/// bind its siblings, which a parameter typed by one names (`v: T`, `t:
-/// Tag[n=n]`). `None` when the parameter there is no value.
-fn argument_ty(binders: &[ParamDecl], args: &[TyArg], position: usize) -> Option<MetaTy> {
-    let decl @ ParamDecl::Value { ty, .. } = binders.get(position)? else {
-        return None;
-    };
-    let types: TySubst = binders
-        .iter()
-        .zip(args)
-        .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => Some((id.clone(), ty.clone())),
-            _ => None,
+/// The types a struct's value parameters have once an application's arguments
+/// bind their siblings, which a parameter typed by one names (`v: T`, `t:
+/// Tag[n=n]`), as upstream's `StructType::verifySymbolUses` rebinds each.
+struct ArgumentTypes<'g> {
+    declared: DeclaredParams<'g>,
+    evaluator: ParameterEvaluator,
+}
+
+impl<'g> ArgumentTypes<'g> {
+    /// `None` when an argument does not import.
+    fn new(ctx: &Context, generator: &'g GeneratorType, args: &[TyArg]) -> Option<Self> {
+        let arguments = import_ty_args(ctx, args).ok()?;
+        let declared = DeclaredParams::new(ctx, generator);
+        let mut evaluator = ParameterEvaluator::new();
+        for (id, origin) in declared.origins(&arguments) {
+            evaluator.set_origin_binding(id, origin);
+        }
+        for (param, argument) in declared.aligned(&arguments) {
+            param.bind(ctx, argument, &mut evaluator);
+        }
+        Some(Self {
+            declared,
+            evaluator,
         })
-        .collect();
-    let names_value = binders
-        .iter()
-        .any(|decl| matches!(decl, ParamDecl::Value { .. }) && names_binder(ty, &decl.binder()));
-    let bound = names_value
-        .then(|| {
-            let context = ParamContext::detached();
-            let values = struct_argument_bindings(&context, binders, args);
-            replace_parameters(&context, ty, &values, 0).ok()
-        })
-        .flatten();
-    let declared = bound.map_or_else(
-        || decl.binder_meta(),
-        |ty| decl.with_value_type(ty).binder_meta(),
-    );
-    Some(declared.substitute(&types))
+    }
+
+    /// The type of the parameter at `position`, the declared one where a
+    /// binding does not fit it; `None` when the parameter there is no value.
+    fn at(&self, ctx: &Context, params: &ExportContext, position: usize) -> Option<MetaTy> {
+        let param = self.declared.params().get(position)?;
+        if !matches!(param.decl, DeclExtra::Value { .. }) {
+            return None;
+        }
+        let ty = self.evaluator.rebound_type(ctx, param.input);
+        export_meta(ctx, params, ty.unwrap_or(param.input)).ok()
+    }
 }

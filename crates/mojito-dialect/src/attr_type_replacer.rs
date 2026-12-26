@@ -26,28 +26,21 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::param_expr::{ParamError, ParamRef};
-use mojito_types::types::{
-    FieldIndex, IndexAttr, ParamDecl, Ty, TyArg, VariantIndex, settle_symbolic_cast_pointers,
-};
+use mojito_types::param_expr::ParamError;
 
 use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeForOp};
-use crate::instantiation::Instantiation;
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{
-    ParamConstantOp, constant_of, export_const, export_constant, import_const, import_constant,
-    replace_constant,
-};
-use crate::kgen::func::{export_generator, import_generator};
+use crate::kgen::constant::{ParamConstantOp, constant_bool, constant_of, replace_constant};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorOp};
-use crate::kgen::param::{
-    ParamAttr, ParamDeclAttr, PayloadBinder, export_key, export_param, import_key, import_param,
-};
+use crate::kgen::param::generator::declared_type;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
+use crate::lit::application::known_count;
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr, OptionalParam, PayloadParamArg,
 };
@@ -55,71 +48,55 @@ use crate::mojito::loan::{LoansAttr, PayloadLoan};
 use crate::mojito::slot::{PlaceAttr, VarStoreAttr};
 use crate::pop::memory::index_attr;
 use crate::rewriter::region_blocks;
-use crate::types::{
-    ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_ty_args, import_type,
-};
-use crate::value::{CallParamArg, Const};
+use crate::types::{PayloadTyArg, dyn_cast};
 
 /// What a replacement makes of each kind of part, an error where it cannot
-/// close one.
+/// close one. A part it leaves is the same handle.
 pub trait Replacement {
-    /// Whether it replaces the parameters a call's contract declares
-    /// ([`Self::param_decls`]).
-    const REPLACES_CONTRACTS: bool;
-
     /// The type of a value, an op's result or a block's argument.
-    fn value_ty(&self, ty: &Ty) -> std::result::Result<Ty, ParamError> {
-        self.ty(ty)
+    fn value_ty(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> std::result::Result<TypeHandle, ParamError> {
+        self.ty(ctx, ty)
     }
 
     /// A type an attribute holds.
-    fn ty(&self, ty: &Ty) -> std::result::Result<Ty, ParamError>;
-    fn constant(&self, constant: &mut Const) -> std::result::Result<(), ParamError>;
-    fn variant_index(&self, index: &mut VariantIndex) -> std::result::Result<(), ParamError>;
-    fn field_index(&self, index: &mut FieldIndex) -> std::result::Result<(), ParamError>;
-    /// The binder a `comptime for` declares.
-    fn binder(&self, binder: &mut ParamRef) -> std::result::Result<(), ParamError>;
-    fn ty_arg(&self, arg: &mut TyArg) -> std::result::Result<(), ParamError>;
-    fn param_arg(&self, arg: &mut CallParamArg) -> std::result::Result<(), ParamError>;
-    /// The parameters a call's contract declares.
-    fn param_decls(&self, _: &mut [ParamDecl]) {}
-}
+    fn ty(&self, ctx: &Context, ty: TypeHandle) -> std::result::Result<TypeHandle, ParamError>;
 
-/// A call's binding: a value's type is settled before it is instantiated,
-/// and a contract's own declarations stay its callee's.
-impl Replacement for Instantiation<'_> {
-    const REPLACES_CONTRACTS: bool = false;
+    /// A parameter expression.
+    fn param(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
 
-    fn value_ty(&self, ty: &Ty) -> std::result::Result<Ty, ParamError> {
-        self.instantiate(&settle_symbolic_cast_pointers(ty))
+    /// A closed constant's value.
+    fn value(
+        &self,
+        ctx: &Context,
+        value: &PayloadValue,
+    ) -> std::result::Result<PayloadValue, ParamError>;
+
+    /// A variant op's index, an expression.
+    fn variant_index(
+        &self,
+        ctx: &Context,
+        index: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        self.param(ctx, index)
     }
 
-    fn ty(&self, ty: &Ty) -> std::result::Result<Ty, ParamError> {
-        self.instantiate(ty)
-    }
+    /// The binder a `comptime for` declares; `None` for one it leaves.
+    fn binder(&self, ctx: &Context, binder: &PayloadBinder) -> Option<PayloadBinder>;
 
-    fn constant(&self, constant: &mut Const) -> std::result::Result<(), ParamError> {
-        self.instantiate_constant(constant)
-    }
+    fn ty_arg(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+    ) -> std::result::Result<PayloadTyArg, ParamError>;
 
-    fn variant_index(&self, index: &mut VariantIndex) -> std::result::Result<(), ParamError> {
-        self.instantiate_variant_index(index)
-    }
-
-    fn field_index(&self, index: &mut FieldIndex) -> std::result::Result<(), ParamError> {
-        self.instantiate_field_index(index)
-    }
-
-    fn binder(&self, binder: &mut ParamRef) -> std::result::Result<(), ParamError> {
-        self.rename_param_ref(binder)
-    }
-
-    fn ty_arg(&self, arg: &mut TyArg) -> std::result::Result<(), ParamError> {
-        self.instantiate_ty_arg(arg)
-    }
-
-    fn param_arg(&self, arg: &mut CallParamArg) -> std::result::Result<(), ParamError> {
-        self.instantiate_param_arg(arg)
+    /// The parameters a call's contract declares; `None` for a replacement
+    /// that leaves a contract its callee's own.
+    fn contract(&self, _: &Context, _: &GeneratorType) -> Option<GeneratorType> {
+        None
     }
 }
 
@@ -129,15 +106,13 @@ impl Replacement for Instantiation<'_> {
 ///
 /// # Errors
 ///
-/// A type or expression that does not export or import, and an attribute
-/// of a kind the replacer does not list.
+/// An attribute of a kind the replacer does not list.
 pub fn replace_regions(
     ctx: &Context,
     op: Ptr<Operation>,
-    params: &ExportContext,
     replacement: &impl Replacement,
 ) -> Result<Option<ParamError>> {
-    let mut replacer = Replacer::new(params, replacement);
+    let mut replacer = Replacer::new(replacement);
     replacer.region_op(ctx, op)?;
     Ok(replacer.refused)
 }
@@ -156,15 +131,14 @@ pub fn replace_generator(
     generator: GeneratorOp,
     replacement: &impl Replacement,
 ) -> Result<()> {
-    let params = ExportContext::default();
     let op = generator.get_operation();
-    let mut replacer = Replacer::new(&params, replacement);
+    let mut replacer = Replacer::new(replacement);
     replacer.region_op(ctx, op)?;
     let results = generator
         .result_types(ctx)
         .into_iter()
         .map(|result| replacer.ty(ctx, result))
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     if let Some(refused) = replacer.refused {
         return input_err_noloc!("{refused}");
     }
@@ -184,7 +158,6 @@ pub fn replace_generator(
 /// The replacer over a region's types and attributes, by the policy `R`.
 struct Replacer<'r, R> {
     replacement: &'r R,
-    params: &'r ExportContext,
     /// Each value type replaced.
     values: HashMap<TypeHandle, TypeHandle>,
     /// Each attribute type replaced.
@@ -194,10 +167,9 @@ struct Replacer<'r, R> {
 }
 
 impl<'r, R: Replacement> Replacer<'r, R> {
-    fn new(params: &'r ExportContext, replacement: &'r R) -> Self {
+    fn new(replacement: &'r R) -> Self {
         Self {
             replacement,
-            params,
             values: HashMap::new(),
             types: HashMap::new(),
             refused: None,
@@ -215,13 +187,13 @@ impl<'r, R: Replacement> Replacer<'r, R> {
     fn block(&mut self, ctx: &Context, block: Ptr<BasicBlock>) -> Result<()> {
         let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
         for argument in arguments {
-            self.value(ctx, argument)?;
+            self.value(ctx, argument);
         }
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
         for op in ops {
             let results: Vec<Value> = op.deref(ctx).results().collect();
             for result in results {
-                self.value(ctx, result)?;
+                self.value(ctx, result);
             }
             self.attributes(ctx, op)?;
             self.region_op(ctx, op)?;
@@ -229,45 +201,32 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         Ok(())
     }
 
-    /// Replace `value`'s type.
-    fn value(&mut self, ctx: &Context, value: Value) -> Result<()> {
+    /// Replace `value`'s type; one the policy cannot close is kept.
+    fn value(&mut self, ctx: &Context, value: Value) {
         let handle = value.get_type(ctx);
         let replaced = if let Some(&replaced) = self.values.get(&handle) {
             replaced
         } else {
-            let replaced = self.replaced(ctx, handle, R::value_ty)?;
+            let replaced = self.replacement.value_ty(ctx, handle);
+            let replaced = self.kept(replaced).unwrap_or(handle);
             self.values.insert(handle, replaced);
             replaced
         };
         if replaced != handle {
             value.set_type(ctx, replaced);
         }
-        Ok(())
     }
 
-    /// `handle`, an attribute's type, replaced.
-    fn ty(&mut self, ctx: &Context, handle: TypeHandle) -> Result<TypeHandle> {
+    /// `handle`, an attribute's type, replaced; itself when the policy cannot
+    /// close it.
+    fn ty(&mut self, ctx: &Context, handle: TypeHandle) -> TypeHandle {
         if let Some(&replaced) = self.types.get(&handle) {
-            return Ok(replaced);
+            return replaced;
         }
-        let replaced = self.replaced(ctx, handle, R::ty)?;
+        let replaced = self.replacement.ty(ctx, handle);
+        let replaced = self.kept(replaced).unwrap_or(handle);
         self.types.insert(handle, replaced);
-        Ok(replaced)
-    }
-
-    /// `handle` replaced by `replace`; itself, the refusal recorded, when
-    /// the policy cannot close it.
-    fn replaced(
-        &mut self,
-        ctx: &Context,
-        handle: TypeHandle,
-        replace: impl FnOnce(&R, &Ty) -> std::result::Result<Ty, ParamError>,
-    ) -> Result<TypeHandle> {
-        let ty = export_type(ctx, self.params, handle)?;
-        Ok(match self.kept(replace(self.replacement, &ty)) {
-            Some(replaced) if replaced != ty => import_type(ctx, &replaced)?,
-            Some(_) | None => handle,
-        })
+        replaced
     }
 
     /// Record `result`'s refusal, if any.
@@ -284,7 +243,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         let name = Operation::get_opid(op, ctx).to_string();
         let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
         let field_indexed = Operation::is_op::<StructGepOp>(op, ctx);
-        let constants = self.constants(ctx, op, variant_indexed || field_indexed)?;
+        let constants = self.constants(ctx, op, variant_indexed || field_indexed);
         let keys: Vec<Identifier> = op.deref(ctx).attributes.0.keys().cloned().collect();
         for key in keys {
             if constants.contains(&key) {
@@ -302,7 +261,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 } else if variant_indexed && key == ATTR_KEY_INDEX {
                     self.variant_index(ctx, &*attribute)?
                 } else if field_indexed && key == ATTR_KEY_INDEX {
-                    self.field_index(ctx, &*attribute)?
+                    self.field_index(ctx, &*attribute)
                 } else {
                     self.attribute(ctx, &name, &key, &*attribute)?
                 }
@@ -323,12 +282,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
     /// upstream's `AttrTypeReplacer` replaces a typed attribute's type and the
     /// op's verifier requires. A variant op's index, or a `kgen.struct_gep`'s
     /// (`indexed`), is no constant but a variant or field index.
-    fn constants(
-        &mut self,
-        ctx: &Context,
-        op: Ptr<Operation>,
-        indexed: bool,
-    ) -> Result<Vec<Identifier>> {
+    fn constants(&mut self, ctx: &Context, op: Ptr<Operation>, indexed: bool) -> Vec<Identifier> {
         let mut keys = Vec::new();
         for (value_key, form_key) in constant_keys() {
             if indexed && *value_key == ATTR_KEY_INDEX {
@@ -339,30 +293,26 @@ impl<'r, R: Replacement> Replacer<'r, R> {
             };
             keys.push(value_key.clone());
             keys.push(form_key.clone());
-            let k = export_constant(ctx, self.params, &constant)?;
-            let mut replaced = k.clone();
-            if self
-                .kept(self.replacement.constant(&mut replaced))
-                .is_none()
-            {
+            let replaced = constant.replaced(ctx, self.replacement);
+            let Some(replaced) = self.kept(replaced) else {
                 continue;
-            }
+            };
             let held = constant.value.ty(ctx);
             let ty = if *value_key == ATTR_KEY_VALUE && Operation::is_op::<ParamConstantOp>(op, ctx)
             {
                 op.deref(ctx).get_result(0).get_type(ctx)
-            } else if replaced == k {
+            } else if replaced == constant {
                 continue;
             } else {
-                self.ty(ctx, held)?
+                self.ty(ctx, held)
             };
-            if replaced == k && ty == held {
+            if replaced == constant && ty == held {
                 continue;
             }
-            let constant = import_constant(ctx, &replaced, ty)?;
+            let constant = replaced.retyped(ctx, ty);
             replace_constant(ctx, op, value_key, form_key, constant);
         }
-        Ok(keys)
+        keys
     }
 
     /// A `comptime if`'s conditions, each a constant.
@@ -382,14 +332,12 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                     "an `hlcf.comptime_if`'s condition is a `kgen.param_expr`"
                 );
             };
-            let k = export_const(ctx, self.params, cond)?;
-            let mut visited = k.clone();
-            if self.kept(self.replacement.constant(&mut visited)).is_none() || visited == k {
-                replaced.push(cond.clone().into());
-                continue;
-            }
-            changed = true;
-            replaced.push(import_const(ctx, &visited)?.into());
+            let visited = constant_bool(ctx, cond)
+                .is_none()
+                .then(|| self.expression(ctx, cond))
+                .flatten();
+            changed |= visited.is_some();
+            replaced.push(visited.unwrap_or_else(|| cond.clone()).into());
         }
         Ok(changed.then(|| Box::new(VecAttr::new(replaced)) as pliron::attribute::AttrObj))
     }
@@ -403,21 +351,14 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         let Some(index) = attribute.downcast_ref::<ParamAttr>() else {
             return Ok(None);
         };
-        let expr = export_param(ctx, self.params, index)?;
-        let mut visited = IndexAttr::Expr(expr.clone());
-        if self
-            .kept(self.replacement.variant_index(&mut visited))
-            .is_none()
-        {
+        let replaced = self.replacement.variant_index(ctx, index.0);
+        let Some(replaced) = self.kept(replaced).filter(|replaced| *replaced != index.0) else {
             return Ok(None);
+        };
+        if known_index(ctx, replaced).is_some() {
+            return input_err_noloc!("a variant index replaces to an expression");
         }
-        match visited {
-            IndexAttr::Expr(replaced) if replaced != expr => {
-                Ok(Some(Box::new(import_param(ctx, &replaced)?)))
-            }
-            IndexAttr::Expr(_) => Ok(None),
-            IndexAttr::Known(_) => input_err_noloc!("a variant index replaces to an expression"),
-        }
+        Ok(Some(Box::new(ParamAttr(replaced))))
     }
 
     /// A `kgen.struct_gep`'s index: known once the replaced expression is an
@@ -426,25 +367,14 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         &mut self,
         ctx: &Context,
         attribute: &dyn pliron::attribute::Attribute,
-    ) -> Result<Option<pliron::attribute::AttrObj>> {
-        let Some(index) = attribute.downcast_ref::<ParamAttr>() else {
-            return Ok(None);
-        };
-        let expr = export_param(ctx, self.params, index)?;
-        let mut visited = IndexAttr::Expr(expr.clone());
-        if self
-            .kept(self.replacement.field_index(&mut visited))
-            .is_none()
-        {
-            return Ok(None);
+    ) -> Option<pliron::attribute::AttrObj> {
+        let index = attribute.downcast_ref::<ParamAttr>()?;
+        let replaced = self.replacement.param(ctx, index.0);
+        let replaced = self.kept(replaced)?;
+        match known_index(ctx, replaced) {
+            Some(known) => Some(Box::new(index_attr(ctx, known))),
+            None => (replaced != index.0).then(|| Box::new(ParamAttr(replaced)) as _),
         }
-        Ok(match visited {
-            IndexAttr::Known(index) => Some(Box::new(index_attr(ctx, index as u64))),
-            IndexAttr::Expr(replaced) if replaced != expr => {
-                Some(Box::new(import_param(ctx, &replaced)?))
-            }
-            IndexAttr::Expr(_) => None,
-        })
     }
 
     /// `attribute`, under `key` on the op `name`, replaced by its kind;
@@ -458,12 +388,12 @@ impl<'r, R: Replacement> Replacer<'r, R> {
     ) -> Result<Option<pliron::attribute::AttrObj>> {
         if let Some(param) = attribute.downcast_ref::<ParamAttr>() {
             return Ok(self
-                .expression(ctx, param)?
+                .expression(ctx, param)
                 .map(|param| Box::new(param) as _));
         }
         if let Some(ty) = attribute.downcast_ref::<TypeAttr>() {
             let handle = TypedAttrInterface::get_type(ty, ctx);
-            let replaced = self.ty(ctx, handle)?;
+            let replaced = self.ty(ctx, handle);
             return Ok((replaced != handle).then(|| Box::new(TypeAttr::new(replaced)) as _));
         }
         if let Some(list) = attribute.downcast_ref::<VecAttr>() {
@@ -481,18 +411,18 @@ impl<'r, R: Replacement> Replacer<'r, R> {
             return Ok(changed.then(|| Box::new(VecAttr::new(replaced)) as _));
         }
         if let Some(decl) = attribute.downcast_ref::<ParamDeclAttr>() {
-            let mut binder = decl.reference()?;
-            let held = binder.clone();
-            if self.kept(self.replacement.binder(&mut binder)).is_none() || binder == held {
-                return Ok(None);
-            }
-            return Ok(Some(Box::new(ParamDeclAttr {
-                binder: PayloadBinder::from_ref(&binder),
-                ty: decl.ty,
-            })));
+            let binder = self.replacement.binder(ctx, &decl.binder);
+            return Ok(binder
+                .filter(|binder| *binder != decl.binder)
+                .map(|binder| {
+                    Box::new(ParamDeclAttr {
+                        binder,
+                        ty: decl.ty,
+                    }) as _
+                }));
         }
         if let Some(symbol) = attribute.downcast_ref::<FuncSymbolAttr>() {
-            let arguments = self.ty_args(ctx, &symbol.arguments)?;
+            let arguments = self.ty_args(ctx, &symbol.arguments);
             return Ok((arguments != symbol.arguments).then(|| {
                 Box::new(FuncSymbolAttr {
                     arguments,
@@ -502,18 +432,18 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         }
         if let Some(call) = attribute.downcast_ref::<CallAttr>() {
             let replaced = CallAttr {
-                receiver: self.optional_ty(ctx, &call.receiver)?,
+                receiver: self.optional_ty(ctx, &call.receiver),
                 spread: call.spread.clone(),
-                param_args: self.param_args(ctx, &call.param_args)?,
+                param_args: self.param_args(ctx, &call.param_args),
             };
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
         }
         if let Some(call) = attribute.downcast_ref::<CallIndirectAttr>() {
             let replaced = CallIndirectAttr {
                 param_decls: self.param_decls(ctx, call.param_decls)?,
-                instantiated_args: self.ty_args(ctx, &call.instantiated_args)?,
-                instantiated_contract: self.optional_ty(ctx, &call.instantiated_contract)?,
-                param_args: self.param_args(ctx, &call.param_args)?,
+                instantiated_args: self.ty_args(ctx, &call.instantiated_args),
+                instantiated_contract: self.optional_ty(ctx, &call.instantiated_contract),
+                param_args: self.param_args(ctx, &call.param_args),
                 ..call.clone()
             };
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
@@ -521,8 +451,8 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         if let Some(call) = attribute.downcast_ref::<CallParamAttr>() {
             let replaced = CallParamAttr {
                 param_decls: self.param_decls(ctx, call.param_decls)?,
-                instantiated_args: self.ty_args(ctx, &call.instantiated_args)?,
-                param_args: self.param_args(ctx, &call.param_args)?,
+                instantiated_args: self.ty_args(ctx, &call.instantiated_args),
+                param_args: self.param_args(ctx, &call.param_args),
                 ..call.clone()
             };
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
@@ -530,14 +460,14 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         if let Some(call) = attribute.downcast_ref::<MethodCallAttr>() {
             let replaced = MethodCallAttr {
                 param_decls: self.param_decls(ctx, call.param_decls)?,
-                instantiated_args: self.ty_args(ctx, &call.instantiated_args)?,
-                param_args: self.param_args(ctx, &call.param_args)?,
+                instantiated_args: self.ty_args(ctx, &call.instantiated_args),
+                param_args: self.param_args(ctx, &call.param_args),
                 ..call.clone()
             };
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
         }
         if let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>() {
-            let type_value = self.ty(ctx, witness.type_value)?;
+            let type_value = self.ty(ctx, witness.type_value);
             return Ok((type_value != witness.type_value).then(|| {
                 Box::new(GetWitnessAttr {
                     type_value,
@@ -547,15 +477,15 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         }
         if let Some(store) = attribute.downcast_ref::<VarStoreAttr>() {
             let replaced = VarStoreAttr {
-                binding_ty: self.optional_ty(ctx, &store.binding_ty)?,
+                binding_ty: self.optional_ty(ctx, &store.binding_ty),
                 ..store.clone()
             };
             return Ok((replaced != *store).then(|| Box::new(replaced) as _));
         }
         if let Some(place) = attribute.downcast_ref::<PlaceAttr>() {
             let replaced = PlaceAttr {
-                root_ty: self.optional_ty(ctx, &place.root_ty)?,
-                ty: self.optional_ty(ctx, &place.ty)?,
+                root_ty: self.optional_ty(ctx, &place.root_ty),
+                ty: self.optional_ty(ctx, &place.ty),
                 ..place.clone()
             };
             return Ok((replaced != *place).then(|| Box::new(replaced) as _));
@@ -565,14 +495,12 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 loans: generation
                     .loans
                     .iter()
-                    .map(|loan| {
-                        Ok(PayloadLoan {
-                            root_ty: self.optional_ty(ctx, &loan.root_ty)?,
-                            ty: self.optional_ty(ctx, &loan.ty)?,
-                            ..loan.clone()
-                        })
+                    .map(|loan| PayloadLoan {
+                        root_ty: self.optional_ty(ctx, &loan.root_ty),
+                        ty: self.optional_ty(ctx, &loan.ty),
+                        ..loan.clone()
                     })
-                    .collect::<Result<_>>()?,
+                    .collect(),
                 ..generation.clone()
             };
             return Ok((replaced != *generation).then(|| Box::new(replaced) as _));
@@ -586,100 +514,65 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         )
     }
 
-    /// The parameter expression `param` replaced.
-    fn expression(&mut self, ctx: &Context, param: &ParamAttr) -> Result<Option<ParamAttr>> {
-        let expr = export_param(ctx, self.params, param)?;
-        let mut visited = Const::Param(expr.clone());
-        if self.kept(self.replacement.constant(&mut visited)).is_none() {
-            return Ok(None);
-        }
-        let Const::Param(replaced) = visited else {
-            return input_err_noloc!("a parameter expression replaces to an expression");
-        };
-        if replaced == expr {
-            return Ok(None);
-        }
-        let attr = import_param(ctx, &replaced)?;
-        // An expression typed apart from its meta-type keeps its type,
-        // instantiated.
-        if import_param(ctx, &expr)?.get_type(ctx) != param.get_type(ctx) {
-            let ty = self.ty(ctx, param.get_type(ctx))?;
-            return Ok(Some(attr.retyped(ctx, ty)));
-        }
-        Ok(Some(attr))
+    /// The parameter expression `param` replaced; `None` for one the policy
+    /// leaves or cannot close.
+    fn expression(&mut self, ctx: &Context, param: &ParamAttr) -> Option<ParamAttr> {
+        let replaced = self.replacement.param(ctx, param.0);
+        self.kept(replaced)
+            .filter(|replaced| *replaced != param.0)
+            .map(ParamAttr)
     }
 
-    fn optional_ty(&mut self, ctx: &Context, ty: &OptionalType) -> Result<OptionalType> {
-        Ok(match ty {
-            OptionalType::Some(handle) => OptionalType::Some(self.ty(ctx, *handle)?),
+    fn optional_ty(&mut self, ctx: &Context, ty: &OptionalType) -> OptionalType {
+        match ty {
+            OptionalType::Some(handle) => OptionalType::Some(self.ty(ctx, *handle)),
             OptionalType::Absent => OptionalType::Absent,
-        })
+        }
     }
 
     /// The parameters a call's contract declares, `handle` a
-    /// `!kgen.generator` over them, replaced where the policy replaces a
-    /// contract ([`Replacement::REPLACES_CONTRACTS`]).
+    /// `!kgen.generator` over them ([`Replacement::contract`]).
     fn param_decls(&self, ctx: &Context, handle: TypeHandle) -> Result<TypeHandle> {
-        if !R::REPLACES_CONTRACTS {
-            return Ok(handle);
-        }
         let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
             return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
         };
-        let decls = export_generator(ctx, self.params, &generator)?;
-        let mut replaced = decls.clone();
-        self.replacement.param_decls(&mut replaced);
-        if replaced == decls {
-            return Ok(handle);
-        }
-        import_generator(ctx, &replaced, generator.body)
+        Ok(self
+            .replacement
+            .contract(ctx, &generator)
+            .filter(|replaced| *replaced != *generator)
+            .map_or(handle, |replaced| declared_type(ctx, replaced)))
     }
 
-    /// Compile-time arguments, each replaced.
-    fn ty_args(&mut self, ctx: &Context, args: &[PayloadTyArg]) -> Result<Vec<PayloadTyArg>> {
-        let exported = export_ty_args(ctx, self.params, args)?;
-        let mut replaced: Vec<TyArg> = Vec::with_capacity(exported.len());
-        for argument in &exported {
-            let mut visited = argument.clone();
-            if self.kept(self.replacement.ty_arg(&mut visited)).is_none() {
-                return Ok(args.to_vec());
-            }
-            replaced.push(visited);
-        }
-        if replaced == exported {
-            return Ok(args.to_vec());
-        }
-        import_ty_args(ctx, &replaced)
+    /// Compile-time arguments, each replaced; one the policy cannot close
+    /// keeps them all.
+    fn ty_args(&mut self, ctx: &Context, args: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
+        let replaced = args
+            .iter()
+            .map(|argument| self.replacement.ty_arg(ctx, argument))
+            .collect();
+        self.kept(replaced).unwrap_or_else(|| args.to_vec())
     }
 
     /// A call's parameter arguments, each expression replaced.
-    fn param_args(
-        &mut self,
-        ctx: &Context,
-        args: &[PayloadParamArg],
-    ) -> Result<Vec<PayloadParamArg>> {
+    fn param_args(&mut self, ctx: &Context, args: &[PayloadParamArg]) -> Vec<PayloadParamArg> {
         args.iter()
             .map(|argument| {
                 let OptionalParam::Some(key) = argument.expr else {
-                    return Ok(argument.clone());
+                    return argument.clone();
                 };
-                let expr = export_key(ctx, self.params, key)?;
-                let mut visited = CallParamArg {
-                    name: None,
-                    value: None,
-                    expr: Some(expr.clone()),
-                };
-                let replaced = self
-                    .kept(self.replacement.param_arg(&mut visited))
-                    .and_then(|()| visited.expr.filter(|replaced| *replaced != expr));
-                Ok(match replaced {
-                    Some(replaced) => PayloadParamArg {
-                        expr: OptionalParam::Some(import_key(ctx, &replaced)?),
+                self.expression(ctx, &ParamAttr(key)).map_or_else(
+                    || argument.clone(),
+                    |replaced| PayloadParamArg {
+                        expr: OptionalParam::Some(replaced.0),
                         ..argument.clone()
                     },
-                    None => argument.clone(),
-                })
+                )
             })
             .collect()
     }
+}
+
+/// The element the closed `index` names.
+fn known_index(ctx: &Context, index: ParamKey) -> Option<u64> {
+    u64::try_from(known_count(ctx, index)?).ok()
 }

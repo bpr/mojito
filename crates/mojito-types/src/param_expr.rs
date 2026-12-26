@@ -6577,6 +6577,11 @@ impl ParamBindings {
         &self.types
     }
 
+    /// The values bound by identity.
+    pub const fn values(&self) -> &HashMap<ParamId, ParamExpr> {
+        &self.by_id
+    }
+
     pub fn lookup(&self, reference: &ParamRef) -> Option<&ParamExpr> {
         self.by_id
             .get(&reference.id)

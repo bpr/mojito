@@ -67,8 +67,10 @@ use mojito_types::types::ParamDecl;
 use super::types::TraitType;
 use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
+use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param, import_param};
+use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{export_constraint, import_constraint};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
@@ -76,7 +78,7 @@ use crate::mojito::{
     PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
-use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -202,15 +204,77 @@ impl StructDeclOp {
     /// `params` that are no `!kgen.generator`, or a parameter that does not
     /// export.
     pub fn param_decls(&self, ctx: &Context, params: &ExportContext) -> Result<Vec<ParamDecl>> {
-        let Some(generator) = type_attr(ctx, self.get_operation(), &ATTR_KEY_PARAMS)
-            .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
-        else {
+        let Some(generator) = self.generator(ctx) else {
             return input_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl`'s `params` are a `!kgen.generator`"
             );
         };
         export_generator(ctx, params, &generator)
+    }
+
+    /// The type the associated type `name` of the struct at `arguments`
+    /// names, applied to `args` (`IteratorType[o]` of `List[Int]` is
+    /// `_ListIter[Int, o]`), as upstream reads an alias of a type value's
+    /// declaration at the type's own arguments.
+    ///
+    /// `None` when `arguments` name no instance (none for a struct declaring
+    /// parameters, or no origin for one declaring origins), or the struct does
+    /// not declare the member closed at them: an argument only the elaborator
+    /// binds (a pack, a function, a deferred value, an omitted default). An
+    /// origin's `mut=` parameter an application leaves open stays its own
+    /// reference in what reads it.
+    pub fn associated_type(
+        &self,
+        ctx: &Context,
+        arguments: &[PayloadTyArg],
+        name: &str,
+        args: &[PayloadTyArg],
+    ) -> Option<TypeHandle> {
+        let generator = self.generator(ctx)?;
+        let mut evaluator = DeclaredParams::new(ctx, &generator).instance(ctx, arguments)?;
+        let alias = args
+            .is_empty()
+            .then(|| self.alias_type(ctx, name))
+            .flatten();
+        let template = if let Some(alias) = alias {
+            alias
+        } else {
+            let operation = self.get_operation().deref(ctx);
+            let member = operation
+                .attributes
+                .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)?
+                .parameterized_associated_types
+                .iter()
+                .find(|member| member.name == name)
+                .filter(|member| member.params.len() == args.len())?;
+            for (param, argument) in member.params.iter().zip(args) {
+                bind_member(ctx, param, argument, &mut evaluator)?;
+            }
+            member.template
+        };
+        evaluator.rebound_type(ctx, template).ok()
+    }
+
+    /// The `!kgen.generator` whose input list is the struct's parameters.
+    pub fn generator(&self, ctx: &Context) -> Option<GeneratorType> {
+        let handle = type_attr(ctx, self.get_operation(), &ATTR_KEY_PARAMS)?;
+        Some(dyn_cast::<GeneratorType>(ctx, handle)?.clone())
+    }
+
+    /// The type the struct's `lit.alias_decl` `name` declares.
+    fn alias_type(self, ctx: &Context, name: &str) -> Option<TypeHandle> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<AliasDeclOp>(op, ctx))
+            .find(|alias| {
+                alias
+                    .param_decl(ctx)
+                    .is_some_and(|decl| decl.binder.name == name)
+                    && alias.type_value(ctx).is_some()
+            })?
+            .type_value(ctx)
     }
 
     /// The struct's conformance tables, in order.
@@ -746,6 +810,36 @@ fn struct_decl<'op>(op: &'op Operation, name: &str) -> Result<&'op StructDeclAtt
             || input_err_noloc!("struct `{name}` carries its `mojito.struct_decl`"),
             Ok,
         )
+}
+
+/// Bind the parameter `param` of an associated type to `argument`, one its
+/// application leaves open to nothing. `None` for an argument of another kind,
+/// or a placeholder.
+fn bind_member(
+    ctx: &Context,
+    param: &PayloadAssociatedParameter,
+    argument: &PayloadTyArg,
+    evaluator: &mut ParameterEvaluator,
+) -> Option<()> {
+    use PayloadAssociatedParameter as Parameter;
+    match (param, argument) {
+        (Parameter::Origin(id), PayloadTyArg::Origin { origin, .. }) => {
+            evaluator.set_origin_binding(*id, *origin);
+        }
+        (Parameter::Type(binder), PayloadTyArg::Ty(ty)) => {
+            evaluator.set_type_binding(ctx, (&binder.owner, binder.slot), *ty);
+        }
+        (Parameter::Value(binder), PayloadTyArg::Val(value)) => {
+            if holds_place(ctx, *value) {
+                return None;
+            }
+            if !reads(ctx, argument, (&binder.owner, binder.slot)) {
+                evaluator.set_decl_binding(&binder.owner, binder.slot, *value);
+            }
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 /// The type attribute `key` of `op`.

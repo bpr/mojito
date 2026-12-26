@@ -785,7 +785,7 @@ pub(crate) fn constant_of(
 
 /// Whether `value` names a parameter, as
 /// [`ct_value_is_symbolic`] asks it.
-pub(super) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
+pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
     let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value));
     match value {
         PayloadValue::Pointer { memory, .. } => match memory {

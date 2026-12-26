@@ -172,7 +172,7 @@ pub struct PayloadBinder {
 }
 
 impl PayloadBinder {
-    pub(crate) fn from_ref(reference: &ParamRef) -> Self {
+    pub fn from_ref(reference: &ParamRef) -> Self {
         Self {
             owner: reference.id.owner.to_string(),
             slot: reference.id.slot as u64,

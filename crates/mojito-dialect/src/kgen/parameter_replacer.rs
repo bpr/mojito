@@ -53,7 +53,7 @@ use super::types::{
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_symbolic_cast,
-    mut_cast, pointer_parts, projected, reference_mutability, static_mutability, union,
+    mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability, union,
 };
 use crate::lit::signature::{
     FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig,
@@ -762,7 +762,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 
     /// Give a pointer whose binder's origin was replaced the mutability the
-    /// new origin alone decides: a known one, or a symbolic cast's own.
+    /// new origin alone decides: a known one, or a symbolic cast's own. One at
+    /// a known mutability casts the origin to it ([`recast`]).
     fn pointer_mutability(&self, before: &[PayloadTyArg], args: &mut [PayloadTyArg]) {
         let ctx = self.ctx;
         let [
@@ -785,7 +786,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         else {
             return;
         };
-        if origin == replaced || truth(ctx, *mutability).is_some() {
+        if origin == replaced {
+            return;
+        }
+        if let Some(known) = truth(ctx, *mutability) {
+            *origin = recast(ctx, *origin, &OriginMutSlot::Known(known));
             return;
         }
         if let Some(mutable) = static_mutability(ctx, *origin) {
@@ -1213,6 +1218,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 static_mutability(ctx, origin).map_or_else(|| slot.clone(), OriginMutSlot::Known)
             }
         };
+        let origin = recast(ctx, origin, &decided);
         Ok(pointer_parts(ctx, origin, decided).map_or_else(
             || typed(held.origin, slot),
             |(origin, slot)| typed(origin, slot),

@@ -824,24 +824,6 @@ impl IndexAttr {
         matches!(self, Self::Expr(_))
     }
 
-    /// The index with its expression rebuilt through `f`, known once `f`
-    /// closes it.
-    pub fn try_map_expr<E>(
-        &self,
-        f: impl FnOnce(&ParamExpr) -> Result<ParamExpr, E>,
-    ) -> Result<Self, E> {
-        Ok(match self {
-            Self::Known(_) => self.clone(),
-            Self::Expr(expr) => {
-                let expr = f(expr)?;
-                match expr.as_i64().and_then(|index| usize::try_from(index).ok()) {
-                    Some(index) => Self::Known(index),
-                    None => Self::Expr(expr),
-                }
-            }
-        })
-    }
-
     /// Whether two operations may select the same alternative: two
     /// distinct known positions never do, and a symbolic one may fold to
     /// any position (two binders may bind one type, and a pack may repeat
@@ -922,17 +904,6 @@ impl LaneMask {
             Self::Known(_) => Vec::new(),
             Self::Attribute(value) => vec![value],
         }
-    }
-
-    /// The mask with each expression rebuilt through `f`.
-    pub fn try_map_exprs<E>(
-        &self,
-        f: &mut impl FnMut(&ParamExpr) -> Result<ParamExpr, E>,
-    ) -> Result<Self, E> {
-        Ok(match self {
-            Self::Known(_) => self.clone(),
-            Self::Attribute(value) => Self::Attribute(f(value)?),
-        })
     }
 }
 

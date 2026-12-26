@@ -467,6 +467,8 @@ impl Emitter<'_> {
                         .chain(&declaration.region_binders)
                 }),
         );
+        let message = |error: pliron::result::Error| error.err.to_string();
+        let binders = binders.replacement(ctx).map_err(message);
         for (name, body) in functions {
             let Ok(op) = *body else {
                 continue;
@@ -474,9 +476,13 @@ impl Emitter<'_> {
             let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
                 continue;
             };
-            if let Err(error) = replace_generator(ctx, generator, &binders) {
+            let replaced = binders
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|binders| replace_generator(ctx, generator, binders).map_err(message));
+            if let Err(message) = replaced {
                 Operation::erase(op, ctx);
-                *body = failed(name, error.err.to_string()).1;
+                *body = failed(name, message).1;
             }
         }
     }

@@ -11,7 +11,8 @@
 //! over the caller's binders kept symbolic:
 //!
 //! - **a value type**, each op result and block argument, is settled
-//!   (`settle_symbolic_cast_pointers`) and instantiated;
+//!   (its symbolic cast pointers,
+//!   [`crate::attr_type_replacer::Replacement::value_ty`]) and instantiated;
 //! - **a type attribute**, a call's receiver, and a witness's type are
 //!   instantiated;
 //! - **a parameter expression** is replaced: a constant with its form gap, a
@@ -119,7 +120,7 @@ pub fn instance(
     (instantiation, declaration): (&Instantiation<'_>, &FunctionDeclaration),
     types: &TrivialTypes,
 ) -> Result<Instanced> {
-    let Some(instance_declaration) = instantiation.declaration(declaration) else {
+    let Some(instance_declaration) = instantiation.declaration(ctx, declaration) else {
         return Ok(Instanced::Kept);
     };
     let mut mapping = IrMapping::new();
@@ -158,7 +159,7 @@ fn bind(
 ) -> Result<Option<u32>> {
     let params = ExportContext::default();
     record_selecting_bounds(ctx, op, &params, types)?;
-    if replace_regions(ctx, op, &params, instantiation)?.is_some() {
+    if replace_regions(ctx, op, instantiation)?.is_some() {
         return Ok(None);
     }
     // A conversion whose types closed to a reference and its own pointer

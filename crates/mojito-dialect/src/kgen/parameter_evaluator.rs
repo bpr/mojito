@@ -13,6 +13,8 @@
 //! `mojito_types::param_expr::ParamBindings` are the check's copies, and a
 //! change to one goes in both.
 
+use std::cell::RefCell;
+
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
@@ -27,15 +29,15 @@ use super::param::domain::{
     same_kind, spelled, typed_by_binder,
 };
 use super::param::list::{elements, list_at};
-use super::param::type_value::resolve;
+use super::param::type_value::{resolve, type_shape};
 use super::param::value::PayloadValue;
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order, spelled_param};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
-use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
+use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
 use crate::lit::types::{MetaType, TraitType};
 use crate::mojito::RuntimePackType;
-use crate::types::{dyn_cast, export_pair, isa};
+use crate::types::{PayloadTyArg, dyn_cast, export_pair, isa};
 
 /// The values bound to parameters, which a type's or a parameter's references
 /// to them are replaced by.
@@ -57,6 +59,11 @@ impl ParameterEvaluator {
         self.decls.insert((owner.to_string(), slot), value);
     }
 
+    /// Bind the type parameter `owner` declares at `slot` to the type `ty`.
+    pub fn set_type_binding(&mut self, ctx: &Context, (owner, slot): (&str, u64), ty: TypeHandle) {
+        self.set_decl_binding(owner, slot, type_shape(ctx, ty, TypeType::get(ctx).into()));
+    }
+
     /// Bind the origin binder `id` to `origin`.
     pub fn set_origin_binding(&mut self, id: u32, origin: OriginKey) {
         self.origins.insert(id, origin);
@@ -75,6 +82,24 @@ impl ParameterEvaluator {
     /// The parameter `key` at the bound values.
     pub fn rebound_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
         Replacing::new(ctx, self).param(key)
+    }
+
+    /// The compile-time value `value` at the bound values.
+    pub fn rebound_value(
+        &self,
+        ctx: &Context,
+        value: &PayloadValue,
+    ) -> Result<PayloadValue, ParamError> {
+        Replacing::new(ctx, self).value(value)
+    }
+
+    /// The parameter argument `argument` at the bound values.
+    pub fn rebound_argument(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+    ) -> Result<PayloadTyArg, ParamError> {
+        Replacing::new(ctx, self).ty_arg(argument)
     }
 
     /// The declarations and the body of `generator` at the bound values, its own
@@ -193,12 +218,79 @@ impl ParameterReplacer for ParameterEvaluator {
     }
 }
 
+/// Each declared parameter the type or expression `part` names that no
+/// signature within it declares, upstream's `collectParameterReferences`.
+///
+/// # Errors
+///
+/// A type of no kind the replacer lists.
+pub fn parameter_references(
+    ctx: &Context,
+    part: &PayloadTyArg,
+) -> Result<Vec<PayloadBinder>, ParamError> {
+    let references = References::default();
+    Replacing::new(ctx, &references).ty_arg(part)?;
+    Ok(references.0.into_inner())
+}
+
 /// `key` inside `by` more parameter scopes: each signature index free in it
 /// names a scope that many further out.
 pub fn raised(ctx: &Context, key: ParamKey, by: u32) -> Result<ParamKey, ParamError> {
     raised_by(by).map_or(Ok(key), |adjuster| {
         Replacing::new(ctx, &adjuster).param(key)
     })
+}
+
+/// A replacer that replaces nothing and keeps each parameter it is asked of.
+#[derive(Default)]
+struct References(RefCell<Vec<PayloadBinder>>);
+
+impl References {
+    fn note(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) {
+        let (owner, slot) = (binder.owner.clone(), binder.slot);
+        if !walk.hides(&ScopedBinder::Param { owner, slot }) {
+            self.0.borrow_mut().push(binder.clone());
+        }
+    }
+}
+
+impl ParameterReplacer for References {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        if let PayloadNode::DeclRef(binder) = &key.get(walk.context()).node {
+            self.note(walk, binder);
+        }
+        Ok(None)
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        if let Some(ParamType(ParamTypeBody::Binder { binder, .. })) =
+            dyn_cast::<ParamType>(walk.context(), ty).as_deref()
+        {
+            self.note(walk, binder);
+        }
+        Ok(None)
+    }
+
+    fn try_replace_binder(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        binder: &PayloadBinder,
+    ) -> Replaced<ParamKey> {
+        self.note(walk, binder);
+        Ok(None)
+    }
+
+    fn binds(&self, _binder: &ScopedBinder) -> bool {
+        true
+    }
 }
 
 /// Upstream's `IndexDepthAdjuster`: raises the depth of each index reference

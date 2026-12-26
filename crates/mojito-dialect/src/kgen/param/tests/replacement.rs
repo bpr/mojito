@@ -10,9 +10,11 @@ use mojito_types::types::{
 };
 use pliron::builtin::types::FP64Type;
 
-use crate::kgen::parameter_evaluator::ParameterEvaluator;
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
-use crate::types::PayloadAddressSpace;
+use crate::lit::origin::recast;
+use crate::lit::types::OriginMutSlot;
+use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
 struct Nothing;
 
@@ -697,6 +699,95 @@ fn a_types_slots_and_origins_are_replaced_as_the_checks_are() {
             bound.built.rebound_type(&ctx, built),
             Ok(import_type(&ctx, &checked).expect("imports")),
             "{ty}"
+        );
+    }
+}
+
+/// The parameters a type names are its own, and not the ones a signature
+/// within it declares.
+#[test]
+fn a_types_references_leave_out_a_nested_signatures() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let own = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
+    let hidden = params.decl_ref(ParamId::new(GENERATOR_BINDER_OWNER, 0), "n", MetaTy::int());
+    let applied =
+        |argument: ParamExpr| TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(argument)]);
+    let nested = Ty::generator(
+        vec![int_decl(GENERATOR_BINDER_OWNER, 0, "n")],
+        applied(hidden).into(),
+    );
+    let arguments = vec![TyArg::expr(own), TyArg::Ty(nested)];
+    let ty = TyKind::Struct(SymbolRef::new("P"), arguments).into();
+    let part = PayloadTyArg::Ty(import_type(&ctx, &ty).expect("imports"));
+    let named: Vec<_> = parameter_references(&ctx, &part)
+        .expect("walks")
+        .into_iter()
+        .map(|binder| (binder.owner, binder.slot))
+        .collect();
+    assert_eq!(named, [("f".to_string(), 0)]);
+}
+
+/// A reference at a known mutability casts the origin its binder is replaced
+/// by, since the canonical spelling holds no cast of a binder.
+#[test]
+fn a_known_mutability_is_kept_over_a_replaced_origin() {
+    let ctx = context();
+    let reference = |origin| -> Ty {
+        TyKind::Ref(RefTy {
+            referent: Ty::int(),
+            origin,
+            mutability: Mutability::Mutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into()
+    };
+    let import = |origin: &Origin| import_origin(&ctx, origin).expect("imports");
+    let mut bound = ParameterEvaluator::new();
+    bound.set_origin_binding(3, import(&Origin::Static));
+    let held = import_type(&ctx, &reference(Origin::Param(OriginParamId(3)))).expect("imports");
+    let cast = Origin::MutCast(Box::new(Origin::Static), LitOriginMut::Known(true));
+    assert_eq!(
+        recast(&ctx, import(&Origin::Static), &OriginMutSlot::Known(true)),
+        import(&cast)
+    );
+    assert_eq!(
+        bound.rebound_type(&ctx, held),
+        Ok(import_type(&ctx, &reference(cast)).expect("imports"))
+    );
+}
+
+/// A reference's mutability is a binder's read in one form, whatever form the
+/// value bound to its parameter has.
+#[test]
+fn a_references_mutability_is_a_binders_one_read() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let binder = |owner, slot, name: &str| ParamRef {
+        id: ParamId::new(owner, slot),
+        name: name.into(),
+    };
+    let reference = |mutability| -> Ty {
+        TyKind::Ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::Param(OriginParamId(1)),
+            mutability: Mutability::param(mutability),
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into()
+    };
+    let receiver = binder("Box.get", 0, "$self_is_mut");
+    let held = import_type(&ctx, &reference(receiver.clone())).expect("imports");
+    for (slot, name) in ["$b_is_mut", "m"].into_iter().enumerate() {
+        let caller = binder("total", slot, name);
+        let read = params.decl_ref(caller.id.clone(), name, MetaTy::bool());
+        let mut bound = ParameterEvaluator::new();
+        let read = import_key(&ctx, &read).expect("imports");
+        bound.set_decl_binding(&receiver.id.owner, 0, read);
+        assert_eq!(
+            bound.rebound_type(&ctx, held),
+            Ok(import_type(&ctx, &reference(caller)).expect("imports")),
+            "{name}"
         );
     }
 }

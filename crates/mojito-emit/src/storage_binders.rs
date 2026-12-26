@@ -11,15 +11,27 @@
 
 use std::collections::HashMap;
 
+use pliron::context::Context;
+use pliron::input_err_noloc;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+
 use mojito_dialect::attr_type_replacer::Replacement;
-use mojito_dialect::value::{CallParamArg, Const};
-use mojito_types::param_expr::{
-    ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamRef,
+use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::param::generator::signature_of;
+use mojito_dialect::kgen::param::type_value::type_shape;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, import_param};
+use mojito_dialect::kgen::parameter_replacer::{
+    ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
+use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintOwner, DeclExtra};
+use mojito_dialect::kgen::types::{GeneratorType, NoneType, ParamType, ParamTypeBody, TypeType};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_type};
+use mojito_types::param_expr::{ParamBindings, ParamContext, ParamError, ParamExpr, ParamId};
 use mojito_types::types::{
-    FieldIndex, GenericConstraint, ParamDecl, Ty, TyArg, VariantIndex, names_binder,
-    own_parameter_bindings, replace_argument_parameters, replace_constraint_parameters,
-    replace_parameters, replace_value_parameters,
+    GenericConstraint, ParamDecl, Ty, TyArg, names_binder, own_parameter_bindings,
+    replace_constraint_parameters, replace_parameters,
 };
 
 /// The replacement of each enclosing binder a storage declares by the
@@ -84,50 +96,6 @@ impl StorageBinders {
             .unwrap_or_else(|_| expr.clone())
     }
 
-    pub fn move_ty_arg(&self, arg: &mut TyArg) {
-        *arg = match arg {
-            TyArg::Ty(ty) => TyArg::Ty(self.moved(ty)),
-            _ => replace_argument_parameters(&self.context, arg, &self.bindings)
-                .unwrap_or_else(|_| arg.clone()),
-        };
-    }
-
-    pub fn move_param_arg(&self, arg: &mut CallParamArg) {
-        if let Some(expr) = &mut arg.expr {
-            *expr = self.moved_expr(expr);
-        }
-    }
-
-    pub fn move_constant(&self, constant: &mut Const) {
-        match constant {
-            Const::Param(expr) => *expr = self.moved_expr(expr),
-            Const::Value(value) => {
-                if let Ok(moved) = replace_value_parameters(&self.context, value, &self.bindings) {
-                    *value = moved;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn move_variant_index(&self, index: &mut VariantIndex) {
-        let Ok(()) = index
-            .try_map_expr(|expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *index = moved);
-    }
-
-    pub fn move_field_index(&self, index: &mut FieldIndex) {
-        let Ok(()) = index
-            .try_map_expr(|expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
-            .map(|moved| *index = moved);
-    }
-
-    pub fn move_param_ref(&self, param: &mut ParamRef) {
-        if let Some(own) = self.owned.get(&param.id) {
-            *param = own.binder();
-        }
-    }
-
     pub fn move_constraint(&self, constraint: &mut GenericConstraint) {
         if let Ok(moved) = replace_constraint_parameters(&self.context, constraint, &self.bindings)
         {
@@ -182,6 +150,15 @@ impl StorageBinders {
         }
     }
 
+    /// The same move over the dialects' types.
+    ///
+    /// # Errors
+    ///
+    /// A type or a parameter that does not import.
+    pub fn replacement(&self, ctx: &Context) -> Result<StorageReplacement> {
+        StorageReplacement::new(ctx, self)
+    }
+
     /// Whether the storage declares the binder `id`, by its enclosing
     /// declaration or as its own.
     fn declares(&self, id: &ParamId) -> bool {
@@ -203,45 +180,202 @@ impl StorageBinders {
     }
 }
 
-/// The move of a storage's enclosing binders, which leaves no site open.
-impl Replacement for StorageBinders {
-    const REPLACES_CONTRACTS: bool = true;
+/// The move of a storage's enclosing binders over the dialects' types: the
+/// policy of the replacer, which leaves no site open.
+///
+/// A site the replacement does not close keeps its spelling.
+pub struct StorageReplacement {
+    /// The type each type binder moves to.
+    types: HashMap<ScopedId, TypeHandle>,
+    /// The parameter each value binder and each pack's list moves to.
+    values: HashMap<ScopedId, ParamKey>,
+    /// The storage's own declaration of each enclosing binder.
+    owned: HashMap<ScopedId, OwnDeclaration>,
+}
 
-    fn ty(&self, ty: &Ty) -> Result<Ty, ParamError> {
-        Ok(self.moved(ty))
+impl StorageReplacement {
+    fn new(ctx: &Context, binders: &StorageBinders) -> Result<Self> {
+        let types = binders.bindings.types().iter();
+        let values = binders.bindings.values().iter();
+        Ok(Self {
+            types: types
+                .map(|(id, ty)| Ok((scoped(id), import_type(ctx, ty)?)))
+                .collect::<Result<_>>()?,
+            values: values
+                .map(|(id, value)| Ok((scoped(id), import_param(ctx, value)?.0)))
+                .collect::<Result<_>>()?,
+            owned: binders
+                .owned
+                .iter()
+                .map(|(id, own)| {
+                    let body = NoneType::get(ctx).into();
+                    let generator = import_generator(ctx, std::slice::from_ref(own), body)?;
+                    let Some(generator) = signature_of(ctx, generator) else {
+                        return input_err_noloc!("a parameter list is a `!kgen.generator`");
+                    };
+                    let binder = PayloadBinder::from_ref(&own.binder());
+                    Ok((scoped(id), OwnDeclaration { binder, generator }))
+                })
+                .collect::<Result<_>>()?,
+        })
     }
 
-    fn constant(&self, constant: &mut Const) -> Result<(), ParamError> {
-        self.move_constant(constant);
-        Ok(())
+    fn walk<'a>(&'a self, ctx: &'a Context) -> Replacing<'a, Self> {
+        Replacing::new(ctx, self)
     }
 
-    fn variant_index(&self, index: &mut VariantIndex) -> Result<(), ParamError> {
-        self.move_variant_index(index);
-        Ok(())
+    /// `held` of the parameter `binder` names, unless a signature around the
+    /// part redeclares it.
+    fn bound<'t, T>(
+        walk: &Replacing<'_, Self>,
+        binder: &PayloadBinder,
+        held: &'t HashMap<ScopedId, T>,
+    ) -> Option<&'t T> {
+        let (owner, slot) = (binder.owner.clone(), binder.slot);
+        let bound = held.get(&(owner.clone(), slot))?;
+        (!walk.hides(&ScopedBinder::Param { owner, slot })).then_some(bound)
+    }
+}
+
+impl ParameterReplacer for StorageReplacement {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        let payload = key.get(ctx);
+        let PayloadNode::DeclRef(binder) = &payload.node else {
+            return Ok(None);
+        };
+        if let Some(value) = Self::bound(walk, binder, &self.values) {
+            return Ok(Some(*value));
+        }
+        Self::bound(walk, binder, &self.types)
+            .map(|ty| Ok(type_shape(ctx, *ty, walk.declared(payload.ty)?)))
+            .transpose()
     }
 
-    fn field_index(&self, index: &mut FieldIndex) -> Result<(), ParamError> {
-        self.move_field_index(index);
-        Ok(())
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        Ok(match dyn_cast::<ParamType>(walk.context(), ty).as_deref() {
+            Some(ParamType(ParamTypeBody::Binder { binder, .. })) => {
+                Self::bound(walk, binder, &self.types).copied()
+            }
+            _ => None,
+        })
     }
 
-    fn binder(&self, binder: &mut ParamRef) -> Result<(), ParamError> {
-        self.move_param_ref(binder);
-        Ok(())
+    fn try_replace_binder(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        binder: &PayloadBinder,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        let value = Self::bound(walk, binder, &self.values).copied();
+        Ok(value.or_else(|| {
+            Self::bound(walk, binder, &self.types)
+                .map(|ty| type_shape(ctx, *ty, TypeType::get(ctx).into()))
+        }))
     }
 
-    fn ty_arg(&self, arg: &mut TyArg) -> Result<(), ParamError> {
-        self.move_ty_arg(arg);
-        Ok(())
+    fn binds(&self, binder: &ScopedBinder) -> bool {
+        match binder {
+            ScopedBinder::Param { owner, slot } => {
+                let id = (owner.clone(), *slot);
+                self.types.contains_key(&id) || self.values.contains_key(&id)
+            }
+            ScopedBinder::Origin(_) => false,
+        }
+    }
+}
+
+impl Replacement for StorageReplacement {
+    fn ty(&self, ctx: &Context, ty: TypeHandle) -> std::result::Result<TypeHandle, ParamError> {
+        Ok(self.walk(ctx).ty(ty).unwrap_or(ty))
     }
 
-    fn param_arg(&self, arg: &mut CallParamArg) -> Result<(), ParamError> {
-        self.move_param_arg(arg);
-        Ok(())
+    fn param(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
+        Ok(self.walk(ctx).param(key).unwrap_or(key))
     }
 
-    fn param_decls(&self, decls: &mut [ParamDecl]) {
-        self.move_decls(decls);
+    fn value(
+        &self,
+        ctx: &Context,
+        value: &PayloadValue,
+    ) -> std::result::Result<PayloadValue, ParamError> {
+        Ok(self
+            .walk(ctx)
+            .value(value)
+            .unwrap_or_else(|_| value.clone()))
     }
+
+    fn binder(&self, _: &Context, binder: &PayloadBinder) -> Option<PayloadBinder> {
+        self.owned
+            .get(&(binder.owner.clone(), binder.slot))
+            .map(|own| own.binder.clone())
+    }
+
+    fn ty_arg(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+    ) -> std::result::Result<PayloadTyArg, ParamError> {
+        Ok(self
+            .walk(ctx)
+            .ty_arg(argument)
+            .unwrap_or_else(|_| argument.clone()))
+    }
+
+    /// Each declaration keeps its identity but a copy of a binder the storage
+    /// declares, which becomes the storage's.
+    fn contract(&self, ctx: &Context, generator: &GeneratorType) -> Option<GeneratorType> {
+        let mut moved = self.walk(ctx).signature(generator).ok()?;
+        let mut constraints = Vec::new();
+        for (index, decl) in generator.decls.iter().enumerate() {
+            let at = ConstraintOwner::Decl(index as u64);
+            let (DeclExtra::Type { owner, slot, .. }
+            | DeclExtra::Value { owner, slot }
+            | DeclExtra::Origin { owner, slot, .. }) = decl;
+            let own = self.owned.get(&(owner.clone(), *slot));
+            if let Some(OwnDeclaration { generator: own, .. }) = own {
+                moved.inputs[index] = own.inputs[0];
+                moved.decls[index] = own.decls[0].clone();
+                moved.params.pogs[index] = own.params.pogs[0].clone();
+                constraints.extend(
+                    own.params
+                        .body_constraints
+                        .iter()
+                        .map(|own| BodyConstraint {
+                            decl: at,
+                            ..own.clone()
+                        }),
+                );
+            } else {
+                let held = moved.params.body_constraints.iter();
+                constraints.extend(held.filter(|held| held.decl == at).cloned());
+            }
+        }
+        let rest = moved.params.body_constraints.into_iter();
+        constraints.extend(rest.filter(|held| !matches!(held.decl, ConstraintOwner::Decl(_))));
+        moved.params.body_constraints = constraints;
+        Some(moved)
+    }
+}
+
+/// A parameter's owner and its slot there.
+type ScopedId = (String, u64);
+
+/// A parameter the storage declares: its binder, and its one declaration as
+/// the input list of a generator.
+struct OwnDeclaration {
+    binder: PayloadBinder,
+    generator: GeneratorType,
+}
+
+fn scoped(id: &ParamId) -> ScopedId {
+    (id.owner.to_string(), id.slot as u64)
 }

@@ -33,7 +33,7 @@ use mojito_types::origin::{
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
-use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
+use crate::kgen::param::boolean::{as_bool, mutability_read, read_binder, truth};
 use crate::kgen::param::{ParamKey, export_key, import_key, order};
 use crate::types::{ExportContext, dyn_cast};
 
@@ -267,14 +267,17 @@ pub fn import_path(ctx: &Context, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>>
         .collect()
 }
 
-/// The slot a reference as mutable as the `Bool`, or the `!kgen.scalar<bool>`
-/// storage of one, `mutability` holds: a known one, or a binder's read. `None`
-/// for any other parameter.
+/// The slot a reference as mutable as `mutability` holds.
+///
+/// `mutability` is a `Bool`, or the `!kgen.scalar<bool>` storage of one. The
+/// slot is a known one, or a binder's read in the one form a reference holds it
+/// ([`mutability_read`]). `None` for any other parameter.
 pub fn reference_mutability(ctx: &Context, mutability: ParamKey) -> Option<OriginMutSlot> {
     let read = as_bool(ctx, mutability);
-    truth(ctx, read)
-        .map(OriginMutSlot::Known)
-        .or_else(|| reads_binder(ctx, read).then_some(OriginMutSlot::Expr(read)))
+    truth(ctx, read).map(OriginMutSlot::Known).or_else(|| {
+        let binder = read_binder(ctx, read)?;
+        Some(OriginMutSlot::Expr(mutability_read(ctx, binder)))
+    })
 }
 
 /// `origin_of` a place whose reference is at `origin`: [`OriginPayload::OriginOf`]
@@ -366,6 +369,21 @@ pub fn projected(ctx: &Context, base: OriginKey, segment: &PayloadSeg) -> Option
         | OriginPayload::Unbound => None,
         _ if is_static(ctx, base) => None,
         _ => Some(step(ctx, base, segment.clone())),
+    }
+}
+
+/// `origin` where a pointer or a reference at `mutability` held the origin it
+/// replaces.
+///
+/// The canonical spelling of either drops a known cast ([`pointer_parts`]), so
+/// an origin that alone decides another mutability is cast to the known one:
+/// `Pointer[True, T, o]` is over `o.unsafe_mut_cast[True]()`.
+pub fn recast(ctx: &Context, origin: OriginKey, mutability: &OriginMutSlot) -> OriginKey {
+    match (mutability.known(), static_mutability(ctx, origin)) {
+        (Some(known), Some(own)) if known != own => {
+            mut_cast(ctx, origin, OriginMutSlot::Known(known))
+        }
+        _ => origin,
     }
 }
 
@@ -464,6 +482,14 @@ pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
         return false;
     };
     dyn_cast::<OriginType>(ctx, *ty).is_some_and(|ty| matches!(ty.0, OriginMutSlot::Expr(_)))
+}
+
+/// Whether `origin` is an origin binder, or a projection of one.
+pub fn is_binder_projection(ctx: &Context, origin: OriginKey) -> bool {
+    matches!(
+        root_and_path(ctx, origin).0.get(ctx),
+        OriginPayload::Binder(_)
+    )
 }
 
 /// `path` as a diagnostic names the storage below `root`:

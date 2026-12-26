@@ -639,12 +639,13 @@ impl<'a> Walk<'a> {
         let callee = self.callee_op(read);
         let declarations = self.graph.types.declarations();
         let Some(instantiation) = Instantiation::new(
+            ctx,
             declaration,
             owner,
             &Arguments {
                 compile_time: arguments,
             },
-            (declarations, caller.name),
+            (self.graph.types.module(), declarations, caller.name),
         ) else {
             return Ok(None);
         };

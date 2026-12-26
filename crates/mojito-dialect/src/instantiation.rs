@@ -14,34 +14,55 @@
 //! A call that binds its callee's parameters splices the generator's
 //! instance, the call's parameter application substituted through it, as
 //! upstream's substitution through MLIR's `AttrTypeReplacer` does.
-//! [`Instantiation`] is that substitution's policy at each site
-//! ([`Instantiation::instantiate`], [`Instantiation::instantiate_constant`],
-//! and the rest), which the dialects' replacer
+//! [`Instantiation`] binds the arguments in a
+//! [`ParameterEvaluator`] and is that substitution's policy at each site
+//! ([`Replacement`]), which the dialects' replacer
 //! (`transforms::instantiation`) applies to every value type and attribute
 //! of a cloned generator, where the parameter constants it closed fold and
 //! a decided `comptime if` purges.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
-use mojito_checked::checked::ComptimeSequence;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
-use mojito_types::param_expr::{
-    MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamRef,
-};
+use mojito_types::param_expr::domain::BoolDomain;
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamError, ParamExpr};
 use mojito_types::types::{
-    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, default_literal,
-    names_binder, nominal_parts, pack_spread, replace_argument_parameters, replace_parameters,
-    replace_value_parameters, rewrite_ty, rewrite_tyargs,
+    ParamDecl, Ty, TyArg, TyKind, TyRewrite, default_literal, nominal_parts, pack_spread,
+    rewrite_ty, struct_template,
 };
 
+use crate::attr_type_replacer::Replacement;
 use crate::call_bindings::passes_receiver;
+use crate::kgen::declared_params::DeclaredParams;
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::boolean::{bool_constant, read_binder};
+use crate::kgen::param::conversion::constant_as;
+use crate::kgen::param::domain::spelled;
+use crate::kgen::param::list::type_list;
+use crate::kgen::param::value::{PayloadValue, import_value};
+use crate::kgen::param::{
+    ParamKey, ParamPayload, PayloadBinder, PayloadNode, import_key, spelled_param,
+};
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use crate::kgen::types::{ParamType, ParamTypeBody};
+use crate::lit::application::application;
+use crate::lit::origin::{
+    OriginKey, OriginPayload, import_origin, is_binder_projection, pointer_parts,
+    reference_mutability,
+};
+use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::slots::returns_out_self;
 use crate::splice::caller_scope;
-use crate::value::{CallParamArg, Const};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type};
 
 /// What a call binds its callee's owner's compile-time parameters to.
 pub enum Owner<'c> {
@@ -318,23 +339,23 @@ pub enum Bound {
     Callable,
 }
 
-/// A callee's compile-time parameters bound to a call's arguments, as an
-/// environment of [`replace_parameters`].
+/// A callee's compile-time parameters bound to a call's arguments, the
+/// replacement of a cloned generator's types and attributes
+/// ([`crate::attr_type_replacer`]).
 pub struct Instantiation<'d> {
-    context: ParamContext,
-    /// What closes an associated projection the substitution made
-    /// concrete.
-    declarations: &'d Declarations,
-    bindings: ParamBindings,
-    /// The origin each of the owner's origin binders takes from the call's
-    /// type, keyed by the binder's id: a member's `Self.o`.
-    origins: HashMap<u32, Origin>,
-    /// The callee's type binders, which a site may name only to rename.
-    types: Vec<ParamRef>,
+    /// The structs whose declarations close an associated projection the
+    /// substitution made concrete.
+    module: &'d KgenModule,
+    /// The callee's parameters, its owner's among them, and the origin each of
+    /// the owner's origin binders takes from the call's type (a member's
+    /// `Self.o`).
+    evaluator: ParameterEvaluator,
+    /// The callee's type binders, which a site may name only to rename: each
+    /// beside the binder it is bound to, if it is bound to one.
+    types: Vec<(PayloadBinder, Option<PayloadBinder>)>,
     /// The owner's origin `mut=` binders the call leaves undecided, which a
-    /// substituted type defers as their origins
-    /// ([`mojito_types::types::defer_mutability_reads`]).
-    open_mutabilities: Vec<ParamId>,
+    /// substituted type defers as their origins ([`DeferredMutabilities`]).
+    open_mutabilities: Vec<PayloadBinder>,
 }
 
 impl<'d> Instantiation<'d> {
@@ -349,10 +370,11 @@ impl<'d> Instantiation<'d> {
     /// from a generic caller without the evidence is rejected as "lacking
     /// evidence to prove correctness"), so the inlined body carries none.
     pub fn new(
+        ctx: &Context,
         declaration: &FunctionDeclaration,
         owner: Option<&OwnerInstance<'_>>,
         arguments: &Arguments<'_>,
-        (declarations, caller): (&'d Declarations, &str),
+        (module, declarations, caller): (&'d KgenModule, &Declarations, &str),
     ) -> Option<Self> {
         let caller_scope = caller_scope(declarations, caller);
         // An argument that is the binder's own reference, where the binder
@@ -381,20 +403,19 @@ impl<'d> Instantiation<'d> {
             return None;
         };
         let mut instantiation = Self {
-            bindings: ParamBindings::new(),
-            origins: HashMap::new(),
+            module,
+            evaluator: ParameterEvaluator::new(),
             types: Vec::new(),
             open_mutabilities: Vec::new(),
-            context: ParamContext::detached(),
-            declarations,
         };
         if let Some(owner) = owner {
             let (_, instance) = nominal_parts(&owner.ty)?;
             let owner_arguments = ParamDecl::instance_argument_view(owner.declared, &instance);
             let owner_arguments = owner_binder_arguments(&owner.decls, &owner_arguments)?;
-            instantiation.origins = ParamDecl::instance_origins(owner.declared, &instance)
-                .map(|(id, origin)| (id.0, origin.clone()))
-                .collect();
+            for (id, origin) in ParamDecl::instance_origins(owner.declared, &instance) {
+                let origin = import_origin(ctx, origin).ok()?;
+                instantiation.evaluator.set_origin_binding(id.0, origin);
+            }
             // Each origin `mut=` binder takes the instance's argument, else
             // the mutability the instance's governed origin decides alone;
             // one neither decides is deferred wherever a type reads it, as
@@ -413,16 +434,18 @@ impl<'d> Instantiation<'d> {
                 };
                 match decided {
                     Some(argument) => {
-                        instantiation.bind(decl, &argument);
+                        instantiation.bind(ctx, decl, &argument);
                     }
-                    None => instantiation.open_mutabilities.push(decl.id().clone()),
+                    None => instantiation
+                        .open_mutabilities
+                        .push(PayloadBinder::from_ref(&decl.binder())),
                 }
             }
             for (decl, argument) in owner.decls.iter().zip(owner_arguments.iter()) {
                 if identity(decl, argument) {
                     continue;
                 }
-                if matches!(instantiation.bind(decl, argument)?, Bound::Callable) {
+                if matches!(instantiation.bind(ctx, decl, argument)?, Bound::Callable) {
                     return None;
                 }
             }
@@ -431,10 +454,10 @@ impl<'d> Instantiation<'d> {
             if identity(decl, argument) {
                 continue;
             }
-            instantiation.bind(decl, argument)?;
+            instantiation.bind(ctx, decl, argument)?;
         }
         for (decl, argument) in &mutabilities {
-            instantiation.bind(decl, argument);
+            instantiation.bind(ctx, decl, argument);
         }
         Some(instantiation)
     }
@@ -444,43 +467,36 @@ impl<'d> Instantiation<'d> {
     /// or argument this pass does not bind: a value only the elaborator
     /// folds (a deferred or marker value), a callable binder left open
     /// over the caller's, or an owner pack over a computed list.
-    pub fn bind(&mut self, decl: &ParamDecl, argument: &TyArg) -> Option<Bound> {
+    pub fn bind(&mut self, ctx: &Context, decl: &ParamDecl, argument: &TyArg) -> Option<Bound> {
+        let binder = PayloadBinder::from_ref(&decl.binder());
         match (decl, argument) {
+            // A parameter expression naming the binder (a thunk applied to it)
+            // reads its type as a shape, closed or not.
             (
                 ParamDecl::Type {
-                    id,
-                    name,
-                    variadic: false,
-                    ..
+                    variadic: false, ..
                 },
                 TyArg::Ty(ty),
             ) => {
-                // A parameter expression naming the binder (a thunk applied
-                // to it) reads its type as a shape, closed or not.
-                self.bindings
-                    .bind(id.clone(), self.context.type_shape(ty.clone()));
-                self.bindings.bind_type(id.clone(), ty.clone());
-                self.types.push(ParamRef {
-                    id: id.clone(),
-                    name: name.as_str().into(),
-                });
+                let ty = import_type(ctx, ty).ok()?;
+                self.evaluator
+                    .set_type_binding(ctx, (&binder.owner, binder.slot), ty);
+                self.types.push((binder, named_binder(ctx, ty)));
                 Some(Bound::Type)
             }
-            // A pack binds as the elaborator binds it: its element list as
-            // a value, one over the caller's binders included, and as the
-            // runtime pack a spread of it expands to; a
-            // caller's own pack it forwards (`f[*Us]()`) binds as that pack.
-            (
-                ParamDecl::Type {
-                    id, variadic: true, ..
-                },
-                argument,
-            ) => {
-                let (value, ty) = match argument {
-                    argument if let Some(elements) = argument.type_list_elements() => (
-                        self.context.type_list(elements.clone()),
-                        TyKind::RuntimePack(elements).into(),
-                    ),
+            // A pack binds as the elaborator binds it: its element list as a
+            // value, one over the caller's binders included, which a spread of
+            // it expands; a caller's own pack it forwards (`f[*Us]()`) binds as
+            // that pack.
+            (ParamDecl::Type { variadic: true, .. }, argument) => {
+                let (list, forwarded) = match argument {
+                    argument if let Some(elements) = argument.type_list_elements() => {
+                        let elements = elements
+                            .iter()
+                            .map(|ty| import_type(ctx, ty).ok())
+                            .collect::<Option<Vec<_>>>()?;
+                        (type_list(ctx, &elements), None)
+                    }
                     TyArg::Ty(pack) => {
                         let TyKind::Param {
                             binder,
@@ -491,18 +507,19 @@ impl<'d> Instantiation<'d> {
                         else {
                             return None;
                         };
-                        let value = self.context.decl_ref(
+                        let list = ParamContext::detached().decl_ref(
                             binder.id.clone(),
                             binder.name.trim_start_matches('*'),
                             MetaTy::type_pack_of(bounds, trait_param.as_deref()),
                         );
-                        (value, pack.clone())
+                        let forwarded = PayloadBinder::from_ref(binder);
+                        (import_key(ctx, &list).ok()?, Some(forwarded))
                     }
                     _ => return None,
                 };
-                self.bindings.bind(id.clone(), value);
-                self.bindings.bind_type(id.clone(), ty);
-                self.types.push(decl.binder());
+                self.evaluator
+                    .set_decl_binding(&binder.owner, binder.slot, list);
+                self.types.push((binder, forwarded));
                 Some(Bound::Type)
             }
             // A function symbol the call carries as a parameter attribute
@@ -512,7 +529,6 @@ impl<'d> Instantiation<'d> {
             // `def(var T.Element) -> R`).
             (
                 ParamDecl::Value {
-                    id,
                     ty,
                     variadic: false,
                     callable_default: None,
@@ -522,57 +538,37 @@ impl<'d> Instantiation<'d> {
             ) if decl.binds_callables()
                 && let Some(symbol @ CtValue::FuncSymbol(_)) = argument.as_value() =>
             {
-                let value = self
-                    .context
-                    .constant_as(symbol.clone(), &self.instantiate(ty).ok()?)
-                    .ok()?;
-                self.bindings.bind(id.clone(), value);
+                let ty = self.ty(ctx, import_type(ctx, ty).ok()?).ok()?;
+                let value = constant_as(ctx, &import_value(ctx, symbol).ok()?, ty).ok()?;
+                self.evaluator
+                    .set_decl_binding(&binder.owner, binder.slot, value);
                 Some(Bound::Callable)
             }
             (
                 ParamDecl::Value {
-                    id,
                     callable_default: None,
                     ..
                 },
                 argument,
-            ) if argument.is_value() && !decl.binds_callables() && !argument.leaves_open(decl) => {
-                let value = self.context.intern(&argument.value_expr()?);
-                self.bindings.bind(id.clone(), value);
+            ) if !decl.binds_callables() && !argument.leaves_open(decl) => {
+                let value = import_key(ctx, &argument.value_expr()?).ok()?;
+                self.evaluator
+                    .set_decl_binding(&binder.owner, binder.slot, value);
                 Some(Bound::Value)
             }
             _ => None,
         }
     }
 
-    /// `ty` with every bound binder replaced by its argument, the owner's
-    /// origin binders by the call type's origins; an error when a bound
-    /// binder survives the substitution (a pack queried under a loop
-    /// binder, which only the elaborator's unrolling closes).
-    pub fn instantiate(&self, ty: &Ty) -> Result<Ty, ParamError> {
-        let ty = replace_parameters(&self.context, ty, &self.bindings, 0)?;
-        let ty =
-            mojito_types::types::defer_mutability_reads(&ty, &self.open_mutabilities, &|name| {
-                self.declarations
-                    .structure(name)
-                    .map(|structure| structure.param_decls.as_slice())
-            });
-        let ty = mojito_types::types::bind_origin_params(&ty, &self.origins);
-        let ty = rewrite_ty(&ty, &mut SelectedShapes)?;
-        let ty = rewrite_ty(&ty, &mut ClosedProjections(self.declarations))?;
-        if let Some(binder) = self.types.iter().find(|binder| names_binder(&ty, binder)) {
-            return Err(ParamError::Unsupported(format!(
-                "`{ty}` still names the bound binder `{}`",
-                binder.name
-            )));
-        }
-        Ok(ty)
-    }
-
     /// `declaration`, the callee's, with its regular parameters, result,
     /// and error type bound, as upstream's instance generator binds its
     /// function type; `None` when a type still names a bound binder.
-    pub fn declaration(&self, declaration: &FunctionDeclaration) -> Option<FunctionDeclaration> {
+    pub fn declaration(
+        &self,
+        ctx: &Context,
+        declaration: &FunctionDeclaration,
+    ) -> Option<FunctionDeclaration> {
+        let params = ExportContext::default();
         let mut instance = declaration.clone();
         for ty in instance
             .param_types
@@ -580,102 +576,97 @@ impl<'d> Instantiation<'d> {
             .chain(std::iter::once(&mut instance.ret_ty))
             .chain(&mut instance.error_ty)
         {
-            *ty = self.instantiate(ty).ok()?;
+            let held = import_type(ctx, ty).ok()?;
+            let bound = self.ty(ctx, held).ok()?;
+            if bound != held {
+                *ty = export_type(ctx, &params, bound).ok()?;
+            }
         }
         Some(instance)
     }
+
+    /// Whether `binder` is one of the callee's type binders.
+    fn binds_type(&self, binder: &PayloadBinder) -> bool {
+        self.types
+            .iter()
+            .any(|(bound, _)| same_binder(bound, binder))
+    }
 }
 
-impl Instantiation<'_> {
-    /// A value argument's binders are replaced, and the projections its
-    /// declared type then holds closed, as [`Instantiation::instantiate`]
-    /// closes a type's.
-    pub fn instantiate_ty_arg(&self, arg: &mut TyArg) -> Result<(), ParamError> {
-        *arg = if let TyArg::Ty(ty) = arg {
-            TyArg::Ty(self.instantiate(ty)?)
-        } else {
-            let replaced = replace_argument_parameters(&self.context, arg, &self.bindings)?;
-            rewrite_tyargs(&[replaced], &mut ClosedProjections(self.declarations))?.remove(0)
-        };
-        Ok(())
+/// A call's binding: a contract's own declarations stay its callee's.
+impl Replacement for Instantiation<'_> {
+    /// A value's type is settled before it is instantiated.
+    fn value_ty(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        self.ty(ctx, Replacing::new(ctx, &SettledCasts).ty(ty)?)
     }
 
-    pub fn instantiate_alternatives(&self, alternatives: &mut [Ty]) -> Result<(), ParamError> {
-        for ty in alternatives {
-            *ty = self.instantiate(ty)?;
+    /// `ty` with every bound binder replaced by its argument, the owner's
+    /// origin binders by the call type's origins; an error when a bound
+    /// binder survives the substitution (a pack queried under a loop
+    /// binder, which only the elaborator's unrolling closes).
+    fn ty(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        let mut ty = self.evaluator.rebound_type(ctx, ty)?;
+        if !self.open_mutabilities.is_empty() {
+            ty = Replacing::new(ctx, &DeferredMutabilities(self)).ty(ty)?;
         }
-        Ok(())
-    }
-
-    /// An index into a bound pack's alternatives closes only through the
-    /// elaborator's pack logic, so one left open keeps the call.
-    pub fn instantiate_variant_index(&self, index: &mut VariantIndex) -> Result<(), ParamError> {
-        *index = index.try_map_expr(|expr| self.context.replace(expr, &self.bindings))?;
-        match index {
-            VariantIndex::Expr(expr)
-                if matches!(expr.kind(), ParamKind::PackQuery { pack, .. }
-                if pack.as_decl_ref().is_none_or(|pack| {
-                    self.types.iter().any(|bound| bound.id == pack.id)
-                })) =>
-            {
-                Err(ParamError::Unsupported(format!(
-                    "an index into the bound pack of `{expr}`"
-                )))
-            }
-            _ => Ok(()),
+        let ty = Replacing::new(ctx, &ClosedProjections(self.module)).ty(ty)?;
+        let named = parameter_references(ctx, &PayloadTyArg::Ty(ty))?;
+        if let Some(binder) = named.iter().find(|binder| self.binds_type(binder)) {
+            return Err(ParamError::Unsupported(format!(
+                "`{}` still names the bound binder `{}`",
+                spelled(ctx, ty),
+                binder.name
+            )));
         }
+        Ok(ty)
     }
 
-    pub fn instantiate_field_index(&self, index: &mut FieldIndex) -> Result<(), ParamError> {
-        *index = index.try_map_expr(|expr| self.context.replace(expr, &self.bindings))?;
-        Ok(())
-    }
-
-    pub fn instantiate_lane_mask(&self, mask: &mut LaneMask) -> Result<(), ParamError> {
-        *mask = mask.try_map_exprs(&mut |expr| self.context.replace(expr, &self.bindings))?;
-        Ok(())
-    }
-
-    pub fn instantiate_param_arg(&self, arg: &mut CallParamArg) -> Result<(), ParamError> {
-        if let Some(expr) = &mut arg.expr {
-            *expr = self.context.replace(expr, &self.bindings)?;
-        }
-        Ok(())
+    fn param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        self.evaluator.rebound_param(ctx, key)
     }
 
     /// A compile-time application over a bound type pack (`Tuple.reverse`'s
     /// reversed element list) is applied to the bound list, which the
     /// elaborator evaluates in the caller's instance.
-    pub fn instantiate_constant(&self, constant: &mut Const) -> Result<(), ParamError> {
-        match constant {
-            Const::Param(expr) => *expr = self.context.replace(expr, &self.bindings)?,
-            Const::Value(value) => {
-                *value = replace_value_parameters(&self.context, value, &self.bindings)?;
+    fn value(&self, ctx: &Context, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+        self.evaluator.rebound_value(ctx, value)
+    }
+
+    /// An index into a bound pack's alternatives closes only through the
+    /// elaborator's pack logic, so one left open keeps the call.
+    fn variant_index(&self, ctx: &Context, index: ParamKey) -> Result<ParamKey, ParamError> {
+        let index = self.param(ctx, index)?;
+        match &index.get(ctx).node {
+            PayloadNode::PackQuery { pack, .. }
+                if read_binder(ctx, *pack).is_none_or(|pack| self.binds_type(pack)) =>
+            {
+                Err(ParamError::Unsupported(format!(
+                    "an index into the bound pack of `{}`",
+                    spelled_param(ctx, index)
+                )))
             }
-            _ => {}
+            _ => Ok(index),
         }
-        Ok(())
     }
 
     /// A constructed type binder renames to the binder it is bound to; at
     /// any other binding the construction is the bound type's own, which
     /// the construction's instantiation writes.
-    pub fn rename_param_ref(&self, param: &mut ParamRef) -> Result<(), ParamError> {
-        if self.types.contains(param)
-            && let Some(TyKind::Param { binder, .. }) =
-                self.bindings.types().get(&param.id).map(Ty::kind)
-        {
-            *param = binder.clone();
-        }
-        Ok(())
+    fn binder(&self, _: &Context, binder: &PayloadBinder) -> Option<PayloadBinder> {
+        self.types
+            .iter()
+            .find(|(bound, _)| same_binder(bound, binder))
+            .and_then(|(_, renamed)| renamed.clone())
     }
 
-    /// A `comptime for` sequence closes over the bindings as a lane mask
-    /// does; its loop binder stays the body's own, which the elaborator
-    /// unrolls by identity in the caller as it would in the callee.
-    pub fn instantiate_sequence(&self, source: &mut ComptimeSequence) -> Result<(), ParamError> {
-        *source = source.try_map_exprs(&mut |expr| self.context.replace(expr, &self.bindings))?;
-        Ok(())
+    /// A value argument's binders are replaced, and the projections its
+    /// declared type then holds closed, as [`Self::ty`] closes a type's.
+    fn ty_arg(&self, ctx: &Context, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
+        if let PayloadTyArg::Ty(ty) = argument {
+            return self.ty(ctx, *ty).map(PayloadTyArg::Ty);
+        }
+        let argument = self.evaluator.rebound_argument(ctx, argument)?;
+        Replacing::new(ctx, &ClosedProjections(self.module)).ty_arg(&argument)
     }
 }
 
@@ -686,65 +677,229 @@ pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
     rewrite_ty(ty, &mut SelfAs(replacement)).ok()
 }
 
-/// The rewrite of a dependent type the substitution selected from a pack
-/// bound over the caller's binders (`Ts[0]` at `Ts = [A, B]`) to the type
-/// it selected, which is the type itself.
-struct SelectedShapes;
+/// The settling of each symbolic cast pointer (`Pointer[m, T,
+/// o.unsafe_mut_cast[m]()]`) whose `m` stays a binder's read to the pointer to
+/// `o` at that binder's mutability.
+///
+/// An `m` the substitution left symbolic (an argument over the caller's own
+/// binders) drops the cast, as upstream's application is the pointer to `o` at
+/// `m`. A cast over a place or the receiver, which carries no binder, stays
+/// nominal.
+///
+/// `mojito_types::types::settle_symbolic_cast_pointers` is the check's copy.
+struct SettledCasts;
 
-impl TyRewrite for SelectedShapes {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        let TyKind::Dependent(dependent) = ty.kind() else {
-            return None;
+impl ParameterReplacer for SettledCasts {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(held) = dyn_cast::<StructType>(ctx, ty)
+            .filter(|held| held.symbol == LangItem::Pointer.linked())
+        else {
+            return Ok(None);
         };
-        let ParamKind::TypeShape(shape) = dependent.expr().kind() else {
-            return None;
+        let [
+            PayloadTyArg::Val(_),
+            PayloadTyArg::Ty(element),
+            PayloadTyArg::Origin { origin, kind },
+            space @ PayloadTyArg::Val(_),
+        ] = held.args.as_slice()
+        else {
+            return Ok(None);
         };
-        rewrite_ty(shape, self).ok()
+        let Some((origin, mutability)) = settled_cast(ctx, *origin) else {
+            return Ok(None);
+        };
+        let args = vec![
+            PayloadTyArg::Val(mutability),
+            PayloadTyArg::Ty(walk.ty(*element)?),
+            PayloadTyArg::Origin {
+                origin,
+                kind: *kind,
+            },
+            space.clone(),
+        ];
+        Ok(Some(application(ctx, &held.symbol, args)))
     }
 
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(expr.clone())
+    /// A cast within an expression is settled where the expression is read.
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok((!holds_types(walk.context(), key)).then_some(key))
     }
 }
 
-/// The rewrite of an associated projection the substitution made concrete
+/// The unsolving of each origin `mut=` argument that reads a mutability the
+/// call leaves open, whose slot then follows the origin it governs.
+///
+/// `mojito_types::types::defer_mutability_reads` is the check's copy.
+struct DeferredMutabilities<'i>(&'i Instantiation<'i>);
+
+impl DeferredMutabilities<'_> {
+    /// Whether `argument` reads an open mutability.
+    fn reads_open(&self, ctx: &Context, argument: &PayloadTyArg) -> Result<bool, ParamError> {
+        let PayloadTyArg::Val(key) = argument else {
+            return Ok(false);
+        };
+        Ok(key.get(ctx).node.as_constant().is_none()
+            && parameter_references(ctx, argument)?.iter().any(|named| {
+                self.0
+                    .open_mutabilities
+                    .iter()
+                    .any(|open| same_binder(open, named))
+            }))
+    }
+}
+
+impl ParameterReplacer for DeferredMutabilities<'_> {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(held) = dyn_cast::<StructType>(ctx, ty) else {
+            return Ok(None);
+        };
+        let mut args = held
+            .args
+            .iter()
+            .map(|argument| walk.ty_arg(argument))
+            .collect::<Result<Vec<_>, _>>()?;
+        let generator = (held.symbol != LangItem::Pointer.linked())
+            .then(|| self.0.module.lookup_struct(&held.symbol)?.generator(ctx))
+            .flatten();
+        if let Some(generator) = &generator {
+            let declared = DeclaredParams::new(ctx, generator);
+            let pairs = declared.aligned(&args);
+            let whole = pairs.len() == args.len();
+            let mut deferred = Vec::new();
+            for (param, argument) in pairs {
+                let open = whole && param.is_mutability && self.reads_open(ctx, argument)?;
+                deferred.push(open.then_some(param.input));
+            }
+            for (argument, input) in args.iter_mut().zip(deferred) {
+                if let Some(ty) = input {
+                    let node = PayloadNode::Unsolved;
+                    *argument = PayloadTyArg::Val(Uniqued::new(ctx, ParamPayload { ty, node }));
+                }
+            }
+        }
+        Ok(Some(if args == held.args {
+            ty
+        } else {
+            application(ctx, &held.symbol, args)
+        }))
+    }
+
+    /// A read within an expression is the expression's own.
+    fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+}
+
+/// The closing of an associated projection the substitution made concrete
 /// (`T.IteratorType[o]` at `T = List[Int]`) to the type its struct declares
 /// for it, inside out, as upstream's substitution resolves the alias from
 /// the conformance's witness: one the struct does not declare closed keeps
-/// its rewritten base, for the elaborator to solve.
-struct ClosedProjections<'d>(&'d Declarations);
+/// its replaced base, for the elaborator to solve.
+struct ClosedProjections<'d>(&'d KgenModule);
 
-impl TyRewrite for ClosedProjections<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        let TyKind::Assoc { base, name, args } = ty.kind() else {
-            return None;
+impl ParameterReplacer for ClosedProjections<'_> {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let held = dyn_cast::<ParamType>(ctx, ty);
+        let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = held.as_deref() else {
+            return Ok(None);
         };
-        let base = rewrite_ty(base, self).ok()?;
+        let base = walk.ty(*base)?;
         let args = args
             .iter()
-            .map(|arg| match arg {
-                TyArg::Ty(ty) => rewrite_ty(ty, self).map(TyArg::Ty),
-                arg => Ok(arg.clone()),
+            .map(|argument| match argument {
+                PayloadTyArg::Ty(ty) => walk.ty(*ty).map(PayloadTyArg::Ty),
+                argument => Ok(argument.clone()),
             })
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        Some(
-            self.0
-                .associated_type(&base, name, &args)
-                .unwrap_or_else(|| {
-                    TyKind::Assoc {
-                        base,
-                        name: name.clone(),
-                        args,
-                    }
-                    .into()
-                }),
-        )
+            .collect::<Result<Vec<_>, _>>()?;
+        let declared = dyn_cast::<StructType>(ctx, base)
+            .filter(|base| base.symbol != LangItem::Simd.linked())
+            .and_then(|base| {
+                self.0
+                    .lookup_struct(struct_template(&base.symbol))?
+                    .associated_type(ctx, &base.args, name, &args)
+            });
+        Ok(Some(declared.unwrap_or_else(|| {
+            let name = name.clone();
+            ParamType::get(ctx, ParamTypeBody::Assoc { base, name, args }).into()
+        })))
     }
 
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(expr.clone())
+    /// An expression is left for the elaborator but where it is a type, or a
+    /// list of them.
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok((!holds_types(walk.context(), key)).then_some(key))
     }
+}
+
+/// Whether `key` is a constant, a type, or an open list of types, whose types
+/// are read as a type argument's are.
+fn holds_types(ctx: &Context, key: ParamKey) -> bool {
+    matches!(
+        key.get(ctx).node,
+        PayloadNode::Constant(_)
+            | PayloadNode::TypeShape(_)
+            | PayloadNode::ListTabulate { .. }
+            | PayloadNode::Select { .. }
+    )
+}
+
+/// The binder the type `ty` is, if it is one.
+fn named_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
+    match dyn_cast::<ParamType>(ctx, ty).as_deref() {
+        Some(ParamType(ParamTypeBody::Binder { binder, .. })) => Some(binder.clone()),
+        _ => None,
+    }
+}
+
+/// The origin and the mutability a pointer over the symbolic cast `origin` of
+/// a binder's projection is settled to.
+fn settled_cast(ctx: &Context, origin: OriginKey) -> Option<(OriginKey, ParamKey)> {
+    let OriginPayload::MutCast { operand, ty } = origin.get(ctx) else {
+        return None;
+    };
+    let OriginMutSlot::Expr(read) = dyn_cast::<OriginType>(ctx, *ty)?.0.clone() else {
+        return None;
+    };
+    if !is_binder_projection(ctx, *operand) {
+        return None;
+    }
+    let mutability = reference_mutability(ctx, read)?;
+    let (origin, mutability) = pointer_parts(ctx, *operand, mutability)?;
+    Some((
+        origin,
+        match mutability {
+            OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
+            OriginMutSlot::Expr(read) => read,
+        },
+    ))
+}
+
+/// Whether two references name one parameter, whatever spells it.
+fn same_binder(left: &PayloadBinder, right: &PayloadBinder) -> bool {
+    (left.slot, &left.owner) == (right.slot, &right.owner)
 }
 
 /// `arguments`, an application's of a struct declaring `decls`, one per
