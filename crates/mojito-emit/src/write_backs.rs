@@ -8,8 +8,8 @@ use pliron::context::Context;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedSubscriptLValue, CheckedSubscriptWriteBack,
 };
+use mojito_dialect::place::Place;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::Place;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::stores::SubscriptDLValue;

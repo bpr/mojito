@@ -2,7 +2,7 @@
 //! `kgen.generator`: upstream's `KGEN::getNumOperations`
 //! (`InliningUtils.cpp`), calibrated against the pin.
 //!
-//! It walks a body's ops and asks `mojito_ir::inline_cost` the price of each
+//! It walks a body's ops and asks `crate::inline_cost` the price of each
 //! fact they state. Each fact the price reads has an op-level reading:
 //!
 //! - a register the body reads is a value with a use;
@@ -52,18 +52,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declarations::Signature as DeclaredSignature;
-use mojito_ir::Const;
-use mojito_ir::call_bindings::{
-    owned_method_operand_positions, owned_operand_positions, owned_signature_operand_positions,
-    owned_witness_operand_positions,
-};
-use mojito_ir::inline_cost::FreshSplice;
-use mojito_ir::inline_cost::{
-    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
-    RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition, constant_key,
-    empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
-    owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
-};
 use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{Ty, is_symbolic, referenced_binders};
@@ -71,12 +59,22 @@ use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
 use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::call_bindings::{
+    owned_method_operand_positions, owned_operand_positions, owned_signature_operand_positions,
+    owned_witness_operand_positions,
+};
 use crate::export::value_register;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
     MatchOp, ReturnOp, YieldOp,
+};
+use crate::inline_cost::{
+    COMPTIME_FOR_ITERATIONS, FreshSplice, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
+    NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
+    constant_key, empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
+    owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
@@ -97,6 +95,7 @@ use crate::pop::memory::{
     StackAllocationOp, StoreOp,
 };
 use crate::rewriter::{arguments, error_slots, operands, region_block, region_blocks, results};
+use crate::value::Const;
 
 /// The cost of the `kgen.func` or `kgen.generator` `function`.
 ///
@@ -183,7 +182,7 @@ pub struct SplicedCallee<'a> {
 ///
 /// `inner` holds the records of the callee's own fresh splices read into
 /// the caller's values, which the record keeps beside its own
-/// (`mojito_ir::inline_cost::fresh_splice`).
+/// (`crate::inline_cost::fresh_splice`).
 ///
 /// It touches each address the callee loads or stores through, and drops
 /// each other one it takes; a value the callee computes and stores through
@@ -270,7 +269,7 @@ pub fn fresh_splice(
             .is_some_and(|ty| !types.declarations().flattened_singleton(ty)),
         constants,
     };
-    Ok(mojito_ir::inline_cost::fresh_splice(own, inner))
+    Ok(crate::inline_cost::fresh_splice(own, inner))
 }
 
 /// Whether `op` converts or bitcasts a pointer: its result is its operand's

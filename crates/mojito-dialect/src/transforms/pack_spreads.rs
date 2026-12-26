@@ -25,10 +25,6 @@ use pliron::printable::Printable;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::Const;
-use mojito_ir::pack_spreads::{
-    SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
-};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, pointer_struct_pointees};
 
 use crate::export::ordered_ops;
@@ -40,10 +36,12 @@ use crate::kgen::constant::import_constant;
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::IndexType;
 use crate::mojito::call::CallMethodOp;
+use crate::pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::PatternRewriter;
 use crate::types::{ExportContext, export_type, import_type};
+use crate::value::Const;
 
 /// Why an instance's packs were not expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -48,7 +48,7 @@
 //! A call's written arguments are evaluated in source order, a keyword
 //! one after the positional ones, and passed one per declared parameter
 //! in parameter order, each keyword operand at the parameter it names, as
-//! upstream's call emission passes them ([`mojito_ir::call_shape`]); the setup
+//! upstream's call emission passes them ([`crate::call_shape`]); the setup
 //! ranks its reads and forwards by parameter ([`CallSetup::rank`]). Each
 //! default a call leaves out is built right before its call op and passed at
 //! its parameter ([`crate::defaults`]), and the collector of a call's `*args`
@@ -75,7 +75,9 @@ use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
     ImplicitOp, InteriorInvalidation, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::OperandBinding;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::call::{
@@ -85,6 +87,7 @@ use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
@@ -96,35 +99,33 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::place::{
+    Place, Proj, StoredHandle, UseMode, place_handle_ty, place_holds_reference, place_value_ty,
+    stored_handle,
+};
 use mojito_dialect::pop::call::ExternalCallOp;
+use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_bindings::OperandBinding;
-use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::{CallShape, ShapedCallee};
-use mojito_ir::collectors::pack_value_type;
-use mojito_ir::lifecycle_rules::initializer_arguments;
-use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
-use mojito_ir::value::GetWitness;
-use mojito_ir::{
-    Const, Place, Proj, StoredHandle, UseMode, place_handle_ty, place_holds_reference,
-    place_value_ty, stored_handle,
-};
+use mojito_dialect::value::{Const, GetWitness};
+use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
+use crate::call_defaults::DefaultBindings;
+use crate::call_shape::{CallShape, ShapedCallee};
 use crate::closure_analysis::NestedInfo;
 use crate::closure_storage::CapturedAccesses;
+use crate::collector_rules::pack_value_type;
 use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::loans::TransferRoots;
+use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
 use crate::thunks::crossing;
 
@@ -1282,7 +1283,7 @@ impl Emitter<'_> {
 
     /// The reference `ref` binding `place`'s slot holds, passed at `location`
     /// to a parameter that wants it as mutable as `wanted`: the stored
-    /// handle's `mojito.ref_make` ([`mojito_ir::stored_handle`]). It has no
+    /// handle's `mojito.ref_make` ([`mojito_dialect::place::stored_handle`]). It has no
     /// recorded place, since it is the slot's value rather than an address of
     /// the slot.
     pub fn stored_handle_operand(
@@ -1403,7 +1404,7 @@ impl Emitter<'_> {
     /// `Pointer`'s copy is its source retyped. A place a reference reaches is
     /// read or addressed fresh, originating in the place's root, and a `ref`
     /// binding's slot passes the reference it holds
-    /// ([`mojito_ir::stored_handle`]). A source no simple place holds is the
+    /// ([`mojito_dialect::place::stored_handle`]). A source no simple place holds is the
     /// call's keyword operand ([`Self::unplaced_copy_source`]).
     fn copy_construction(
         &mut self,
@@ -1502,7 +1503,7 @@ impl Emitter<'_> {
     /// The read of `copy=` construction `node`'s source `source`, a simple
     /// place: the place's `lit.ref.load`, or, when the check binds the source
     /// by address, its immutable reference, a `ref` binding's slot passing the
-    /// reference it holds ([`mojito_ir::stored_handle`]); with the place's
+    /// reference it holds ([`mojito_dialect::place::stored_handle`]); with the place's
     /// value type, and whether it is read by address.
     fn copy_source(
         &mut self,
@@ -2059,7 +2060,7 @@ impl Emitter<'_> {
 
     /// The operand a `mut` or `ref` argument `operand`, the caller place
     /// the check retains, passes: the reference a `ref` binding's slot holds
-    /// ([`mojito_ir::stored_handle`]); one below a call's
+    /// ([`mojito_dialect::place::stored_handle`]); one below a call's
     /// reference result reached through the result's hidden slot
     /// ([`Emitter::lvalue`]); else the place's mutable reference, where
     /// its read would lie ([`read_origin`]).

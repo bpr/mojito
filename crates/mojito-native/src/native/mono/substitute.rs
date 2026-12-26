@@ -888,7 +888,7 @@ pub(super) fn answer_arg_conformances(
 
 /// The failure of an initializer witness call of `witness` an instance
 /// left unfolded ([`Specializer::unconstructed`]).
-pub(super) fn unconstructed_error(witness: &mojito_ir::GetWitness) -> MonoError {
+pub(super) fn unconstructed_error(witness: &mojito_dialect::value::GetWitness) -> MonoError {
     let verb = if witness.requirement.as_str()
         == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
     {

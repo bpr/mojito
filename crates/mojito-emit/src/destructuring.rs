@@ -22,23 +22,25 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedOp, CheckedSubscriptLValue, CheckedTarget, CheckedTargetKind,
     CheckedTupleUnpackElement,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::lends_receiver_immutably;
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::import_param_args;
 use mojito_dialect::mojito::lifecycle::PointerTakeOp;
+use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_bindings::lends_receiver_immutably;
-use mojito_ir::origin_loans::reference_binding_loans;
-use mojito_ir::{CallParamArg, Const, Place, PlaceLoan};
+use mojito_dialect::value::{CallParamArg, Const};
+use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::lent;
+use crate::origin_loans::reference_binding_loans;
 use crate::stores::{OpenSetter, element_store};
 
 impl<'a> Emitter<'a> {

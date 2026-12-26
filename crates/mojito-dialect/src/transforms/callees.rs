@@ -28,13 +28,12 @@ use pliron::{input_err, input_err_noloc};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::GetWitness;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::call_order::{BottomUp, bottom_up};
-use mojito_ir::inline_cost::FreshSplice;
 
+use crate::call_bindings::passes_receiver;
+use crate::call_order::{BottomUp, bottom_up};
 use crate::export::{export_declarations, export_function_declaration};
 use crate::fold::FoldAdaptor;
+use crate::inline_cost::FreshSplice;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
@@ -44,6 +43,7 @@ use crate::mojito::memory::passes_address_at;
 use crate::package::Removals;
 use crate::transforms::callee_reads::followed_callees;
 use crate::types::ExportContext;
+use crate::value::GetWitness;
 
 /// The analysis of a `builtin.module`, which reads a function's declaration
 /// when a pass first asks for it.

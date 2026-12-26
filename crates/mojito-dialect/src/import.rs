@@ -59,8 +59,6 @@ use pliron::value::Value;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::Declarations;
-use mojito_ir::parameter_rules::declaration_without_arguments;
-use mojito_ir::{Const, Place, Proj, RefinedBound, Reg};
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_types::symbol_ref::SymbolRef;
@@ -89,6 +87,8 @@ use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp, slot_type};
 use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
+use crate::parameter_rules::declaration_without_arguments;
+use crate::place::{Place, Proj};
 use crate::pop::atomic::{
     AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, import_syncscope, set_access_ordering,
     set_syncscope,
@@ -103,6 +103,7 @@ use crate::pop::scalar::{
 use crate::rewriter::nested_ops;
 use crate::transforms::remove_unused_params::clone_without_removed_arguments;
 use crate::types::{ExportContext, import_type};
+use crate::value::{Const, RefinedBound, Reg};
 
 /// The symbol of a program's module.
 pub const MODULE_NAME: &str = "main";

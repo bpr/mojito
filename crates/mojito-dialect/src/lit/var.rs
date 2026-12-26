@@ -44,9 +44,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::{Effects, var_use_effects};
-
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{Effects, MemoryEffectsInterface, var_use_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};

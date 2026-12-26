@@ -3,7 +3,6 @@
 //! parameter taking its address, a handle's root carried through a read of
 //! it, and a region op's owned result carrying its own root.
 
-use mojito_ir::loan_lattice::CalleeRefParams;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -16,6 +15,7 @@ use crate::hlcf::ops::IfOp;
 use crate::kgen::call::CallOp;
 use crate::kgen::call::tests::first;
 use crate::lit::var::RefStoreOp;
+use crate::loan_lattice::CalleeRefParams;
 use crate::rewriter::nested_ops;
 
 /// The facts of the case's generator `name`, with its layout, its context,
@@ -40,17 +40,14 @@ fn a_scalar_read_is_loaded_at_the_setup_of_a_call_taking_it_by_value() {
     let (facts, values, ctx, generator) = facts("passed_by_value");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
     assert_eq!(uses.loaded, vec![(0, values.set().whole(X))]);
-    assert_eq!(uses.retained, [] as [mojito_ir::value_set::ValueRef; 0]);
+    assert_eq!(uses.retained, [] as [crate::value_set::ValueRef; 0]);
 }
 
 #[test]
 fn an_address_is_retained_by_a_call_taking_it() {
     let (facts, values, ctx, generator) = facts("passed_by_address");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
-    assert_eq!(
-        uses.loaded,
-        [] as [(usize, mojito_ir::value_set::ValueRef); 0]
-    );
+    assert_eq!(uses.loaded, [] as [(usize, crate::value_set::ValueRef); 0]);
     assert_eq!(uses.retained, vec![values.set().whole(X)]);
 }
 
@@ -59,7 +56,7 @@ fn a_scalar_read_through_a_handle_carries_the_handles_root() {
     let (facts, values, ctx, generator) = facts("read_through_a_handle");
     let uses = facts.uses(only::<CallOp>(&ctx, generator));
     assert_eq!(uses.loaded, vec![(0, values.set().whole(X))]);
-    assert_eq!(uses.retained, [] as [mojito_ir::value_set::ValueRef; 0]);
+    assert_eq!(uses.retained, [] as [crate::value_set::ValueRef; 0]);
 }
 
 #[test]

@@ -36,7 +36,7 @@ pub(super) fn mask_lanes(constant: &CtValue) -> Result<Vec<usize>, String> {
 pub(super) fn verify_array_index(
     op: &str,
     array: Option<&Ty>,
-    index: &mojito_ir::Const,
+    index: &mojito_dialect::value::Const,
 ) -> Result<(), String> {
     let Some(TyKind::PopArray { size, .. }) = array.map(Ty::kind) else {
         return Ok(());

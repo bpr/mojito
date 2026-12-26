@@ -8,7 +8,7 @@
 //!   operand's `@always_inline("builtin")` `__bool__` and inlines its body on
 //!   the spot, and that body depends on the operand's type (`SIMD.__bool__`'s
 //!   `pop.cmp ne` against zero, a literal's folded constant, a `Bool` itself),
-//!   which `lower-lit` writes (`mojito_ir::scalar_truth::truth_lowering`).
+//!   which `lower-lit` writes (`crate::scalar_truth::truth_lowering`).
 //! - `mojito.operator_call` ([`OperatorCallOp`]) applies an operator
 //!   through the method the checker resolved it to, an operator carrying
 //!   `resolved`. Every one the corpus spells resolves to a
@@ -36,15 +36,14 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::Effects;
-use mojito_ir::type_facts::contains_type_param;
 use mojito_types::types::Ty;
 
 use super::call::OptionalBound;
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::pop::scalar::operator_folds;
+use crate::type_facts::contains_type_param;
 use crate::types::{ExportContext, export_type, import_type};
 
 pliron::dict_key!(

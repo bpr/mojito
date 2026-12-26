@@ -16,9 +16,10 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
+use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
+use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::{Const, Place};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::types::{Ty, TyKind};
 

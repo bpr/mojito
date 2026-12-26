@@ -24,6 +24,7 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, ImplicitOp, MatchEmission,
     ResidualCase,
 };
+use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
 use petgraph::stable_graph::{NodeIndex, StableGraph};
@@ -80,12 +81,6 @@ pub struct HirStmt {
 }
 
 pub type BlockId = NodeIndex;
-
-pub type VarId = u32;
-
-/// The tag a slot's name carries after its binding's spelling when a slot of
-/// the frame already has that spelling (`x$shadow3`).
-pub const SHADOW_SLOT_TAG: &str = "$shadow";
 
 /// One straight-line instruction inside a basic block. Control flow lives in the
 /// block's [`Terminator`], never here.

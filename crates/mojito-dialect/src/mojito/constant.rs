@@ -1,4 +1,4 @@
-//! Gaps of the constant family: what a [`Const`](mojito_ir::Const) keeps
+//! Gaps of the constant family: what a [`Const`](crate::value::Const) keeps
 //! beyond the `kgen` constant ops' slots ([`crate::kgen::constant`]), and the
 //! two constant forms upstream has no op for.
 //!
@@ -40,19 +40,16 @@ use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
-use mojito_ir::SourcePoint;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
 use mojito_types::types::{kgen_simd_slots, splats_to};
 
 use super::OptionalName;
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::SimdType;
 use crate::lit::types::{RefType, StructType};
-use crate::location::Locate;
+use crate::location::{Locate, SourcePoint};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{ExportContext, dyn_cast, export_type, isa};
 

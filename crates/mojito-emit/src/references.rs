@@ -7,7 +7,7 @@
 //! The call is built once, its result typed as the reference
 //! ([`Emitter::reference_handle`]). A use that reads, projects, stores
 //! through, or borrows the referent holds the handle in a hidden
-//! `$call_ref_r<N>` slot ([`mojito_ir::slots::CALL_REF_SLOT`]), a `ref`
+//! `$call_ref_r<N>` slot ([`mojito_dialect::slots::CALL_REF_SLOT`]), a `ref`
 //! binding holding the loans the reference's origin names, and reaches the
 //! referent through it ([`Emitter::reference_result_place`]); a `ref`
 //! binding of the bare result stores the handle in its own slot
@@ -27,17 +27,14 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
 };
+use mojito_common::slot::VarId;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::place::{Place, PlaceLoan, Proj};
+use mojito_dialect::slots::CALL_REF_SLOT;
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::origin_loans::{
-    interior_origin, interior_path, origin_place_roots, origin_places, reference_binding_loans,
-    reference_loan_mutable, reference_origin_places,
-};
-use mojito_ir::slots::CALL_REF_SLOT;
-use mojito_ir::{Place, PlaceLoan, Proj};
+use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Origin, OriginPlace, OwnerId, RefTy};
 use mojito_types::types::{Ty, TyKind};
 
@@ -45,6 +42,10 @@ use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
 use crate::loans::positional_then_keyword;
+use crate::origin_loans::{
+    interior_origin, interior_path, origin_place_roots, origin_places, reference_binding_loans,
+    reference_loan_mutable, reference_origin_places,
+};
 
 impl<'a> Emitter<'a> {
     /// The reference `expression` reads the referent of, under the uses over

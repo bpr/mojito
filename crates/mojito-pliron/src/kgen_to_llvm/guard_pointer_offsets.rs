@@ -55,11 +55,10 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{AddrSpaceCastOp, CallOp, ICmpOp};
 
-use mojito_dialect::effects::op_effects;
+use mojito_dialect::effects::{Effects, lane_type, op_effects};
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::pop::memory::StoreOp as PopStoreOp;
 use mojito_dialect::pop::scalar::OffsetOp;
-use mojito_ir::effects::{Effects, lane_type};
 
 use super::carried;
 use super::llvm_lowering_utils::{

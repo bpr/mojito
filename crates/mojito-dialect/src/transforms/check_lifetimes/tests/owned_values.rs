@@ -3,8 +3,6 @@
 //! operands each op and terminator take ownership of, and how a stored part
 //! splits its slot.
 
-use mojito_ir::OwnedStep;
-use mojito_ir::value_set::DenseSet;
 use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::printable::Printable;
@@ -14,7 +12,9 @@ use super::super::register_ends::{RegisterEnds, terminator};
 use super::super::values::DropValues;
 use super::{X, Y, case};
 use crate::export::{ordered_ops, value_register};
+use crate::place::OwnedStep;
 use crate::rewriter::named_values;
+use crate::value_set::DenseSet;
 
 /// The answer for a body: its owned registers in order, then one line
 /// per op or terminator taking ownership of an operand.

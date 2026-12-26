@@ -44,8 +44,6 @@ use pliron::printable::Printable;
 use pliron::result::{Error, Result};
 use pliron::value::Value;
 
-use mojito_ir::Const;
-
 use super::callee_reads::followed_callees;
 use super::callees::{PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
@@ -54,18 +52,19 @@ use super::pass_named;
 use super::remove_unused_params::{self, remove_unused_params};
 use super::verify_parameters::verify_parameters;
 use crate::export::body_removals;
+use crate::inline_cost::FreshSplice;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::export_const;
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
+use crate::parameter_rules::has_parameters;
 use crate::rewriter::{named_register_bound, named_values, nested_ops};
 use crate::types::ExportContext;
+use crate::value::Const;
 use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
-use mojito_ir::inline_cost::FreshSplice;
-use mojito_ir::parameter_rules::has_parameters;
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

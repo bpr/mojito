@@ -4,7 +4,7 @@
 //!
 //! A call that leaves a slot to its default places the default's operand where
 //! the slot goes, positionally or by name ([`Emitter::place_filled`], over
-//! [`mojito_ir::call_defaults`]'s rules). The default's ops are built at the
+//! [`crate::call_defaults`]'s rules). The default's ops are built at the
 //! call, right before its call op ([`Emitter::filled_defaults`]): a literal's
 //! constant, materialized at the parameter type as a written literal is; a
 //! recorded conversion of one, its constructor's call; or the
@@ -23,6 +23,7 @@ use mojito_ast::ast::FORWARDED_KWARGS_NAME;
 use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{CheckedConst, CheckedKwArg};
 use mojito_checked::declarations::receiver_value_ty;
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -30,19 +31,19 @@ use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::VarId;
-use mojito_ir::call_defaults::{
+use mojito_dialect::value::Const;
+use mojito_types::origin::Mutability;
+use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
+
+use crate::call_defaults::{
     DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
     literal_type, omitted_arguments, passed_bindings, passes_positionally,
     requirement_self_bindings,
 };
-use mojito_ir::call_shape::{CallShape, ShapedCallee, Unplaced, place_operands};
-use mojito_ir::collectors::{Bound, CollectedOperands, collected_keywords};
-use mojito_ir::{Const, Place, UseMode, place_handle_ty};
-use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
-
+use crate::call_shape::{CallShape, ShapedCallee, Unplaced, place_operands};
+use crate::collector_rules::{Bound, CollectedOperands, collected_keywords};
 use crate::emitter::{EmitError, Emitter, SlotName};
 
 /// Where a call passes each operand, by index: a written operand's among
@@ -146,7 +147,7 @@ impl Emitter<'_> {
     /// the call's `bindings`, as upstream's call passes one per declared
     /// parameter: a default goes positionally when every earlier slot is
     /// filled by position, else by name
-    /// ([`mojito_ir::call_defaults::passes_positionally`]). A call without
+    /// ([`crate::call_defaults::passes_positionally`]). A call without
     /// keywords whose operands do not bind passes them as written; a call
     /// leaving out a slot it cannot fill (`call.omitted`) and keyword operands
     /// that do not bind (`call.keywords`) are refused.
@@ -342,7 +343,7 @@ impl Emitter<'_> {
     /// The bindings a call of `callee`, resolved as `name`, at compile-time
     /// arguments `instantiated`, on a receiver of type `receiver` when it has
     /// one, closes its defaults over
-    /// ([`mojito_ir::call_defaults::bindings_of`]): a declared callee's own
+    /// ([`crate::call_defaults::bindings_of`]): a declared callee's own
     /// binders and those in scope around it; a requirement's, with its trait's
     /// `_Self` and its abstract `Self` the receiver's value type. A call
     /// passes no compile-time argument the instantiated ones do not carry.

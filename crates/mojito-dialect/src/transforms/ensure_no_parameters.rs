@@ -27,7 +27,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
-use mojito_ir::Const;
 use mojito_types::ct::CtValue;
 use mojito_types::types::{
     GenericConstraint, ParamDecl, Ty, TyArg, TyKind, ct_value_is_elaborated_symbolic,
@@ -41,6 +40,7 @@ use crate::kgen::ops::{FuncOp, Signature};
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::types::{ExportContext, export_type};
+use crate::value::Const;
 
 /// The name the pass is registered under.
 pub const PASS_NAME: &str = "ensure-no-parameters";

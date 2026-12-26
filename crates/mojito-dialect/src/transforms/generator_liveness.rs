@@ -14,8 +14,6 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 use mojito_checked::declarations::{Declarations, ImportedDeclarations};
-use mojito_ir::lifecycle_rules::{close_over_fields, relocated_types};
-use mojito_ir::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, OV_SEP, split_method_symbol};
 use mojito_types::types::Ty;
 
@@ -23,7 +21,9 @@ use super::callee_reads::LifecycleRuns;
 use super::callees::function_ops;
 use super::symbol_uses::SymbolUses;
 use crate::export::export_declarations;
+use crate::lifecycle_rules::{close_over_fields, relocated_types};
 use crate::rewriter::nested_ops;
+use crate::struct_reads::LIFECYCLE_MEMBERS;
 use crate::types::ExportContext;
 
 /// The functions and structs of `module` that its entry roots and

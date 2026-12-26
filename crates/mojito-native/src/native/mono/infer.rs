@@ -48,7 +48,7 @@ impl Specializer<'_> {
         owner: &str,
         target: &str,
         receiver: Option<&CallReceiver>,
-        param_args: &[mojito_ir::CallParamArg],
+        param_args: &[mojito_dialect::value::CallParamArg],
         instantiated: &[TyArg],
         scope: Option<&Bindings>,
         static_receiver: Option<&Ty>,
@@ -595,7 +595,7 @@ impl Specializer<'_> {
     fn receiver_pattern(&self, owner: &str, target: &str) -> Result<Ty, MonoError> {
         let declaration = self.declarations.get(target);
         declaration
-            .filter(|declaration| mojito_ir::slots::returns_out_self(target, declaration))
+            .filter(|declaration| mojito_dialect::slots::returns_out_self(target, declaration))
             .map(|declaration| declaration.ret_ty.clone())
             .or_else(|| {
                 let header = self.functions.get(target)?;

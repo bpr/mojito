@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use mojito_dialect::attr_type_replacer::Replacement;
-use mojito_ir::value::{CallParamArg, Const};
+use mojito_dialect::value::{CallParamArg, Const};
 use mojito_types::param_expr::{
     ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamRef,
 };

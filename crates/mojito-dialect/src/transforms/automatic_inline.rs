@@ -9,7 +9,7 @@
 //!   makes, upstream's `kgen.create_func_ptr`. A `kgen.call_indirect` is no
 //!   edge.
 //! - **The walk** is the graph's strongly connected components bottom-up
-//!   (`mojito_ir::call_order`).
+//!   (`crate::call_order`).
 //! - **`canInlineCallee`**: a callee outside the caller's component.
 //! - **`shouldInlineCallee`**: never a `@no_inline` callee, an undecorated
 //!   one whose price (`transforms::inline_cost`) is below the threshold of
@@ -55,9 +55,6 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::timing;
-use mojito_ir::Const;
-use mojito_ir::call_order::{BottomUp, bottom_up};
-use mojito_ir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 
 use super::callees::Callees;
 use super::canonicalize::CanonicalizePass;
@@ -74,11 +71,14 @@ use super::simplify_cf::SimplifyCfPass;
 use super::sroa::SroaPass;
 use super::stack_reuse::StackReusePass;
 use super::trivial_types::TrivialTypes;
+use crate::call_order::{BottomUp, bottom_up};
+use crate::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 use crate::kgen::call::{CallOp, CallOpInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::rewriter::{named_register_bound, region_blocks};
+use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "automatic-inline";

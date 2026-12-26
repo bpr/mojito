@@ -39,7 +39,6 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use mojito_common::timing;
-use mojito_ir::Const;
 
 use super::callees::Callees;
 use super::fold_utils::OperationFolder;
@@ -54,6 +53,7 @@ use crate::kgen::constant::ParamConstantOp;
 use crate::rewriter::{
     PatternRewriter, arguments, nested_ops, operands, region_block, region_blocks, results,
 };
+use crate::value::Const;
 
 /// The pass's name, MLIR's.
 pub const PASS_NAME: &str = "sccp";

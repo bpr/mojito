@@ -5,12 +5,11 @@
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_ir::LoopLabel;
-
 use super::control_flow_tree::ControlFlowTree;
 use super::ops::{LoopOp, loop_label, loop_label_name};
 use crate::kgen::call::tests::first;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
+use crate::place::LoopLabel;
 use crate::print::tests::verifier_case;
 
 /// Each branching terminator's node index and the regions it targets

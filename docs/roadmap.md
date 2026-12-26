@@ -462,7 +462,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Native lowering builds that register's value as `ptr addrspace(3)`, so
     Pliron reads a lowered value's space rather than the register type
     (`emit.rs::require_generic_at_boundary`).
-  - Cause: `place_handle_ty` (`crates/mojito-ir/src/place.rs`) and the
+  - Cause: `place_handle_ty` (`crates/mojito-dialect/src/place.rs`) and the
     emitter's other builders of a `RefTy` leave the space generic.
   - Lever: give a handle the space of the last pointer or reference its
     place goes through, as `Checker::place_address_space` does for the
@@ -1233,8 +1233,8 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, the collectors R3417
 left: since R3417 (2026-12-22) the emitter builds the `read`
 `VariadicPack` a direct call passes its callee's `*args`
 (`crates/mojito-emit/src/collectors.rs`), over the rules it shares with
-the lowering's fill (`mojito_ir::collectors`). The labels and counts below
-are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
+the lowering's fill (`mojito_emit::collector_rules`). The labels and counts
+below are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
 intro holds the stage's rules.
 Its last entry, a pack element an operator computes, landed as R3441
 (2026-12-23).
@@ -1322,28 +1322,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3539 A crate between the check and the dialects holds rules upstream
-  keeps in its dialect libraries and its parser**
-
-  Slice W6.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Move `mojito-ir`'s modules as they are, still over `Ty`. They read each
-    other in cycles (`call_bindings`, `call_contract`, `instantiation`, and
-    `splice` are one), so none can be ported while the crate below holds the
-    rest.
-  - To `mojito-emit`: `origin_loans`, `call_shape`, `call_defaults` less
-    `replace_abstract_self`, and `collectors` less the four functions
-    `list_displays.rs` reads. Only the emitter reads them.
-  - To `mojito-dialect`: every other module.
-  - `VarId` and `SHADOW_SLOT_TAG`, all the crate takes from `mojito-hir`, move
-    to `mojito-common`, so the dialects never reach the region tree.
-  - `owned_in_memory`, `struct_field_index`, `struct_field_index_reaching`,
-    and `reached_struct_fields` stay. They alone read `mojito-native-core`,
-    and moving them needs a new crate edge (R3561 (W6.24)).
-  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
-  - Done when `mojito-ir` holds those four functions and nothing else.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3540 A pass reads a struct from a Rust table rebuilt from the
   module's own `lit.struct_decl`**
 
@@ -1388,9 +1366,9 @@ has one type.
 - [ ] **R3543 A constant an op holds is read back as a `CtValue`**
 
   Slice W6.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Move the `value`, `fold`, `scalar_truth`, and `read_only_memory` modules
-    onto the constant attributes, as upstream folds an op over its operands'
-    attributes.
+  - Move the `value`, `fold::rules`, `scalar_truth`, and `read_only_memory`
+    modules onto the constant attributes, as upstream folds an op over its
+    operands' attributes.
   - An `Operand`'s type stays a `Ty` here. R3703 (W6.16a) moves it.
   - Done when no pass exports a constant to fold an op.
   - Depends on R3539 (W6.2), R3542 (W6.5).
@@ -1490,9 +1468,10 @@ holds the stage's rules.
 
   Slice W6.14 of `docs/pliron-backend-pivot-plan.md`.
   - Modules R3539 (W6.2) moved to `mojito-emit`: `call_shape`,
-    `call_defaults`, `collectors`, and `origin_loans` (30 mentions of an
+    `call_defaults`, `collector_rules`, and `origin_loans` (30 mentions of an
     `Origin`).
-  - Move with them the four functions `list_displays.rs` reads.
+  - Move with them `variadic_list` of `mojito-dialect`, the five functions
+    `list_displays.rs` shares with the emitter.
   - Done when no function of the four modules takes or returns a `Ty` or an
     `Origin`.
   - Depends on R3547 (W6.10), R3549 (W6.12).
@@ -3733,9 +3712,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     made immutable after its check (`make_reference_immutable`,
     `checker/patterns.rs`); the `ref self` `List.__getitem__` on
     `$match<id>.l` then counts as a write through it, since
-    `mojito_ir::loan_lattice::convention_access` treats every `ref` receiver as
-    a write, and `access_conflict` rejects a write through an immutable
-    reference. The loan check (`check_lifetimes/loans.rs`) reads that
+    `mojito_dialect::loan_lattice::convention_access` treats every `ref`
+    receiver as a write, and `access_conflict` rejects a write through an
+    immutable reference. The loan check (`check_lifetimes/loans.rs`) reads that
     rule.
   - The anchor's loan itself excludes nothing since R1082, so this
     through-reference rule is the whole rejection.
@@ -4542,7 +4521,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Lever: the scan of moves (`check_lifetimes/moves.rs`) reads, at each
     read of a reference, the owner places its whole-place loans name, as
     upstream's origin liveness does. The end-of-value branch of
-    `access_conflict` (`mojito_ir::loan_lattice`) then goes.
+    `access_conflict` (`mojito_dialect::loan_lattice`) then goes.
   - Depends on R3275 (one copy of the check).
   - Model: Opus, Planned.
 
@@ -5453,7 +5432,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   called as `a()`, stops with "the default of 'y' reads `$iter`, which the
   call binds no argument for". The pin prints `3` for the sum of the calls.
   - A call through a value (`var r = a; r()`) fails the same way.
-  - Cause: `bindings_of` (`crates/mojito-ir/src/call_defaults.rs`) binds the
+  - Cause: `bindings_of` (`crates/mojito-emit/src/call_defaults.rs`) binds the
     callee's own binders, its struct's, and its enclosing function's. The
     index of a `comptime for` around the function is none of these.
   - Lever: bind the loop's binder in scope at the call to itself, as the
@@ -5768,9 +5747,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The parser's `fieldwise_init` flag carries no implicit bit, and the
     synthesized `__init__` carries no `@implicit` decorator.
   - The lever is the synthesized `S.__init__`
-    (`declare::fieldwise_declaration` in `crates/mojito-ir`): mark it implicit, and let the
-    implicit-conversion lookup find it as it finds a written `@implicit`
-    constructor.
+    (`declare::fieldwise_declaration` in `crates/mojito-emit`): mark it
+    implicit, and let the implicit-conversion lookup find it as it finds a
+    written `@implicit` constructor.
   - Probe: `conformance/probes/fieldwise_init_implicit.mojo`.
   - Found while landing R192 (2026-10-19).
   - Depends on nothing.
@@ -12507,7 +12486,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   that passes its `self`, or a field of it, on to another consuming call
   makes an immutable `!lit.ref` of that storage.
   - Cause: the emitter takes every parameter but a `var` one for a read
-    one, through `lends_parameter_immutably` (`mojito_ir::call_bindings`).
+    one, through `lends_parameter_immutably` (`mojito_dialect::call_bindings`).
   - Upstream treats a `deinit` argument as owned storage the body may
     consume. If the pin passes a mutable reference, retype both, through
     the one predicate.
@@ -12882,7 +12861,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: a call whose callee is a compile-time attribute (a `ParamExpr`
     the elaborator closes to a symbol per instance), so no `GenericFunc`
     register exists.
-  - Size: every `CallIndirect { callee, .. }` reader in `mojito-ir`,
+  - Size: every `CallIndirect { callee, .. }` reader in `mojito-emit`,
     `mojito-dialect`, and `mojito-native` (about 30 files). Split it by
     reader group on planning if one session cannot land it.
   - Probe: `func(a, a)` in `apply_value`
@@ -12907,9 +12886,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Once a subscript's index is an attribute (R3099), no compile-time
   argument holds a run-time register, so the field and everything that
   carries it are dead weight beside upstream's attribute-only call.
-  - Delete `CallParamArg::value` (`crates/mojito-ir/src/value.rs`).
+  - Delete `CallParamArg::value` (`crates/mojito-dialect/src/value.rs`).
   - Delete `matched_parameter_arguments`
-    (`crates/mojito-ir/src/parameter_rules.rs`) and
+    (`crates/mojito-dialect/src/parameter_rules.rs`) and
     `bind_explicit_value_arguments` (`mono/unify.rs`).
   - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
     `verify_attribute_arguments`, and
@@ -13136,7 +13115,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     pack binder itself and returns `bound_variadic_pack_type`.
     `TyKind::VariadicPack` stays, as a value pack constant's type.
   - `pack_deaths`'s `owned_pack` parameter and reverse-order branch
-    (`pack_deaths.rs`) go, with `mojito_ir::slots::owned_pack_slot` and
+    (`pack_deaths.rs`) go, with `mojito_dialect::slots::owned_pack_slot` and
     its callers in `value_set.rs` and the dialects'
     `refine_packs` (`check_lifetimes/destructor_calls.rs`). The
     `RuntimePack` path stays.
@@ -13452,9 +13431,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   struct rule's answer and should go.
   - `drop_runs_no_code_within` (`declarations.rs`): `Pointer` declares no
     `__del__`.
-  - `carries_references` (`mojito_ir::type_facts`): the struct arm sees the
+  - `carries_references` (`mojito_dialect::type_facts`): the struct arm sees the
     `Origin` argument.
-  - `member_parts` (`crates/mojito-ir/src/struct_reads.rs`).
+  - `member_parts` (`crates/mojito-dialect/src/struct_reads.rs`).
   - `copy_is_identity`'s `|| ty.is_pointer()` (`types.rs`).
   - `modeled_trivial_register_passable` and the `Writable` row
     (`conformance.rs`).
@@ -13484,7 +13463,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `symbolic_cast_pointer`.
   - Callers: `generics.rs::substitute_assoc`,
     `mojito-types/src/param_expr.rs`, and
-    `mojito-ir/src/instantiation.rs`, which the dialects'
+    `mojito-dialect/src/instantiation.rs`, which the dialects'
     `inline-parametric` reaches.
   - The end state moves the checker's `OriginBindings` and its one pass
     down to `mojito-types`, which both then call.
@@ -13741,8 +13720,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     spelling, its last erased-spelling exit.
   - Probe: `ParamDecl::instance_argument_view` filters origins out for
     it.
-  - Probe: `types_compatible` (`mojito-ir/src/type_facts.rs`) compares struct
-    arguments with origins set aside, so one side holding none passes.
+  - Probe: `types_compatible` (`mojito-dialect/src/type_facts.rs`) compares
+    struct arguments with origins set aside, so one side holding none passes.
   - Found while landing R2364 (2026-11-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -14179,7 +14158,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `pack_element_construction`), and a subscript's compile-time index
     the check recorded no argument for (`record_index_parameter`,
     `facts.rs`); one it recorded is read from the accessor's solved
-    argument (`mojito_ir::call_contract::index_parameter`).
+    argument (`mojito_dialect::call_contract::index_parameter`).
   - Lever: record every compiled local `comptime` value, pack index, and
     subscript index, and let `value_binder_node` read records only.
   - Probe: `comptime k = n * 2` read by `print(k)`, `Ts[k]()` in
@@ -14691,7 +14670,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The `enum` storage's own intrinsic is R1408, which ports
     `__UnionStorage`.
   - Probe: a destroy of the storage naming no destructor is destroyed by
-    its parts in compiler code, `mojito_ir::storage_parts::destruction`,
+    its parts in compiler code, `mojito_dialect::storage_parts::destruction`,
     which the elaborator writes as ops. Upstream's
     `_DefaultVariantStorage.__deinit__` makes the same tag tests in library
     code; once it is ported, that function has no `Variant` input.
@@ -15210,7 +15189,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   function value of a thin body carries no environment, but each consumer
   still models one.
   - Drop `mojito.closure_make`'s captures and `ClosureCapture`
-    (`crates/mojito-ir/src/place.rs`) and the analyses that read it
+    (`crates/mojito-dialect/src/place.rs`) and the analyses that read it
     (`loans`, `moves`, `interior`, `register_ends`).
   - Drop the captured-place splice of a devirtualized call
     (`Specializer::capture_arguments`) in `native/mono`.
@@ -15456,7 +15435,7 @@ follow-ups the landed producer stages filed come last.
   receiver instead of in the receiver's type**
 
   `mojito.call_method` and `mojito.operator_call` carry `refined_bound` so
-  `mojito_ir::call_contract::Callee::resolve` finds a requirement only a
+  `mojito_dialect::call_contract::Callee::resolve` finds a requirement only a
   `where` refinement or a projection's declaring trait states. Upstream
   reads it off the receiver's `downcast` type.
   - The lever: lower R1495's refined type into the ops' value and place
@@ -15507,7 +15486,7 @@ follow-ups the landed producer stages filed come last.
   (`emitRebindOpIfNeeded` in `emitUnpackedPackSegment`).
   - MIR's `Rebind` is a generator's `kgen.rebind` only, so
     `unpacked_pack_value` (`mojito-emit/src/defaults.rs`) types the load at the
-    pack's own origin (`mojito_ir::collectors::pack_value_type`), and so
+    pack's own origin (`mojito_emit::collector_rules::pack_value_type`), and so
     does the emitter's `Emitter::unpacked_operand` (`calls.rs`).
   - The `lit.ref_pack_concat` verifier (`lit/pack.rs`) therefore compares its
     operands' mutability and elements but not their origins.
@@ -15738,7 +15717,7 @@ follow-ups the landed producer stages filed come last.
   `#lit.implicit.origin.ref<0, k>` (`Signatures.cpp:2408-2421`,
   `makeImplicitRefTypeForArg`). MIR types it by its value and decides
   by-address passing from its convention and the `ref_params` mask
-  (`by_address`, `crates/mojito-ir/src/call_bindings.rs`).
+  (`by_address`, `crates/mojito-dialect/src/call_bindings.rs`).
   - Lever: add `Origin::Implicit { depth, index }` (printed
     `*[depth,index]`) to the types and the `lit` dialect; type
     the `read` (by address today) and `mut` arguments and receivers over
@@ -15848,7 +15827,7 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3175 A register-passable `read` argument with a destructor passes by
   value before elaboration, where upstream passes it `imm_mem`**
 
-  `by_address` (`crates/mojito-ir/src/call_bindings.rs`) passes a
+  `by_address` (`crates/mojito-dialect/src/call_bindings.rs`) passes a
   `read` argument by value for any register-passable type. Upstream
   passes it `imm_mem` unless the declared type's destructor is trivial
   (`41855e6ffa5`; `Checker::borrowed_in_register` holds the rule), and
@@ -16807,9 +16786,9 @@ follow-ups the landed producer stages filed come last.
   specializer's rules, which number the read of an addressed `copy=`
   source past the template's registers, so the fold runs before the walk.
   - Probe: `Specializer::initializer_construction` (`mono/seam.rs`, over
-    `mojito_ir::construction::initializer_construction`) is called from `elaborate/initializers.rs`
-    (`fold_initializers`, `fold_clone_initializers`), at template time and
-    per clone.
+    `mojito_dialect::construction::initializer_construction`) is called from
+    `elaborate/initializers.rs` (`fold_initializers`,
+    `fold_clone_initializers`), at template time and per clone.
   - Probe: `CallParamOp::concretizeCallee` (`KGENOps.cpp:769`) makes the
     `kgen.call` of the witness's member, a scalar's `__init__` and a
     fieldwise struct's copy initializer included, where `processCallOp`
@@ -17239,7 +17218,7 @@ follow-ups the landed producer stages filed come last.
   constant, for `canonicalize` and `sccp` alike. An extract from one lane is
   that lane, and an index outside the vector folds nothing.
   - The dialects' ops (`crates/mojito-dialect/src/pop/simd.rs`) have none
-    of these folds. Put each rule in `mojito_ir::fold`, which they
+    of these folds. Put each rule in `mojito_dialect::fold::rules`, which they
     ask.
   - Compare the file's other folders with the ops that implement
     `FoldInterface`, and add those a concrete program still holds over
@@ -17280,19 +17259,19 @@ follow-ups the landed producer stages filed come last.
   (`crates/mojito-dialect/src/mojito/loan.rs`), and both copies of the
   loan check read it.
   - The write-through-an-immutable-reference branch of `access_conflict`
-    (`mojito_ir::loan_lattice`) is upstream's checker error `cannot write
+    (`mojito_dialect::loan_lattice`) is upstream's checker error `cannot write
     through an immutable reference`, where R1240 sits.
   - Drop elaboration's register-loan facts and the check of interior
     origins read the same markers.
   - The hidden `$call_ref_r<N>` slot a call's reference result is stored
-    in (`mojito_ir::slots::CALL_REF_SLOT`) exists to give its marker a
+    in (`mojito_dialect::slots::CALL_REF_SLOT`) exists to give its marker a
     slot to name, where upstream keeps the `!lit.ref` as an SSA value;
     it goes with the markers.
   - Upstream holds one invalidation per variable
     (`TrackedAndInteriorLiveness::invalidations`, `Invalidation { op,
     interiorID }`), derived by `InteriorOriginTracker` from the origins its
     type names. Both copies of the interior check
-    (`mojito_ir::interior_lattice`) instead hold generation sets
+    (`mojito_dialect::interior_lattice`) instead hold generation sets
     keyed by `mojito.loans_establish` markers and stale them at
     `mojito.interiors_invalidate`.
   - Depends on R3373 (the end-of-value branch goes first).

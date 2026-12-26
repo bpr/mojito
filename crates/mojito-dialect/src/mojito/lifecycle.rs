@@ -47,13 +47,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::call_contract::owned_register;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
 use mojito_types::types::ref_pack_pointers;
 
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by};
+use crate::call_contract::owned_register;
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::FuncSymbolAttr;

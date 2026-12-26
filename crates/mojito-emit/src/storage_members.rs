@@ -18,9 +18,10 @@ use pliron::op::Op;
 use mojito_ast::ast::DeclaredParam;
 use mojito_checked::checked::CheckedDef;
 use mojito_checked::declaration::SlotParameter;
+use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ReturnOp;
-use mojito_hir::hir::{Cfg, VarId};
-use mojito_ir::{Place, UseMode, place_handle_ty};
+use mojito_dialect::place::{Place, UseMode, place_handle_ty};
+use mojito_hir::hir::Cfg;
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 
 use crate::closure_analysis::{CaptureSlots, ForwardedArgument, forwarded_reference};

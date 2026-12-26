@@ -54,7 +54,7 @@ impl TypeConverter {
     ) -> pliron::result::Result<Self> {
         let params = ExportContext::default();
         let declarations = export_type_declarations(ctx, &params, module)?;
-        let structs = mojito_ir::call_bindings::struct_field_index(&declarations);
+        let structs = mojito_ir::struct_field_index(&declarations);
         Ok(Self {
             declarations,
             params,

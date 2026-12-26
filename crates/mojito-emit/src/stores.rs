@@ -12,13 +12,14 @@ use mojito_checked::checked::{
     ImplicitOp,
 };
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
+use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::place::{Place, place_holds_reference, place_value_ty};
 use mojito_dialect::types::import_type;
+use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
-use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{Const, Place, place_holds_reference, place_value_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 

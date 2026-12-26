@@ -27,12 +27,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
 use mojito_types::types::literal_struct_elements;
 
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::call::verify::verify_closure;

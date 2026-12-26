@@ -40,9 +40,6 @@ use pliron::verify_err;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_checked::declarations::struct_instance_in;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
-use mojito_ir::type_facts::types_compatible;
 use mojito_types::types::{
     Ty, TyKind, has_host_scalar_value, list_spread, literal_struct_elements, pack_spread,
     pointer_struct_pointees, storage_value_ty,
@@ -53,9 +50,9 @@ use super::constant::{
 };
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::export::{ScalarForm, scalar_form};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, defined_by};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::lit::structs::{StructDeclOp, StructFieldOp};
@@ -63,6 +60,7 @@ use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::accessible_as;
+use crate::type_facts::types_compatible;
 use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 /// The elements of a literal struct type.
@@ -240,7 +238,7 @@ impl Verify for StructCreateOp {
 /// `kgen.struct.extract`: element `index` of its literal struct operand. The
 /// index is upstream's `index`-typed attribute, a closed constant or a
 /// parameter expression a template's instance closes; the
-/// [`Const`](mojito_ir::Const) form beyond the value is the
+/// [`Const`](crate::value::Const) form beyond the value is the
 /// `mojito_index_form` gap. It is `Pure`.
 #[pliron_op(
     name = "kgen.struct_extract",
@@ -443,7 +441,7 @@ impl Verify for StructConcatOp {
             && expected
                 .iter()
                 .zip(&elements)
-                .all(|(expected, found)| mojito_ir::type_facts::accessible_as(found, expected));
+                .all(|(expected, found)| crate::type_facts::accessible_as(found, expected));
         if !agree {
             return verify_err!(
                 self.loc(ctx),

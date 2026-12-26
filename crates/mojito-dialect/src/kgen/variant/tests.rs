@@ -5,10 +5,8 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::op::Op;
 
-use mojito_ir::effects::Effects;
-
 use super::{VariantCreateOp, VariantGetOp, VariantIsOp};
-use crate::effects::{op_effects, would_be_trivially_dead};
+use crate::effects::{Effects, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
 use crate::print::tests::verifier_case;

@@ -34,7 +34,7 @@ use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::types::{export_ty_args, export_type};
-use mojito_ir::Const;
+use mojito_dialect::value::Const;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 

@@ -25,7 +25,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
 
-use mojito_ir::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
 use mojito_types::mlir::AtomicOp;
 
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
@@ -33,6 +32,7 @@ use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};
 use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
+use crate::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
 use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// The pass's name.

@@ -34,22 +34,24 @@ use mojito_checked::checked::{
     CheckedCallContract, CheckedCompareLink, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedTruthinessCall, ImplicitConstruct, ImplicitOp, ResultConvention, VariantOp,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::{
+    OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
+};
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, ComptimeYieldOp, IfOp, YieldOp, new_op};
 use mojito_dialect::import::{binary_op, unary_op};
 use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::scalar::{NotOp, ScalarTruthOp};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
+use mojito_dialect::place::{Place, UseMode, place_holds_reference};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_bindings::{
-    OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
-};
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{Const, Place, UseMode, place_holds_reference};
+use mojito_dialect::value::Const;
+use mojito_hir::hir::HirExpr;
 use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamExpr;
@@ -1484,7 +1486,7 @@ impl<'a> Emitter<'a> {
             .get(&value)
             .cloned()
             .or_else(|| node.ty.clone());
-        let Some(ty) = ty.filter(mojito_ir::move_lattice::owns_droppable_storage) else {
+        let Some(ty) = ty.filter(mojito_dialect::move_lattice::owns_droppable_storage) else {
             return Ok(ChainMiddle::Read(value, read_place));
         };
         let location = node.location();
@@ -1538,7 +1540,7 @@ impl<'a> Emitter<'a> {
         };
         let reread = self.load_place(ctx, &place, &ty, (&location, place.root))?;
         self.value_tys.insert(reread, ty.clone());
-        if !mojito_ir::move_lattice::owns_droppable_storage(&ty) {
+        if !mojito_dialect::move_lattice::owns_droppable_storage(&ty) {
             return Ok(ChainMiddle::Read(reread, Some(place)));
         }
         let copied = self.copy_read(ctx, reread, &ty, (&location, None))?;

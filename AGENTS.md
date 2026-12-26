@@ -30,8 +30,8 @@ remains the executable semantic oracle. The emitter (`mojito-emit`) builds
 every body as `kgen.generator` ops from the checked program, in one module
 that every pass up to the elaborator runs on in place, and an imported
 package's bodies are such ops in the package's own context, cloned into a
-program that reaches them. `mojito-ir` holds the values an op holds and the
-rules the emitter and the passes read. The
+program that reaches them. `mojito-dialect` holds the values an op holds and
+the rules the emitter and the passes read. The
 serialized backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
 module of those generators in text (`docs/artifact-format.md`), which `exec`
 elaborates as `run` does.
@@ -70,7 +70,7 @@ historical `mojito::<module>` path, so tests and consumers never spell crate
 names. Bottom-up dependency order (Cargo-enforced):
 
 ```text
-mojito-common      token/literal/error vocabulary (no mojito deps)
+mojito-common      token/literal/error/slot vocabulary (no mojito deps)
 mojito-ast         AST + structural call binding (call.rs) + lang-item table
 mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
 mojito-symbol      callable identity / overload + specialization mangling
@@ -82,16 +82,17 @@ mojito-module      linking + bundled stdlib root
 mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/layout/rt_abi (below the dialects)
 mojito-checker     semantic checking (+ explicit_destroy)
-mojito-ir          the values an op holds, below the dialects
-                   (registers, constants, places, locations, effects),
-                   and the ownership, call, inlining, and folding rules
-                   the emitter and the passes read (declares nothing)
+mojito-ir          what the dialects ask of the native layout: whether an
+                   owned argument stays in memory, and a type's structs
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
-                   required; holds the concrete program the VM runs, and
+                   required; holds the concrete program the VM runs, the
+                   values an op holds, the ownership, call, inlining, and
+                   folding rules the emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)
 mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
-                   HIR (upstream's IREmitter)
+                   HIR (upstream's IREmitter), with the rules for a call's
+                   defaults, collectors, and loans it alone reads
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)

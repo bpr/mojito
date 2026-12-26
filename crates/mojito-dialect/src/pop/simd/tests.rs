@@ -4,12 +4,12 @@
 
 use pliron::context::Context;
 
-use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
 
 use super::{export_mask, import_mask};
+use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::types::ExportContext;
 

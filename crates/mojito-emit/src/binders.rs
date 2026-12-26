@@ -14,10 +14,9 @@ use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_dialect::value::Const;
 use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
-
-use mojito_ir::value::Const;
 
 /// The binders in scope at a declaration: the enclosing struct's and
 /// functions', then its own.

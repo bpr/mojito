@@ -469,7 +469,7 @@ impl Instantiation<'_, '_, '_, '_> {
         if bound.reduced {
             self.specializer.drop_removed_arguments(
                 &bound.target,
-                mojito_ir::parameter_rules::CallOperands {
+                mojito_dialect::parameter_rules::CallOperands {
                     args: &mut kept,
                     spread: &mut spread,
                 },
@@ -564,7 +564,11 @@ impl Instantiation<'_, '_, '_, '_> {
         }
         let mut param_args = facts.param_args;
         if let Some(declaration) = self.specializer.declaration(&symbol) {
-            mojito_ir::witness_arguments(&param_decls, &declaration.param_decls, &mut param_args);
+            mojito_dialect::value::witness_arguments(
+                &param_decls,
+                &declaration.param_decls,
+                &mut param_args,
+            );
         }
         let out = {
             let ctx = &*self.ctx;
@@ -634,7 +638,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 if reduced {
                     self.specializer.drop_removed_call_arguments(
                         &target,
-                        mojito_ir::parameter_rules::CallOperands {
+                        mojito_dialect::parameter_rules::CallOperands {
                             args: &mut arguments,
                             spread: &mut spread,
                         },

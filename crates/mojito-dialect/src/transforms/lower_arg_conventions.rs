@@ -52,12 +52,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::call_bindings::{
-    loaded_call_operands, loaded_indirect_call_operands, parameter_bindings_of,
-    spilled_call_operands, spilled_indirect_call_operands,
-};
-use mojito_ir::memory_rules::{EntryRebinding, entry_rebinding};
-
 use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -65,6 +59,10 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use super::callees::Callees;
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
+use crate::call_bindings::{
+    loaded_call_operands, loaded_indirect_call_operands, parameter_bindings_of,
+    spilled_call_operands, spilled_indirect_call_operands,
+};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
@@ -74,6 +72,7 @@ use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::NoneType;
+use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::mojito::call::{CallAttr, spread_position};
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::memory::PointerConvertOp;

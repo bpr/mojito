@@ -33,8 +33,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
 use mojito_types::param_expr::ParamKind;
@@ -42,8 +40,8 @@ use mojito_types::types::{ArraySize, LaneMask, SimdDtype, SimdWidth, Ty, TyKind,
 
 use super::scalar::index_scalar;
 use super::types::ArrayType;
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::param::value::{export_value, import_value};

@@ -19,16 +19,14 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::Const;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::call_contract::{
-    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention, owned_register,
-};
-
 use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, Reader, call_operands};
+use crate::call_bindings::passes_receiver;
+use crate::call_contract::{
+    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention, owned_register,
+};
 use crate::export::{ScalarForm, ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
@@ -47,6 +45,7 @@ use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::rewriter::{operands, region_blocks};
+use crate::value::Const;
 
 /// The owned values of one generator and the operands that end them.
 ///
@@ -266,7 +265,7 @@ pub fn owned_results_of(ctx: &Context, op: Ptr<Operation>) -> OwnedResults {
         let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
         let owned = match &Access::carried(ctx, op)[..] {
             [Access::Use(attr)] => {
-                consumes || matches!(attr.mode.export(), mojito_ir::UseMode::Copy)
+                consumes || matches!(attr.mode.export(), crate::place::UseMode::Copy)
             }
             [Access::Place(_)] => consumes,
             _ => false,

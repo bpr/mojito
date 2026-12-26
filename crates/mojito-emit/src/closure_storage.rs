@@ -24,14 +24,14 @@ use pliron::value::Value;
 
 use mojito_ast::ast::CaptureKind;
 use mojito_checked::checked::{CheckedExpr, CheckedOp, CheckedStmtId};
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
+use mojito_dialect::place::{Place, PlaceLoan, Proj};
+use mojito_dialect::slots::BINDING_SLOT_TAG;
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::VarId;
-use mojito_ir::slots::BINDING_SLOT_TAG;
-use mojito_ir::{Place, PlaceLoan, Proj};
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
 use mojito_types::types::{Ty, TyKind};
 

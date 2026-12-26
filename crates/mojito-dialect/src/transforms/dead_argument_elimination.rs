@@ -39,7 +39,6 @@ use pliron::utils::table::HSet;
 use pliron::value::{Use, Value};
 
 use mojito_common::timing;
-use mojito_ir::parameter_rules::declaration_without_arguments;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::effects::op_effects;
@@ -50,10 +49,11 @@ use crate::kgen::ops::{FuncOp, Signature};
 use crate::lit::structs::export_struct;
 use crate::lit::traits::export_trait;
 use crate::mojito::FnDeclAttr;
+use crate::parameter_rules::declaration_without_arguments;
 use crate::types::ExportContext;
 
 #[cfg(doc)]
-use mojito_ir::effects::Effects;
+use crate::effects::Effects;
 
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "dead-argument-elimination";

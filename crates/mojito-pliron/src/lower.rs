@@ -35,10 +35,10 @@ use pliron_llvm::types::{ArrayType, FuncType, PointerType, VoidType};
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
-use mojito_ir::Const;
-use mojito_ir::call_bindings::ParameterBinding;
 use mojito_types::types::Ty;
 
+use mojito_dialect::call_bindings::ParameterBinding;
+use mojito_dialect::value::Const;
 use mojito_native::native::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native::native::mangle;
 
@@ -71,7 +71,7 @@ pub struct FnSignature {
     /// (write-through), so the final value is visible to the caller.
     pub ref_params: Vec<bool>,
     /// How the body binds each parameter slot
-    /// ([`mojito_ir::call_bindings::parameter_bindings_of`]).
+    /// ([`mojito_dialect::call_bindings::parameter_bindings_of`]).
     pub bindings: Vec<ParameterBinding>,
     /// Whether the receiver (parameter 0) is a `deinit` destructor receiver —
     /// its final state writes back to the caller's receiver place, exactly

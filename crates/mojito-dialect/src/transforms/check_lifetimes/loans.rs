@@ -1,5 +1,5 @@
 //! The check of loans of places over the emitted ops, by the rules of
-//! [`mojito_ir::loan_lattice`].
+//! [`crate::loan_lattice`].
 //!
 //! A reference slot holds the loan generations its `mojito.loans_establish`
 //! markers install. The check walks each body twice: backward for the liveness
@@ -30,19 +30,13 @@ use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::call_contract::callable_bound_requirement;
-use mojito_ir::loan_lattice::{
-    CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
-    convention_access, is_closure_storage, join_loan_generation_states, loan_conflict,
-    mutable_reference_ty, reborrow_conflict, receiver_access,
-};
-use mojito_ir::move_lattice::Key;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::Ty;
 
 use super::facts::{Body, Reader, Slots, VarId, call_operands, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
+use crate::call_bindings::passes_receiver;
+use crate::call_contract::callable_bound_requirement;
 use crate::export::{ordered_ops, value_register};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp};
 use crate::kgen::pog::OptionalNumber;
@@ -50,10 +44,16 @@ use crate::lit::ops::TryOp;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use crate::loan_lattice::{
+    CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
+    convention_access, is_closure_storage, join_loan_generation_states, loan_conflict,
+    mutable_reference_ty, reborrow_conflict, receiver_access,
+};
 use crate::mojito::call::{CallMethodOp, name_of, spread_position};
 use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::slot::{RefMakeOp, StorageGetOp, carried_place, referent};
+use crate::move_lattice::Key;
 use crate::rewriter::operands;
 use crate::transforms::callees::deinit_receiver;
 

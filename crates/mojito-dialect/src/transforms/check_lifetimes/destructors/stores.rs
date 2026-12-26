@@ -29,11 +29,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::destructor_rules::{
-    INITIALIZER_OPERAND_DEPTH, droppable_store, entry_states, overwrites_initialized,
-    overwrites_through_reference, owns_its_bits, receiver_entry, receiver_fields,
-};
-use mojito_ir::move_lattice::{Key, Node};
 use mojito_types::types::Ty;
 
 use super::super::facts::{Body, MoveFacts, VarId, place_step, through};
@@ -41,6 +36,10 @@ use super::super::loans::LoanFacts;
 use super::super::moves::observe_move_states;
 use super::super::values::DropValues;
 use super::splice::{At, Kill, Placed, first_step, located_at};
+use crate::destructor_rules::{
+    INITIALIZER_OPERAND_DEPTH, droppable_store, entry_states, overwrites_initialized,
+    overwrites_through_reference, owns_its_bits, receiver_entry, receiver_fields,
+};
 use crate::export::ordered_ops;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
@@ -48,6 +47,7 @@ use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::mojito::call::CallMethodOp;
 use crate::mojito::slot::{PlaceAttr, RefMakeOp, referent};
+use crate::move_lattice::{Key, Node};
 
 /// The deaths at the writes of one body, each with the op it goes before.
 pub(in super::super) struct StoreDrops {

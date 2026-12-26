@@ -822,7 +822,7 @@ def outer[n: Int]():
 }
 
 /// The `Bind` destinations of every block, in graph order.
-fn bind_dests(cfg: &Cfg) -> Vec<mojito::hir::VarId> {
+fn bind_dests(cfg: &Cfg) -> Vec<mojito::slot::VarId> {
     cfg.g
         .node_weights()
         .flat_map(|block| &block.instrs)

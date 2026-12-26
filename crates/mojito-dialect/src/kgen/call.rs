@@ -56,8 +56,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::fold::calls_directly;
-use mojito_ir::{Const, GetWitness};
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::constant::{ParamConstantOp, export_constant};
@@ -67,6 +65,7 @@ use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
 use crate::export::{Packages, export_declarations, export_type_declarations};
+use crate::fold::rules::calls_directly;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
@@ -83,6 +82,7 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::mojito::slot::verify::verify_place_uses;
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
+use crate::value::{Const, GetWitness};
 
 pub(crate) use verify::verify_call_method;
 

@@ -20,11 +20,8 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_checked::declarations::{Declarations, Signature};
+pub(super) use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_ir::OwnedStep;
-use mojito_ir::loan_lattice::LoanPlace;
-use mojito_ir::move_lattice::{Key, field_needs_drop};
-use mojito_ir::slots::out_self_slot_of;
 use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;
@@ -40,6 +37,7 @@ use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::RefPackCreateOp;
 use crate::lit::var::{Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
+use crate::loan_lattice::LoanPlace;
 use crate::location::{location_span, op_spans, value_location};
 use crate::mojito::call::{CallMethodOp, captures};
 use crate::mojito::lifecycle::DestroyOp;
@@ -48,13 +46,13 @@ use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr,
     carried_place,
 };
+use crate::move_lattice::{Key, field_needs_drop};
+use crate::place::OwnedStep;
 use crate::pop::array::ArrayCreateOp;
 use crate::rewriter::{named_values, operands, region_blocks};
+use crate::slots::out_self_slot_of;
 use crate::transforms::callees::{deinit_receiver, passed_by_address};
 use crate::transforms::trivial_types::TrivialTypes;
-
-/// A slot, by its index in slot order.
-pub(super) type VarId = u32;
 
 /// How an op touches a place: a whole-value read (using the subtree), or a
 /// write, whose structural check is on the parent (the parent must merely

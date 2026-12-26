@@ -7,17 +7,16 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 
-use mojito_ir::Const;
-use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 
 use super::{CallLlvmIntrinsicOp, ExternalCallOp};
-use crate::effects::{MemoryEffectsInterface, op_effects, would_be_trivially_dead};
+use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::export_constant;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::ExportContext;
+use crate::value::Const;
 
 /// An external call may do anything; an intrinsic call may only trap under a
 /// closed false flag, and is kept only under another.

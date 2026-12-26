@@ -354,9 +354,8 @@ above `lit` (R3287, planned 2026-12-24).
 9. **A new crate, `mojito-emit`, holds the emitter** (R3277, W4.2), as
    upstream's `IREmitter` is a library apart from the dialects it builds.
    It sits directly above `mojito-dialect` and depends on `mojito-ast`,
-   `mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-ir`,
-   `mojito-symbol`, `mojito-types`, `mojito-dialect`, and `pliron`, every
-   edge pointing up the crate list, and never on `mojito-mir`, so the rule
+   `mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
+   `mojito-types`, `mojito-dialect`, and `pliron`, every edge pointing up the crate list, and never on `mojito-mir`, so the rule
    that it builds no MIR instruction is Cargo's. The root depends on it.
 10. **The check moves above the dialects** (W7), as upstream's `MojoParser`
     is built on them. `mojito-checked` and `mojito-hir` move with the checker,
@@ -1241,7 +1240,7 @@ package's checked syntax.
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
 | W6.1 | R3538 (landed 2026-12-26) | A pass reads a Pliron type by building a whole `Ty` from it. Landed as `types::{dyn_cast, isa}`, upstream's `dyn_cast<T>` and `isa<T>`, which borrow the type and replace `read`, which copied it, and every downcast of a borrowed type in `mojito-dialect` and `mojito-native`. `passed_by_address` and `passes_address_at` answer from the operand's handle. Contrary to the entry: `callees.rs` exported a type at one place, through `TrivialTypes::export`, and its two other exports read declarations (R3541); a parameter or an origin needs no view, since its key's `get` borrows it already; and `types.rs` keeps `export_pair`, which asks for four verifiers rules that still take a `Ty` (R3553). | The bundled library's package is unchanged but for its build hash. The counts are below. | none |
-| W6.2 | R3539 | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
+| W6.2 | R3539 (landed 2026-12-26) | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. Landed as a move with no rule changed. `mojito-emit` took `origin_loans`, `call_shape`, `call_defaults`, and `collectors`, the last as `collector_rules`, since the emitter has a `collectors` that builds the ops. `mojito-dialect` took the rest under their own names, but for `fold`, now `fold::rules`, and `effects` and `location`, which joined the modules of those names. `VarId` and `SHADOW_SLOT_TAG` are in `mojito_common::slot`, so the dialects no longer reach `mojito-hir`. Contrary to the entry: `list_displays.rs` reads five functions of `collectors`, not four, and they are `mojito_dialect::variadic_list`. `replace_abstract_self` is in `instantiation`. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
 | W6.3 | R3540 | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. | No file under `transforms/` looks a struct, a field, or an alias up in `Declarations` itself. | W6.1, W6.2 |
 | W6.4 | R3541 | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. | No file under `transforms/` looks one up in `Declarations` itself. | W6.3 |
 | W6.5 | R3542 | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. | Each operator folds alike in both forms over the operators the corpus's modules hold, and no pass folds through an export. | W6.1 |
@@ -1394,6 +1393,12 @@ package's checked syntax.
     | **All** | **107** | **374** | **127, in 49 files** | **127** |
 
   - `hello.mojo` in a debug build, warm, takes 3.7 s before and after.
+- What R3539 (W6.2) found, on 2026-12-26:
+  - The emitted module and the run output of 29 `assets/ok` fixtures are
+    byte-identical, and the bundled library's package differs only in its
+    build hash.
+  - `assets/ok/mut_owned_params.mojo` in a debug build, warm, takes 6.3 s
+    before and after.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

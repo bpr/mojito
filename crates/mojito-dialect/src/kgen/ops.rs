@@ -44,7 +44,6 @@ use pliron::verify_err;
 
 use mojito_checked::declaration::InlineLevel;
 
-use mojito_ir::type_facts::{accessible_as, reference_record};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::{TransferSet, TyKind};
 
@@ -58,6 +57,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
     ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
+use crate::type_facts::{accessible_as, reference_record};
 use crate::types::{ExportContext, dyn_cast, export_type};
 
 pliron::dict_key!(

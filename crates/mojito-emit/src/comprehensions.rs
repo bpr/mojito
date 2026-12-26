@@ -16,9 +16,10 @@ use mojito_checked::checked::{
     CheckedComprehensionBinding, CheckedComprehensionClause, CheckedComprehensionUnpack,
     CheckedConstruction, CheckedExpr, CollectionConstruction, IterationMode, IterationProtocol,
 };
+use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{ContinueOp, IfOp, LoopOp, YieldOp, loop_label_name, set_label};
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::Place;
+use mojito_dialect::place::Place;
+use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 

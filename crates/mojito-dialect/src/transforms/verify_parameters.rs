@@ -53,8 +53,6 @@ use mojito_checked::declaration::{
     AssociatedParameter, FunctionDeclaration, StructDeclaration, TraitDeclaration,
 };
 use mojito_checked::declarations::Declarations;
-use mojito_ir::Const;
-use mojito_ir::parameter_rules::method_owner_params;
 use mojito_symbol::symbol::is_inflated_function_name;
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
@@ -74,6 +72,7 @@ use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::{export_meta, export_param};
 use crate::lit::var::VarDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::parameter_rules::method_owner_params;
 use crate::pop::memory::StackAllocationOp;
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::transforms::callee_reads::call_target;
@@ -83,6 +82,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
 use crate::types::ExportContext;
+use crate::value::Const;
 
 /// The name the pass is registered under.
 pub const PASS_NAME: &str = "verify-parameters";

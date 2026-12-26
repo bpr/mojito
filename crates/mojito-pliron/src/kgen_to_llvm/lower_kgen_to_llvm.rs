@@ -15,7 +15,7 @@
 //!   `alwaysinline` or `noinline` as upstream's `convertInlineLevel` sets it.
 //!   Its body moves into the new function, whose entry block takes the
 //!   physical arguments: the readers of each old argument take the value its
-//!   parameter binding ([`mojito_ir::call_bindings`]) gives. A value-bound one
+//!   parameter binding ([`mojito_dialect::call_bindings`]) gives. A value-bound one
 //!   is its physical argument (loaded when a scalar passes by reference), or
 //!   an `llvm.undef` empty struct when it is zero-sized and none carries it,
 //!   as `dropEmptyStructArguments` materializes it; an address-bound one is
@@ -107,6 +107,7 @@ use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Signature, entry_parameter_ty};
+use mojito_dialect::call_bindings::ParameterBinding;
 use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
@@ -117,7 +118,6 @@ use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use mojito_ir::call_bindings::ParameterBinding;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_types::types::{Ty, TyKind};

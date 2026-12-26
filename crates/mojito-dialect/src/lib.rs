@@ -40,10 +40,37 @@
 //! the legality check it runs after them, Pliron's own until a release carries
 //! it.
 //!
+//! Beside the ops sit the values they hold: registers, constants, and a call's
+//! compile-time arguments ([`value`]), and places, use modes, loans, and labels
+//! ([`place`]). So do the rules the emitter and the passes read, as upstream's
+//! sit in its dialect libraries: the slots a body names by convention
+//! ([`slots`]), how a call binds its operands and parameters
+//! ([`call_bindings`], [`call_contract`], [`callable_contract`],
+//! [`binder_scopes`], [`variadic_list`]), the lattices of moves, loans,
+//! interior origins, and owned values ([`move_lattice`], [`loan_lattice`],
+//! [`register_loan_lattice`], [`interior_lattice`], [`value_set`]), where a
+//! value dies, copies, and moves ([`destructor_rules`], [`pack_deaths`],
+//! [`lifecycle_rules`], [`consumes`], [`construction`], [`storage_parts`]),
+//! what a type or a struct is ([`type_facts`], [`struct_reads`],
+//! [`aggregate_parts`]), and what inlining, instantiating, and folding a call
+//! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
+//! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
+//! They are asked of a `Ty` still, which stage W6 of
+//! `docs/pliron-backend-pivot-plan.md` replaces with the dialects' types.
+//!
 //! The crate never depends on LLVM, so the default build holds it: the VM
 //! runs the elaborator's `kgen.func` ops.
 
+pub mod aggregate_parts;
 pub mod artifact;
+pub mod binder_scopes;
+pub mod call_bindings;
+pub mod call_contract;
+pub mod call_order;
+pub mod callable_contract;
+pub mod construction;
+pub mod consumes;
+pub mod destructor_rules;
 pub mod dialect_legality;
 pub mod effects;
 pub mod export;
@@ -52,20 +79,44 @@ pub mod header;
 pub mod hlcf;
 pub mod import;
 pub mod index;
+pub mod inline_cost;
+pub mod instantiation;
+pub mod interior_lattice;
 pub mod interp;
 pub mod inventory;
 pub mod kgen;
+pub mod lifecycle_rules;
 pub mod link;
 pub mod lit;
+pub mod loan_lattice;
 pub mod location;
 pub mod lowering_detail;
+pub mod memory_rules;
 pub mod mojito;
+pub mod move_lattice;
+pub mod pack_deaths;
+pub mod pack_spreads;
 pub mod package;
+pub mod parameter_reads;
+pub mod parameter_rules;
+pub mod place;
 pub mod pop;
 pub mod print;
+pub mod read_only_memory;
 pub mod reconcile_unrealized_casts;
+pub mod register_loan_lattice;
+pub mod scalar_truth;
+pub mod slots;
+pub mod splice;
+pub mod storage_parts;
+pub mod struct_reads;
+pub mod symbol_table;
 pub mod transforms;
+pub mod type_facts;
 pub mod types;
+pub mod value;
+pub mod value_set;
+pub mod variadic_list;
 
 pub use pliron;
 pub use rewriter::{

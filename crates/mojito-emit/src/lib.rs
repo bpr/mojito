@@ -90,16 +90,23 @@
 //! it names over its operands' values, and so are the address builtins
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
 //! walrus ([`walruses`]) stores where it is written and yields the value
-//! stored or its destination. Every other construct is refused by
+//! stored or its destination. The rules those calls follow, which nothing below
+//! the emitter reads, are `call_shape` (where each written argument goes),
+//! `call_defaults` (what an omitted one takes), `collector_rules` (which
+//! operands a collector takes, and its type), and `origin_loans` (the loans a
+//! value takes on the storage its type names). Every other construct is refused by
 //! a stable label ([`EmitError::Refused`]), which fails the compile.
 
 mod address_ops;
 mod binders;
+mod call_defaults;
+mod call_shape;
 mod callables;
 mod calls;
 mod closure_analysis;
 mod closure_storage;
 mod closures;
+mod collector_rules;
 mod collectors;
 mod comprehensions;
 mod comptime_thunks;
@@ -115,6 +122,7 @@ mod loans;
 mod methods;
 mod mlir_ops;
 mod operators;
+mod origin_loans;
 mod places;
 mod program;
 mod references;

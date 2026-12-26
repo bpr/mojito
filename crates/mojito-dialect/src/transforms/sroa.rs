@@ -5,7 +5,7 @@
 //! `mem-2-reg` can promote each part a body reads and writes.
 //!
 //! Which parts a type splits into is the question
-//! `mojito_ir::aggregate_parts` answers; what follows asks the
+//! `crate::aggregate_parts` answers; what follows asks the
 //! allocation's users.
 //!
 //! - A struct allocation (`ReplaceStructs`) splits into one allocation per
@@ -47,8 +47,6 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_ir::Const;
-use mojito_ir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use mojito_types::ct::CtValue;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
 
@@ -56,6 +54,7 @@ use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_use};
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
+use crate::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
@@ -68,6 +67,7 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{PatternRewriter, error_slots, nested_ops, operands};
 use crate::types::import_type;
+use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "sroa";

@@ -4,9 +4,7 @@
 
 use pliron::op::Op;
 
-use mojito_ir::effects::Effects;
-
-use crate::effects::op_effects;
+use crate::effects::{Effects, op_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;

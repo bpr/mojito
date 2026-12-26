@@ -42,7 +42,6 @@ use pliron::printable::Printable;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_ir::type_facts::{accessible_as, rebound_types};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use crate::import::pointer_conversion;
@@ -56,6 +55,7 @@ use crate::pop::memory::{
     StackAllocationOp, StoreOp,
 };
 use crate::rewriter::{PatternRewriter, nested_ops};
+use crate::type_facts::{accessible_as, rebound_types};
 use crate::types::{ExportContext, export_type, import_type};
 
 /// Why an instance's rebinds were not discharged.

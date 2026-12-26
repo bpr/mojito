@@ -9,7 +9,8 @@
 
 use super::load::{BlockId, LoadedFunction, Op, RegionOp, Term};
 use crate::runtime::RuntimeError;
-use mojito_ir::{LoopLabel, Reg, TryLabel};
+use mojito_dialect::place::{LoopLabel, TryLabel};
+use mojito_dialect::value::Reg;
 
 /// A frame's registers as the cursor reads and binds them: the values a
 /// region transfer carries, and the condition an `if` or elif tests.

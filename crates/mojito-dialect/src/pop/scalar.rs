@@ -35,7 +35,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::mojito::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
@@ -53,13 +53,12 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold::{self as rules, Side};
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, held_alike, storage_ty};
 
 use crate::export::{ScalarForm, scalar_form};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
+use crate::fold::rules::Side;
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{is_bool_scalar, new_op};
 use crate::kgen::constant::{Constant, constant_of, set_constant};

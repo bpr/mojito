@@ -19,7 +19,7 @@
 //! runs on a single-exit splice.
 //!
 //! The rest is Mojito's own beside upstream's, its shared rules in
-//! `mojito_ir::splice`:
+//! `crate::splice`:
 //!
 //! - an entry binds a call operand as `entry_bindings` decides: the
 //!   operand itself, a pointer conversion of it, or a fresh allocation it is
@@ -62,7 +62,7 @@
 //!   are numbered past every register the callee names.
 //! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
 //!   call the pass found binds nothing
-//!   (`mojito_ir::instantiation::binding_of`), or for a call binding the
+//!   (`crate::instantiation::binding_of`), or for a call binding the
 //!   callee's own parameters, from the instance the pass built ([`Instance`]):
 //!   the callee's declared parameters and the call's compile-time registers
 //!   bind nothing in the clone, and what computed only those goes with the
@@ -100,19 +100,13 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Signature as DeclaredSignature, entry_parameter_ty};
-use mojito_ir::call_bindings::{ParameterBinding, parameter_bindings_of};
-use mojito_ir::inline_cost::FreshSplice;
-use mojito_ir::inline_cost::is_address;
-use mojito_ir::splice::{
-    CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
-};
-use mojito_ir::{Const, SourcePoint};
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;
 use super::inline_cost::{SplicedCallee, fresh_splice};
 use super::trivial_types::TrivialTypes;
+use crate::call_bindings::{ParameterBinding, parameter_bindings_of};
 use crate::fold::materialize_constant;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
@@ -120,11 +114,14 @@ use crate::hlcf::ops::{
     new_op, set_label,
 };
 use crate::import::{pointer_conversion, register_name};
+use crate::inline_cost::{FreshSplice, is_address};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
 use crate::kgen::constant::SourceLocOp;
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
-use crate::location::{inlined_location, location_span, value_location, without_origin};
+use crate::location::{
+    SourcePoint, inlined_location, location_span, value_location, without_origin,
+};
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CALL_SITE, PayloadPoint, PayloadSite, SourceSitesAttr,
 };
@@ -141,7 +138,9 @@ use crate::rewriter::{
     any_register_bound, arguments, named_register_bound, nested_ops, operands, ops_after,
     region_block, region_blocks, remove_operands, results, terminator,
 };
+use crate::splice::{CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty};
 use crate::types::import_type;
+use crate::value::Const;
 
 /// The scope [`inline_region`] built in place of a call.
 pub struct InlinedScope {

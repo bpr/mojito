@@ -24,13 +24,13 @@ use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::types::import_type;
-use mojito_ir::Const;
-use mojito_ir::call_defaults::{DefaultBindings, constructed_arguments};
-use mojito_ir::call_shape::CallShape;
-use mojito_ir::collectors::keyword_collector_type;
+use mojito_dialect::value::Const;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyArg};
 
+use crate::call_defaults::{DefaultBindings, constructed_arguments};
+use crate::call_shape::CallShape;
+use crate::collector_rules::keyword_collector_type;
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {

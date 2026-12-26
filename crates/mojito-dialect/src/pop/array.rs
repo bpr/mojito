@@ -24,14 +24,12 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
 use mojito_types::types::TyKind;
 
 use super::memory::accessible_as;
 use super::types::ArrayType;
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::index_value;

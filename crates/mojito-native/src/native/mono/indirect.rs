@@ -80,7 +80,7 @@ impl Specializer<'_> {
         owner: &str,
         callable: &str,
         contract: &[ParamDecl],
-        (param_args, contract_values): (&[mojito_ir::CallParamArg], &[TyArg]),
+        (param_args, contract_values): (&[mojito_dialect::value::CallParamArg], &[TyArg]),
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<KnownCallee, MonoError> {
         let (target, region) = match self.nested_generators.get(callable) {
@@ -101,7 +101,11 @@ impl Specializer<'_> {
         }
         let mut param_args = param_args.to_vec();
         if let Some(declaration) = self.declarations.get(target.as_str()) {
-            mojito_ir::witness_arguments(contract, &declaration.param_decls, &mut param_args);
+            mojito_dialect::value::witness_arguments(
+                contract,
+                &declaration.param_decls,
+                &mut param_args,
+            );
         }
         let receiver = self
             .value_receiver(&target)
@@ -135,7 +139,7 @@ impl Specializer<'_> {
     pub(in crate::native) fn spills_deinit_receiver(&self, target: &str, ty: &Ty) -> bool {
         self.template_declaration(target)
             .is_some_and(|declaration| {
-                mojito_ir::call_bindings::passes_receiver(declaration)
+                mojito_dialect::call_bindings::passes_receiver(declaration)
                     && declaration.receiver_convention == Some(ArgConvention::Deinit)
             })
             && !matches!(ty.kind(), TyKind::Ref(_))
@@ -149,10 +153,11 @@ impl Specializer<'_> {
     /// is spelled under it but declares no receiver.
     fn value_receiver(&self, target: &str) -> Option<DirectReceiver> {
         let declaration = self.declarations.get(target)?;
-        if mojito_ir::call_bindings::passes_receiver(declaration) {
+        if mojito_dialect::call_bindings::passes_receiver(declaration) {
             Some(DirectReceiver::FirstArgument)
         } else {
-            mojito_ir::slots::returns_out_self(target, declaration).then_some(DirectReceiver::Out)
+            mojito_dialect::slots::returns_out_self(target, declaration)
+                .then_some(DirectReceiver::Out)
         }
     }
 }

@@ -26,8 +26,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::instantiation::Instantiation;
-use mojito_ir::{CallParamArg, Const};
 use mojito_types::param_expr::{ParamError, ParamRef};
 use mojito_types::types::{
     FieldIndex, IndexAttr, ParamDecl, Ty, TyArg, VariantIndex, settle_symbolic_cast_pointers,
@@ -35,6 +33,7 @@ use mojito_types::types::{
 
 use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeForOp};
+use crate::instantiation::Instantiation;
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
@@ -59,6 +58,7 @@ use crate::rewriter::region_blocks;
 use crate::types::{
     ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_ty_args, import_type,
 };
+use crate::value::{CallParamArg, Const};
 
 /// What a replacement makes of each kind of part, an error where it cannot
 /// close one.

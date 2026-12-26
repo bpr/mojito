@@ -39,7 +39,6 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use mojito_common::timing;
-use mojito_ir::Const;
 use mojito_types::types::{lit_lowered_type, ref_pack_pointers};
 
 use super::callees::Callees;
@@ -60,6 +59,7 @@ use crate::pop::memory::{
 use crate::rewriter::{
     PatternRewriter, error_slots, indexed_region_blocks, operands, region_blocks, remove_operands,
 };
+use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "mem-2-reg";

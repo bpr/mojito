@@ -7,7 +7,7 @@
 //! ([`crate::attr_type_replacer`]).
 //!
 //! The policy at each site is [`Instantiation`]'s
-//! ([`mojito_ir::instantiation`]), which binds the call's arguments, one
+//! ([`crate::instantiation`]), which binds the call's arguments, one
 //! over the caller's binders kept symbolic:
 //!
 //! - **a value type**, each op result and block argument, is settled
@@ -62,10 +62,6 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::Const;
-use mojito_ir::instantiation::{
-    Instantiation, closed_comptime_condition, fold_closed_value, parameter_constant,
-};
 use mojito_types::types::is_symbolic;
 
 use crate::attr_type_replacer::replace_regions;
@@ -74,6 +70,9 @@ use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
 use crate::import::repick_pointer_conversion;
+use crate::instantiation::{
+    Instantiation, closed_comptime_condition, fold_closed_value, parameter_constant,
+};
 use crate::kgen::comptime::ATTR_KEY_MESSAGE;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
@@ -89,6 +88,7 @@ use crate::transforms::lifecycle_calls::{destroy_witness, fold_destroy_witness};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::witness_folds::{fold_witnesses, record_selecting_bounds, settle_contracts};
 use crate::types::{ExportContext, export_type};
+use crate::value::Const;
 
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {

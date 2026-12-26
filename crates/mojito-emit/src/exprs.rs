@@ -38,6 +38,7 @@ use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 
 use mojito_checked::checked::{
@@ -51,6 +52,7 @@ use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
 };
 use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
@@ -58,11 +60,11 @@ use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
+use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty, place_holds_reference};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::{Const, Place, PlaceLoan, UseMode, place_handle_ty, place_holds_reference};
+use mojito_dialect::value::Const;
+use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
 use mojito_types::origin::Mutability;

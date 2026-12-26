@@ -41,14 +41,12 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::Const;
-use mojito_ir::call_bindings::addressed_operand;
-use mojito_ir::consumes::is_destroy_requirement;
-
 use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, is_symbolic, lit_lowered_type};
 
+use crate::call_bindings::addressed_operand;
+use crate::consumes::is_destroy_requirement;
 use crate::effects::op_effects;
 use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
@@ -66,6 +64,7 @@ use crate::pop::memory::{
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::declared_signature;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type, isa};
+use crate::value::Const;
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).

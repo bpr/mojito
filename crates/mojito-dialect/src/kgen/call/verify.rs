@@ -33,20 +33,7 @@ use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
-use mojito_ir::call_bindings::{
-    addressed_operand, by_address_parameter, by_address_receiver, method_operand_parameters,
-    owned_in_memory, passes_receiver, requirement_by_address_parameter,
-    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
-    signature_operand_parameters,
-};
-use mojito_ir::call_contract::{
-    callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
-    inflated_bound_contract, owned_convention,
-};
-use mojito_ir::call_defaults::replace_abstract_self;
-use mojito_ir::callable_contract::instantiate_generic_callable_contract;
-use mojito_ir::type_facts::types_compatible;
-use mojito_ir::{CallParamArg, GetWitness};
+use mojito_ir::owned_in_memory;
 use mojito_symbol::symbol::{
     callable_contract_target, callable_requirement_target, is_overload_of,
     is_trait_dispatch_symbol, requirement_method, split_method_symbol,
@@ -61,7 +48,18 @@ use super::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, FuncSymbolAttr,
     GetWitnessAttr, RaiseEdgeInterface,
 };
+use crate::call_bindings::{
+    addressed_operand, by_address_parameter, by_address_receiver, method_operand_parameters,
+    passes_receiver, requirement_by_address_parameter, requirement_by_address_receiver,
+    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
+};
+use crate::call_contract::{
+    callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
+    inflated_bound_contract, owned_convention,
+};
+use crate::callable_contract::instantiate_generic_callable_contract;
 use crate::hlcf::interfaces::op_name;
+use crate::instantiation::replace_abstract_self;
 use crate::kgen::decl::{RECEIVER, export_declaration, import_declaration};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::ops::{Signature, signature_func};
@@ -76,7 +74,9 @@ use crate::mojito::call::{
 };
 use crate::mojito::slot::referent;
 use crate::mojito::{FnDeclAttr, OptionalName};
+use crate::type_facts::types_compatible;
 use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
+use crate::value::{CallParamArg, GetWitness};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
 /// receiver is passed, its operands bind and have their inputs' types, its

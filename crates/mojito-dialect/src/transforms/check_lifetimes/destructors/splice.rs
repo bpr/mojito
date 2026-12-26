@@ -32,15 +32,15 @@ use crate::import::place_reference;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
 use crate::lit::ownership::MarkDestroyedOp;
 use crate::lit::var::VarDeclOp;
+use crate::loan_lattice::LoanGenerationState;
 use crate::location::fused_location;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::slot::{PlaceAttr, RefMakeOp};
+use crate::place::{OwnedStep, Place, Proj};
+use crate::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
 use crate::rewriter::{nested_ops, region_block, region_blocks};
+use crate::value_set::{DenseSet, ValueRef, droppable_root, overlap};
 use mojito_checked::declarations::Signature;
-use mojito_ir::loan_lattice::LoanGenerationState;
-use mojito_ir::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
-use mojito_ir::value_set::{DenseSet, ValueRef, droppable_root, overlap};
-use mojito_ir::{OwnedStep, Place, Proj};
 
 /// The edits drop elaboration makes to one body: where its deaths go, and
 /// which of its slots are `deinit` parameters, whose whole death ends them

@@ -24,8 +24,6 @@ use pliron::result::{Error, Result};
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
-use mojito_ir::{Const, Place};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{FieldIndex, Ty, TyKind, storage_ty};
 
@@ -37,14 +35,17 @@ use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::export_param;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
+use crate::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::slot::{
     PayloadProject, RefMakeOp, RefProjectOp, carried_place, is_place_step, referent,
 };
+use crate::place::Place;
 use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp};
 use crate::pop::scalar::OffsetOp;
 use crate::pop::variant::VariantBitcastOp;
 use crate::types::import_type;
+use crate::value::Const;
 
 impl Walk<'_, '_> {
     /// The address the place `reference` reaches, `place` as the emitter names

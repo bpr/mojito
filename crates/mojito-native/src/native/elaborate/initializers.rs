@@ -26,7 +26,7 @@ use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::transforms::initializers::{
     called_witness, construct, fold_site, initializer_witness,
 };
-use mojito_ir::GetWitness;
+use mojito_dialect::value::GetWitness;
 
 use super::{Construct, Instantiation, PendingInitializer};
 use crate::native::mono::{Bindings, MonoError, Specializer};

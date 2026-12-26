@@ -16,7 +16,8 @@ use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declarations::Declarations;
-use mojito_ir::{Const, LoopLabel, Raises, Reg, TryLabel};
+use mojito_dialect::place::{LoopLabel, TryLabel};
+use mojito_dialect::value::{Const, Raises, Reg};
 use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
@@ -27,8 +28,8 @@ use mojito_types::types::{Ty, TyKind};
 use std::cell::Cell;
 use std::collections::HashMap;
 
-/// How a call binds a parameter: [`mojito_ir::call_bindings::ParameterBinding`].
-pub(super) use mojito_ir::call_bindings::ParameterBinding as Binding;
+/// How a call binds a parameter: [`mojito_dialect::call_bindings::ParameterBinding`].
+pub(super) use mojito_dialect::call_bindings::ParameterBinding as Binding;
 
 /// A concrete program as the engine runs it: each function loaded, by the
 /// index its calls name it by, with the declarations its values are laid

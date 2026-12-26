@@ -45,13 +45,12 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::GetWitness;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::call_contract::{calls_bound_callee, method_witness};
 use mojito_symbol::symbol::is_trait_dispatch_symbol;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind};
 
+use crate::call_bindings::passes_receiver;
+use crate::call_contract::{calls_bound_callee, method_witness};
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
     CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr, RaiseEdgeInterface,
@@ -69,6 +68,7 @@ use crate::rewriter::{PatternRewriter, operands, ops_after, replace_results, res
 use crate::transforms::callees::witness_signature;
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
 use crate::types::{ExportContext, export_type, import_type};
+use crate::value::GetWitness;
 
 /// Where the postlude of a call's result adapter goes
 /// ([`postlude_placement`]).

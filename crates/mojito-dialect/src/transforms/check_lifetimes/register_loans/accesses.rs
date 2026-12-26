@@ -12,8 +12,6 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_ir::value_set::ValueRef;
-
 use super::super::facts::call_operands;
 use super::super::facts::{VarId, through};
 use super::StepReader;
@@ -24,6 +22,7 @@ use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::slot::RefMakeOp;
 use crate::transforms::callees::deinit_receiver;
+use crate::value_set::ValueRef;
 
 /// What drop liveness reads of one op. A place's step reads, defines, and ends
 /// nothing.
@@ -64,7 +63,7 @@ pub enum Used {
 pub struct PlaceUse {
     /// The part its leading owned steps reach ([`ValueSet::reach`]).
     ///
-    /// [`ValueSet::reach`]: mojito_ir::value_set::ValueSet::reach
+    /// [`ValueSet::reach`]: crate::value_set::ValueSet::reach
     pub access: ValueRef,
     /// The slot it is reached through.
     pub through: Option<VarId>,

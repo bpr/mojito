@@ -1,8 +1,7 @@
 //! The memory ops declare their effects. What each op accepts and refuses is
 //! a case under `tests/dialect_verifier/`.
 
-use mojito_ir::effects::Effects;
-
+use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 
 /// Each op declares its effects, and only a store and a lifetime

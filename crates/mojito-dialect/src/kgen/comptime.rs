@@ -30,7 +30,6 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::fold::is_true;
 use mojito_types::types::{TyKind, is_nominal_string, is_stdlib_string_span_struct};
 
 use super::constant::{
@@ -38,6 +37,7 @@ use super::constant::{
 };
 use super::param::ParamAttr;
 use super::types::StringType;
+use crate::fold::rules::is_true;
 use crate::fold::{Canonicalize, FoldAdaptor};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::types::{ExportContext, export_type, isa};
@@ -251,8 +251,8 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
 /// `message`.
 pub fn import_assertion(
     ctx: &Context,
-    value: &mojito_ir::Const,
-    message: Option<&mojito_ir::Const>,
+    value: &crate::value::Const,
+    message: Option<&crate::value::Const>,
 ) -> Result<(ParamAttr, Option<Constant>)> {
     let message = message
         .map(|message| import_constant(ctx, message, StringType::get(ctx).into()))

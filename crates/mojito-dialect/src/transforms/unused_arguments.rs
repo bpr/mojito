@@ -10,7 +10,7 @@
 //! so, and the spill of one the body never reads is dead, as `mem-2-reg`
 //! erases an allocation only stored to. Which arguments are candidates at
 //! all is a question of the declaration alone
-//! ([`mojito_ir::parameter_rules::argument_candidates`]).
+//! ([`crate::parameter_rules::argument_candidates`]).
 //!
 //! The body is read as the pipeline leaves it after `lower-lit`, with each
 //! callee's removals at hand, as upstream's walk callees first rewrote each
@@ -39,13 +39,13 @@ use pliron::value::Value;
 
 use crate::export::export_function_declaration;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::parameter_rules::argument_candidates;
 use crate::rewriter::nested_ops;
 use crate::transforms::callees::Callees;
 use crate::transforms::forward_view::Body;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::export_type;
 use mojito_checked::declarations::entry_parameter_ty;
-use mojito_ir::parameter_rules::argument_candidates;
 /// The parameter slots of the `kgen.generator` or `kgen.func` `op` that
 /// nothing in its body uses, ascending: the arguments upstream's
 /// `RemoveUnusedParams` removes from the generator a direct call names.

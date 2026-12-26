@@ -15,7 +15,6 @@ mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 mojito-dialect = { path = "../mojito-dialect" }
 mojito-hir = { path = "../mojito-hir" }
-mojito-ir = { path = "../mojito-ir" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
 pliron = "0.20.0"

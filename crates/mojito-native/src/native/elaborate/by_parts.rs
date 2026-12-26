@@ -2,7 +2,7 @@
 //! names no lifecycle member yet runs code (`Variant` storage).
 //!
 //! - A destroy through `Deinitable`'s witness that its lowering leaves in
-//!   place ([`mojito_ir::consumes::DestroyLowering::Stays`]) is written as the
+//!   place ([`mojito_dialect::consumes::DestroyLowering::Stays`]) is written as the
 //!   destroys of its parts (`Specializer::storage_destruction`): the storage
 //!   read, and per alternative whose destroy runs code a `kgen.variant_is`
 //!   test whose arm destroys the payload through its pointer.

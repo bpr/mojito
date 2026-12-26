@@ -27,159 +27,161 @@ re-exports every crate at its historical module path (`mojito::checker`,
 `mojito::mir`, ...), so consumers and tests are unaffected by the split.
 
 Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
-(token/literal/errors) → `mojito-ast` (+ structural call binding and the
-lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
+(token/literal/errors/slot names) → `mojito-ast` (+ structural call binding and
+the lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
 `mojito-checked` → {`mojito-lexer` → `mojito-parser` → `mojito-module`,
 `mojito-hir`, `mojito-native-core`} → `mojito-checker` → `mojito-ir` →
 `mojito-dialect` → `mojito-emit` → `mojito-vm` → {`mojito-native` →
-`mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade. Note
-that the crate DAG is not the pipeline order: `mojito-native` sits **above**
-the VM because the elaborator owns its compile-time executor
-(`VmBackend::evaluate`), as upstream's elaborator owns its interpreter (what a
-compile-time `print` writes is the elaboration's output,
-`Elaborated::compile_time_output`, which the CLI prints before a run's output
-or at compile time and an executable never prints), and `mojito-comptime` sits
-above the checker because it elaborates the program the check consumes.
-`mojito-dialect` sits directly above `mojito-ir` and may depend on
-`mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
+`mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade. Note that
+the crate DAG is not the pipeline order: `mojito-native` sits **above** the VM
+because the elaborator owns its compile-time executor (`VmBackend::evaluate`),
+as upstream's elaborator owns its interpreter (what a compile-time `print`
+writes is the elaboration's output, `Elaborated::compile_time_output`, which the
+CLI prints before a run's output or at compile time and an executable never
+prints), and `mojito-comptime` sits above the checker because it elaborates the
+program the check consumes. `mojito-dialect` sits directly above `mojito-ir` and
+may depend on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
 `mojito-checked`, and `mojito-ir` alone: it holds the Pliron dialects shaped
 like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and needs `pliron` but never
 LLVM, so the default build holds it
-([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). A program's
-declarations (`mojito_checked::declarations::Declarations`) sit in
-`mojito-checked`, and the values an op holds (registers, constants, a call's
-compile-time arguments and contracts, places, loans, labels, source locations,
-and effects), with the ownership rules `check-lifetimes` and `lower-lit` read
-(the move, loan, interior, and register-loan lattices, `ValueSet`, destructor
-and copy insertion's rules, a call's parameter contract, a consuming load's
-lowering), and the rules of calls, the inliners, instantiation, folds, memory
-lowering, and unused parameters, over declarations, types, and constants alone
-(`call_bindings`, `type_facts`, `fold`, `inline_cost`, `splice`,
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
+HIR region tree: a slot's number and the tag of a shadowing slot's name
+(`mojito_common::slot`) are below both. A program's declarations
+(`mojito_checked::declarations::Declarations`) sit in `mojito-checked`, and the
+values an op holds (registers, constants, a call's compile-time arguments and
+contracts, places, loans, labels, source locations, and effects), with the
+ownership rules `check-lifetimes` and `lower-lit` read (the move, loan,
+interior, and register-loan lattices, `ValueSet`, destructor and copy
+insertion's rules, a call's parameter contract, a consuming load's lowering),
+and the rules of calls, the inliners, instantiation, folds, memory lowering, and
+unused parameters, over declarations, types, and constants alone
+(`call_bindings`, `type_facts`, `fold::rules`, `inline_cost`, `splice`,
 `instantiation`, `memory_rules`, `parameter_rules`, `struct_reads`,
-`symbol_table`, `call_order`), sit in `mojito-ir`, directly below the dialects;
-`mojito-ir` depends on `mojito-native-core` for the layout that decides whether
-an owned argument stays in memory. A pass under `mojito-dialect`'s `transforms`
-reads its ops alone and builds no op (R3388): what an op's attributes hold
-comes from `attr_type_walker::attribute_parts`, upstream's `AttrTypeWalker`, a
-replacement through them and the values' types from `attr_type_replacer`,
-upstream's `AttrTypeReplacer`, by its client's policy (`Replacement`: a call's
-binding, or the move of a closure storage's binders), and the callees and
-lifecycle members a body runs from `transforms::callee_reads`. `mojito-dialect`
-is a dependency of the root, `mojito-native`, `mojito-vm`, and `mojito-pliron`,
-each edge required. `mojito-emit` sits directly above `mojito-dialect` and
-depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
-`mojito-ir`, `mojito-symbol`, `mojito-types`, `mojito-dialect`, and `pliron`:
-it is the emitter, upstream's `IREmitter`, which builds a body's
-`kgen.generator` straight from the checked program's HIR region tree through
-the dialects' builders (stage W4 of
+`symbol_table`, `call_order`), sit in `mojito-dialect` beside the ops, as
+upstream's sit in its dialect libraries (`LITUtils`, `KGENUtils`, the ops'
+folders). The rules only the emitter reads (`call_shape`, `call_defaults`,
+`collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
+emission sits in its parser. `mojito-ir` holds the four functions that ask
+`mojito-native-core` for a layout, among them whether an owned argument stays in
+memory, until the dialects compute it themselves (R3561). A pass under
+`mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
+what an op's attributes hold comes from `attr_type_walker::attribute_parts`,
+upstream's `AttrTypeWalker`, a replacement through them and the values' types
+from `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
+(`Replacement`: a call's binding, or the move of a closure storage's binders),
+and the callees and lifecycle members a body runs from
+`transforms::callee_reads`. `mojito-dialect` is a dependency of the root,
+`mojito-native`, `mojito-vm`, and `mojito-pliron`, each edge required.
+`mojito-emit` sits directly above `mojito-dialect` and depends on `mojito-ast`,
+`mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
+`mojito-types`, `mojito-dialect`, and `pliron`: it is the emitter, upstream's
+`IREmitter`, which builds a body's `kgen.generator` straight from the checked
+program's HIR region tree through the dialects' builders (stage W4 of
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
 declares the program before it emits a body, as upstream's emitter does
-(`declare.rs`, over the closure analysis of `closure_analysis.rs` and the
-lifted expressions of `comptime_thunks.rs`), and `mojito-ir` declares nothing.
-It builds the frame of every lowering unit the program spells (a top-level
-`def`, a struct's method or initializer, a trait default, and the wrapper of
-one a struct inherits, with its receiver and its named result) and of the
-module initializer, a function taking `*args` or `**kwargs` binding each
-collector's one slot by one rule (`mojito_emit::declare::body_parameter_ty`),
-the statements and structured control flow, places, leaf expressions, operators
-(an `and` or `or` whose result is an operand's value included), and direct
-calls (their operands, call-result slots, error regions, and transfers of their
-arguments' loans, `copy=` constructions, and `pop.external_call`s), method calls,
-calls through a trait bound and constructions through an initializer's witness
-(each the `kgen.call_param` of its `#kgen.get_witness`, picked at the call site
-as upstream's `emitCall` picks it, by
-`mojito_ir::call_contract::method_witness`), a truthiness test's `__bool__`
+(`declare.rs`, over the closure analysis of `closure_analysis.rs` and the lifted
+expressions of `comptime_thunks.rs`), and no other crate does. It builds the
+frame of every lowering unit the program spells (a top-level `def`, a struct's
+method or initializer, a trait default, and the wrapper of one a struct
+inherits, with its receiver and its named result) and of the module initializer,
+a function taking `*args` or `**kwargs` binding each collector's one slot by one
+rule (`mojito_emit::declare::body_parameter_ty`), the statements and structured
+control flow, places, leaf expressions, operators (an `and` or `or` whose result
+is an operand's value included), and direct calls (their operands, call-result
+slots, error regions, and transfers of their arguments' loans, `copy=`
+constructions, and `pop.external_call`s), method calls, calls through a trait
+bound and constructions through an initializer's witness (each the
+`kgen.call_param` of its `#kgen.get_witness`, picked at the call site as
+upstream's `emitCall` picks it, by
+`mojito_dialect::call_contract::method_witness`), a truthiness test's `__bool__`
 call, built as any method call on its operand, membership tests, and subscript
 reads through an accessor (the call `a.__getitem__(i)` is, a compile-time index
 passed as the call's parameter, its expression read by
-`mojito_ir::call_contract::index_parameter`), and the reference an accessor or
-a method returns (its call typed as the reference, read through its bare handle
-or, when its origin borrows an argument or its consumer's setup reads it,
-through a hidden slot holding its loans), and each argument a call leaves to
-its default (built right before the call op by the rules of
-`mojito_ir::call_defaults`), and the `VariadicPack` a call passes its callee's
+`mojito_dialect::call_contract::index_parameter`), and the reference an accessor
+or a method returns (its call typed as the reference, read through its bare
+handle or, when its origin borrows an argument or its consumer's setup reads it,
+through a hidden slot holding its loans), and each argument a call leaves to its
+default (built right before the call op by the rules of
+`mojito_emit::call_defaults`), and the `VariadicPack` a call passes its callee's
 `*args` (each element's address, or a value bound to a slot of the call's,
-gathered in a `lit.ref.pack.create` right after the defaults, its referents
-kept live after the call op, the owner a value was read out of among them; an
-owned pack's every element such a value, its slot marked destroyed, since the
-callee's pack destroys it; by the rules the fill shares,
-`mojito_ir::collectors`), or the `VariadicList` of a homogeneous one (the
-element references in a `pop.array.create` in the `__passed_varargs__` slot,
-and the call of the list's `@implicit` constructor on it), a variadic
-accessor's indexes among them, and the `StringDict` it passes its callee's
-`**kwargs` (its empty constructor's result in a slot of the call's, one
-`_insert` per collected keyword, and the slot forwarded as the last operand,
-built after the defaults and before the `*args` collector, as the fill builds
-it; a forwarded `**kwargs^` is passed as it is), and the closures a body
-declares: as upstream's `ClosureEmitter` emits a closure where its declaration
-stands, the walk emits each nested `def` or lambda there, its lifted body's
-generator framed in the scope its declaration sees and returned beside the
-body's, over the closure analysis (`mojito_emit::closure_analysis`). It builds
-a capturing closure's storage in a slot, by its `__init__` over the captures,
-and calls and reads it there. The lifted body is that storage's method: it
-takes the storage as its leading `read` parameter, and binds each capture, at
-its head, to a reference to the field keeping it
-(`Emitter::capture_storage_prologue`), as upstream's `liftClosureIntoMethod`
-does. The storage's synthesized members and its `__call__` witness are emitted
-beside that method (`storage_members.rs`), by the rules
-`mojito_emit::closure_analysis`' `ClosureStorage` states. Once everything
+gathered in a `lit.ref.pack.create` right after the defaults, its referents kept
+live after the call op, the owner a value was read out of among them; an owned
+pack's every element such a value, its slot marked destroyed, since the callee's
+pack destroys it; by the rules the fill shares, `mojito_emit::collector_rules`),
+or the `VariadicList` of a homogeneous one (the element references in a
+`pop.array.create` in the `__passed_varargs__` slot, and the call of the list's
+`@implicit` constructor on it), a variadic accessor's indexes among them, and
+the `StringDict` it passes its callee's `**kwargs` (its empty constructor's
+result in a slot of the call's, one `_insert` per collected keyword, and the
+slot forwarded as the last operand, built after the defaults and before the
+`*args` collector, as the fill builds it; a forwarded `**kwargs^` is passed as
+it is), and the closures a body declares: as upstream's `ClosureEmitter` emits a
+closure where its declaration stands, the walk emits each nested `def` or lambda
+there, its lifted body's generator framed in the scope its declaration sees and
+returned beside the body's, over the closure analysis
+(`mojito_emit::closure_analysis`). It builds a capturing closure's storage in a
+slot, by its `__init__` over the captures, and calls and reads it there. The
+lifted body is that storage's method: it takes the storage as its leading `read`
+parameter, and binds each capture, at its head, to a reference to the field
+keeping it (`Emitter::capture_storage_prologue`), as upstream's
+`liftClosureIntoMethod` does. The storage's synthesized members and its
+`__call__` witness are emitted beside that method (`storage_members.rs`), by the
+rules `mojito_emit::closure_analysis`' `ClosureStorage` states. Once everything
 lifted under a storage is emitted, each reference to an enclosing binder the
 storage declares as its own moves to it (`Emitter::own_storage_binders`), as
 `liftClosure` replaces them. A call of any other closure is direct, and its
 value is a `mojito.closure_make`. Each call op names the owners it accesses
 through the closures it reaches, each an operand of the op (`CallTail`,
-`CapturedAccesses`), which `check-lifetimes` reads as uses of them. A function passed where a `def(...)` bound is
-wanted is the empty `kgen.struct_create` of its inflated type
-(`Emitter::inflated_value`), a temporary the call's operand rules then place. A
-closure the walk never evaluates, a lambda in a compile-time argument, is
-emitted once the walk ends, and a body's closures are returned in declaration
-order wherever the walk reached each, so a unit's functions are listed in one
-order. A unit's emission is every function it lowers to (`emit_unit`): its
-body, or the fieldwise constructor and lifecycle members the compiler
-synthesizes for a struct, built field by field, with the functions lifted for
-its parameters' evaluated defaults and for its compile-time expressions, which
-the declaration pass and the emitter find by one rule
-(`mojito_emit::comptime_thunks::ComptimeThunks::of`). A local `comptime`
-binding of a parameter expression has no slot and no op: each read is the
-expression, as upstream's alias is its value attribute, and a display is built
-where it crosses to run time. It refuses every other construct by a stable
-label, which fails the compile. It is the production lowering:
-`src/emission.rs` emits the program's module, and every pass from
-`lower-semantic-cf` to the elaborator runs on that module in place, as
-upstream's pass manager runs over one module (`CompiledProgram` holds it with
-its context, R3499). In `mojito-pliron`, `kgen_to_llvm` lowers the concrete
-program's `kgen.func` ops to the `llvm` dialect, the one native lowering;
-`lower/` keeps only the pieces it shares: signatures, types, thunks, globals,
-and the atomic and foreign call helpers
+`CapturedAccesses`), which `check-lifetimes` reads as uses of them. A function
+passed where a `def(...)` bound is wanted is the empty `kgen.struct_create` of
+its inflated type (`Emitter::inflated_value`), a temporary the call's operand
+rules then place. A closure the walk never evaluates, a lambda in a compile-time
+argument, is emitted once the walk ends, and a body's closures are returned in
+declaration order wherever the walk reached each, so a unit's functions are
+listed in one order. A unit's emission is every function it lowers to
+(`emit_unit`): its body, or the fieldwise constructor and lifecycle members the
+compiler synthesizes for a struct, built field by field, with the functions
+lifted for its parameters' evaluated defaults and for its compile-time
+expressions, which the declaration pass and the emitter find by one rule
+(`mojito_emit::comptime_thunks::ComptimeThunks::of`). A local `comptime` binding
+of a parameter expression has no slot and no op: each read is the expression, as
+upstream's alias is its value attribute, and a display is built where it crosses
+to run time. It refuses every other construct by a stable label, which fails the
+compile. It is the production lowering: `src/emission.rs` emits the program's
+module, and every pass from `lower-semantic-cf` to the elaborator runs on that
+module in place, as upstream's pass manager runs over one module
+(`CompiledProgram` holds it with its context, R3499). In `mojito-pliron`,
+`kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the `llvm`
+dialect, the one native lowering; `lower/` keeps only the pieces it shares:
+signatures, types, thunks, globals, and the atomic and foreign call helpers
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). In
-`mojito-native`, `native::elaborate` builds a program's instances as
-`kgen.func` ops cloned from their `kgen.generator` ops, sharing
-`native::mono`'s worklist, instance keys and names, and call binding, closing
-each parameter use of a parametric instance with `mono`'s own rules, running
-each compile-time application on `mojito-vm` over the instances it builds
-itself, unrolling each `comptime for` it reaches as upstream's
-`processComptimeForOp` does, and refusing by name every construct it has not
-taken yet. It runs on `mono`'s elaborator stack. It is the only elaborator:
-`run`, `exec`, and the native lowering elaborate with it
-(`Compiler::elaborate_generators`, `artifact::run_artifact`), refusing a
-program with any instance it refuses (`Elaborated::whole`); `mono` holds no
-work on bodies of its own. In `mojito-vm`, `machine/dialect.rs` loads a
-concrete module's `kgen.func` ops into the engine's `Op`s, as upstream's
-interpreter compiles a concrete function (`FunctionIRBytecode::compile`),
-regions, terminators, and vector ops included. It lays out the blocks and
-region ops the engine's cursor runs, so the engine reads no IR once a program
-is loaded. `run` and `exec` run it: the generators elaborated and placed for
-the VM (`lowering_detail::PlacementFor::Interpreter`, which keeps each named
-allocation's name), the rest of the concrete pipeline run over the instances by
-`mojito-dialect`'s `transforms::finish::finish_concrete`, the driver the
-lowering through the dialects shares, and the module run by
+`mojito-native`, `native::elaborate` builds a program's instances as `kgen.func`
+ops cloned from their `kgen.generator` ops, sharing `native::mono`'s worklist,
+instance keys and names, and call binding, closing each parameter use of a
+parametric instance with `mono`'s own rules, running each compile-time
+application on `mojito-vm` over the instances it builds itself, unrolling each
+`comptime for` it reaches as upstream's `processComptimeForOp` does, and
+refusing by name every construct it has not taken yet. It runs on `mono`'s
+elaborator stack. It is the only elaborator: `run`, `exec`, and the native
+lowering elaborate with it (`Compiler::elaborate_generators`,
+`artifact::run_artifact`), refusing a program with any instance it refuses
+(`Elaborated::whole`); `mono` holds no work on bodies of its own. In
+`mojito-vm`, `machine/dialect.rs` loads a concrete module's `kgen.func` ops into
+the engine's `Op`s, as upstream's interpreter compiles a concrete function
+(`FunctionIRBytecode::compile`), regions, terminators, and vector ops included.
+It lays out the blocks and region ops the engine's cursor runs, so the engine
+reads no IR once a program is loaded. `run` and `exec` run it: the generators
+elaborated and placed for the VM (`lowering_detail::PlacementFor::Interpreter`,
+which keeps each named allocation's name), the rest of the concrete pipeline run
+over the instances by `mojito-dialect`'s `transforms::finish::finish_concrete`,
+the driver the lowering through the dialects shares, and the module run by
 `Backend::run_module`. Under the elaborator, a compile-time application's
-fragment runs the elaborator's own instances, as upstream's
-`compileIfNecessary` compiles a concrete function for its interpreter: once
-every member is built (`mono::Blocker::Fragment`),
-`native::elaborate::fragments` clones them into a module of the fragment's
-declarations (`mojito_dialect::import::fragment_module`), types each call by
-its instance, runs upstream's interpreter passes over the clones at `-O0` alone
+fragment runs the elaborator's own instances, as upstream's `compileIfNecessary`
+compiles a concrete function for its interpreter: once every member is built
+(`mono::Blocker::Fragment`), `native::elaborate::fragments` clones them into a
+module of the fragment's declarations
+(`mojito_dialect::import::fragment_module`), types each call by its instance,
+runs upstream's interpreter passes over the clones at `-O0` alone
 (`ElaboratorOptions::optimize_interpreter`), and the VM loads them before
 `lower-arg-conventions` (`Backend::load_fragment`). `crates/mojito-runtime`
 remains the independently versioned native C-ABI runtime, depending on nothing
@@ -963,7 +965,7 @@ policy or data-model responsibilities to focused children:
   *i* (`CallLayout::slot`, `CallLayout::bind`). The three call ops carry no
   keyword operand: lowering appends a call's keyword operands after its
   positional ones and passes each at the parameter it names
-  (`mojito_ir::call_shape::place_operands`, over the callee `resolve_callee`
+  (`mojito_emit::call_shape::place_operands`, over the callee `resolve_callee`
   finds): it evaluates a call's keyword operands in source order after its
   positional ones and passes them at the parameters they name, as upstream's
   call emission does, its setup's reads and forwards ranked by parameter
@@ -1844,7 +1846,7 @@ type, trait, and requirement (`Emitter::initializer_witness_call`, schema
 1.278), as upstream builds `kgen.call_param` over `#kgen.get_witness<T, @Trait,
 "__init__">` with the result as the initializer's `out self`. The elaborator's
 `Instantiation::fold_initializers` (`native/elaborate/initializers.rs`, by
-`mojito_ir::construction::initializer_construction`, over
+`mojito_dialect::construction::initializer_construction`, over
 `mojito_dialect::transforms::initializers::construct`) writes every initializer
 witness call whose type the bindings decide as that type's own — a nullary one
 as its default construction, at a struct (a `SIMD` among them) the call of the
@@ -2715,26 +2717,26 @@ prefix is the constructed instance's own arguments,
 binders its body (or a body nested in it) reads beside the argument view's
 (`Specializer::mutability_arguments`, `nested_bindings`), and
 `remove-unused-params` removes an unread one (`candidate_parameters`,
-`mojito_ir::parameter_reads`), so only a body that reads one has an instance
-per mutability. Code that aligns a declaration's binders with its arguments
-reads that view: in the check `StructInfo::decls`, `MethodSig::decls`, and
-`GenericFuncTy::argument_view`; below it `FunctionDeclaration::argument_view`
-and `StructDeclaration::argument_view` (`declaration.rs`), which the verifiers,
-the passes, and the elaborator read. A lowered call's `param_decls` (a method
-call's, an indirect call's, a subscript's, and the selected contract's
-`CheckedCallContract::param_decls`) is the callee's whole declared list, and an
-explicit origin argument is an erased `CallParamArg` named by its origin
-binder; the call's `instantiated_args` hold a value for every parameter of that
-list, as upstream's call holds an attribute for each: the check records each
-origin binder's solved origin and each `mut=` binder's mutability in place
-(`Checker::declared_call_arguments`; a raw binder a sibling's declared
-`_mlir_origin=` names, as every origin binder's implicit `$_mlir_origin_o`,
-takes that sibling's origin, `ParamDecl::raw_origin_source`, as upstream infers
-it from `o`'s type), a construction's struct origins from the instance it
-builds (a struct's raw binder at its sibling's origin there too, and in every
-placed instance and `Self`, `ParamDecl::place_raw_origins`), an implicit
-conversion's struct prefix from the instance its constructor builds (its
-refined `out self` under the own solution, a view source's place, a `mut=`
+`mojito_dialect::parameter_reads`), so only a body that reads one has an
+instance per mutability. Code that aligns a declaration's binders with its
+arguments reads that view: in the check `StructInfo::decls`, `MethodSig::decls`,
+and `GenericFuncTy::argument_view`; below it
+`FunctionDeclaration::argument_view` and `StructDeclaration::argument_view`
+(`declaration.rs`), which the verifiers, the passes, and the elaborator read. A
+lowered call's `param_decls` (a method call's, an indirect call's, a
+subscript's, and the selected contract's `CheckedCallContract::param_decls`) is
+the callee's whole declared list, and an explicit origin argument is an erased
+`CallParamArg` named by its origin binder; the call's `instantiated_args` hold a
+value for every parameter of that list, as upstream's call holds an attribute
+for each: the check records each origin binder's solved origin and each `mut=`
+binder's mutability in place (`Checker::declared_call_arguments`; a raw binder a
+sibling's declared `_mlir_origin=` names, as every origin binder's implicit
+`$_mlir_origin_o`, takes that sibling's origin, `ParamDecl::raw_origin_source`,
+as upstream infers it from `o`'s type), a construction's struct origins from the
+instance it builds (a struct's raw binder at its sibling's origin there too, and
+in every placed instance and `Self`, `ParamDecl::place_raw_origins`), an
+implicit conversion's struct prefix from the instance its constructor builds
+(its refined `out self` under the own solution, a view source's place, a `mut=`
 slot the target leaves open at the mutability the source lends,
 `Checker::conversion_constructed`), a converted default's the application its
 conversion recorded (`CheckedConst::Construct::instantiated_args`), which each
@@ -2931,7 +2933,7 @@ enclosing value parameter reads it as a parameter, as its body does. The
 checker rejects a default naming runtime storage, as the pin does. What each
 omitted argument takes, the bindings its default closes over, and whether it
 goes positionally or by name are rules the fill shares with the emitter
-(`mojito_ir::call_defaults`); the emitter builds each default right before its
+(`mojito_emit::call_defaults`); the emitter builds each default right before its
 call op, as upstream fills it while it emits the call, its values numbered
 after the body's and the exits' and its slot declared after every other, as the
 fill numbers and declares them once the body is lowered. The emitter numbers
@@ -3145,7 +3147,7 @@ type's `#__CALL__#` witness, at the receiver's application: the callee's
 leading arguments bind the binders in scope where it is declared
 (`nested_application_scope`, which the elaborator applies the nested generator
 over), and the verifier checks the call against the result
-(`mojito_ir::call_contract::inflated_bound_contract`).
+(`mojito_dialect::call_contract::inflated_bound_contract`).
 `call_operand_parameters` maps each operand to its parameter. A method call's
 receiver is one more such operand (`by_address_receiver`): a `mut`/`ref`
 receiver, or a `read` one of a memory-only type, is a `mojito.ref_make` of the
@@ -3275,10 +3277,10 @@ upstream's call stores its `pop.array.create`, and a `kgen.call` of
 `VariadicList`'s `@implicit` constructor (`LangMethod::VariadicListInit`) on
 the slot's `!lit.ref`, which `inline-always` splices as it splices any
 `@inline(.always)` callee. The list is over its element references' untracked
-origin (`mojito_ir::collectors::element_origin`, mutable for an owned list),
-which its register type and the constructor's `origin` argument both name, as
-upstream's constructor argument check fixes `Self.origin` to the array's
-`_EltPointerType._mlir_lit_ref` elements'; a heterogeneous call's
+origin (`mojito_dialect::variadic_list::element_origin`, mutable for an owned
+list), which its register type and the constructor's `origin` argument both
+name, as upstream's constructor argument check fixes `Self.origin` to the
+array's `_EltPointerType._mlir_lit_ref` elements'; a heterogeneous call's
 `VariadicPack` is over its `!lit.ref.pack`'s origin the same way. The array
 holds the elements' `!lit.ref`s, and an empty call's is the zero-size
 `!pop.array<0, …>`, which the constructor's `pop.array_gep` addresses without
@@ -3326,7 +3328,7 @@ A call that mixes plain arguments and unpacked packs in one collector
 `!lit.ref.pack` per run of plain operands, each unpacked pack's `_value`, and
 their `lit.ref.pack.concat` (`lit.ref_pack_concat`). The segments, each
 `_value`'s type, and the type an owned pack forwarded whole is rebuilt at are
-rules the emitter shares (`mojito_ir::collectors::{Concatenation,
+rules the emitter shares (`mojito_emit::collector_rules::{Concatenation,
 pack_value_type, converted_pack_type}`); its `Emitter::{concatenated_pack,
 converted_pack}` build the same ops. The name under a spread is a read of its
 binding like any other, so a nested function captures the pack it spreads and
@@ -4361,9 +4363,9 @@ devirtualizes a closure's method call into one. Concrete verification rejects a
 the by-address operand contract (`call_contract.rs`), `RemoveUnusedParams`'
 operand removal (`removed_call_operands`), `inline-parametric`,
 `LowerArgConventions`, and the ownership readers of a `deinit` receiver
-(`mojito_ir::consumes`). The VM binds a receiver `kgen.call`'s operands as any
-call's, by the callee's parameter `Binding`s, and the native backend lowers the
-`kgen.call` it imports as any call
+(`mojito_dialect::consumes`). The VM binds a receiver `kgen.call`'s operands as
+any call's, by the callee's parameter `Binding`s, and the native backend lowers
+the `kgen.call` it imports as any call
 (`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`).
 
 Opaque trait-bounded collection indexing uses the requirement signature for its
@@ -4452,9 +4454,9 @@ a register-passable type passes as a value, a computed middle (`m > k + 50 <
 1000`) included: the link records it (`CheckedCompareLink::receiver_by_value`),
 since a middle, held for both of its links, has no read of its own. Which
 operands a link lends or takes by address, and how a chain binds each operand,
-is one rule (`mojito_ir::call_bindings::{chain_link_sides, chain_link_binding,
-chain_operand_binding}`); the emitter builds the chain link by link
-(`Emitter::compare_chain`, `crates/mojito-emit/src/operators.rs`).
+is one rule (`mojito_dialect::call_bindings::{chain_link_sides,
+chain_link_binding, chain_operand_binding}`); the emitter builds the chain link
+by link (`Emitter::compare_chain`, `crates/mojito-emit/src/operators.rs`).
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to
 the dedicated in-place dunder rather than the binary operator: the checker
@@ -4788,9 +4790,9 @@ ends_in_subtree}` the address rules, and `Mutability::known` the static
 permission. A union origin argument over concrete members (`origin_of(x, y)`)
 is read as the `Origin::Union` value: its loans are each place member's
 (`Emitter::construction_loans` for a construction,
-`mojito_ir::origin_loans::pointer_origin_loans` for a method's pointer result),
-its coercion is `origin::provenance_coerces`'s, which accepts a field or
-element projection of the expected storage (`Pointer(to=b.items)` is a
+`mojito_emit::origin_loans::pointer_origin_loans` for a method's pointer
+result), its coercion is `origin::provenance_coerces`'s, which accepts a field
+or element projection of the expected storage (`Pointer(to=b.items)` is a
 `Pointer[List[Int], origin_of(b)]`), a union binds a struct's origin binder as
 a place does, mutable only when every member is, and an argument carrying it
 carries every member place. A `!lit.ref` is `TyKind::Ref`, upstream's one
@@ -5564,10 +5566,10 @@ r4 = kgen.call @foo(r3)
 ```
 
 A value the emitter defines is named `r<N>`, `N` its register number
-(`mojito_ir::Reg`), and a source variable is a `lit.var_decl` slot numbered by
-its `VarId`. Registers hold temporaries. Slots hold source-level locals,
-parameters, and synthetic locals such as iterators, until `lower-lit` makes each
-a `pop.stack_allocation`.
+(`mojito_dialect::value::Reg`), and a source variable is a `lit.var_decl` slot
+numbered by its `VarId`. Registers hold temporaries. Slots hold source-level
+locals, parameters, and synthetic locals such as iterators, until `lower-lit`
+makes each a `pop.stack_allocation`.
 
 ### Program Shape
 
@@ -5757,7 +5759,7 @@ storage. A `try` region runs its calls in the enclosing frame, its
 
 A place is a slot and the steps from it. It is emitted as the ops that step to
 it, `lit.ref_struct_ger` for a field and `mojito.ref_project` for the rest, and
-described to a rule as a `mojito_ir::Place`:
+described to a rule as a `mojito_dialect::place::Place`:
 
 ```rust
 pub struct Place {
@@ -5985,7 +5987,7 @@ decides: a slot or an owned value ends once, and nothing reads it after. In
 debug builds both verifiers run after every pass. A value-returning body whose
 end is never reached ends in `hlcf.unreachable`, and a `return` that names no
 value returns the function's named result, inside a `try` as elsewhere. Types
-compare by `mojito_ir::type_facts::types_compatible`, where upstream's are
+compare by `mojito_dialect::type_facts::types_compatible`, where upstream's are
 equal (R3085). A generator's entry block has the type its `funcTypeGenerator`
 signs, but for a receiver's and a collector's, and the emitter's verifier reads
 no program a command runs.
@@ -6350,7 +6352,7 @@ defaults one representative, as upstream's structurally equal attributes are
 one. No conversion reads it (`types::coerces`), but an argument of a nominal
 type keeps it (`types::arguments_coerce`). `filled_defaults` and the emitter
 bind a call through a value against that function
-(`mojito_ir::call_defaults::value_bindings`), and the fill then erases it from
+(`mojito_emit::call_defaults::value_bindings`), and the fill then erases it from
 every type a body names (`types::EraseDefaults`), so no pass, dialect type
 holds one.
 
@@ -6982,7 +6984,7 @@ the emitter built:
   (`LifetimeCheck::owned_values`): the owned values in register order, the
   operands each op and terminator take ownership of, bound through
   `ParameterContract::{bind_arguments, takes}`, and the layout of the slots and
-  owned values over `mojito_ir::value_set`. A temporary trace matched the
+  owned values over `mojito_dialect::value_set`. A temporary trace matched the
   emitter's copies line for line over std and the ownership corpus (W3.10a).
 - `check_lifetimes/destructors.rs` and `check_lifetimes/destructors/splice.rs`
   are drop elaboration's destructor insertion, upstream's `DestructorInsertion`
@@ -7013,8 +7015,8 @@ the emitter built:
   (`Stores::in_place_initializer`). It reads a replay of moves (`moves.rs`'s
   `observe_move_states` over `MoveFacts` read as `Reading::Replay`) from
   parameters initialized, other slots not, and an `out self` with every field
-  uninitialized, and decides by `mojito_ir::destructor_rules`. The same replay
-  tells the walk what reaches the exits (`moves::reached`,
+  uninitialized, and decides by `mojito_dialect::destructor_rules`. The same
+  replay tells the walk what reaches the exits (`moves::reached`,
   `destructors::Reached`): the ops an `out self` reaches partly built and the
   values whole at each call that never returns. The module
   initializer gets its store drops alone. A temporary oracle matched the
@@ -7045,8 +7047,8 @@ the emitter built:
   (`LifetimeCheck::emit_destructor_calls`), over the body copy elision left.
   Three walks in op order: each death of a concrete pack aggregate naming no
   destructor becomes its elements' deaths and its slot's end
-  (`mojito_ir::pack_deaths`), and each op a region holds without a location, a
-  death at a region's entry, takes its enclosing op's
+  (`mojito_dialect::pack_deaths`), and each op a region holds without a
+  location, a death at a region's entry, takes its enclosing op's
   (`location::locate_unlocated`); each `mojito.drop_reg` of a memory-only value
   becomes a fresh `$drop_r<N>` slot's definition by the value and that slot's
   `mojito.destroy`, at the death's location; then every death and storage
@@ -7055,14 +7057,14 @@ the emitter built:
   (`lifecycle_calls::lower_drop` for a register, `lower_destroy_death` for a
   slot or a part): a register-passable value moved out (`lit.load_consume`), or
   a mutable `mojito.ref_make` of a memory-only one's storage, typed by
-  `mojito_ir::consumed_place_handle`. Each value made is named after a register
-  numbered from the body's count before copy elision erased any, which the
-  caller passes in, with the span of the latest register originating in the
-  dying slot. Upstream emits each call inside `emitDestructors`, at its death;
-  this runs after the whole insertion (R3382), and passes a register-passable
-  value to its destructor by value where upstream stores it to a `__dtor_tmp__`
-  var and passes a reference (R3383). The module initializer gets the naming
-  and the calls alone.
+  `mojito_dialect::place::consumed_place_handle`. Each value made is named after
+  a register numbered from the body's count before copy elision erased any,
+  which the caller passes in, with the span of the latest register originating
+  in the dying slot. Upstream emits each call inside `emitDestructors`, at its
+  death; this runs after the whole insertion (R3382), and passes a
+  register-passable value to its destructor by value where upstream stores it to
+  a `__dtor_tmp__` var and passes a reference (R3383). The module initializer
+  gets the naming and the calls alone.
 - `check_lifetimes/constructor_calls.rs` is constructor naming and the lowering
   of copies and moves to their constructors' calls
   (`LifetimeCheck::lower_copies_and_moves`), over the body the destructor calls
@@ -7087,15 +7089,15 @@ the emitter built:
   and moves as uses until drop elaboration's end instead (R3384). The module
   initializer gets the lowering alone.
 
-The rules, which the emitter's deleted copies shared, are in `mojito-ir`, below
-the dialects: the move lattice (`Own`, `Key`, `Node`, `place_path`,
-`place_display`) is `mojito_ir::move_lattice`, and the loan lattice
+The rules, which the emitter's deleted copies shared, are in `mojito-dialect`
+beside the passes: the move lattice (`Own`, `Key`, `Node`, `place_path`,
+`place_display`) is `mojito_dialect::move_lattice`, and the loan lattice
 (`LoanAccess`, `CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`,
 `LoanGenerationState`, `reborrow_conflict`, `access_conflict`, `loan_conflict`)
-is `mojito_ir::loan_lattice`, and the interior lattice (`InteriorState`,
+is `mojito_dialect::loan_lattice`, and the interior lattice (`InteriorState`,
 `InteriorGeneration`, `interior_origin_invalidated_by`,
 `interior_origin_display`, `first_use_per_reference`) is
-`mojito_ir::interior_lattice`.
+`mojito_dialect::interior_lattice`.
 
 `check_and_elaborate` runs over the emitted module, per function in order: the
 lifetime scan, then the check of loans, which reads the callee table the
@@ -7759,8 +7761,8 @@ lowered body (`verify_called_member`), and `lower-lit` calls a named drop a
 body read from text still holds before its memory lowering. A drop still naming
 no destructor once the elaborator has named an instance's is the drop of a
 value whose type has no `__deinit__` of its own, and the elaborator writes it
-as its parts' destructor calls (`mojito_ir::storage_parts::destruction`, over
-the `DropParts` the elaborator answers from its laid-out instances), as
+as its parts' destructor calls (`mojito_dialect::storage_parts::destruction`,
+over the `DropParts` the elaborator answers from its laid-out instances), as
 upstream's synthesized `__del__` and `_DefaultVariantStorage.__deinit__` are: a
 struct's fields, tuple or pack storage's elements, and `Variant` storage's
 active payload, under a `kgen.variant_is` test of each alternative whose
@@ -7819,15 +7821,15 @@ retypes one. A storage destroy, `mojito.pointer_destroy`, and a
 untracked `!lit.ref` and a `lit.ref_load`, and a destroy to the `kgen.call` of
 the destructor it names, on the value read for a register-passable element and
 through the reference for a memory-only one (`lower_lit_ops`, deciding by
-`mojito_ir::consumes::destroy_lowering`, as the elaborator's
+`mojito_dialect::consumes::destroy_lowering`, as the elaborator's
 `Instantiation::lower_destroy_site` does), and again over the destroys its
 memory lowering writes for a parametric slot's drop. A destroy of an element
 that runs no code reads nothing. One it cannot call, of an element whose type
 only an instance decides or of storage whose destroy names nothing, becomes the
 call of `Deinitable.__deinit__`'s witness on the reference
-(`mojito_ir::consumes::destroy_witness`), a `kgen.call_param` with a `deinit`
-receiver, as upstream's destructor insertion calls the bound's witness; the
-verifier refuses `mojito.pointer_take` and `mojito.pointer_destroy` in a
+(`mojito_dialect::consumes::destroy_witness`), a `kgen.call_param` with a
+`deinit` receiver, as upstream's destructor insertion calls the bound's witness;
+the verifier refuses `mojito.pointer_take` and `mojito.pointer_destroy` in a
 lowered body. The elaborator lowers each such witness call in an instance, and
 `inline-parametric` each one a splice closes, to the call of its element's
 destructor (`transforms::lifecycle_calls::lower_destroy`), as upstream's
@@ -7845,8 +7847,8 @@ destructor of its own either, but owns its elements: a `mojito.destroy` of one
 becomes one `mojito.destroy` per element whose drop runs code, then, for a
 whole slot and in drop elaboration alone, a `lit.ownership_mark_destroyed` of
 it, which `lower-lit` erases (`check_lifetimes/destructor_calls.rs`, reading
-`mojito_ir::pack_deaths`), as upstream's `VariadicPack.__deinit__` unrolls a
-`comptime for` of `unsafe_deinit_pointee`, the collector's last to first. Drop
+`mojito_dialect::pack_deaths`), as upstream's `VariadicPack.__deinit__` unrolls
+a `comptime for` of `unsafe_deinit_pointee`, the collector's last to first. Drop
 elaboration refines a concrete pack's before it names destructors, so each
 element's drop names its destructor as a field's does; a pack whose elements
 are still symbolic keeps its drop. A consumed residue's fields still find their
@@ -7924,10 +7926,10 @@ A named copy or move is then the call upstream's copy/move insertion leaves
 (`check_lifetimes/constructor_calls.rs`, `spliced_lifecycles` after a splice,
 and the elaborator's `lower_copy` and `lower_move` per instance; a generator
 constructor's call carries the copied type's arguments,
-`constructor_call_arguments` in `mojito_ir::lifecycle_rules`, and an instance's
-none): a slot's copy becomes a `mojito.ref_make` of the slot and a `kgen.call`
-of the named `__copyinit__` passing it as the constructor's borrowed argument,
-the shape `S(copy=x)` lowers to; a slot's move becomes a forwarding
+`constructor_call_arguments` in `mojito_dialect::lifecycle_rules`, and an
+instance's none): a slot's copy becomes a `mojito.ref_make` of the slot and a
+`kgen.call` of the named `__copyinit__` passing it as the constructor's borrowed
+argument, the shape `S(copy=x)` lowers to; a slot's move becomes a forwarding
 `lit.ref_load` of the slot, which ends it and hands its storage to the callee
 as Mojo's owned-argument convention does, and a `kgen.call` of the named
 `__moveinit__` passing it as the `deinit` argument; a `mojito.value_move`,
@@ -7938,8 +7940,8 @@ the `deinit` argument owns, and the elaborator reads a `mojito.value_move` an
 instance names no `__moveinit__` for as its register, a move by bits, so
 concrete ops hold none. A copy or move that runs no code in any instance is the
 value itself, as upstream's copy and move insertion leaves a trivially copyable
-or movable value (`mojito_ir::lifecycle_rules::forwards_trivially`, judged at
-the end of `lower-lit`, after it calls each copy or move its memory lowering
+or movable value (`mojito_dialect::lifecycle_rules::forwards_trivially`, judged
+at the end of `lower-lit`, after it calls each copy or move its memory lowering
 made naming a constructor, and after an `inline-parametric` splice): a copy
 whose type's copy runs no code (`IsTriviallyCopyable` holding at its
 arguments), and a move of a type no instance of which names a `__moveinit__` (a
@@ -8424,7 +8426,7 @@ instead and reads the destroyed value (an upstream bug left unmatched, an
 `output-diff` row).
 
 Drop liveness is field-sensitive over the values it tracks, as upstream's
-`DestructorInsertion` is over its `ValueSet`: `mojito_ir::value_set`
+`DestructorInsertion` is over its `ValueSet`: `mojito_dialect::value_set`
 (`ValueSet`, keyed by `check_lifetimes/values.rs`) gives every variable one
 bit, except a root whose owned parts the body stores a droppable value into (a
 local, a `var` parameter, a `mut` or `ref` parameter), and a `deinit`
@@ -8461,7 +8463,7 @@ pack stay one bit each: their fields are refined by the passes after the walk.
 
 The layout reads no op: its reader records the stored parts (`StoredParts`) and
 which roots split (`RootRules`, with `droppable_root` and
-`mojito_ir::slots::out_self_slot_of`), and `ValueSet::new` lays them out;
+`mojito_dialect::slots::out_self_slot_of`), and `ValueSet::new` lays them out;
 `reach` is `getValueRefsForAccess` over owned steps, and a `ValueDeath` names a
 part by its typed steps, which the emitter's `Death` turns into a `mojito.destroy`.
 The dialects' `check_lifetimes/values.rs` (`DropValues`) reads the same layout
@@ -8573,13 +8575,13 @@ A named explicit destructor is lowered as a call alone. `mojito.call_method`
 carries its callee's receiver convention, as upstream's call carries each
 operand's, which the verifier checks against the callee's declaration; a
 `deinit` one (upstream's `DeinitMem`) makes the call consume the storage its
-receiver operand addresses (`mojito_ir::consumes`): a memory-only receiver is a
-mutable `mojito.ref_make` of that storage (`Emitter::consuming_receiver`, and
-drop elaboration's destructor call for a dying part), and a register-passable
-one, which the check marks `ImplicitOp::Consume { by_address: false }`, is the
-owned value moved out of it (`lit.load_consume`), consuming no place at the
-call; the call names no place beside it. This is as upstream's call consumes
-its `DeinitMem` operand (`memConsume`, read by `checkConsume` in both
+receiver operand addresses (`mojito_dialect::consumes`): a memory-only receiver
+is a mutable `mojito.ref_make` of that storage (`Emitter::consuming_receiver`,
+and drop elaboration's destructor call for a dying part), and a
+register-passable one, which the check marks `ImplicitOp::Consume { by_address:
+false }`, is the owned value moved out of it (`lit.load_consume`), consuming no
+place at the call; the call names no place beside it. This is as upstream's call
+consumes its `DeinitMem` operand (`memConsume`, read by `checkConsume` in both
 `UninitializedValueScan` and `DestructorInsertion`); no marker follows the
 call. The move scan, drop elaboration, the interior and loan transfers, and the
 slot-end verifier read the end off the call: a whole slot ends there as a
@@ -8637,7 +8639,7 @@ runs the body as it stands, and Pliron lowers its region ops to LLVM blocks.
 Two walks of `check_lifetimes/region_walk.rs` give its facts: one forward walk
 (`DropFacts`, in `register_loans.rs`) records the loan generations reaching
 each op and block and the roots each op consumes through its operand registers
-(`RegisterUses`), its rules `mojito_ir::register_loan_lattice`'s, and one
+(`RegisterUses`), its rules `mojito_dialect::register_loan_lattice`'s, and one
 backward walk (`walk_backward` over `DropLiveness`) gives variable liveness,
 reporting each block's live-in, live-out, and raise channel, each region op's
 live-in, and each `try`'s channels to a `BackwardRecorder`. A splice pass then
@@ -8722,12 +8724,12 @@ register; nor is a compile-time-only value (a parameter list, a trait, a type)
 or a thin function value. Whether a type's drop runs code reads the struct's
 `IsTriviallyDeinitable` row first, which an instance keeps after inlining its
 destructor everywhere eliminated the member. A call binds its arguments through
-the one `mojito_ir::call_contract::Callee` resolver the register-loan analysis
-reads too: a direct call's declaration (a struct name's `__init__`), a method,
-operator, or subscript call's declaration or, through a bound, the requirement
-it selects, and a call through a value's function type or its resolved
-`__call__`. The scan rejects a second end on some path, and a read of an owned
-register some path has ended, as `CheckLifetimes` rejects a use after
+the one `mojito_dialect::call_contract::Callee` resolver the register-loan
+analysis reads too: a direct call's declaration (a struct name's `__init__`), a
+method, operator, or subscript call's declaration or, through a bound, the
+requirement it selects, and a call through a value's function type or its
+resolved `__call__`. The scan rejects a second end on some path, and a read of
+an owned register some path has ended, as `CheckLifetimes` rejects a use after
 consumption. It takes an op's operands in their order
 (`RegisterEnds::positions`), so a call may read a value and then take it, but
 not take it and then read it. A temporary lowering stores in a hidden slot (a
@@ -8826,7 +8828,7 @@ per instance.
 `lower-lit` also writes each `mojito.scalar_truth` to `Bool`, the truthiness
 test the emitter emits for a numeric scalar, a numeric literal, or a `Bool`, as
 the `@always_inline("builtin")` `__bool__` body upstream inlines where it emits
-the call (`truth_lowering`, `mojito_ir::scalar_truth`): `SIMD.__bool__`'s
+the call (`truth_lowering`, `mojito_dialect::scalar_truth`): `SIMD.__bool__`'s
 `pop.cmp ne` of the operand's `_mlir_value` against `Self(0)`'s, a `binary ne`,
 and the `kgen.struct_create` of the `Bool` from that mask; a literal's test,
 which upstream folds at compile time, as its `const`; and a `Bool`'s as a
@@ -8875,9 +8877,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `crates/mojito-dialect/src/transforms/canonicalize.rs`, R779), upstream's
   `Canonicalizer` (MLIR's `canonicalize`), which upstream runs after
   `EliminateDeadSymbols`, `SROA`, and `Mem2Reg`. It first replaces each op its
-  fold (over `mojito_ir::fold`'s rules) folds over operands defined once by a
-  folded `const` (`Const::is_folded`) by that `const`, repeating until nothing
-  folds (R842), as MLIR's greedy driver applies a `fold` that returns an
+  fold (over `mojito_dialect::fold::rules`'s rules) folds over operands defined
+  once by a folded `const` (`Const::is_folded`) by that `const`, repeating until
+  nothing folds (R842), as MLIR's greedy driver applies a `fold` that returns an
   attribute; a result may have several definitions, but every operand has one,
   so each read sees its constant. A built-in comparison of one int-like
   register (`Int`, `UInt`, `Bool`, or an integral or `bool` vector) with itself
@@ -9000,18 +9002,19 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `ArrayCreateOp::fold`), a `mojito.field_get` of a struct constant is its
   field's constant (`StructExtractOp::fold`), and a `pop.array_get` of an array
   constant at a closed index is its element's (`ArrayGetOp::fold`), each only
-  of a value whose copy and destruction run no code (`mojito_ir::fold`); such
-  an aggregate constant is a folded one (`Const::is_folded`), so `sccp` tracks
-  it too, and a materialized comptime table reaches its slot as one constant
-  (`tests/dialect_passes/canonicalize/aggregate_constants.mlir`). A
-  `pop.select` of two equal cases, or on a constant condition, is the case it
-  picks, as `arith.select` folds, and a constant `Bool`'s `_mlir_value` is its
-  one `bool` lane, so an inlined `pick(True, a, b)` over a selecting `if` still
-  folds to `a`. The shape of an inlined `SIMD` comparison dunder folds the same
-  way: `pop.simd.reduce` of one lane is that lane, `pop.cmp ne m, False` (or
-  `eq m, True`) over `bool` lanes is `m`, as `arith.cmpi` folds over `i1`, a
-  constant `bool` lane is a `const`, and a host scalar's comparison that only
-  the `kgen.struct_create` of a `Bool` reads is retyped `Bool` and replaces the
+  of a value whose copy and destruction run no code
+  (`mojito_dialect::fold::rules`); such an aggregate constant is a folded one
+  (`Const::is_folded`), so `sccp` tracks it too, and a materialized comptime
+  table reaches its slot as one constant
+  (`tests/dialect_passes/canonicalize/aggregate_constants.mlir`). A `pop.select`
+  of two equal cases, or on a constant condition, is the case it picks, as
+  `arith.select` folds, and a constant `Bool`'s `_mlir_value` is its one `bool`
+  lane, so an inlined `pick(True, a, b)` over a selecting `if` still folds to
+  `a`. The shape of an inlined `SIMD` comparison dunder folds the same way:
+  `pop.simd.reduce` of one lane is that lane, `pop.cmp ne m, False` (or `eq m,
+  True`) over `bool` lanes is `m`, as `arith.cmpi` folds over `i1`, a constant
+  `bool` lane is a `const`, and a host scalar's comparison that only the
+  `kgen.struct_create` of a `Bool` reads is retyped `Bool` and replaces the
   creation, so an inlined `__bool__` of an `Int` is one `pop` op again
   (`tests/dialect_passes/canonicalize/simd_comparison_mask.mlir`).
   `HoistYieldResults` skips a result nothing reads, which `RemoveUnusedResults`
@@ -9019,15 +9022,15 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`hoist_yield_unread_result.mir`). Only a result with one definition whose
   source has at most one is forwarded, so the source's definition dominates
   every reader. A register-passable trivial source may gain readers, since a
-  register is a value no reader writes (R930: an owned parameter's callee
-  copies it, see the CSE paragraph); any other forwarded source (an extracted
-  field) only when the fold is its sole reader, since a reader may consume it.
-  The forwarding repeats until nothing forwards, as the greedy driver folds to
-  a fixpoint, so a struct copy whose fields were copies folds once they are
+  register is a value no reader writes (R930: an owned parameter's callee copies
+  it, see the CSE paragraph); any other forwarded source (an extracted field)
+  only when the fold is its sole reader, since a reader may consume it. The
+  forwarding repeats until nothing forwards, as the greedy driver folds to a
+  fixpoint, so a struct copy whose fields were copies folds once they are
   forwarded; when anything forwarded, the constant folding and `hlcf` patterns
-  run again, so a comparison of two copies of one value folds in the same run.
-  A `lit.ref_load` result is the place's value at the read: a backend may alias
-  it to the place only for a type whose copy is not the identity, while nothing
+  run again, so a comparison of two copies of one value folds in the same run. A
+  `lit.ref_load` result is the place's value at the read: a backend may alias it
+  to the place only for a type whose copy is not the identity, while nothing
   writes the place before the register's last reader. Next it folds each known
   callee (R1098), KGEN's `CallParamOp::canonicalize` and, for a closure of no
   captures, `CallIndirectOp::canonicalize`: a `kgen.call_indirect` whose callee
@@ -9035,23 +9038,22 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   read) or by a capture-free `mojito.closure_make` of `f` becomes a `kgen.call`
   of `f`, when `f` declares no compile-time parameters or collectors and its
   signature is the callee's function type
-  (`tests/dialect_passes/canonicalize/indirect_known_callee.mlir`). So round
-  2's fold hands round 3's `inline-parametric` a direct call, and an inlined
+  (`tests/dialect_passes/canonicalize/indirect_known_callee.mlir`). So round 2's
+  fold hands round 3's `inline-parametric` a direct call, and an inlined
   `apply[double]` inlines a `nodebug` `double` too. A closure of reference
   captures folds the same way, as `CallIndirectOp::canonicalize` prepends a
-  `create_closure`'s captures: each captured place is a `mojito.ref_make`
-  before the call, passed as a leading operand with a `capture_accesses` entry
-  its parameter's declared type decides (`FunctionDeclaration::writes`), as a
-  direct call of a storage-less nested body passes it. Its `mojito.drop_reg`,
-  when its last reader, goes with it, since a closure of references destroys
-  nothing. A method is never the target: a capture-list `def` or a lambda with
-  storage is that storage struct as a value, never a `mojito.closure_make` (the
-  verifier refuses one of a receiver-taking target), so a call through it is
-  already the storage's `__call__` method call, which an inlined callable
-  binder hands on as it is, while a function an inlined callee's run-time
-  `def(...) thin` parameter binds is the `const function` this fold reaches
-  (`tests/dialect_passes/inline-parametric/lowered_function_value_arguments.mlir`).
-  A closure stored in a slot reaches the fold once `mem-2-reg` promotes the
+  `create_closure`'s captures: each captured place is a `mojito.ref_make` before
+  the call, passed as a leading operand with a `capture_accesses` entry its
+  parameter's declared type decides (`FunctionDeclaration::writes`), as a direct
+  call of a storage-less nested body passes it. Its `mojito.drop_reg`, when its
+  last reader, goes with it, since a closure of references destroys nothing. A
+  method is never the target: a capture-list `def` or a lambda with storage is
+  that storage struct as a value, never a `mojito.closure_make` (the verifier
+  refuses one of a receiver-taking target), so a call through it is already the
+  storage's `__call__` method call, which an inlined callable binder hands on as
+  it is, while a function an inlined callee's run-time `def(...) thin` parameter
+  binds is the `const function` this fold reaches
+  (`tests/dialect_passes/inline-parametric/lowered_function_value_arguments.mlir`). A closure stored in a slot reaches the fold once `mem-2-reg` promotes the
   slot through the call. Then, until nothing changes, it erases each op whose
   results nothing reads and that `effects::would_be_trivially_dead` finds free
   of effects but reading (MLIR's `wouldOpBeTriviallyDead`): constants, literal
@@ -9201,23 +9203,23 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   rewrites (`InlineParametricRun::fresh`,
   `transforms::inline_cost::fresh_splice`), and its price reads it as the
   emitter's does; the record's assembly, weights, and binder rule are shared
-  (`mojito_ir::inline_cost::{fresh_splice, fresh_surcharge, SymbolicReads}`). A
-  record carries what the splice costs uncleaned beyond its ops here, and the
-  caller's addresses the spliced code touched (loaded or stored through) or
-  dropped, and the caller's allocations of a register-passable initializer
-  result it built, whether the spliced code leaves an operation, whether that
-  result stays a `!kgen.struct` (not a `@__transparent_wrapper`), and the
-  constants the code holds. `inline_cost` then charges each splice a weight
-  (`fresh_surcharge`, R3019), first rule matching: a `None`-returning callee's
-  splice one; one with a surcharge one; one otherwise leaving an operation
-  nothing (a concrete `Bool`'s `~b`, `a & b`); one building an opaque
-  register-passable result one (`V(x)`); and a pure forward (`W(x)`,
-  `Bool(mlir_value=..)`, `b.__bool__()`) one, or nothing beside a splice with a
-  surcharge or a constant. Each copy of a constant the splices left beyond the
-  first costs one, as each uncleaned splice holds its own (`sinkb(~mkb(x))` 3
-  and twice 7 at the pin). Before elaboration, at either round and cleaned or
-  not, a body returning a value costs one less (`return x` -1 at the pin,
-  `pass` 0; `sinkf(W(x).v)` then `sinkf(x * x)` 10, one below its
+  (`mojito_dialect::inline_cost::{fresh_splice, fresh_surcharge,
+  SymbolicReads}`). A record carries what the splice costs uncleaned beyond its
+  ops here, and the caller's addresses the spliced code touched (loaded or
+  stored through) or dropped, and the caller's allocations of a
+  register-passable initializer result it built, whether the spliced code leaves
+  an operation, whether that result stays a `!kgen.struct` (not a
+  `@__transparent_wrapper`), and the constants the code holds. `inline_cost`
+  then charges each splice a weight (`fresh_surcharge`, R3019), first rule
+  matching: a `None`-returning callee's splice one; one with a surcharge one;
+  one otherwise leaving an operation nothing (a concrete `Bool`'s `~b`, `a &
+  b`); one building an opaque register-passable result one (`V(x)`); and a pure
+  forward (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`) one, or nothing beside
+  a splice with a surcharge or a constant. Each copy of a constant the splices
+  left beyond the first costs one, as each uncleaned splice holds its own
+  (`sinkb(~mkb(x))` 3 and twice 7 at the pin). Before elaboration, at either
+  round and cleaned or not, a body returning a value costs one less (`return x`
+  -1 at the pin, `pass` 0; `sinkf(W(x).v)` then `sinkf(x * x)` 10, one below its
   `None`-returning twin), and a `comptime assert` whose condition still names a
   parameter one, the `kgen.param.assert` elaboration alone resolves
   (`splice::open_condition`: a generic `M[k]` asserting `k < 3` and `k < 4` is
@@ -9408,23 +9410,23 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `Const::Value`, `Const::is_folded`) is its constant; a parameter read
   (`Const::Param`) and an aggregate `Const::Value` are overdefined, the first
   the elaborator's to fold per instance. An op is the constant its op's fold
-  (over `mojito_ir::fold`'s rules, MLIR's `fold` returning an attribute) gives
-  over its operands' constants, unknown while an operand is, and overdefined
-  otherwise. The fold covers built-in operators with no checker-selected dunder
-  and no `raises`, `not`, `-`, and `~`, a literal materialized to `Int`,
-  `UInt`, `Float64`, or a one-lane SIMD type, a `pop.simd_splat` at any known
-  width with one element (upstream's `pop.simd.splat`) or one element per lane,
-  each a constant lane scalar of the vector's dtype, a scalar's truth test
-  (`mojito.scalar_truth`, `mojito.scalar_truth`, which `lower-lit`, or the
-  elaborator for a literal of a symbolic value, writes as its `__bool__` body,
-  so only a template body or a pass test still holds one), and an identity
-  copy, over values whose constant kind is the one their register's type names.
-  A conversion folds by `CtValue::folded_conversion` over `ct::convert_lane`,
-  and folds nothing for a float converted to `Int` or `UInt` that is out of
-  range or not finite, which the pin's interpreter refuses and only run time
-  saturates. A materialization folds to the value `CtValue::materialize_as`
-  gives. The literal lane rule (`CtLane::of_int_literal`,
-  `CtLane::of_float_literal`) is the VM's own, which
+  (over `mojito_dialect::fold::rules`'s rules, MLIR's `fold` returning an
+  attribute) gives over its operands' constants, unknown while an operand is,
+  and overdefined otherwise. The fold covers built-in operators with no
+  checker-selected dunder and no `raises`, `not`, `-`, and `~`, a literal
+  materialized to `Int`, `UInt`, `Float64`, or a one-lane SIMD type, a
+  `pop.simd_splat` at any known width with one element (upstream's
+  `pop.simd.splat`) or one element per lane, each a constant lane scalar of the
+  vector's dtype, a scalar's truth test (`mojito.scalar_truth`,
+  `mojito.scalar_truth`, which `lower-lit`, or the elaborator for a literal of a
+  symbolic value, writes as its `__bool__` body, so only a template body or a
+  pass test still holds one), and an identity copy, over values whose constant
+  kind is the one their register's type names. A conversion folds by
+  `CtValue::folded_conversion` over `ct::convert_lane`, and folds nothing for a
+  float converted to `Int` or `UInt` that is out of range or not finite, which
+  the pin's interpreter refuses and only run time saturates. A materialization
+  folds to the value `CtValue::materialize_as` gives. The literal lane rule
+  (`CtLane::of_int_literal`, `CtLane::of_float_literal`) is the VM's own, which
   `mojito_native_core::materialize` reaches through `CtLane::from_value`; a
   `UInt` or SIMD result is a `Const::Value`, upstream's `kgen.param.constant`
   over a typed attribute. The operator fold is `param_expr::fold`, the one
@@ -9871,10 +9873,10 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   removed every erased parameter, as the generator copying or moving it read
   the member's kept parameters alone (R999). The verifier takes it as the type
   of any instance of the same template whose other arguments agree
-  (`mojito_ir::type_facts`), and the VM destroys, copies, and moves a value in
-  a slot or register of an erased type by the static `kgen.call` of that type's
-  member the program names, as upstream's lifecycle calls are static; a value
-  carries no instance name of its own.
+  (`mojito_dialect::type_facts`), and the VM destroys, copies, and moves a value
+  in a slot or register of an erased type by the static `kgen.call` of that
+  type's member the program names, as upstream's lifecycle calls are static; a
+  value carries no instance name of its own.
 - **Two seams, once per body.** `CompiledProgram::elaborable_module` takes the
   program's module as `check-lifetimes` left it, lowers it with the dialects'
   `lower-lit` (`lower_lit_module`), and runs the pipeline over the same module
@@ -10101,9 +10103,9 @@ inliner moves to the ops. The inliner's price has a copy over a `kgen.func`
 `inline_cost` what a type, a constant, or a count costs, so a callee costs the
 same on either. `automatic-inline` itself has a copy over `kgen.func` ops
 (`mojito_dialect::transforms::automatic_inline`, R3303): both copies walk one
-bottom-up order (`mojito_ir::call_order::bottom_up`), and the dialects' splice
-(`transforms::inlining_utils`, upstream's `inlineRegion`) clones the callee's
-whole body, nested regions included, binding its entry by the rules the
+bottom-up order (`mojito_dialect::call_order::bottom_up`), and the dialects'
+splice (`transforms::inlining_utils`, upstream's `inlineRegion`) clones the
+callee's whole body, nested regions included, binding its entry by the rules the
 emitter's splice reads (`splice`). Each return, at any depth, breaks the scope
 (`handleReturn`), a value-less one in a callee returning a value is
 `hlcf.unreachable`, and the scope folds when one break ends it, the emitter's
@@ -10503,9 +10505,9 @@ Each op declares its own effects, as an MLIR op does through
 `MemoryEffectOpInterface`: it implements `MemoryEffectsInterface`
 (`crates/mojito-dialect/src/effects.rs`), whose `effects` answers pure or any of
 `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, `ALLOCATES`, and `FREES`, over its operands and
-attributes where they differ (`mojito_ir::effects::Effects`). An op that does not
-implement it may do anything (`op_effects`), as MLIR reads an op with no
-interface.
+attributes where they differ (`mojito_dialect::effects::Effects`). An op that
+does not implement it may do anything (`op_effects`), as MLIR reads an op with
+no interface.
 
 No op builds a pack as storage of its own in a concrete module. An owned
 heterogeneous collector is upstream's owned `VariadicPack`, and every literal
@@ -10647,7 +10649,7 @@ to the collector's slot whole, an owned argument, and the verifier rejects a
 call of a keyword-collecting callee that passes none at its slot. A call
 through a function value or a `def(...)` bound is filled by its function type,
 its `*args` collector included (`call_operands_into`), and the emitter builds
-the same ops (`mojito_ir::collectors::{keyword_collector_type,
+the same ops (`mojito_emit::collector_rules::{keyword_collector_type,
 collected_keywords}`). `mut`, `ref`, and memory-only `read` parameters bind the
 address their operand is, as upstream's callee binds the `!lit.ref` its
 `lit.call` passes; a reference operand at a by-value parameter passes its

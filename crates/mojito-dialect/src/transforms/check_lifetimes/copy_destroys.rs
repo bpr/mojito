@@ -16,7 +16,7 @@
 //! a constant whose one use is its `mojito.drop_reg` goes with it. A
 //! register-passable copy read through a fresh `mojito.ref_make` of a whole
 //! slot reads the slot's place instead. The rules are those of
-//! [`mojito_ir::destructor_rules`].
+//! [`crate::destructor_rules`].
 //!
 //! The rewrite is a peephole over a block's positions: a block's ops other
 //! than a place's steps, a slot's `lit.var_decl`, and its terminator. Every
@@ -41,15 +41,14 @@ use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::UseMode;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
 use mojito_types::types::Ty;
 
 use super::destructors::stores::slot_type;
 use super::facts::{Body, VarId, place_step, through};
 use super::loans::LoanFacts;
 use super::register_ends::RegisterEnds;
+use crate::call_bindings::passes_receiver;
+use crate::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
 use crate::export::ordered_ops;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
@@ -61,6 +60,7 @@ use crate::mojito::OptionalName;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp};
 use crate::mojito::slot::{PayloadUseMode, RefMakeOp, VarDeclareOp, VarStoreAttr, VarUseAttr};
+use crate::place::UseMode;
 use crate::rewriter::{nested_ops, region_blocks};
 
 /// The edits copy elision makes to one body, in the order it decided

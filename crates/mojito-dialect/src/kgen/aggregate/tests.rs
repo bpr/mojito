@@ -4,10 +4,8 @@
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_ir::effects::Effects;
-
 use super::{StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp};
-use crate::effects::{op_effects, would_be_trivially_dead};
+use crate::effects::{Effects, op_effects, would_be_trivially_dead};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;

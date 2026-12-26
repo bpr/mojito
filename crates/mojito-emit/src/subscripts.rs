@@ -8,7 +8,7 @@
 //! An accessor taking no run-time index (`__getitem_param__[i: Int]`) is
 //! passed no index operand: its call carries the index as a compile-time
 //! argument, with the expression the index denotes
-//! ([`mojito_ir::call_contract::index_parameter`]), and the index's definition
+//! ([`mojito_dialect::call_contract::index_parameter`]), and the index's definition
 //! goes while nothing else reads it and it has no effect.
 //!
 //! Two Mojito-only shapes are kept here: a subscript's result is never
@@ -29,16 +29,16 @@ use mojito_checked::checked::{
     CheckedParamArg, CheckedSubscriptArg,
 };
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::reads_receiver_by_value;
+use mojito_dialect::call_contract::{Callee, IndexParameter, index_parameter};
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
+use mojito_dialect::value::CallParamArg;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::CallParamArg;
-use mojito_ir::call_bindings::reads_receiver_by_value;
-use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
-use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
+use crate::call_defaults::DefaultBindings;
+use crate::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_names};
 use crate::calls::{
     CallInvalidation, CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child,
     raise_conversion,
@@ -347,7 +347,7 @@ impl<'a> Emitter<'a> {
     /// its argument source among `sources`, and the defaults it fills
     /// ([`Emitter::place_filled`]): each keyword operand at the parameter
     /// its contract binds that keyword to
-    /// ([`mojito_ir::call_shape::subscript_keyword_names`]); with, for a
+    /// ([`crate::call_shape::subscript_keyword_names`]); with, for a
     /// variadic accessor, that callee and the bindings its collector closes
     /// over. A subscript without keywords of an accessor that does not resolve
     /// passes them as written; one with keywords is refused (`call.keywords`),

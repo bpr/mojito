@@ -17,10 +17,6 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::Const;
-use mojito_ir::lifecycle_rules::close_over_fields;
-use mojito_ir::parameter_reads::LiftedBodies;
-use mojito_ir::struct_reads::StructReads;
 use mojito_types::types::Ty;
 
 use crate::attr_type_walker::attribute_parts;
@@ -28,14 +24,18 @@ use crate::export::binary_operator;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::variant::VariantCreateOp;
+use crate::lifecycle_rules::close_over_fields;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::lifecycle::{DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::variant::constructor;
+use crate::parameter_reads::LiftedBodies;
 use crate::rewriter::{arguments, nested_ops, region_blocks, results};
+use crate::struct_reads::StructReads;
 use crate::transforms::lifecycle_calls::destroy_witness;
 use crate::types::{ExportContext, export_type};
+use crate::value::Const;
 
 /// The edges a pre-elaboration call-graph pass walks from the function op
 /// `function`, which `name` names: each callee `followed` accepts, once.

@@ -33,16 +33,16 @@ use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
-use mojito_ir::OwnedStep;
-use mojito_ir::destructor_rules::{entry_states, refills_maybe_moved};
-use mojito_ir::interior_lattice::InteriorState;
-use mojito_ir::move_lattice::{Key, Node, Own, join_node, join_states, place_display};
 
 use super::destructors::{Hole, Need, Reached, Traps};
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
 use super::region_walk::{ForwardObserver, ForwardScan, walk_forward};
+use crate::destructor_rules::{entry_states, refills_maybe_moved};
 use crate::hlcf::ops::{ComptimeIfOp, IfOp};
+use crate::interior_lattice::InteriorState;
 use crate::kgen::call::CallOpInterface;
+use crate::move_lattice::{Key, Node, Own, join_node, join_states, place_display};
+use crate::place::OwnedStep;
 
 /// Check the lifetimes of the body `facts` reads: every use against the
 /// state reaching it, its moves first, then its interior origins; every

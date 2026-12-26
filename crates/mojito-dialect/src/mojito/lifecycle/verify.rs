@@ -16,8 +16,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::declarations::Declarations;
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::type_facts::{reference_record, types_compatible};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, is_symbolic};
 
@@ -29,10 +27,12 @@ use crate::kgen::ops::FuncOp;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::VariantCreateOp;
+use crate::lifecycle_rules::use_constructor_member;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
 use crate::transforms::callees::deinit_receiver;
+use crate::type_facts::{reference_record, types_compatible};
 use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// The lifecycle op `op` names the member the declaration of its value's

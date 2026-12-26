@@ -33,6 +33,7 @@ use mojito_checked::checked::{
     InteriorInvalidation, MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
@@ -44,6 +45,7 @@ use mojito_dialect::kgen::comptime::{ParamAssertOp, import_assertion};
 use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::param::{ParamDeclAttr, import_param};
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label_name,
@@ -54,12 +56,11 @@ use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::loan::{InteriorsInvalidateOp, InvalidateAttr};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
+use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
-use mojito_ir::collectors::element_lit_ref_type;
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::origin_loans::{interior_origin, interior_path, reference_binding_loans};
-use mojito_ir::{Const, LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
+use mojito_dialect::value::Const;
+use mojito_dialect::variadic_list::element_lit_ref_type;
+use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
@@ -67,6 +68,7 @@ use mojito_types::types::{Ty, TyKind, default_literal};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
+use crate::origin_loans::{interior_origin, interior_path, reference_binding_loans};
 use crate::stores::element_store;
 use crate::walruses::Stored;
 
@@ -1271,12 +1273,15 @@ impl Emitter<'_> {
                 .cloned()
                 .or_else(|| node.ty.clone());
             if let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied())
-                && mojito_ir::move_lattice::owns_droppable_storage(&ty)
+                && mojito_dialect::move_lattice::owns_droppable_storage(&ty)
             {
                 self.hidden_slot(
                     ctx,
                     value,
-                    (&format!("{}{reg}", mojito_ir::slots::CALL_RESULT_SLOT), &ty),
+                    (
+                        &format!("{}{reg}", mojito_dialect::slots::CALL_RESULT_SLOT),
+                        &ty,
+                    ),
                 )?;
             }
             return Ok(());

@@ -20,14 +20,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use super::types::RefType;
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
 use crate::pop::memory::accessible_as;
 use crate::types::{dyn_cast, isa};
-use mojito_ir::effects::Effects;
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.
 #[pliron_op(

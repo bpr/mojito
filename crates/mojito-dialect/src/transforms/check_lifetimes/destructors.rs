@@ -25,11 +25,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::ErrorSlot;
-use mojito_ir::OwnedStep;
-use mojito_ir::loan_lattice::LoanGenerationState;
-use mojito_ir::register_loan_lattice::{DropLoanGeneration, RegisterUses};
-use mojito_ir::value_set::{DenseSet, ValueSet};
 use mojito_types::types::TyKind;
 
 use super::facts::{Body, VarId};
@@ -39,7 +34,12 @@ use super::register_loans::accesses::{OpAccesses, Used};
 use super::values::DropValues;
 use crate::hlcf::ops::{ReturnOp, UnreachableOp};
 use crate::lit::ops::ErrorReturnOp;
+use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::place::OwnedStep;
+use crate::register_loan_lattice::{DropLoanGeneration, RegisterUses};
+use crate::value::ErrorSlot;
+use crate::value_set::{DenseSet, ValueSet};
 
 pub(super) mod splice;
 pub(super) mod stores;

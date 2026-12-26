@@ -16,8 +16,8 @@ use mojito_checked::checked::{
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_checked::declaration::FunctionDeclaration;
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, ParamDecl, Ty, TyArg, TyKind};

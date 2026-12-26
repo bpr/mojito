@@ -6,19 +6,19 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_ir::Const;
-use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::AtomicOrdering;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{Ty, TyKind};
 
 use super::{AtomicCmpxchgOp, AtomicRmwOp, Ordering};
+use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::transforms::translation_check::atomic_ordering;
 use crate::types::ExportContext;
+use crate::value::Const;
 
 /// Each atomic op reads and writes, as an atomic load and store do, so none is
 /// dead when nothing reads it.

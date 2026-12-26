@@ -20,11 +20,6 @@ use pliron::value::Value;
 
 use mojito_ast::lang_items::LangMethod;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::Const;
-use mojito_ir::collectors::{
-    array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
-    list_constructor_args,
-};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, variadic_list_type};
 
 use crate::import::pointer_conversion;
@@ -38,6 +33,11 @@ use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::declared_signature;
 use crate::transforms::lifecycle_calls::plain_gap;
 use crate::types::{import_ty_args, import_type};
+use crate::value::Const;
+use crate::variadic_list::{
+    array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
+    list_constructor_args,
+};
 
 /// The display a constant is built as.
 pub struct ListDisplay<'d> {

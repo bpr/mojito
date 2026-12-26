@@ -43,7 +43,6 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use mojito_common::timing;
-use mojito_ir::Const;
 
 use super::callees::Callees;
 use super::run_folding;
@@ -59,6 +58,7 @@ use crate::rewriter::{
     PatternRewriter, arguments, erase_ops_after, forget_removed_slots, nested_ops, operands,
     ops_after, region_block, region_blocks, replace_results, terminator,
 };
+use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "simplify-cf";

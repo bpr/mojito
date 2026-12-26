@@ -19,6 +19,7 @@ use mojito_checked::checked::{
     CheckedIterationBinding, CheckedIteratorCall, CheckedOp, IterationBindingAction, IterationMode,
     IterationProtocol,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{BreakOp, UnreachableOp, loop_label_name, set_label};
 use mojito_dialect::kgen::pog::OptionalType;
@@ -28,15 +29,15 @@ use mojito_dialect::lit::ops::{
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
+use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, place_value_ty};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::origin_loans::{interior_origin, view_type_interior_loans};
-use mojito_ir::{LoopLabel, Place, PlaceLoan, TryLabel, place_value_ty};
+use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, Origin, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
+use crate::origin_loans::{interior_origin, view_type_interior_loans};
 use crate::stmts::terminator_op;
 
 impl Emitter<'_> {

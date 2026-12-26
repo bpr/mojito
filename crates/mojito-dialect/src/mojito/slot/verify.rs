@@ -32,10 +32,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::declarations::{Declarations, Signature};
-use mojito_ir::type_facts::{
-    ReferenceCapability, ReferencePermission, contains_runtime_pack, indexed_place_element_types,
-    reference_capability, reference_record, storage_element_types, types_compatible,
-};
 use mojito_types::types::{Ty, TyKind};
 
 use super::{
@@ -56,6 +52,10 @@ use crate::mojito::lifecycle::verify::verify_member_use;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
+use crate::type_facts::{
+    ReferenceCapability, ReferencePermission, contains_runtime_pack, indexed_place_element_types,
+    reference_capability, reference_record, storage_element_types, types_compatible,
+};
 use crate::types::{ExportContext, export_type};
 
 /// A `lit.ref_struct_ger` to an element by its index steps off storage

@@ -28,15 +28,17 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedOp, ImplicitOp, MaterializedTemporary, VariantOp,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
+use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
+use mojito_dialect::slots::MATERIALIZED_SLOT;
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::slots::MATERIALIZED_SLOT;
-use mojito_ir::{InteriorOrigin, IntrinsicSubscript, Place, PlaceLoan, Proj, Reg};
+use mojito_dialect::value::{IntrinsicSubscript, Reg};
+use mojito_hir::hir::HirExpr;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::{Ty, TyKind};

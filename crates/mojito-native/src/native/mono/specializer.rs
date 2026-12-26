@@ -131,7 +131,7 @@ impl<'a> Specializer<'a> {
         }
         self.declarations
             .get(callee)
-            .is_some_and(mojito_ir::call_bindings::passes_receiver)
+            .is_some_and(mojito_dialect::call_bindings::passes_receiver)
             .then_some(DirectReceiver::FirstArgument)
     }
 
@@ -202,19 +202,19 @@ impl<'a> Specializer<'a> {
     /// is never evaluated, leaves nothing. A method call's arguments follow
     /// its receiver, so a removed slot past the receiver binds the
     /// declaration's position one lower, and the call's collector
-    /// position follows the collector's operand ([`mojito_ir::parameter_rules::CallOperands::remove`]).
+    /// position follows the collector's operand ([`mojito_dialect::parameter_rules::CallOperands::remove`]).
     /// It gives the operands the call no longer passes.
     pub(in crate::native) fn drop_removed_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_ir::parameter_rules::CallOperands<'_, T>,
+        mut operands: mojito_dialect::parameter_rules::CallOperands<'_, T>,
     ) -> Vec<T> {
         let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
-        let positional = mojito_ir::parameter_rules::removed_argument_operands(
+        let positional = mojito_dialect::parameter_rules::removed_argument_operands(
             declaration,
             &header.removed_args,
             operands.args.len(),
@@ -225,18 +225,18 @@ impl<'a> Specializer<'a> {
     /// Drop from a direct `call` of `target`'s reduced generator the
     /// operands that bind the parameters it removed, as
     /// [`Self::drop_removed_arguments`] does, a receiver the call passes as
-    /// its operand 0 ([`mojito_ir::call_bindings::passes_receiver`]) included.
+    /// its operand 0 ([`mojito_dialect::call_bindings::passes_receiver`]) included.
     pub(in crate::native) fn drop_removed_call_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_ir::parameter_rules::CallOperands<'_, T>,
+        mut operands: mojito_dialect::parameter_rules::CallOperands<'_, T>,
     ) -> Vec<T> {
         let (Some(declaration), Some(header)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
             return Vec::new();
         };
-        let positional = mojito_ir::parameter_rules::removed_call_operands(
+        let positional = mojito_dialect::parameter_rules::removed_call_operands(
             declaration,
             &header.removed_args,
             operands.args.len(),
@@ -628,7 +628,7 @@ impl<'a> Specializer<'a> {
                 if base == "__init__" {
                     return None;
                 }
-                if mojito_ir::struct_reads::LIFECYCLE_MEMBERS.contains(&base) {
+                if mojito_dialect::struct_reads::LIFECYCLE_MEMBERS.contains(&base) {
                     return Some(base.to_string());
                 }
                 // Only the `Writable` witness is reached from the type; a
@@ -1540,9 +1540,9 @@ impl<'a> Specializer<'a> {
 
     /// The binders a compile-time application of the nested body
     /// `function` binds before its own parameters
-    /// ([`mojito_ir::binder_scopes::nested_application_scope`]).
+    /// ([`mojito_dialect::binder_scopes::nested_application_scope`]).
     fn nested_application_scope(&self, function: &str) -> Vec<ParamDecl> {
-        mojito_ir::binder_scopes::nested_application_scope(
+        mojito_dialect::binder_scopes::nested_application_scope(
             function,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
@@ -2182,7 +2182,7 @@ impl<'a> Specializer<'a> {
         self.trait_owner_binders(template)
             .unwrap_or_default()
             .iter()
-            .chain(mojito_ir::binder_scopes::binder_scope(
+            .chain(mojito_dialect::binder_scopes::binder_scope(
                 template,
                 |name| self.declarations.get(name),
                 |name| self.structs.get(name),
@@ -2207,7 +2207,7 @@ impl<'a> Specializer<'a> {
     /// as a struct's binders enclose its methods, so each of its instances
     /// is keyed on it. `None` for any other function.
     pub(super) fn trait_owner_binders(&self, template: &str) -> Option<&[ParamDecl]> {
-        mojito_ir::binder_scopes::trait_owner_binders(
+        mojito_dialect::binder_scopes::trait_owner_binders(
             template,
             |name| self.declarations.get(name),
             |name| self.structs.get(name),
@@ -3073,13 +3073,13 @@ impl<'a> Specializer<'a> {
     }
 
     /// Run `f` with the judge an instance's destroys lower by
-    /// ([`mojito_ir::consumes::destroy_lowering`]), every destructor one names
+    /// ([`mojito_dialect::consumes::destroy_lowering`]), every destructor one names
     /// available in the instance.
     pub(super) fn with_instance_consume_judge<R>(
         &self,
-        f: impl FnOnce(&mojito_ir::consumes::ConsumeJudge<'_>) -> R,
+        f: impl FnOnce(&mojito_dialect::consumes::ConsumeJudge<'_>) -> R,
     ) -> R {
-        f(&mojito_ir::consumes::ConsumeJudge {
+        f(&mojito_dialect::consumes::ConsumeJudge {
             register_passable: &|ty| self.source.register_passable(ty),
             // A struct element names its `__deinit__` by now when it has
             // one.

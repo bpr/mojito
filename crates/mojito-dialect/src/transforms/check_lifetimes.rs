@@ -10,8 +10,8 @@
 //! The check reads the `kgen.generator` module the emitter built, and drop
 //! elaboration rewrites it before `lower-lit`. The check walks each body
 //! forward through its regions ([`region_walk`]), carrying each slot's
-//! move/init place tree ([`mojito_ir::move_lattice`]) and the interior-origin
-//! generations its references carry ([`mojito_ir::interior_lattice`]) in one
+//! move/init place tree ([`crate::move_lattice`]) and the interior-origin
+//! generations its references carry ([`crate::interior_lattice`]) in one
 //! walk, as upstream's `TrackedAndInteriorLiveness` carries both. It reports
 //! the first use of a moved place or through a stale interior reference, the
 //! first hole a whole destruction or an exit would destroy, and the first
@@ -23,7 +23,7 @@
 //! the liveness of their reference slots ([`region_walk::walk_backward`]) and
 //! forward for the loan generations reaching each op, and reports the first
 //! access a live reference's loans exclude, at the span of the value it reads
-//! ([`mojito_ir::loan_lattice`]).
+//! ([`crate::loan_lattice`]).
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -39,16 +39,16 @@ use pliron::value::Value;
 use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
+use crate::loan_lattice::CalleeRefParams;
 use crate::location::{location_span, value_location};
 use crate::rewriter::{PatternRewriter, named_values};
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
+use crate::value::Const;
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::error::OwnershipError;
-use mojito_ir::Const;
-use mojito_ir::loan_lattice::CalleeRefParams;
 
 mod constructor_calls;
 mod copy_destroys;

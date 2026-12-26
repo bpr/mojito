@@ -46,8 +46,6 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_ir::effects::Effects;
-use mojito_ir::{Const, SourcePoint, inline_frames};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamKind;
 use mojito_types::types::{Ty, is_nominal_instance};
@@ -59,11 +57,12 @@ use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
+use crate::location::{SourcePoint, inline_frames};
 use crate::mojito::MetaTupleType;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
@@ -72,6 +71,7 @@ use crate::mojito::constant::{
 use crate::types::{
     ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_type, import_type, isa,
 };
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `kgen.source_loc`'s inline count ([`ConstantAttr`]).

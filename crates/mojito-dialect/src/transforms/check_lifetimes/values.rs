@@ -1,7 +1,7 @@
 //! The values drop elaboration tracks, read off a body's ops.
 //!
 //! They are the layout of its slots and owned values
-//! ([`mojito_ir::value_set`], upstream's `ValueSet`), keyed by the values and
+//! ([`crate::value_set`], upstream's `ValueSet`), keyed by the values and
 //! ops of one generator.
 //!
 //! A slot is split along the owned parts the body stores a value needing
@@ -22,9 +22,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::value_set::{
-    DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet, holds_droppable,
-};
 use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
@@ -33,6 +30,9 @@ use crate::export::ordered_ops;
 use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, RefStoreOp};
 use crate::mojito::slot::{PlaceAttr, RefMakeOp, VarDeclareOp, referent};
+use crate::value_set::{
+    DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet, holds_droppable,
+};
 
 /// The layout of one generator's slots and owned values ([`ValueSet`]),
 /// with the values and ops drop elaboration reads it by.

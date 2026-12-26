@@ -31,22 +31,23 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_ir::fold::select_condition;
-use mojito_ir::type_facts::types_compatible;
-use mojito_ir::{Const, LoopLabel};
 use mojito_types::types::{Ty, TyKind};
 
 use super::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface, op_name,
     parent_node, region_index_holding,
 };
+use crate::fold::rules::select_condition;
 use crate::kgen::constant::constant_bool;
 use crate::kgen::ops::{
     FuncOp, FunctionLikeInterface, GeneratorOp, body_function_type, returns_reference,
 };
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::place::LoopLabel;
+use crate::type_facts::types_compatible;
 use crate::types::{PayloadDtype, dyn_cast, export_pair, import_type, isa};
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a loop's, a `break`'s, a `continue`'s, a `lit.try`'s, or

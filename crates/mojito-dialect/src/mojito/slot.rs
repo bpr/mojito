@@ -53,12 +53,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::effects::Effects;
-use mojito_ir::{IntrinsicSubscript, UseMode};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
@@ -67,7 +65,9 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
 use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
+use crate::place::UseMode;
 use crate::types::{dyn_cast, import_type};
+use crate::value::IntrinsicSubscript;
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s [`SlotsAttr`].

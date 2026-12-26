@@ -6,8 +6,8 @@
 //! ([`attribute_parts`]), a body keeping its slots included, each part read as
 //! the value it stands for
 //! ([`AttrPart`]). A part serializes as that value alone, so a structural
-//! walk over one ([`mojito_ir::parameter_reads`],
-//! [`mojito_ir::symbol_table`]) reads it as it reads the value elsewhere.
+//! walk over one ([`crate::parameter_reads`],
+//! [`crate::symbol_table`]) reads it as it reads the value elsewhere.
 //!
 //! A value's type is no part: a client reads those off the op's results
 //! and operands. The signature a function symbol is typed by is none
@@ -25,7 +25,6 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_ir::{CallParamArg, Const, GetWitness};
 use mojito_types::param_expr::{ParamExpr, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
@@ -68,6 +67,7 @@ use crate::pop::atomic::{
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, ExternalCallOp};
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
 use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
+use crate::value::{CallParamArg, Const, GetWitness};
 
 /// One part of an op's attributes.
 #[derive(Debug, Clone, serde::Serialize)]

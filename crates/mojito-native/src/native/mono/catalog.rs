@@ -164,7 +164,7 @@ impl StructCatalog {
     /// Join to `index` each non-generic struct `ty` reaches, through its
     /// own structure and its structs' fields, that `index` lacks.
     pub(super) fn fill_layout(&self, index: &RefCell<StructFieldIndex>, ty: &Ty) {
-        let reached = mojito_ir::call_bindings::reached_struct_fields(ty, |name| {
+        let reached = mojito_ir::reached_struct_fields(ty, |name| {
             index.borrow().get(name).map(<[Ty]>::to_vec).or_else(|| {
                 self.declaration(name)
                     .filter(|declaration| declaration.argument_binders().next().is_none())

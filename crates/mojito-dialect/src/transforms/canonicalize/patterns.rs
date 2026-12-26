@@ -16,7 +16,6 @@ use pliron::operation::Operation;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::Const;
 use mojito_types::types::TyKind;
 
 use crate::effects::op_effects;
@@ -32,6 +31,7 @@ use crate::rewriter::{
     Pattern, PatternRewriter, operands, region_block, remove_operands, remove_results, results,
     terminator,
 };
+use crate::value::Const;
 
 /// `ConditionPropagation`, which upstream tries right after the static
 /// conditions (`benefit` 9).

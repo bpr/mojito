@@ -36,7 +36,7 @@
 //! the stores through them, and its lifetime markers go.
 //!
 //! `optimizeReadOnlyMemory` ends the pass. A `#pop.array` constant that
-//! `mojito_ir::read_only_memory` admits, stored through the own
+//! `crate::read_only_memory` admits, stored through the own
 //! address of a tracked allocation that nothing else stores through, makes
 //! that allocation a `pop.global_constant` of the constant, and the store
 //! and the allocation's lifetime markers go. The global takes the
@@ -58,8 +58,6 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_ir::Const;
-use mojito_ir::read_only_memory::promotable;
 use mojito_types::ct::CtValue;
 
 use super::callees::Callees;
@@ -74,9 +72,11 @@ use crate::pop::memory::{
     GlobalConstantOp, LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
     StackAllocationOp, StoreOp,
 };
+use crate::read_only_memory::promotable;
 use crate::rewriter::{
     PatternRewriter, error_slots, nested_ops, operands, region_blocks, remove_operands,
 };
+use crate::value::Const;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "stack-reuse";

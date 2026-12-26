@@ -9,7 +9,7 @@
 //! transfers of its arguments' loans into a destination extend the loans its
 //! destination's root holds ([`Emitter::install_call_transfers`]). The rules
 //! that read only the owner-to-slot and slot-type tables are
-//! [`mojito_ir::origin_loans`]'s.
+//! [`crate::origin_loans`]'s.
 
 use mojito_ast::ast::InfixOp;
 use pliron::context::Context;
@@ -18,15 +18,10 @@ use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedTransferDest, ConversionSource, ImplicitOp, ValueCategory, VariantOp,
 };
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::origin_loans::{
-    borrowed_ref_arguments, construction_origin_places, field_interior, interior_origin,
-    interior_path, is_construction, origin_places, place_fields, pointer_origin_loans,
-    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
-    view_type_interior_loans,
-};
-use mojito_ir::type_facts::carries_references;
-use mojito_ir::{InteriorOrigin, Place, PlaceLoan};
+use mojito_common::slot::VarId;
+use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
+use mojito_dialect::type_facts::carries_references;
+use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
 use mojito_types::types::Ty;
 
@@ -34,6 +29,12 @@ use crate::calls::child;
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
+use crate::origin_loans::{
+    borrowed_ref_arguments, construction_origin_places, field_interior, interior_origin,
+    interior_path, is_construction, origin_places, place_fields, pointer_origin_loans,
+    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
+    view_type_interior_loans,
+};
 
 /// The roots of a call's transfer destinations: its receiver's, and each
 /// argument's by position, each the root of the place it was built at. A root

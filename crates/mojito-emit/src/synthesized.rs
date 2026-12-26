@@ -15,17 +15,18 @@ use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_contract::owned_convention;
 use mojito_dialect::hlcf::ReturnOp;
+use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
+use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{Cfg, VarId};
-use mojito_ir::call_contract::owned_convention;
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{Place, Proj, UseMode};
+use mojito_hir::hir::Cfg;
 use mojito_types::origin::RefTy;
 use mojito_types::types::{ParamDecl, Ty, TyKind, trivially_register_passable_leaf};
 

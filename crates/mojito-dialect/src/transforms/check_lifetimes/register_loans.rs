@@ -1,7 +1,7 @@
 //! Drop elaboration's register-loan facts, read off a body's ops.
 //!
 //! They are read over one generator, by the rules of
-//! [`mojito_ir::register_loan_lattice`]: one forward walk ([`walk_forward`],
+//! [`crate::register_loan_lattice`]: one forward walk ([`walk_forward`],
 //! entering every region op) records the loan generations reaching each op and
 //! each block's ends, the parts each op uses through its operand values, and
 //! the owned values each op, region op, and terminator defines or ends. The
@@ -32,15 +32,6 @@ use pliron::value::Value;
 
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_common::error::OwnershipError;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::call_contract::{ArgumentBinding, Callee, ParameterContract};
-use mojito_ir::loan_lattice::LoanGenerationState;
-use mojito_ir::register_loan_lattice::{
-    DropFactsState, DropLoanGeneration, RegisterLoanStep, RegisterUses, aliases_owned_storage,
-    arguments_by_value, loads_bits, named_storage, names_operand_storage, owns_bits,
-    receiver_loads, tracked_pointer,
-};
-use mojito_ir::value_set::ValueRef;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, VarId, call_operands, place_step, through};
@@ -48,18 +39,27 @@ use super::loans::LoanFacts;
 use super::region_walk::{ForwardObserver, ForwardScan, region_op, walk_forward};
 use super::register_ends::{RegisterEnds, terminator};
 use super::values::DropValues;
+use crate::call_bindings::passes_receiver;
+use crate::call_contract::{ArgumentBinding, Callee, ParameterContract};
 use crate::export::{ordered_ops, value_register};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, RefLoadOp, RefStoreOp};
+use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of, spread_position};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::slot::{PayloadIntrinsic, RefMakeOp, StorageGetOp};
 use crate::mojito::variant::constructor;
+use crate::register_loan_lattice::{
+    DropFactsState, DropLoanGeneration, RegisterLoanStep, RegisterUses, aliases_owned_storage,
+    arguments_by_value, loads_bits, named_storage, names_operand_storage, owns_bits,
+    receiver_loads, tracked_pointer,
+};
 use crate::rewriter::{operands, region_blocks};
+use crate::value_set::ValueRef;
 
 pub mod accesses;
 

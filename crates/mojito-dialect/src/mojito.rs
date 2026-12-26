@@ -25,10 +25,9 @@ use pliron::location::Location;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_ir::{ErrorSlot, Reg};
-
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber};
+use crate::value::{ErrorSlot, Reg};
 
 pub mod aggregate;
 pub mod call;

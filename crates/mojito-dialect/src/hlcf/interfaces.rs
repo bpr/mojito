@@ -33,11 +33,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::Const;
 use mojito_types::types::erase_origins;
 
 use crate::kgen::ops::FunctionLikeInterface;
 use crate::types::export_pair;
+use crate::value::Const;
 
 /// Where a control-flow edge goes, upstream's `ControlFlowTarget`: the
 /// start of region `region` of the node, or after the node (`None`), with

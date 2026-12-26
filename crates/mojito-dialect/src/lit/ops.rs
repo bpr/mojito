@@ -30,8 +30,6 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::{Const, TryLabel};
-
 use crate::hlcf::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface,
     region_arguments, region_index_holding,
@@ -41,6 +39,8 @@ use crate::hlcf::ops::{
 };
 use crate::kgen::ops::{FuncOp, FunctionLikeInterface, Signature, signature_func};
 use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
+use crate::place::TryLabel;
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `lit.try_raise`'s handler index, an `i64`.

@@ -196,6 +196,7 @@ use std::fmt;
 
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
@@ -223,7 +224,7 @@ use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
-use mojito_dialect::location::locate_unlocated;
+use mojito_dialect::location::{SourcePoint, locate_unlocated};
 use mojito_dialect::lowering_detail::{Placement, PlacementFor};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
@@ -278,9 +279,8 @@ use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_type};
+use mojito_dialect::value::Const;
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
-use mojito_ir::consumes::{DestroyLowering, is_destroy_requirement};
-use mojito_ir::{Const, SourcePoint};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_simd_message};
@@ -1178,7 +1178,10 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 self.specializer
                     .member_declaration(&member)
                     .is_some_and(|declaration| {
-                        mojito_ir::lifecycle_rules::constructs_from_one_value(&member, declaration)
+                        mojito_dialect::lifecycle_rules::constructs_from_one_value(
+                            &member,
+                            declaration,
+                        )
                     });
             if !callable {
                 self.refuse(
@@ -1356,7 +1359,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     .is_some_and(|declaration| {
                         mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
                             .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
-                            && mojito_ir::slots::returns_out_self(
+                            && mojito_dialect::slots::returns_out_self(
                                 &declaration.lowered_name,
                                 declaration,
                             )
@@ -2264,7 +2267,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let mut positions: Vec<usize> = (0..call.arguments(ctx).len()).collect();
         let mut dropped = self.specializer.drop_removed_call_arguments(
             target,
-            mojito_ir::parameter_rules::CallOperands {
+            mojito_dialect::parameter_rules::CallOperands {
                 args: &mut positions,
                 spread: &mut None,
             },

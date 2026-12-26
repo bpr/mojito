@@ -53,13 +53,13 @@ use mojito_checked::declarations::Declarations;
 use mojito_checked::package::{Package, PackageUnit, PackageView};
 use mojito_checked::unit::UnitProgram;
 use mojito_common::timing;
-use mojito_ir::inline_cost::FreshSplice;
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_types::param_expr::ParamId;
 
 use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::import::{GeneratorModule, STD_PACKAGE};
+use crate::inline_cost::FreshSplice;
 use crate::kgen::module::{load_package, loaded_package};
 use crate::rewriter::named_register_bound;
 use crate::transforms::callees::{PackageCallee, PackageGenerators, define_callee};

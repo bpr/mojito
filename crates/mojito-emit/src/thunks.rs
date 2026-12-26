@@ -18,14 +18,15 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedStmtId, bracket_arguments,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::constant::StoreToMemOp;
 use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{Cfg, HirExpr, VarId};
-use mojito_ir::Place;
+use mojito_hir::hir::{Cfg, HirExpr};
 use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};

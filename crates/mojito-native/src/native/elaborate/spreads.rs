@@ -3,7 +3,7 @@
 //! `kgen.struct_load_indirect` of a struct of pointers, and each pack an
 //! LLVM intrinsic call spreads is expanded
 //! (`mojito_dialect::transforms::pack_spreads`), by the decision
-//! [`mojito_ir::pack_spreads::spread_expansion`] takes, after the loops are unrolled
+//! [`mojito_dialect::pack_spreads::spread_expansion`] takes, after the loops are unrolled
 //! and before the rebinds are discharged. An intrinsic call it expands is
 //! checked once it takes its elements.
 //!

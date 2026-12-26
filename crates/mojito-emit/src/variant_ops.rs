@@ -15,11 +15,11 @@ use pliron::value::Value;
 use mojito_checked::checked::{CheckedExpr, VariantOp};
 use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
+use mojito_dialect::lifecycle_rules::variant_payload_ty;
 use mojito_dialect::mojito::variant::{VariantTagOp, VariantTakeOp};
+use mojito_dialect::place::UseMode;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::UseMode;
-use mojito_ir::lifecycle_rules::variant_payload_ty;
 use mojito_types::types::{Ty, TyKind, VariantIndex};
 
 use crate::emitter::{EmitError, Emitter};

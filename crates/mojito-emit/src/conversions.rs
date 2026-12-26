@@ -34,30 +34,31 @@ use mojito_checked::checked::{
     CheckedCallValueAdjustment, CheckedExpr, CheckedNodeId, CheckedOp, ConversionMaterialization,
     ConversionSource, ImplicitConstruct, ImplicitOp, MaterializedTemporary,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::constant::ParamConstantOp;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_holds_reference};
+use mojito_dialect::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_shape::ShapedCallee;
-use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
-use mojito_ir::{Place, PlaceLoan, UseMode, place_holds_reference};
+use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind};
 
+use crate::call_shape::ShapedCallee;
 use crate::calls::{CallTarget, CollectorOperand};
 use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
@@ -325,10 +326,10 @@ impl Emitter<'_> {
         &mut self,
         built: &Ty,
         mutable: bool,
-        source: Option<&mojito_ir::place::Place>,
+        source: Option<&mojito_dialect::place::Place>,
     ) -> Vec<PlaceLoan> {
         let mut interiors = Vec::new();
-        for named in mojito_ir::origin_loans::construction_origin_places(built)
+        for named in crate::origin_loans::construction_origin_places(built)
             .map_or_default(|(named, _)| named)
         {
             let interior = named
@@ -343,7 +344,7 @@ impl Emitter<'_> {
         interiors
             .into_iter()
             .flat_map(|(place, cast)| {
-                mojito_ir::origin_loans::pointer_place_loan(
+                crate::origin_loans::pointer_place_loan(
                     (&mut self.owner_slots, &self.slot_tys),
                     &place,
                     cast.unwrap_or(mutable),

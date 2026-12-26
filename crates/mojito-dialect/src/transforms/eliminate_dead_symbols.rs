@@ -32,12 +32,12 @@ use pliron::result::Result;
 use mojito_checked::declaration::StructDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
-use mojito_ir::lifecycle_rules::relocated_types;
 
 use super::callees::function_ops;
 use super::generator_liveness::live_symbols;
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::kgen::ops::{FuncOp, GeneratorOp};
+use crate::lifecycle_rules::relocated_types;
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::export_trait;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};

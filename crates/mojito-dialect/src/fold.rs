@@ -2,7 +2,7 @@
 //! (`OpFoldResult X::fold(FoldAdaptor)`), and the rewrites of one op its
 //! `X::canonicalize` makes.
 //!
-//! [`FoldInterface`] is an op's `fold`. It asks the rules of `mojito_ir::fold`
+//! [`FoldInterface`] is an op's `fold`. It asks the rules of `crate::fold::rules`
 //! of its operands' types and constants, which a [`FoldAdaptor`] answers, so a
 //! pass decides what an operand's constant is: `canonicalize` the constant op
 //! defining it. [`Canonicalize`] is an op's `canonicalize`.
@@ -11,6 +11,8 @@
 //! Upstream keeps a value that owns something in memory, so its folds share an
 //! operand freely. An op holds one as a value, so a fold here gives an owned
 //! operand only when nothing else reads it ([`FoldAdaptor::forward`]).
+
+pub mod rules;
 
 use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
@@ -22,11 +24,10 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_ir::Const;
-use mojito_ir::fold::Operand;
 use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 
+use crate::fold::rules::Operand;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
 use crate::kgen::types::StructType as LiteralStructType;
@@ -35,6 +36,7 @@ use crate::mojito::aggregate::ClosureMakeOp;
 use crate::transforms::callees::{Callee, Callees};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
+use crate::value::Const;
 
 /// What an op's one result always is: MLIR's `OpFoldResult`.
 #[derive(Debug, Clone)]

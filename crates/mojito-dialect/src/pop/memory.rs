@@ -37,15 +37,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_ir::Const;
-use mojito_ir::effects::Effects;
-use mojito_ir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::rules::recursively_empty;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
@@ -57,6 +55,7 @@ use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::types::{PayloadTyArg, dyn_cast, export_pair, import_type, isa};
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -675,7 +674,7 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
 pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     found == element
         || export_pair(ctx, found, element)
-            .is_some_and(|(found, element)| mojito_ir::type_facts::accessible_as(&found, &element))
+            .is_some_and(|(found, element)| crate::type_facts::accessible_as(&found, &element))
 }
 
 /// Whether an atomic access's value or result, of type `found`, is held at
@@ -687,7 +686,7 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
 pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     accessible_as(ctx, found, element)
         || export_pair(ctx, found, element)
-            .is_some_and(|(found, element)| mojito_ir::type_facts::atomic_holds(&found, &element))
+            .is_some_and(|(found, element)| crate::type_facts::atomic_holds(&found, &element))
 }
 
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.

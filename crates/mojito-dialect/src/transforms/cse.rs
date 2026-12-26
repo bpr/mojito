@@ -42,11 +42,10 @@ use pliron::r#type::Typed;
 use pliron::utils::table::HMap;
 
 use mojito_common::timing;
-use mojito_ir::effects::Effects;
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
-use crate::effects::{op_effects, would_be_trivially_dead};
+use crate::effects::{Effects, op_effects, would_be_trivially_dead};
 use crate::lit::ops::TryOp;
 use crate::lit::types::RefType;
 use crate::mojito::lifecycle::ValueCopyOp;

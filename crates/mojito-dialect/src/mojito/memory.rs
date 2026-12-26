@@ -22,21 +22,18 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 use pliron::verify_err;
 
-use mojito_ir::call_bindings::{
+use crate::call_bindings::{
     call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
-use mojito_ir::effects::Effects;
-use mojito_ir::fold as rules;
-use mojito_ir::type_facts::types_compatible;
-
-use crate::effects::{MemoryEffectsInterface, side_effects};
-use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
 use crate::mojito::slot::referent;
 use crate::pop::memory::address_element;
+use crate::type_facts::types_compatible;
 use crate::types::{ExportContext, export_type, import_type};
 
 /// `mojito.pointer_convert`: its operand's address retyped among a `Pointer`,

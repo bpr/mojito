@@ -10,8 +10,6 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::SourceSpan;
-use mojito_ir::effects::Effects;
-use mojito_ir::{Const, SourcePoint};
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
@@ -21,13 +19,15 @@ use super::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_constant, import_constant,
     resolve_source_loc,
 };
-use crate::effects::op_effects;
+use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
+use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::{ExportContext, import_type};
+use crate::value::Const;
 
 /// The form gap rides on the constants whose value alone reads as another
 /// form: a function instance with a receiver or no arguments, a parameter

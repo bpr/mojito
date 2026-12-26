@@ -12,7 +12,7 @@
 //! `mojito.call_method` on the callee's immutable `!lit.ref`
 //! ([`Emitter::bound_callee`]). A generic callee's call carries the
 //! contract its solved arguments instantiate
-//! ([`mojito_ir::callable_contract`]).
+//! ([`mojito_dialect::callable_contract`]).
 //!
 //! What a call names, leaves out, or gathers in `**kwargs` is placed by
 //! its function type ([`Emitter::place_value_operands`]): by the function
@@ -29,7 +29,13 @@ use mojito_checked::checked::{
     CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
 };
 use mojito_checked::declaration::FunctionDeclaration;
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_contract::{
+    callable_contract, called_bound_requirement, is_callable_bound,
+};
+use mojito_dialect::callable_contract::call_instantiation;
+use mojito_dialect::instantiation::peel_refs;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::NoneType;
@@ -39,17 +45,14 @@ use mojito_dialect::mojito::call::{
     PayloadResultAdapter, import_spread, optional_name,
 };
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
+use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::types::{import_ty_args, import_type};
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_contract::{callable_contract, called_bound_requirement, is_callable_bound};
-use mojito_ir::call_defaults::{DefaultBindings, value_bindings};
-use mojito_ir::call_shape::{CallShape, ShapedCallee};
-use mojito_ir::callable_contract::call_instantiation;
-use mojito_ir::instantiation::peel_refs;
-use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::{Const, Place, Proj, UseMode};
+use mojito_dialect::value::Const;
+use mojito_hir::hir::HirExpr;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 
+use crate::call_defaults::{DefaultBindings, value_bindings};
+use crate::call_shape::{CallShape, ShapedCallee};
 use crate::calls::{
     CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written,
 };
@@ -59,6 +62,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::loans::CalledOn;
 use crate::methods::Address;
+use crate::origin_loans::anchors_call_arguments;
 
 /// The value a call calls: a function value, or the reference to a
 /// `def(...)` bound's, the place it was read from, which the call borrows,

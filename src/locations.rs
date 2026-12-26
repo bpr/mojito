@@ -8,7 +8,7 @@
 
 use crate::lexer::Lexer;
 use crate::token::{LineIndex, SourceSpan, Span, Token};
-use mojito_ir::SourcePoint;
+use mojito_dialect::location::SourcePoint;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 

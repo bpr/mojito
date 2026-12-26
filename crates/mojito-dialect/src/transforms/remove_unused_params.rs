@@ -62,16 +62,12 @@ use pliron::value::{Use, Value};
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
-use mojito_ir::call_bindings::{
-    addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
-};
-use mojito_ir::parameter_rules::{
-    ForwardedParameters, declaration_without_arguments, has_parameters, removed_argument_operands,
-    removed_call_operands,
-};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
+use crate::call_bindings::{
+    addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
+};
 use crate::export::{binary_operator, body_removals, export_function_declaration};
 use crate::import::param_id as record_param;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
@@ -84,6 +80,10 @@ use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
     PayloadErrorSlot,
+};
+use crate::parameter_rules::{
+    ForwardedParameters, declaration_without_arguments, has_parameters, removed_argument_operands,
+    removed_call_operands,
 };
 use crate::rewriter::{arguments, nested_ops, region_blocks, remove_arguments, remove_operands};
 use crate::transforms::callee_reads::{call_target, direct_callers};

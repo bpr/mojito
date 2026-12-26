@@ -26,12 +26,11 @@ use mojito_types::types::{FieldIndex, is_symbolic};
 
 use super::param::{ParamAttr, export_param, import_param};
 use super::types::{ParamType, PointerType, StructType};
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::lit::types::StructType as NominalStructType;
 use crate::pop::memory::{accessible_as, index_attr};
 use crate::types::{ExportContext, dyn_cast, export_type, isa};
-use mojito_ir::effects::Effects;
 
 pliron::dict_key!(
     /// The key of a `kgen.struct_gep`'s field index.

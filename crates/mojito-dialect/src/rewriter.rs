@@ -25,7 +25,6 @@ use pliron::utils::table::HSet;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::Dtype;
-use mojito_ir::Const;
 use mojito_types::ct::{CtLane, CtValue};
 
 use crate::export::value_register;
@@ -42,6 +41,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
+use crate::value::Const;
 
 /// A pattern over one op, under its `--timings` counter: it rewrites the op
 /// and returns whether it did.

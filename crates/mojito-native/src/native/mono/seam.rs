@@ -24,12 +24,12 @@ use super::specializer::declared_operator_receiver;
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
-use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_ir::GetWitness;
-use mojito_ir::construction::{InitializerConstruction, initializer_construction};
-use mojito_ir::storage_parts::{
+use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
+use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
+use mojito_dialect::transforms::list_displays::ListDisplay;
+use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -125,7 +125,7 @@ pub(in crate::native) struct Suspended(FunctionFrame);
 pub(in crate::native) struct CallFacts {
     pub(in crate::native) receiver: Option<CallReceiver>,
     /// Its compile-time arguments.
-    pub(in crate::native) param_args: Vec<mojito_ir::CallParamArg>,
+    pub(in crate::native) param_args: Vec<mojito_dialect::value::CallParamArg>,
     /// The arguments the checker solved.
     pub(in crate::native) instantiated: Vec<TyArg>,
     /// Its spelled receiver.
@@ -392,15 +392,15 @@ impl<'a> Specializer<'a> {
                 .map(|&position| &self.output_structs[position])
         };
         let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
-        let destroyed = mojito_ir::lifecycle_rules::close_over_fields(
+        let destroyed = mojito_dialect::lifecycle_rules::close_over_fields(
             torn_down.into_iter().map(|ty| (ty, true)).collect(),
             &fields,
         );
         let (copied, copied_symbolic) =
-            mojito_ir::lifecycle_rules::relocated_types(copied, "__copyinit__", &structs);
+            mojito_dialect::lifecycle_rules::relocated_types(copied, "__copyinit__", &structs);
         let (moved, moved_symbolic) =
-            mojito_ir::lifecycle_rules::relocated_types(moved, "__moveinit__", &structs);
-        let relocated = mojito_ir::lifecycle_rules::Relocated {
+            mojito_dialect::lifecycle_rules::relocated_types(moved, "__moveinit__", &structs);
+        let relocated = mojito_dialect::lifecycle_rules::Relocated {
             copied,
             moved,
             symbolic: copied_symbolic || moved_symbolic,
@@ -449,21 +449,21 @@ impl<'a> Specializer<'a> {
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
     /// to in an instance, by the judge of an instance's consuming loads
-    /// ([`mojito_ir::consumes::destroy_lowering`]).
+    /// ([`mojito_dialect::consumes::destroy_lowering`]).
     pub(in crate::native) fn destroy_lowering(
         &self,
         element: &Ty,
         destructor: Option<&str>,
-    ) -> mojito_ir::consumes::DestroyLowering {
+    ) -> mojito_dialect::consumes::DestroyLowering {
         self.with_instance_consume_judge(|judge| {
-            mojito_ir::consumes::destroy_lowering(judge, element, destructor)
+            mojito_dialect::consumes::destroy_lowering(judge, element, destructor)
         })
     }
 
     /// Whether a register of `ty` owns a value whose death a drop ends
-    /// ([`mojito_ir::call_contract::owned_register`]), by the source declarations.
+    /// ([`mojito_dialect::call_contract::owned_register`]), by the source declarations.
     pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
-        mojito_ir::call_contract::owned_register(ty, self.source)
+        mojito_dialect::call_contract::owned_register(ty, self.source)
     }
 
     /// The declaration of the template the instance `instance` is of.
@@ -908,7 +908,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         op: &str,
         array: Option<&Ty>,
-        index: &mojito_ir::Const,
+        index: &mojito_dialect::value::Const,
     ) -> Result<(), MonoError> {
         gather::verify_array_index(op, array, index)
             .map_err(|message| self.instantiation_failure(template, message))
@@ -1028,7 +1028,7 @@ impl<'a> Specializer<'a> {
 
     /// What the call of the initializer `witness` in `template`'s instance,
     /// passing `operands` operands, constructs once `bindings` close its
-    /// type ([`mojito_ir::construction::initializer_construction`]): a
+    /// type ([`mojito_dialect::construction::initializer_construction`]): a
     /// scalar's zero, a call of the member its conformance records, or a
     /// value copy. `None` inside while the call stays open.
     ///
@@ -1056,7 +1056,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// What destroying storage of the type `element` in an instance of
-    /// `owner` runs ([`mojito_ir::storage_parts::destruction`]), each part's
+    /// `owner` runs ([`mojito_dialect::storage_parts::destruction`]), each part's
     /// destructor demanded; `None` when one of its parts names nothing.
     ///
     /// # Errors
@@ -1076,7 +1076,7 @@ impl<'a> Specializer<'a> {
 
     /// The copy constructor each alternative of the `Variant` storage `ty`
     /// runs in an instance of `owner`
-    /// ([`mojito_ir::storage_parts::payload_constructors`]), demanded;
+    /// ([`mojito_dialect::storage_parts::payload_constructors`]), demanded;
     /// `None` when one of them names nothing, whose copy stays.
     ///
     /// # Errors

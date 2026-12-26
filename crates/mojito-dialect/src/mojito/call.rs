@@ -33,7 +33,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::checked::CheckedResultAdapter;
-use mojito_ir::{CallParamArg, RefinedBound, Reg, ResultAdapter};
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;
@@ -48,6 +47,7 @@ use crate::kgen::types::GeneratorType;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
 use crate::types::{ExportContext, PayloadTyArg, isa};
+use crate::value::{CallParamArg, RefinedBound, Reg, ResultAdapter};
 
 pliron::dict_key!(
     /// The key of a `kgen.call`'s [`CallAttr`].

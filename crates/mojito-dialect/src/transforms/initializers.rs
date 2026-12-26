@@ -7,7 +7,7 @@
 //! `inline-parametric` builds ([`construct_initializers`]); the elaborator
 //! folds an instance's under its own bindings, reading each call as
 //! [`fold_site`] does. The construction is
-//! [`mojito_ir::construction::initializer_construction`]'s: a scalar's
+//! [`crate::construction::initializer_construction`]'s: a scalar's
 //! zero, the `kgen.call` of the member the conformance records, or a value
 //! copy, reading an addressed source first, which [`construct`] builds in
 //! the call's place.
@@ -20,14 +20,12 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::call_bindings::addressed_operand;
-use mojito_ir::construction::{InitializerConstruction, initializer_construction};
-use mojito_ir::consumes::is_destroy_requirement;
-use mojito_ir::{GetWitness, Reg};
-
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
+use crate::call_bindings::addressed_operand;
+use crate::construction::{InitializerConstruction, initializer_construction};
+use crate::consumes::is_destroy_requirement;
 use crate::export::{ordered_ops, value_register};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
@@ -39,6 +37,7 @@ use crate::transforms::callees::{Callees, declared_signature};
 use crate::transforms::lifecycle_calls::plain_gap;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type};
+use crate::value::{GetWitness, Reg};
 
 /// An initializer witness call as a fold reads it, its registers and types
 /// as the body holds them ([`fold_site`]).

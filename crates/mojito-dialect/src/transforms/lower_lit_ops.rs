@@ -46,14 +46,12 @@ use pliron::value::Value;
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
 use mojito_checked::declarations::Declarations;
 use mojito_common::timing;
-use mojito_ir::Const;
-use mojito_ir::consumes::{
-    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
-};
-use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 
+use crate::consumes::{
+    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
+};
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::import::import_pop_binary;
@@ -78,10 +76,12 @@ use crate::mojito::scalar::ScalarTruthOp;
 use crate::mojito::slot::is_place_step;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
+use crate::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use crate::transforms::callees::{Callees, witness_signature};
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_type;
+use crate::value::Const;
 
 /// The op phase over each body of `module`, whose declarations are
 /// `declarations`. Returns the symbol of each function it changed, in the

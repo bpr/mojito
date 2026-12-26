@@ -26,8 +26,6 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
-use mojito_ir::Const;
-use mojito_ir::symbol_table::SymbolTable;
 use mojito_types::types::Ty;
 
 use crate::attr_type_walker::{AttrPart, attribute_parts};
@@ -53,8 +51,10 @@ use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallOp};
 use crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR;
 use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
+use crate::symbol_table::SymbolTable;
 use crate::transforms::callee_reads::op_values;
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type};
+use crate::value::Const;
 
 /// The symbols a module defines, by name, in its order, and the traits it
 /// declares.

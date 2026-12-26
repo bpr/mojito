@@ -2,7 +2,7 @@
 //! member yet runs code (`Variant` storage), written in place as the
 //! members its parts run.
 //!
-//! [`mojito_ir::storage_parts`] decides what they run, and the elaborator
+//! [`crate::storage_parts`] decides what they run, and the elaborator
 //! writes each site here once its instance names its members. The ops are
 //! those upstream's library code makes: `_DefaultVariantStorage.__deinit__`
 //! tests the discriminant against each alternative and destroys the active
@@ -21,7 +21,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::storage_parts::{DestroyedPart, Destruction};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -37,6 +36,7 @@ use crate::mojito::variant::VariantCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::pop::variant::VariantBitcastOp;
 use crate::rewriter::PatternRewriter;
+use crate::storage_parts::{DestroyedPart, Destruction};
 use crate::transforms::lifecycle_calls::{member_symbol, plain_gap};
 use crate::types::import_type;
 

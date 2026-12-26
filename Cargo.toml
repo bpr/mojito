@@ -131,7 +131,6 @@ mojito-comptime = { path = "crates/mojito-comptime" }
 mojito-dialect = { path = "crates/mojito-dialect" }
 mojito-emit = { path = "crates/mojito-emit" }
 mojito-hir = { path = "crates/mojito-hir" }
-mojito-ir = { path = "crates/mojito-ir" }
 mojito-lexer = { path = "crates/mojito-lexer" }
 mojito-module = { path = "crates/mojito-module" }
 mojito-native = { path = "crates/mojito-native" }

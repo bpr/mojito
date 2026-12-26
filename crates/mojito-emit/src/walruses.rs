@@ -21,9 +21,9 @@ use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_ir::Place;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter};

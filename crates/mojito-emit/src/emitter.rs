@@ -33,26 +33,26 @@ use mojito_checked::declaration::TraitDeclaration;
 use mojito_checked::declarations::{Declarations, Signature as BodySignature};
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::lends_parameter_immutably;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
+use mojito_dialect::instantiation::replace_abstract_self;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::lit::var::VarDeclOp;
-use mojito_dialect::location::{Locate, RegSpan, arguments_location, locate_op};
+use mojito_dialect::location::{Locate, OpLoc, RegSpan, arguments_location, locate_op};
 use mojito_dialect::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_VAR, PayloadVar, VarAttr, declare_slots, slot_type,
 };
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, PayloadErrorSlot,
 };
+use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
+use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{Cfg, HirExpr, HirInstr, VarId};
-use mojito_ir::call_bindings::lends_parameter_immutably;
-use mojito_ir::call_defaults::replace_abstract_self;
-use mojito_ir::origin_loans::TransferDomains;
-use mojito_ir::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
-use mojito_ir::{LoopLabel, OpLoc, PlaceLoan, TryLabel};
+use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
@@ -67,6 +67,7 @@ use crate::declare::{
     DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
     requirement_binders,
 };
+use crate::origin_loans::TransferDomains;
 use crate::storage_members::StorageCall;
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
@@ -292,7 +293,7 @@ pub struct Emitter<'a> {
     /// The place each read of a place loaded or each reference to one
     /// addresses, as the read or the reference was built: where a chained
     /// comparison's middle operand lies, which its next link reads again.
-    pub value_places: HashMap<Value, mojito_ir::Place>,
+    pub value_places: HashMap<Value, mojito_dialect::place::Place>,
     /// The span of each value, which a re-raising handler's caught error
     /// takes from the first store into its `try`'s slot.
     pub value_spans: HashMap<Value, RegSpan>,
@@ -304,7 +305,7 @@ pub struct Emitter<'a> {
     pub indexes: HashMap<u32, Value>,
     /// The place each walrus of the current statement stored into, which
     /// every later read of the walrus reads.
-    pub walrus_destinations: HashMap<CheckedNodeId, mojito_ir::Place>,
+    pub walrus_destinations: HashMap<CheckedNodeId, mojito_dialect::place::Place>,
     /// The walrus whose setter's value is being built.
     pub walrus_yield: Option<WalrusYield>,
     /// The span of the value first stored into each error slot.
@@ -384,7 +385,7 @@ pub struct Emitter<'a> {
     pub constructed_copies: HashSet<Value>,
     /// The place each borrowed iteration source's slot borrows, which its
     /// `__iter__` call is made on.
-    pub iteration_sources: HashMap<VarId, mojito_ir::Place>,
+    pub iteration_sources: HashMap<VarId, mojito_dialect::place::Place>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.

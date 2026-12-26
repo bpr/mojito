@@ -42,6 +42,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
 use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::call_bindings::passes_receiver;
+use crate::consumes::is_destroy_witness;
 use crate::export::{ScalarForm, defined_values, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::StructCreateOp;
@@ -58,6 +60,13 @@ use crate::mojito::call::CallMethodOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::OperatorCallOp;
+use crate::parameter_reads::{
+    LiftedBodies, ParameterReads, drop_arguments, drop_receiver_arguments,
+};
+use crate::parameter_rules::{
+    ForwardedParameters, RecursiveCall, Removals, UnreadParameters, declaration_without_arguments,
+    is_view_cast,
+};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
@@ -65,25 +74,16 @@ use crate::pop::memory::{
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use crate::rewriter::region_blocks;
+use crate::struct_reads::StructReads;
 use crate::transforms::callee_reads::{
     LifecycleRuns, call_target, direct_callee, function_value, op_values,
 };
 use crate::transforms::forward_view::{Body, View};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{dyn_cast, export_type};
+use crate::value::CallParamArg;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_ir::CallParamArg;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::consumes::is_destroy_witness;
-use mojito_ir::parameter_reads::{
-    LiftedBodies, ParameterReads, drop_arguments, drop_receiver_arguments,
-};
-use mojito_ir::parameter_rules::{
-    ForwardedParameters, RecursiveCall, Removals, UnreadParameters, declaration_without_arguments,
-    is_view_cast,
-};
-use mojito_ir::struct_reads::StructReads;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
 

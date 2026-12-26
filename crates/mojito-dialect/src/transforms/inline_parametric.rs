@@ -14,13 +14,13 @@
 //!   resumes the walk at its scope, so the spliced body is walked again in
 //!   the caller.
 //! - **A direct `kgen.call` is spliced** when its callee is in scope
-//!   (`mojito_ir::splice::scoped_declaration`), is admitted
+//!   (`crate::splice::scoped_declaration`), is admitted
 //!   (`Admission::Parametric`: never `@no_inline`, a plain
 //!   `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator's
 //!   price, with the records of the splices the run made into it
 //!   ([`InlineParametricRun::fresh`]), any other always-inline level at
 //!   any size), and the call binds
-//!   nothing of it (`mojito_ir::instantiation::binding_of`). The
+//!   nothing of it (`crate::instantiation::binding_of`). The
 //!   splice is `inlineRegion`'s ([`inline_region`], generator mode), its
 //!   values numbered past the count of each callee's registers, which this
 //!   walk keeps for each function it rewrites.
@@ -94,21 +94,18 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
-use mojito_ir::Reg;
-use mojito_ir::call_bindings::{is_initializer, passes_receiver};
-use mojito_ir::inline_cost::FreshSplice;
-use mojito_ir::inline_cost::INLINE_SIZE_BOUND;
-use mojito_ir::instantiation::{
-    Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
-};
-use mojito_ir::splice::scoped_declaration;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::TyArg;
 
+use crate::call_bindings::{is_initializer, passes_receiver};
 use crate::export::{body_removals, ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::import::param_id as record_param;
+use crate::inline_cost::{FreshSplice, INLINE_SIZE_BOUND};
+use crate::instantiation::{
+    Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
+};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalType;
 use crate::mojito::call::{CallMethodOp, name_of};
@@ -116,6 +113,7 @@ use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, named_values, nested_ops, region_block,
     region_blocks, replace_results, results,
 };
+use crate::splice::scoped_declaration;
 use crate::transforms::callees::{
     Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
     declared_signature,
@@ -135,6 +133,7 @@ use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, export_ty_args, export_type};
+use crate::value::Reg;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "inline-parametric";

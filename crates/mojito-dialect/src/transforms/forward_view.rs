@@ -19,6 +19,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::{Use, Value};
 
+use crate::call_bindings::passes_receiver;
 use crate::export::{ScalarForm, binary_operator, scalar_form, value_register};
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{BreakOp, IfOp, LoopOp, YieldOp};
@@ -33,6 +34,7 @@ use crate::mojito::lifecycle::{ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::variant::VariantCopyOp;
+use crate::parameter_rules::{removed_argument_operands, removed_call_operands};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
@@ -43,8 +45,6 @@ use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::has_no_destructor;
-use mojito_ir::call_bindings::passes_receiver;
-use mojito_ir::parameter_rules::{removed_argument_operands, removed_call_operands};
 /// Erase from `function`, the function op `symbol` so declared, each op
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until

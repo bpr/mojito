@@ -29,7 +29,6 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::CollectorParams;
 use mojito_checked::declarations::Declarations;
 use mojito_checked::declarations::ImportedDeclarations;
-use mojito_ir::{Place, Proj, Reg};
 use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::param_expr::ParamId;
 
@@ -57,6 +56,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     FnDeclAttr, PayloadParamId,
 };
+use crate::place::{Place, Proj};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
@@ -64,6 +64,7 @@ use crate::pop::scalar::{
     StringSizeOp, SubOp, TruncOp,
 };
 use crate::types::{ExportContext, export_type};
+use crate::value::Reg;
 
 /// The packages a module's link dependencies name, by symbol.
 pub type Packages<'a> = &'a dyn Fn(&str) -> Option<ImportedDeclarations>;

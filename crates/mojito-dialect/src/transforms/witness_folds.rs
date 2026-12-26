@@ -27,16 +27,15 @@ use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_ir::call_contract::calls_bound_callee;
-use mojito_ir::consumes::is_destroy_requirement;
-use mojito_ir::instantiation::witness_instantiation;
-use mojito_ir::{RefinedBound, witness_arguments};
 use mojito_symbol::symbol::{
     inflated_callee, is_callable_contract_dispatch, is_trait_dispatch_symbol, requirement_method,
 };
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, callable_contract_ty};
 
+use crate::call_contract::calls_bound_callee;
+use crate::consumes::is_destroy_requirement;
 use crate::export::{binary_operator, ordered_ops};
+use crate::instantiation::witness_instantiation;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -52,6 +51,7 @@ use crate::rewriter::{nested_ops, operands};
 use crate::transforms::callees::declared_signature;
 use crate::transforms::method_calls::{replace_call, result_types};
 use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_ty_args};
+use crate::value::{RefinedBound, witness_arguments};
 
 /// Record on each call `instance` makes through a bound its receiver's type
 /// parameter spells the bound itself, as its `refined_bound`.

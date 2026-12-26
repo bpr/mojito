@@ -1,8 +1,7 @@
 //! The lifecycle ops declare their effects. What each op accepts and
 //! refuses is a case under `tests/dialect_verifier/mojito/`.
 
-use mojito_ir::effects::Effects;
-
+use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 
 /// A copy only reads, so one unread is dead; a move and a drop declare no

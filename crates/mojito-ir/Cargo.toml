@@ -5,21 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# The values the dialects' ops hold, and the rules their passes read:
-# `mojito-hir` names a slot (`VarId`), `mojito-checked` a call's checked
-# result adaptation and a program's declarations, and `mojito-symbol` a
-# requirement's method and an initializer's symbol. `mojito-native-core`
-# lays out the type an owned argument passes, which decides whether
-# upstream's `LowerArgConventions` keeps it in memory.
+# What the dialects ask of the native layout, which takes a `Ty` until the
+# layout moves into them: `mojito-native-core` lays the type out, and
+# `mojito-checked` declares the structs it reaches.
 [dependencies]
-mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
-mojito-common = { path = "../mojito-common" }
-mojito-hir = { path = "../mojito-hir" }
 mojito-native-core = { path = "../mojito-native-core" }
-mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
-serde.workspace = true
 
 [lints]
 workspace = true

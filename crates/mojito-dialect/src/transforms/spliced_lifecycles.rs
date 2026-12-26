@@ -43,19 +43,16 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_ir::{
-    consumes::{ConsumeJudge, DestroyLowering, destroy_lowering},
-    lifecycle_rules::{LifecycleSite, constructor_call_arguments, forwards_trivially},
-};
-
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::{Ty, is_symbolic};
 
+use crate::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
 use crate::kgen::variant::VariantCreateOp;
+use crate::lifecycle_rules::{LifecycleSite, constructor_call_arguments, forwards_trivially};
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_METHOD_CALL, CallMethodOp, PayloadResultAdapter, optional_name,
 };

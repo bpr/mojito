@@ -45,22 +45,18 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::call_bindings::addressed_operand;
-use mojito_ir::{Place, Reg, UseMode};
-use mojito_ir::{
-    lifecycle_rules::{constructor_call_arguments, use_constructor_member},
-    place::{place_handle_ty, place_holds_reference, place_value_ty},
-};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, lit_lowered_type};
 
 use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId, place_step};
+use crate::call_bindings::addressed_operand;
 use crate::effects::op_effects;
 use crate::export::{chain_place, ordered_ops};
 use crate::import::place_reference;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
+use crate::lifecycle_rules::{constructor_call_arguments, use_constructor_member};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, VarDeclOp};
 use crate::location::set_result_origin;
 use crate::mojito::call::{CallMethodOp, name_of, optional_name, spread_position};
@@ -68,6 +64,7 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::{DestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use crate::mojito::variant::{clear_constructor, constructor, set_constructor};
+use crate::place::{Place, UseMode, place_handle_ty, place_holds_reference, place_value_ty};
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, named_values, region_blocks};
 use crate::transforms::lifecycle_calls::{
@@ -76,6 +73,7 @@ use crate::transforms::lifecycle_calls::{
 use crate::transforms::spliced_lifecycles::name_constructors;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_type;
+use crate::value::Reg;
 
 /// Name the constructors of the generator `function`'s copies and moves,
 /// and lower each naming one to its call, its types read by `types`, each

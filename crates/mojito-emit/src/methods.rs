@@ -29,7 +29,7 @@
 //! A call through a trait bound is the `kgen.call_param` of the
 //! requirement's `#kgen.get_witness`, as upstream's `emitCall` emits it at the
 //! call site, its witness found by
-//! [`mojito_ir::call_contract::method_witness`]; an initializer witness's
+//! [`mojito_dialect::call_contract::method_witness`]; an initializer witness's
 //! construction (`T()`, `T(copy=x)`) is one with no receiver
 //! ([`Emitter::initializer_witness_call`]). A membership test over a nominal
 //! container is the call of its `__contains__`, negated for `not in`; an
@@ -49,30 +49,28 @@ use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
     CheckedTruthinessCall, ImplicitOp, VariantOp,
 };
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_bindings::{
+    OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
+    receiver_by_address,
+};
+use mojito_dialect::call_contract::method_witness;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
     CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
 };
-use mojito_dialect::pop::scalar::CastToBuiltinOp;
-use mojito_dialect::types::{import_ty_args, import_type};
-use mojito_hir::hir::{HirExpr, VarId};
-use mojito_ir::call_bindings::{
-    OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
-    receiver_by_address,
-};
-use mojito_ir::call_contract::method_witness;
-use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::{ShapedCallee, resolve_callee};
-use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::origin_loans::anchors_call_arguments;
-use mojito_ir::slots::VIEW_RECEIVER_SLOT;
-use mojito_ir::value::ResultAdapter;
-use mojito_ir::{
+use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::place::{
     Place, PlaceLoan, StoredHandle, place_holds_reference, place_value_ty, stored_handle,
 };
+use mojito_dialect::pop::scalar::CastToBuiltinOp;
+use mojito_dialect::slots::VIEW_RECEIVER_SLOT;
+use mojito_dialect::types::{import_ty_args, import_type};
+use mojito_dialect::value::ResultAdapter;
+use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::{
     is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
 };
@@ -81,6 +79,8 @@ use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
+use crate::call_defaults::DefaultBindings;
+use crate::call_shape::{ShapedCallee, resolve_callee};
 use crate::calls::{
     AwaitedStart, CallSetup, CallTail, CallTarget, FunctionCall, child, raise_conversion,
     unnamed_param_args, written,
@@ -90,6 +90,7 @@ use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::loans::CalledOn;
+use crate::origin_loans::anchors_call_arguments;
 use crate::write_backs::write_back;
 
 impl<'a> Emitter<'a> {
@@ -408,7 +409,7 @@ impl<'a> Emitter<'a> {
     /// their indexes among them, and the defaults it fills
     /// ([`Emitter::place_filled`]): against the declared method, the trait
     /// member a requirement with a body dispatches to, or the requirement the
-    /// bound declares ([`mojito_ir::call_shape::resolve_callee`]); with, for a
+    /// bound declares ([`crate::call_shape::resolve_callee`]); with, for a
     /// call building a collector of its callee's `*args` or `**kwargs`, that
     /// callee and the bindings the collector closes over
     /// ([`Emitter::written_collectors`]). A call without keywords of a callee
@@ -1011,7 +1012,7 @@ impl<'a> Emitter<'a> {
     /// calls through a trait bound, resolved to `dispatch`, on `receiver`
     /// over `count` arguments, at compile-time arguments `arguments`, typed
     /// `ty`: the requirement the bound declares, looked up in the receiver
-    /// type's conformance ([`mojito_ir::call_contract::method_witness`]), with
+    /// type's conformance ([`mojito_dialect::call_contract::method_witness`]), with
     /// the contract's result adapter, its copy's constructor named, and the
     /// position `spread` of the `*args` collector among the arguments, when
     /// the call passes one. A `def(...)` bound's `__call__` and a dispatch
@@ -1234,7 +1235,7 @@ impl<'a> Emitter<'a> {
     /// the method takes it by address as mutable as `wanted`, the
     /// `mojito.ref_make` of the place in the load's stead, or, for a place
     /// holding a reference, of the place that reference is
-    /// ([`mojito_ir::stored_handle`]).
+    /// ([`mojito_dialect::place::stored_handle`]).
     pub fn place_receiver(
         &mut self,
         ctx: &mut Context,

@@ -106,7 +106,10 @@ impl CompiledProgram {
     /// The line and column the pin reports for `span`, against the texts
     /// the compilation read (`SourceTexts::locate`); `None` when no text
     /// holds it.
-    pub fn source_point(&self, span: &crate::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
+    pub fn source_point(
+        &self,
+        span: &crate::token::SourceSpan,
+    ) -> Option<mojito_dialect::location::SourcePoint> {
         self.sources.locate(span)
     }
 

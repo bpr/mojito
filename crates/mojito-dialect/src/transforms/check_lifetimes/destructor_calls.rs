@@ -39,12 +39,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ir::{Place, Reg, UseMode};
-use mojito_ir::{
-    pack_deaths::{PackDeath, pack_deaths},
-    place::consumed_place_handle,
-    slots::owned_pack_slot,
-};
 use mojito_types::types::Ty;
 
 use super::MODULE_INITIALIZER;
@@ -64,12 +58,16 @@ use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, SlotsAttr, VarAttr,
     VarStoreAttr, VarUseAttr, referent, slot_type,
 };
+use crate::pack_deaths::{PackDeath, pack_deaths};
+use crate::place::{Place, UseMode, consumed_place_handle};
 use crate::rewriter::{PatternRewriter, named_values, operands};
+use crate::slots::owned_pack_slot;
 use crate::transforms::callees::declared_signature;
 use crate::transforms::lifecycle_calls::{lower_destroy_death, lower_drop};
 use crate::transforms::lower_lit_ops::erase_dead_steps;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_type;
+use crate::value::Reg;
 
 /// Emit the destructor calls of the generator `function`, its types read
 /// by `types`, each value made named by `rewriter`.

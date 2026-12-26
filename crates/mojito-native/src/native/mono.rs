@@ -10,7 +10,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use mojito_ir::lifecycle_rules::{Destroyed, Relocated};
+use mojito_dialect::lifecycle_rules::{Destroyed, Relocated};
 use mojito_types::symbol_ref::SymbolRef;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,9 +33,10 @@ use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::package::PackageBodies;
+use mojito_dialect::place::ClosureCapture;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_ir::{ClosureCapture, Const};
+use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
 use mojito_symbol::symbol::InstanceArg;
@@ -211,8 +212,8 @@ impl std::fmt::Display for MonoError {
 
 impl std::error::Error for MonoError {}
 
-impl From<mojito_ir::construction::TypeConstructionError> for MonoError {
-    fn from(error: mojito_ir::construction::TypeConstructionError) -> Self {
+impl From<mojito_dialect::construction::TypeConstructionError> for MonoError {
+    fn from(error: mojito_dialect::construction::TypeConstructionError) -> Self {
         Self {
             kind: MonoErrorKind::Unsupported,
             function: None,

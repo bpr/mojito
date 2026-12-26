@@ -15,7 +15,7 @@
 //! call's (`$pack_element_r<N>`), as upstream materializes an rvalue
 //! argument. The pack over those references follows, then the call; what
 //! the references point into is kept live right after the call op
-//! ([`Postlude`]). Each element's shape is [`mojito_ir::collectors`]'s; every
+//! ([`Postlude`]). Each element's shape is [`crate::collector_rules`]'s; every
 //! value the collector makes is numbered after the body's, an address's read
 //! leaving its own register unused.
 //!
@@ -54,6 +54,7 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangMethod;
+use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
@@ -66,23 +67,25 @@ use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::CallMethodOp;
 use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
 use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, StorageGetOp, VarStoreAttr};
+use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::pop::array::ArrayCreateOp;
 use mojito_dialect::transforms::check_lifetimes::register_ends::{OwnedResults, owned_results_of};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::VarId;
-use mojito_ir::call_defaults::DefaultBindings;
-use mojito_ir::call_shape::CallShape;
-use mojito_ir::collectors::{
-    CollectorKind, Concatenation, Segment, array_lit_ref_type, collector_type, converted_pack_type,
-    element_lit_ref_type, element_origin, kept_order, list_array_type, list_constructor_args,
-    pack_value_type,
+use mojito_dialect::variadic_list::{
+    array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
+    list_constructor_args,
 };
-use mojito_ir::{Place, Proj, UseMode};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{
     Ty, TyKind, bound_variadic_pack_type, default_literal, variadic_list_type,
 };
 
+use crate::call_defaults::DefaultBindings;
+use crate::call_shape::CallShape;
+use crate::collector_rules::{
+    CollectorKind, Concatenation, Segment, collector_type, converted_pack_type, kept_order,
+    pack_value_type,
+};
 use crate::emitter::{EmitError, Emitter, SlotName};
 
 /// An operand a call's `*args` gathers ([`Emitter::collector`]).
@@ -98,7 +101,7 @@ pub struct Gathered {
 /// a register, live through its call, built right after the call op
 /// ([`Emitter::postlude`]): each slot a whole root kept alive
 /// (`None`), and each part of one referenced again (`Some`), in order
-/// ([`mojito_ir::collectors::kept_order`]).
+/// ([`crate::collector_rules::kept_order`]).
 #[derive(Default)]
 pub struct Postlude(Vec<(VarId, Option<Place>)>);
 

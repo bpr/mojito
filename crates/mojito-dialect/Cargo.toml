@@ -13,8 +13,9 @@ publish = false
 # and `mojito-common` (the literals); the module round trip (R3048) adds
 # `mojito-checked` (declarations);
 # the move of the declarations below the dialects (R3276) adds `mojito-symbol`, the
-# symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); the move
-# of the ops' values below them (R3386) adds `mojito-ir`.
+# symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); whether an
+# owned argument stays in memory, which its native layout decides, adds
+# `mojito-ir` until the layout is the dialects' own (R3561).
 # `postcard` only checks, in tests, that a round trip keeps a value's
 # encoding.
 [dependencies]

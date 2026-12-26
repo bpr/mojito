@@ -32,14 +32,12 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_ir::Const;
-use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::ffi;
 use mojito_types::types::is_symbolic;
 
 use super::memory::index_attr;
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
     Constant, ConstantAttr, constant_of, export_constant, import_constant, replace_constant,
@@ -49,6 +47,7 @@ use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
 use crate::kgen::types::{StringType, StructType};
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
 use crate::types::{ExportContext, export_type, isa};
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`

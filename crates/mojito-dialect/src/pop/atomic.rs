@@ -41,13 +41,11 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_ir::Const;
-use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
 use super::memory::{address_element, atomically_held};
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
@@ -61,6 +59,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
 use crate::types::{ExportContext, PayloadDtype, dyn_cast};
+use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of an atomic op's ordering ([`Ordering`]): a `pop.load`'s, a

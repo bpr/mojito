@@ -55,8 +55,6 @@ use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_ir::Const;
-
 use crate::export::{ops_defined_values, value_register};
 use crate::fold::defined_by;
 use crate::hlcf::interfaces::parent_node;
@@ -76,6 +74,7 @@ use crate::rewriter::{
 };
 use crate::transforms::check_lifetimes::region_walk::{frame_exit, normal_terminator};
 use crate::types::ExportContext;
+use crate::value::Const;
 use crate::{rename_error_slots, rewriter::nested_ops};
 
 /// The pass's name, upstream's `LowerSemanticCF`'s argument.

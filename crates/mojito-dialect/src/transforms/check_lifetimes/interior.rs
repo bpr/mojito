@@ -6,7 +6,7 @@
 //! A place reads its root slot and the slot it is reached through, as a
 //! reference-bearing aggregate slot can carry a generation as well as a
 //! reference. The rules that stale and check the generations are
-//! [`mojito_ir::interior_lattice`]'s.
+//! [`crate::interior_lattice`]'s.
 
 use std::collections::HashMap;
 
@@ -18,24 +18,24 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
-use mojito_ir::InteriorOrigin;
-use mojito_ir::interior_lattice::{
-    InteriorGeneration, InteriorGenerations, InteriorState, first_use_per_reference,
-};
-use mojito_ir::loan_lattice::LoanPlace;
 
 use super::facts::{Body, VarId, through};
 use crate::export::value_register;
+use crate::interior_lattice::{
+    InteriorGeneration, InteriorGenerations, InteriorState, first_use_per_reference,
+};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::MarkDestroyedOp;
 use crate::lit::pack::RefPackCreateOp;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use crate::loan_lattice::LoanPlace;
 use crate::mojito::call::CallMethodOp;
 use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::slot::RefMakeOp;
+use crate::place::InteriorOrigin;
 use crate::rewriter::operands;
 use crate::transforms::callees::deinit_receiver;
 

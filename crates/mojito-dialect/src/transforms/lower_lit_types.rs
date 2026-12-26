@@ -71,14 +71,11 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ir::call_bindings::{ParameterBinding, addressed_operand, parameter_bindings_of};
-use mojito_ir::place::place_holds_reference;
-use mojito_ir::{Const, Place};
-
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
+use crate::call_bindings::{ParameterBinding, addressed_operand, parameter_bindings_of};
 use crate::export::{chain_place, ordered_ops, slot_values, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
@@ -103,6 +100,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
+use crate::place::{Place, place_holds_reference};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
@@ -116,6 +114,7 @@ use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{dyn_cast, import_type};
+use crate::value::Const;
 
 mod places;
 
@@ -1043,10 +1042,10 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         var: usize,
-        mode: mojito_ir::UseMode,
+        mode: crate::place::UseMode,
         constructor: Option<&str>,
     ) -> Result<()> {
-        use mojito_ir::UseMode;
+        use crate::place::UseMode;
         let address = self.address(ctx, op, var)?;
         let (storage, storage_type) = self.slots[var].storage_ty(ctx)?;
         let result = op.deref(ctx).get_result(0);
