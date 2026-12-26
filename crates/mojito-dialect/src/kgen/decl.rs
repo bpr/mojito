@@ -49,7 +49,7 @@ use super::pog::{
 };
 use super::types::{FuncType, GeneratorType, NoneType};
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::{ExportContext, read};
+use crate::types::{ExportContext, dyn_cast, isa};
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
@@ -62,8 +62,8 @@ pub const BYREF_RESULT: &str = "self";
 /// Whether the generator `signature` signs a function taking a
 /// `byref_result` input, its last.
 pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {
-    read::<GeneratorType>(ctx, signature)
-        .and_then(|generator| read::<FuncType>(ctx, generator.body))
+    dyn_cast::<GeneratorType>(ctx, signature)
+        .and_then(|generator| dyn_cast::<FuncType>(ctx, generator.body))
         .is_some_and(|func| {
             func.metadata.conventions.last() == Some(&PayloadConvention::ByrefResult)
                 && func
@@ -176,7 +176,8 @@ pub fn import_declaration(
     func.required.extend(declaration.required.iter().copied());
     func.conventions
         .extend(declaration.param_conventions.iter().copied());
-    let Some(mut body) = read::<FuncType>(ctx, import_func(ctx, &func)?) else {
+    let Some(mut body) = dyn_cast::<FuncType>(ctx, import_func(ctx, &func)?).map(|ty| ty.clone())
+    else {
         return input_err_noloc!("a function type imports as a `!kgen.func`");
     };
     let mut regular = 0usize;
@@ -222,7 +223,8 @@ pub fn import_declaration(
     let func_type_generator = if declaration.availability.is_empty() {
         generator
     } else {
-        let Some(mut generator) = read::<GeneratorType>(ctx, generator) else {
+        let Some(mut generator) = dyn_cast::<GeneratorType>(ctx, generator).map(|ty| ty.clone())
+        else {
             return input_err_noloc!("parameter declarations import as a `!kgen.generator`");
         };
         for constraint in &declaration.availability {
@@ -302,7 +304,9 @@ pub fn export_declaration(
     signature: &Signature,
     extra: &FnDeclAttr,
 ) -> Result<FunctionDeclaration> {
-    let Some(mut generator) = read::<GeneratorType>(ctx, signature.func_type_generator) else {
+    let Some(mut generator) =
+        dyn_cast::<GeneratorType>(ctx, signature.func_type_generator).map(|ty| ty.clone())
+    else {
         return input_err_noloc!("a declaration's `funcTypeGenerator` is a `!kgen.generator`");
     };
     let (function_level, own): (Vec<_>, Vec<_>) =
@@ -315,7 +319,7 @@ pub fn export_declaration(
         .map(|constraint| export_constraint(ctx, params, constraint.constraint))
         .collect::<Result<Vec<_>>>()?;
     let param_decls = export_generator(ctx, params, &generator)?;
-    let Some(mut body) = read::<FuncType>(ctx, generator.body) else {
+    let Some(mut body) = dyn_cast::<FuncType>(ctx, generator.body).map(|ty| ty.clone()) else {
         return input_err_noloc!("a declaration's generator is over a `!kgen.func`");
     };
     let returns_reference = std::mem::replace(&mut body.metadata.effects.refresult, false);
@@ -467,10 +471,10 @@ fn region_binders(
     params: &ExportContext,
     handle: TypeHandle,
 ) -> Result<Vec<mojito_types::types::ParamDecl>> {
-    let Some(generator) = read::<GeneratorType>(ctx, handle) else {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
         return input_err_noloc!("a declaration's region binders are a `!kgen.generator`");
     };
-    if read::<NoneType>(ctx, generator.body).is_none() {
+    if !isa::<NoneType>(ctx, generator.body) {
         return input_err_noloc!("a declaration's region binders are over `kgen.none`");
     }
     export_generator(ctx, params, &generator)
@@ -479,8 +483,7 @@ fn region_binders(
 /// The inputs and results of the `builtin.function` a `!kgen.func`'s
 /// `values` is.
 fn function_parts(ctx: &Context, values: TypeHandle) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
-    let values = values.deref(ctx);
-    let Some(function) = values.downcast_ref::<FunctionType>() else {
+    let Some(function) = dyn_cast::<FunctionType>(ctx, values) else {
         return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
     };
     Ok((function.arg_types(), function.res_types()))

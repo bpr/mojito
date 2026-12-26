@@ -38,7 +38,7 @@ use crate::kgen::aggregate::index_value;
 use crate::kgen::constant::{Constant, constant_of, replace_constant, set_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// `pop.array.create`: an array of known size from one value per element,
 /// in order.
@@ -313,7 +313,7 @@ impl Verify for ArrayReplaceOp {
 
 /// The element type of `ty`, the `!pop.array` an op's `what` is.
 fn array_element(op: &dyn Op, ctx: &Context, ty: TypeHandle, what: &str) -> Result<TypeHandle> {
-    match read::<ArrayType>(ctx, ty) {
+    match dyn_cast::<ArrayType>(ctx, ty) {
         Some(array) => Ok(array.element),
         None => verify_err!(
             op.loc(ctx),

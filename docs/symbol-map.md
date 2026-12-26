@@ -2460,6 +2460,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `ParamContext::decode`), a `TypedAttrInterface` typed by its node's canonical
   `MetaTy` (`MetaTy::value`, `MetaTy::is_canonical`), with the constant payload
   in `kgen::param::value::{PayloadValue, import_value, export_value}`;
+  `types::{dyn_cast, isa}` borrow a type handle as one Pliron type, as
+  upstream's do;
   `types::{import_type, export_type}` maps each `TyKind` to and from its
   upstream-named Pliron type, defined in `kgen::types` (`kgen.simd`,
   `kgen.pointer`, `kgen.param`, `kgen.struct`, …), `lit::types` (`lit.struct`,

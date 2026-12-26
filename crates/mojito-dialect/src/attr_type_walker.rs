@@ -67,7 +67,7 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, ExternalCallOp};
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
-use crate::types::{ExportContext, export_ty_args, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
 
 /// One part of an op's attributes.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -330,7 +330,7 @@ fn adapter_constructor(adapter: &PayloadResultAdapter) -> Option<AttrPart> {
 
 /// The parameters the `!kgen.generator` `handle` declares.
 fn param_decls(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<AttrPart> {
-    let Some(generator) = read::<GeneratorType>(ctx, handle) else {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
         return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
     };
     export_generator(ctx, params, &generator).map(AttrPart::ParamDecls)

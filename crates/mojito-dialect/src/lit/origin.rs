@@ -32,7 +32,7 @@ use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::kgen::param::{ParamKey, export_key, import_key};
-use crate::types::ExportContext;
+use crate::types::{ExportContext, dyn_cast};
 
 /// One origin's node in a Pliron context. Equal keys of one context are
 /// one payload; a clone into another context re-interns.
@@ -289,12 +289,12 @@ pub fn import_origin(ctx: &Context, origin: &Origin) -> Result<OriginKey> {
 /// Rebuild the origin `key` names, its expressions into `params`, raw.
 pub fn export_origin(ctx: &Context, params: &ExportContext, key: OriginKey) -> Result<Origin> {
     let origin = |key: &OriginKey| export_origin(ctx, params, *key);
-    Ok(match key.get(ctx).clone() {
-        OriginPayload::Binder(id) => Origin::Param(OriginParamId(id)),
+    Ok(match key.get(ctx) {
+        OriginPayload::Binder(id) => Origin::Param(OriginParamId(*id)),
         OriginPayload::SelfRef => Origin::SelfParam,
-        OriginPayload::OriginOf(id) => Origin::Of(OriginParamId(id)),
+        OriginPayload::OriginOf(id) => Origin::Of(OriginParamId(*id)),
         OriginPayload::Local(owner) => Origin::Place(OriginPlace {
-            root: OwnerId(owner),
+            root: OwnerId(*owner),
             path: Vec::new(),
         }),
         OriginPayload::StaticRoot => {
@@ -311,30 +311,29 @@ pub fn export_origin(ctx: &Context, params: &ExportContext, key: OriginKey) -> R
                     "the static origin's field `{name}` is no origin: only `{STATIC_CONSTANTS}` is"
                 );
             }
-            extend(origin(&base)?, OriginSeg::Field(name))
+            extend(origin(base)?, OriginSeg::Field(name.clone()))
         }
         OriginPayload::Element { base, index } => extend(
-            origin(&base)?,
+            origin(base)?,
             OriginSeg::Element(index.export(ctx, params)?),
         ),
-        OriginPayload::Interior { base, tag } => extend(
-            origin(&base)?,
-            OriginSeg::Interior(tag.export(ctx, params)?),
-        ),
-        OriginPayload::Subtree(base) => extend(origin(&base)?, OriginSeg::Subtree),
-        OriginPayload::AnyIndex(base) => extend(origin(&base)?, OriginSeg::AnyIndex),
+        OriginPayload::Interior { base, tag } => {
+            extend(origin(base)?, OriginSeg::Interior(tag.export(ctx, params)?))
+        }
+        OriginPayload::Subtree(base) => extend(origin(base)?, OriginSeg::Subtree),
+        OriginPayload::AnyIndex(base) => extend(origin(base)?, OriginSeg::AnyIndex),
         OriginPayload::Union(members) => {
             Origin::Union(members.iter().map(origin).collect::<Result<_>>()?)
         }
         OriginPayload::Untracked(ty) => Origin::Untracked {
-            mutable: known_mutability(ctx, params, ty, "`#lit.origin.union<>`")?,
+            mutable: known_mutability(ctx, params, *ty, "`#lit.origin.union<>`")?,
         },
         OriginPayload::Any(ty) => Origin::UnsafeAny {
-            mutable: known_mutability(ctx, params, ty, "`#lit.any.origin`")?,
+            mutable: known_mutability(ctx, params, *ty, "`#lit.any.origin`")?,
         },
         OriginPayload::MutCast { operand, ty } => Origin::MutCast(
-            Box::new(origin(&operand)?),
-            export_origin_type(ctx, params, ty)?,
+            Box::new(origin(operand)?),
+            export_origin_type(ctx, params, *ty)?,
         ),
         OriginPayload::Unbound => Origin::Unbound,
     })
@@ -356,14 +355,11 @@ pub(crate) fn export_origin_type(
     params: &ExportContext,
     ty: TypeHandle,
 ) -> Result<LitOriginMut> {
-    let slot = ty
-        .deref(ctx)
-        .downcast_ref::<OriginType>()
-        .map(|OriginType(slot)| slot.clone())
+    let held = dyn_cast::<OriginType>(ctx, ty)
         .ok_or_else(|| input_error_noloc!("an origin's type is `!lit.origin<m>`"))?;
-    Ok(match slot {
-        OriginMutSlot::Known(mutable) => LitOriginMut::Known(mutable),
-        OriginMutSlot::Expr(key) => LitOriginMut::Expr(export_key(ctx, params, key)?),
+    Ok(match &held.0 {
+        OriginMutSlot::Known(mutable) => LitOriginMut::Known(*mutable),
+        OriginMutSlot::Expr(key) => LitOriginMut::Expr(export_key(ctx, params, *key)?),
     })
 }
 

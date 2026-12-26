@@ -24,6 +24,8 @@
 //! keep: one that raises, returns a reference, or carries the facts only
 //! a function declaration holds.
 
+use std::cell::Ref;
+
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{StringAttr, TypeAttr};
 use pliron::builtin::op_interfaces::{
@@ -59,7 +61,7 @@ use crate::lit::structs::ATTR_KEY_PARAMS;
 use crate::mojito::{
     ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_FN, FnDeclAttr, OptionalName, TraitFnAttr,
 };
-use crate::types::{ExportContext, read};
+use crate::types::{ExportContext, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `lit.trait_decl`'s parents ([`TraitSymbolsAttr`]).
@@ -110,13 +112,13 @@ impl TraitDeclOp {
     }
 
     /// The `!kgen.generator` over `kgen.none` of its parameters.
-    fn params(self, ctx: &Context) -> Option<GeneratorType> {
+    fn params(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
         self.get_operation()
             .deref(ctx)
             .attributes
             .get::<TypeAttr>(&ATTR_KEY_PARAMS)
-            .and_then(|attr| read::<GeneratorType>(ctx, attr.get_type(ctx)))
-            .filter(|generator| read::<NoneType>(ctx, generator.body).is_some())
+            .and_then(|attr| dyn_cast::<GeneratorType>(ctx, attr.get_type(ctx)))
+            .filter(|generator| isa::<NoneType>(ctx, generator.body))
     }
 }
 
@@ -226,11 +228,7 @@ impl FnOp {
 impl FunctionLikeInterface for FnOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         function_type(ctx, self.get_operation())
-            .and_then(|ty| {
-                ty.deref(ctx)
-                    .downcast_ref::<FunctionType>()
-                    .map(FunctionType::res_types)
-            })
+            .and_then(|ty| dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.res_types()))
             .unwrap_or_default()
     }
 }
@@ -448,9 +446,7 @@ fn export_requirement(
 
 /// The inputs of the `builtin.function` `ty`.
 fn function_inputs(ctx: &Context, ty: TypeHandle) -> Vec<TypeHandle> {
-    ty.deref(ctx)
-        .downcast_ref::<FunctionType>()
-        .map_or_else(Vec::new, FunctionType::arg_types)
+    dyn_cast::<FunctionType>(ctx, ty).map_or_else(Vec::new, |ty| ty.arg_types())
 }
 
 #[cfg(test)]

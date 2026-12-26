@@ -30,7 +30,7 @@ use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::lit::types::StructType as NominalStructType;
 use crate::pop::memory::{accessible_as, index_attr};
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type, isa};
 use mojito_ir::effects::Effects;
 
 pliron::dict_key!(
@@ -155,7 +155,7 @@ impl SideEffects for StructGepOp {
 impl Verify for StructGepOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let container = self.get_operand(ctx).get_type(ctx);
-        let Some(element) = read::<PointerType>(ctx, container).map(|pointer| pointer.element)
+        let Some(element) = dyn_cast::<PointerType>(ctx, container).map(|pointer| pointer.element)
         else {
             return verify_err!(
                 self.loc(ctx),
@@ -164,7 +164,8 @@ impl Verify for StructGepOp {
             );
         };
         let result = self.result_type(ctx);
-        let Some(field) = read::<PointerType>(ctx, result).map(|pointer| pointer.element) else {
+        let Some(field) = dyn_cast::<PointerType>(ctx, result).map(|pointer| pointer.element)
+        else {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.struct_gep` yields a `!kgen.pointer`, not {}",
@@ -174,10 +175,10 @@ impl Verify for StructGepOp {
         let Some(index) = self.index(ctx) else {
             return verify_err!(self.loc(ctx), "`kgen.struct_gep` carries its `index`");
         };
-        let structured = read::<StructType>(ctx, element);
+        let structured = dyn_cast::<StructType>(ctx, element);
         if structured.is_none()
-            && read::<NominalStructType>(ctx, element).is_none()
-            && read::<ParamType>(ctx, element).is_none()
+            && !isa::<NominalStructType>(ctx, element)
+            && !isa::<ParamType>(ctx, element)
         {
             return verify_err!(
                 self.loc(ctx),
@@ -185,7 +186,7 @@ impl Verify for StructGepOp {
                 element.disp(ctx)
             );
         }
-        let (Some(StructType(fields)), GepIndex::Known(index)) = (structured, index) else {
+        let (Some(structured), GepIndex::Known(index)) = (structured, index) else {
             return Ok(());
         };
         if is_parametric(ctx, element) {
@@ -193,12 +194,12 @@ impl Verify for StructGepOp {
         }
         let Some(expected) = usize::try_from(index)
             .ok()
-            .and_then(|index| fields.get(index))
+            .and_then(|index| structured.0.get(index))
         else {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.struct_gep`'s struct field index {index} is out of bounds for struct with {} elements",
-                fields.len()
+                structured.0.len()
             );
         };
         if !accessible_as(ctx, field, *expected) {

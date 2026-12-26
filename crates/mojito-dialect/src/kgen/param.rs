@@ -40,7 +40,7 @@ use crate::kgen::types::{ParamListType, TypeType};
 use crate::lit::origin::{OriginKey, export_origin, import_origin};
 use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
 use crate::spelled::spelled_leaf;
-use crate::types::{ExportContext, export_type, import_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 pub mod value;
 
@@ -778,21 +778,21 @@ pub(crate) fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle)
             .map(|ty| export_meta(ctx, params, *ty))
             .collect::<Result<Vec<_>>>()
     };
-    let meta = if read::<TypeType>(ctx, ty).is_some() {
+    let meta = if isa::<TypeType>(ctx, ty) {
         MetaTy::Type
-    } else if read::<crate::lit::types::TraitType>(ctx, ty).is_some() {
+    } else if isa::<crate::lit::types::TraitType>(ctx, ty) {
         MetaTy::Trait(export_type(ctx, params, ty)?)
-    } else if let Some(ParamListType(element)) = read(ctx, ty) {
-        MetaTy::ParamList(Box::new(export_meta(ctx, params, element)?))
-    } else if let Some(MetaTupleType(elements)) = read(ctx, ty) {
-        MetaTy::Tuple(list(&elements)?)
-    } else if let Some(MetaListType(elements)) = read(ctx, ty) {
-        MetaTy::List(list(&elements)?)
-    } else if let Some(MetaSetType(elements)) = read(ctx, ty) {
-        MetaTy::Set(list(&elements)?)
-    } else if let Some(MetaDictType(entries)) = read(ctx, ty) {
+    } else if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
+        MetaTy::ParamList(Box::new(export_meta(ctx, params, held.0)?))
+    } else if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
+        MetaTy::Tuple(list(&held.0)?)
+    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
+        MetaTy::List(list(&held.0)?)
+    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
+        MetaTy::Set(list(&held.0)?)
+    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
         MetaTy::Dict(
-            entries
+            held.0
                 .iter()
                 .map(|entry| {
                     Ok((

@@ -82,7 +82,7 @@ use crate::pop::memory::{
     address_element,
 };
 use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
-use crate::types::{import_type, read};
+use crate::types::{import_type, isa};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "lower-arg-conventions";
@@ -138,8 +138,7 @@ pub fn pass_result_slot(
     };
     callee.signature = signature;
     let value = call.value_result(ctx);
-    let returns_none =
-        value.is_none_or(|value| read::<NoneType>(ctx, value.get_type(ctx)).is_some());
+    let returns_none = value.is_none_or(|value| isa::<NoneType>(ctx, value.get_type(ctx)));
     match (
         passes_byref_result(ctx, signature),
         operands.result_slot,

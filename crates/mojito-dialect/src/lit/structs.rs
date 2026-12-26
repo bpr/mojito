@@ -75,7 +75,7 @@ use crate::mojito::{
     PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
-use crate::types::{ExportContext, export_type, import_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -158,16 +158,16 @@ impl Verify for StructDeclOp {
         }
         let attributes = &op.deref(ctx).attributes;
         let params = type_attr(ctx, op, &ATTR_KEY_PARAMS)
-            .and_then(|handle| read::<GeneratorType>(ctx, handle))
-            .filter(|generator| read::<NoneType>(ctx, generator.body).is_some());
+            .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
+            .filter(|generator| isa::<NoneType>(ctx, generator.body));
         if params.is_none() {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl`'s `params` are a `!kgen.generator` over `kgen.none`"
             );
         }
-        let Some(TraitType(declared)) = type_attr(ctx, op, &ATTR_KEY_CANONICAL_TRAIT)
-            .and_then(|handle| read::<TraitType>(ctx, handle))
+        let Some(declared) = type_attr(ctx, op, &ATTR_KEY_CANONICAL_TRAIT)
+            .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
         else {
             return verify_err!(
                 self.loc(ctx),
@@ -189,7 +189,7 @@ impl Verify for StructDeclOp {
                 "a `lit.struct_decl` carries its `mojito.struct_decl`"
             );
         };
-        if extra.declared.len() != declared.len() {
+        if extra.declared.len() != declared.0.len() {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl` holds one condition list per `canonicalTrait` symbol"
@@ -316,7 +316,7 @@ impl Verify for AliasDeclOp {
             return verify_err!(self.loc(ctx), "a `lit.alias_decl` carries its `paramDecl`");
         };
         let typed = match (self.type_value(ctx), self.param_value(ctx)) {
-            (Some(_), None) => read::<TypeType>(ctx, decl.ty).is_some(),
+            (Some(_), None) => isa::<TypeType>(ctx, decl.ty),
             (None, Some(param)) => param.payload(ctx).ty == decl.ty,
             _ => false,
         };
@@ -530,27 +530,28 @@ pub fn export_struct_type(
     let held = operation.deref(ctx);
     let extra = struct_decl(&held, &name)?;
     let Some(generator) = type_attr(ctx, operation, &ATTR_KEY_PARAMS)
-        .and_then(|handle| read::<GeneratorType>(ctx, handle))
+        .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
     else {
         return input_err_noloc!("struct `{name}`'s `params` are a `!kgen.generator`");
     };
     let param_decls = export_generator(ctx, params, &generator)?;
-    let Some(TraitType(traits)) = type_attr(ctx, operation, &ATTR_KEY_CANONICAL_TRAIT)
-        .and_then(|handle| read::<TraitType>(ctx, handle))
+    let Some(traits) = type_attr(ctx, operation, &ATTR_KEY_CANONICAL_TRAIT)
+        .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
     else {
         return input_err_noloc!("struct `{name}`'s `canonicalTrait` is a `!lit.trait`");
     };
+    let TraitType(traits) = &*traits;
     if traits.len() != extra.declared.len() {
         return input_err_noloc!(
             "struct `{name}` holds one condition list per `canonicalTrait` symbol"
         );
     }
     let declared = traits
-        .into_iter()
+        .iter()
         .zip(&extra.declared)
         .map(|(trait_name, conditions)| {
             Ok(StructConformance {
-                trait_name,
+                trait_name: trait_name.clone(),
                 conditions: export_conditions(ctx, params, &conditions.conditions)?,
             })
         })
@@ -856,7 +857,7 @@ fn export_conformance(
         .conditions(ctx)
         .map(|ConditionsAttr(conditions)| {
             Ok(StructConformance {
-                trait_name,
+                trait_name: trait_name.clone(),
                 conditions: export_conditions(ctx, params, &conditions)?,
             })
         })
@@ -961,7 +962,7 @@ fn export_associated_value(
     params: &ExportContext,
     member: &PayloadAssociatedValue,
 ) -> Result<ParameterizedAssociatedValue> {
-    let Some(generator) = read::<GeneratorType>(ctx, member.params) else {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, member.params) else {
         return input_err_noloc!(
             "associated value `{}`'s parameters are a `!kgen.generator`",
             member.name

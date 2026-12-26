@@ -41,7 +41,7 @@ use crate::kgen::memory::{GepIndex, gep_index, is_parametric, set_gep_index};
 use crate::kgen::types::VariantType;
 use crate::mojito::variant::{constructor, constructor_effects, set_constructor};
 use crate::pop::memory::accessible_as;
-use crate::types::read;
+use crate::types::dyn_cast;
 
 /// `kgen.variant.create`: a `!kgen.variant` holding its operand as
 /// alternative `index`'s payload.
@@ -270,7 +270,7 @@ pub fn selected(
     name: &str,
     variant: TypeHandle,
 ) -> Result<Option<(u64, TypeHandle)>> {
-    let Some(VariantType(alternatives)) = read::<VariantType>(ctx, variant) else {
+    let Some(held) = dyn_cast::<VariantType>(ctx, variant) else {
         return verify_err!(
             op.loc(ctx),
             "`{name}` takes a `!kgen.variant`, not {}",
@@ -283,6 +283,7 @@ pub fn selected(
     let GepIndex::Known(index) = index else {
         return Ok(None);
     };
+    let VariantType(alternatives) = &*held;
     let Some(alternative) = usize::try_from(index)
         .ok()
         .and_then(|index| alternatives.get(index))

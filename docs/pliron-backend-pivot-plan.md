@@ -1240,7 +1240,7 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W6.1 | R3538 | A pass reads a Pliron type by building a whole `Ty` from it. | `types.rs` and `callees.rs` export no type to answer a query of their own, and the counts are in the pivot plan. | none |
+| W6.1 | R3538 (landed 2026-12-26) | A pass reads a Pliron type by building a whole `Ty` from it. Landed as `types::{dyn_cast, isa}`, upstream's `dyn_cast<T>` and `isa<T>`, which borrow the type and replace `read`, which copied it, and every downcast of a borrowed type in `mojito-dialect` and `mojito-native`. `passed_by_address` and `passes_address_at` answer from the operand's handle. Contrary to the entry: `callees.rs` exported a type at one place, through `TrivialTypes::export`, and its two other exports read declarations (R3541); a parameter or an origin needs no view, since its key's `get` borrows it already; and `types.rs` keeps `export_pair`, which asks for four verifiers rules that still take a `Ty` (R3553). | The bundled library's package is unchanged but for its build hash. The counts are below. | none |
 | W6.2 | R3539 | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
 | W6.3 | R3540 | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. | No file under `transforms/` looks a struct, a field, or an alias up in `Declarations` itself. | W6.1, W6.2 |
 | W6.4 | R3541 | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. | No file under `transforms/` looks one up in `Declarations` itself. | W6.3 |
@@ -1256,8 +1256,9 @@ package's checked syntax.
 | W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
 | W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
 | W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
+| W6.16a | R3703 | A fold reads its operands' types as `Ty`. | `FoldAdaptor::ty` returns a type handle. | W6.9, W6.11 |
 | W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
-| W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type`. | W6.13, W6.14 |
+| W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
 | W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
 | W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.20 |
@@ -1366,8 +1367,34 @@ package's checked syntax.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
     times.
+- What R3538 (W6.1) found, on 2026-12-26:
+  - A parameter's and an origin's payload are borrowed with no guard, since
+    Pliron's uniqued store hands out a reference. A type's is borrowed with one
+    (`Ref`), since Pliron keeps each type in a `RefCell` for its recursive
+    types. The guard is held across an import and other casts, and the compiler
+    refuses one held across a `&mut Context`.
+  - The exports left, outside the tests. The last column counts the calls of
+    `TrivialTypes::export` and of `FoldAdaptor`'s `ty`, `held`, and
+    `constants`, which export a type without naming `export_type`.
+
+    | Where | Files | `export_*` calls | of them `export_type` | through `TrivialTypes` or `FoldAdaptor` |
+    |---|---|---|---|---|
+    | `kgen/` | 12 | 104 | 32 | 7 |
+    | `lit/` | 4 | 35 | 4 | 0 |
+    | `mojito/` | 8 | 24 | 23 | 13 |
+    | `pop/` | 6 | 13 | 4 | 24 |
+    | `hlcf/` | 2 | 2 | 0 | 0 |
+    | `transforms/` | 40 | 76 | 28 | 55 |
+    | `transforms/check_lifetimes/` | 11 | 2 | 0 | 25 |
+    | the crate's root files | 8 | 53 | 12 | 3 |
+    | `mojito-native` | 5 | 48 | 22 | 0 |
+    | `mojito-vm` | 1 | 5 | 1 | 0 |
+    | `mojito-pliron` | 8 | 10 | 1 | 0 |
+    | the facade | 2 | 2 | 0 | 0 |
+    | **All** | **107** | **374** | **127, in 49 files** | **127** |
+
+  - `hello.mojo` in a debug build, warm, takes 3.7 s before and after.
 - Not yet known of W6 to W10, and the entry that asks:
-  - whether a type's payload can be borrowed with no guard (W6.1);
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

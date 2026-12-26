@@ -277,7 +277,7 @@ use mojito_dialect::transforms::list_displays::construct_display;
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
+use mojito_dialect::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_ir::consumes::{DestroyLowering, is_destroy_requirement};
 use mojito_ir::{Const, SourcePoint};
@@ -2033,9 +2033,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 format!("`{}` has no `functionType`", self.template),
             )));
         };
-        let (inputs, results) = generator_values
-            .deref(self.ctx)
-            .downcast_ref::<FunctionType>()
+        let (inputs, results) = dyn_cast::<FunctionType>(self.ctx, generator_values)
             .map_or_else(Default::default, |values| {
                 (values.arg_types(), values.res_types())
             });

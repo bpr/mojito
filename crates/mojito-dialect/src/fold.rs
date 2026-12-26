@@ -34,7 +34,7 @@ use crate::lit::types::StructType;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::transforms::callees::{Callee, Callees};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{ExportContext, PayloadTyArg, read};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
 
 /// What an op's one result always is: MLIR's `OpFoldResult`.
 #[derive(Debug, Clone)]
@@ -274,12 +274,14 @@ pub fn materialize_constant(
 /// The element types of the `Tuple` application `tuple`, none for any other
 /// type.
 fn tuple_elements(ctx: &Context, tuple: TypeHandle) -> Vec<TypeHandle> {
-    read::<StructType>(ctx, tuple)
-        .into_iter()
-        .flat_map(|tuple| tuple.args)
-        .filter_map(|argument| match argument {
-            PayloadTyArg::Ty(ty) => Some(ty),
-            _ => None,
-        })
-        .collect()
+    dyn_cast::<StructType>(ctx, tuple).map_or_default(|tuple| {
+        tuple
+            .args
+            .iter()
+            .filter_map(|argument| match argument {
+                PayloadTyArg::Ty(ty) => Some(*ty),
+                _ => None,
+            })
+            .collect()
+    })
 }

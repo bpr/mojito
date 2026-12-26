@@ -76,7 +76,7 @@ use crate::mojito::call::{
 };
 use crate::mojito::slot::referent;
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::{ExportContext, export_ty_args, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
 /// receiver is passed, its operands bind and have their inputs' types, its
@@ -709,7 +709,7 @@ impl<'a> Call<'a> {
     fn error_type(&self, slot: Value) -> Result<Ty> {
         let ty = slot.get_type(self.ctx);
         let error = referent(self.ctx, ty)
-            .or_else(|| read::<PointerType>(self.ctx, ty).map(|pointer| pointer.element));
+            .or_else(|| dyn_cast::<PointerType>(self.ctx, ty).map(|pointer| pointer.element));
         export_type(self.ctx, self.params, error.unwrap_or(ty))
     }
 
@@ -1239,10 +1239,7 @@ fn takes_receiver(ctx: &Context, params: &ExportContext, signature: TypeHandle) 
     {
         return Ok(false);
     }
-    let input = func
-        .values
-        .deref(ctx)
-        .downcast_ref::<FunctionType>()
+    let input = dyn_cast::<FunctionType>(ctx, func.values)
         .and_then(|values| values.arg_types().first().copied());
     input.map_or(Ok(false), |input| {
         export_type(ctx, params, input)
@@ -1256,7 +1253,7 @@ fn method_decls(
     params: &ExportContext,
     gap: &MethodCallAttr,
 ) -> Result<Vec<ParamDecl>> {
-    read::<GeneratorType>(ctx, gap.param_decls).map_or_else(
+    dyn_cast::<GeneratorType>(ctx, gap.param_decls).map_or_else(
         || Ok(Vec::new()),
         |generator| export_generator(ctx, params, &generator),
     )

@@ -47,7 +47,7 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
-use crate::types::{ExportContext, PayloadTyArg, read};
+use crate::types::{ExportContext, PayloadTyArg, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.call`'s [`CallAttr`].
@@ -399,14 +399,14 @@ impl Verify for CallMethodOp {
             );
         };
         verify_attribute_arguments(ctx, self, &gap.method, &gap.param_args)?;
-        if read::<GeneratorType>(ctx, gap.param_decls).is_none() {
+        if !isa::<GeneratorType>(ctx, gap.param_decls) {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.call_method`'s `param_decls` is a `!kgen.generator`"
             );
         }
         let value = self.value_result(ctx).map(|value| value.get_type(ctx));
-        if gap.refresult && value.is_none_or(|ty| read::<RefType>(ctx, ty).is_none()) {
+        if gap.refresult && value.is_none_or(|ty| !isa::<RefType>(ctx, ty)) {
             return verify_err!(
                 self.loc(ctx),
                 "method-call reference ABI does not match its destination type: a `refresult` call returns a `!lit.ref`"

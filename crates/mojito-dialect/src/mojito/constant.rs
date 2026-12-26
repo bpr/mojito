@@ -54,7 +54,7 @@ use crate::kgen::types::SimdType;
 use crate::lit::types::{RefType, StructType};
 use crate::location::Locate;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.param_constant`'s [`ConstFormAttr`].
@@ -277,7 +277,7 @@ impl Verify for StoreToMemOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let stored = self.get_operand(ctx).get_type(ctx);
         let result = self.get_result(ctx).get_type(ctx);
-        match read::<RefType>(ctx, result) {
+        match dyn_cast::<RefType>(ctx, result) {
             Some(reference) if reference.referent == stored => Ok(()),
             Some(reference) => verify_err!(
                 self.loc(ctx),
@@ -347,7 +347,7 @@ impl FoldInterface for LiteralMaterializeOp {
 impl Verify for LiteralMaterializeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let target = self.get_result(ctx).get_type(ctx);
-        if read::<SimdType>(ctx, target).is_none() {
+        if !isa::<SimdType>(ctx, target) {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.literal_materialize` targets a `!kgen.simd` storage, not {}",
@@ -383,10 +383,10 @@ impl Verify for LiteralMaterializeOp {
 /// Whether `ty` is a numeric literal's type: the `IntLiteral` and
 /// `FloatLiteral` structs, or their attributes' `!pop` types.
 fn is_numeric_literal(ctx: &Context, ty: TypeHandle) -> bool {
-    read::<StructType>(ctx, ty).is_some_and(|literal| {
+    dyn_cast::<StructType>(ctx, ty).is_some_and(|literal| {
         [LangItem::IntLiteral, LangItem::FloatLiteral]
             .iter()
             .any(|item| literal.symbol == item.linked())
-    }) || read::<IntLiteralType>(ctx, ty).is_some()
-        || read::<FloatLiteralType>(ctx, ty).is_some()
+    }) || isa::<IntLiteralType>(ctx, ty)
+        || isa::<FloatLiteralType>(ctx, ty)
 }

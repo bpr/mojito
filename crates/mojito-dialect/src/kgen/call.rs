@@ -82,8 +82,7 @@ use crate::mojito::call::{
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::mojito::slot::verify::verify_place_uses;
-use crate::types::{ExportContext, export_type};
-use crate::types::{PayloadTyArg, read};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
 
 pub(crate) use verify::verify_call_method;
 
@@ -345,7 +344,7 @@ impl RaiseEdgeInterface for CallOp {
     fn passes_result_slot(&self, ctx: &Context) -> bool {
         let returns_none = self
             .value_result(ctx)
-            .is_some_and(|value| read::<NoneType>(ctx, value.get_type(ctx)).is_some());
+            .is_some_and(|value| isa::<NoneType>(ctx, value.get_type(ctx)));
         returns_none
             && self
                 .callee(ctx)
@@ -365,8 +364,8 @@ impl Verify for CallOp {
                 "`kgen.call` requires a `kgen.func_symbol` callee"
             );
         };
-        let Some(generator) = read::<GeneratorType>(ctx, callee.signature)
-            .filter(|generator| read::<FuncType>(ctx, generator.body).is_some())
+        let Some(generator) = dyn_cast::<GeneratorType>(ctx, callee.signature)
+            .filter(|generator| isa::<FuncType>(ctx, generator.body))
         else {
             return verify_err!(
                 self.loc(ctx),
@@ -551,10 +550,10 @@ impl Verify for CallIndirectOp {
         }
         let callee = op.get_operand(0).get_type(ctx);
         drop(op);
-        let generator = read::<GeneratorType>(ctx, callee);
+        let generator = dyn_cast::<GeneratorType>(ctx, callee);
         let callable = match &generator {
-            Some(generator) => read::<FuncType>(ctx, generator.body).is_some(),
-            None => read::<FuncType>(ctx, callee).is_some(),
+            Some(generator) => isa::<FuncType>(ctx, generator.body),
+            None => isa::<FuncType>(ctx, callee),
         };
         if !callable {
             return verify_err!(
@@ -570,7 +569,7 @@ impl Verify for CallIndirectOp {
             );
         };
         verify_attribute_arguments(ctx, self, "kgen.call_indirect", &gap.param_args)?;
-        let Some(declared) = read::<GeneratorType>(ctx, gap.param_decls) else {
+        let Some(declared) = dyn_cast::<GeneratorType>(ctx, gap.param_decls) else {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.call_indirect`'s `param_decls` is a `!kgen.generator`"
@@ -581,7 +580,7 @@ impl Verify for CallIndirectOp {
                 OptionalType::Some(contract) => Some(contract),
                 OptionalType::Absent => None,
             };
-            if contract.is_none_or(|contract| read::<FuncType>(ctx, contract).is_none()) {
+            if contract.is_none_or(|contract| !isa::<FuncType>(ctx, contract)) {
                 return verify_err!(
                     self.loc(ctx),
                     "a `kgen.call_indirect` through a generic callable carries its instantiated `!kgen.func`"
@@ -743,8 +742,8 @@ impl Verify for CallParamOp {
                 "`kgen.call_param` requires a `kgen.get_witness` callee"
             );
         };
-        if read::<GeneratorType>(ctx, callee.signature)
-            .is_none_or(|generator| read::<FuncType>(ctx, generator.body).is_none())
+        if dyn_cast::<GeneratorType>(ctx, callee.signature)
+            .is_none_or(|generator| !isa::<FuncType>(ctx, generator.body))
         {
             return verify_err!(
                 self.loc(ctx),
@@ -769,14 +768,14 @@ impl Verify for CallParamOp {
             );
         }
         verify_attribute_arguments(ctx, self, &callee.witness_name, &gap.param_args)?;
-        if read::<GeneratorType>(ctx, gap.param_decls).is_none() {
+        if !isa::<GeneratorType>(ctx, gap.param_decls) {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.call_param`'s `param_decls` is a `!kgen.generator`"
             );
         }
         let value = self.value_result(ctx).map(|value| value.get_type(ctx));
-        if gap.refresult && value.is_none_or(|ty| read::<RefType>(ctx, ty).is_none()) {
+        if gap.refresult && value.is_none_or(|ty| !isa::<RefType>(ctx, ty)) {
             return verify_err!(
                 self.loc(ctx),
                 "witness-call reference ABI does not match its destination type: a `refresult` call returns a `!lit.ref`"
@@ -1007,7 +1006,7 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
             flag.get_type(ctx).disp(ctx)
         );
     }
-    if read::<PointerType>(ctx, slot.get_type(ctx)).is_none() && !is_slot(ctx, slot) {
+    if !isa::<PointerType>(ctx, slot.get_type(ctx)) && !is_slot(ctx, slot) {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s error slot is a `!kgen.pointer` or a slot, not {}",

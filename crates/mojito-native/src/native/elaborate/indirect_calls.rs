@@ -53,7 +53,7 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
-use mojito_dialect::types::{export_ty_args, export_type};
+use mojito_dialect::types::{dyn_cast, export_ty_args, export_type, isa};
 use mojito_types::types::{ParamDecl, Ty};
 
 use super::method_calls::Postlude;
@@ -138,13 +138,9 @@ impl Instantiation<'_, '_, '_, '_> {
     /// the `!kgen.generator` `param_decls`.
     fn contract(&self, param_decls: TypeHandle) -> Result<Vec<ParamDecl>, String> {
         let ctx = &*self.ctx;
-        let generator = param_decls
-            .deref(ctx)
-            .downcast_ref::<GeneratorType>()
-            .cloned()
-            .ok_or_else(|| {
-                "a `kgen.call_indirect`'s `param_decls` is a `!kgen.generator`".to_string()
-            })?;
+        let generator = dyn_cast::<GeneratorType>(ctx, param_decls).ok_or_else(|| {
+            "a `kgen.call_indirect`'s `param_decls` is a `!kgen.generator`".to_string()
+        })?;
         export_generator(ctx, self.params, &generator).map_err(|error| error.disp(ctx).to_string())
     }
 
@@ -286,7 +282,7 @@ impl Instantiation<'_, '_, '_, '_> {
     ) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let callee_type = callee.get_type(ctx);
-        if is_generator(ctx, callee_type) || self.copies_callable(callee) {
+        if isa::<GeneratorType>(ctx, callee_type) || self.copies_callable(callee) {
             self.refuse(
                 Construct::CallIndirect,
                 "a `kgen.call_indirect` through a function value no constant or closure of \
@@ -374,12 +370,6 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 }
 
-/// Whether `ty` is a `!kgen.generator`, a generic function's value, which
-/// has no run-time value.
-fn is_generator(ctx: &Context, ty: TypeHandle) -> bool {
-    ty.deref(ctx).downcast_ref::<GeneratorType>().is_some()
-}
-
 /// The ops using a generic allocation: its stores, its loads, and its
 /// lifetime markers.
 struct AllocationUses {
@@ -394,12 +384,9 @@ struct AllocationUses {
 /// any other value.
 fn generic_allocation(ctx: &Context, allocation: Value) -> Option<AllocationUses> {
     defined_by::<StackAllocationOp>(ctx, allocation)?;
-    let element = allocation
-        .get_type(ctx)
-        .deref(ctx)
-        .downcast_ref::<PointerType>()
-        .map(|pointer| pointer.element)?;
-    if !is_generator(ctx, element) {
+    let element =
+        dyn_cast::<PointerType>(ctx, allocation.get_type(ctx)).map(|pointer| pointer.element)?;
+    if !isa::<GeneratorType>(ctx, element) {
         return None;
     }
     let mut uses = AllocationUses {
@@ -443,7 +430,7 @@ fn unread_generic_values(ctx: &Context, instance: Ptr<Operation>) -> Vec<Ptr<Ope
                 && !operation.has_use()
                 && operation
                     .results()
-                    .all(|result| is_generator(ctx, result.get_type(ctx)))
+                    .all(|result| isa::<GeneratorType>(ctx, result.get_type(ctx)))
         })
         .collect()
 }

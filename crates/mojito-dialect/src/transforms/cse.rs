@@ -51,7 +51,7 @@ use crate::lit::ops::TryOp;
 use crate::lit::types::RefType;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
-use crate::types::read;
+use crate::types::isa;
 
 /// The pass's name, MLIR's.
 pub const PASS_NAME: &str = "cse";
@@ -197,7 +197,7 @@ impl Table<'_> {
             return Ok(false);
         }
         let ty = op.get_result(0).get_type(ctx);
-        Ok(read::<RefType>(ctx, ty).is_some() || self.types.copy_is_identity(ctx, ty)?)
+        Ok(isa::<RefType>(ctx, ty) || self.types.copy_is_identity(ctx, ty)?)
     }
 
     /// What `op` may do to memory.

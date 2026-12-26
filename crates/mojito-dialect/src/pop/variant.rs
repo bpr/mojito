@@ -29,7 +29,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, is_parametric, set_gep_index};
 use crate::kgen::types::{PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, VariantType};
 use crate::pop::memory::accessible_as;
-use crate::types::read;
+use crate::types::dyn_cast;
 use mojito_ir::effects::Effects;
 
 /// `pop.variant.bitcast`: the `!kgen.pointer` to alternative `index`'s
@@ -85,7 +85,8 @@ impl Verify for VariantBitcastOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let alternatives = variant_operand(self, ctx, "pop.variant_bitcast")?;
         let result = self.result_type(ctx);
-        let Some(payload) = read::<PointerType>(ctx, result).map(|pointer| pointer.element) else {
+        let Some(payload) = dyn_cast::<PointerType>(ctx, result).map(|pointer| pointer.element)
+        else {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.variant_bitcast` yields a `!kgen.pointer`, not {}",
@@ -165,11 +166,11 @@ impl Verify for VariantDiscrGepOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         variant_operand(self, ctx, "pop.variant_discr_gep")?;
         let result = self.result_type(ctx);
-        let unsigned_scalar = read::<PointerType>(ctx, result)
-            .and_then(|pointer| read::<SimdType>(ctx, pointer.element))
-            .is_some_and(|SimdType { width, dtype }| {
-                width == SimdWidthSlot::Known(1)
-                    && match dtype {
+        let unsigned_scalar = dyn_cast::<PointerType>(ctx, result)
+            .and_then(|pointer| dyn_cast::<SimdType>(ctx, pointer.element))
+            .is_some_and(|simd| {
+                simd.width == SimdWidthSlot::Known(1)
+                    && match &simd.dtype {
                         SimdDtypeSlot::Known(dtype) => dtype.0.is_unsigned(),
                         SimdDtypeSlot::Expr(_) => true,
                         SimdDtypeSlot::Address => false,
@@ -190,10 +191,10 @@ impl Verify for VariantDiscrGepOp {
 /// (V1, D1).
 fn variant_operand(op: &dyn Op, ctx: &Context, name: &str) -> Result<Vec<TypeHandle>> {
     let operand = op.get_operation().deref(ctx).get_operand(0).get_type(ctx);
-    match read::<PointerType>(ctx, operand)
-        .and_then(|pointer| read::<VariantType>(ctx, pointer.element))
+    match dyn_cast::<PointerType>(ctx, operand)
+        .and_then(|pointer| dyn_cast::<VariantType>(ctx, pointer.element))
     {
-        Some(VariantType(alternatives)) => Ok(alternatives),
+        Some(variant) => Ok(variant.0.clone()),
         None => verify_err!(
             op.loc(ctx),
             "`{name}` expects a `!kgen.pointer` to a `!kgen.variant`, not {}",

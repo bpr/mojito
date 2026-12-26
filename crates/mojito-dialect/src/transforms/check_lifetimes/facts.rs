@@ -637,7 +637,7 @@ impl<'a> Body<'a> {
         else {
             return Ok(None);
         };
-        if !passed_by_address(ctx, value, self.reader.types, self.reader.adaptor)? {
+        if !passed_by_address(ctx, value, self.reader.adaptor) {
             return Ok(None);
         }
         self.made(make).map(Some)
@@ -951,7 +951,7 @@ impl<'a> Body<'a> {
             && let Some(make) = receiver
                 .defining_op()
                 .and_then(|make| Operation::get_op::<RefMakeOp>(make, ctx))
-            && passed_by_address(ctx, receiver, self.reader.types, self.reader.adaptor)?
+            && passed_by_address(ctx, receiver, self.reader.adaptor)
         {
             // A `deinit`-receiver call consumes its receiver place, as
             // upstream's call consumes its `DeinitMem` operand, and one

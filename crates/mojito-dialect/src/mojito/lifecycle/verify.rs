@@ -33,7 +33,7 @@ use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
 use crate::transforms::callees::deinit_receiver;
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// The lifecycle op `op` names the member the declaration of its value's
 /// type records, and none where it records none, and one ending a value of a
@@ -250,8 +250,10 @@ fn payload(ctx: &Context, op: Ptr<Operation>, variant: TypeHandle) -> Option<Typ
     let GepIndex::Known(index) = gep_index(ctx, op)? else {
         return None;
     };
-    let VariantType(alternatives) = read(ctx, variant)?;
-    alternatives.get(usize::try_from(index).ok()?).copied()
+    dyn_cast::<VariantType>(ctx, variant)?
+        .0
+        .get(usize::try_from(index).ok()?)
+        .copied()
 }
 
 /// Whether `op` is beneath a `kgen.func`, where a copy that runs code names

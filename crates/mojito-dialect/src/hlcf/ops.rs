@@ -46,7 +46,7 @@ use crate::kgen::ops::{
 };
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{PayloadDtype, export_pair, import_type, read};
+use crate::types::{PayloadDtype, dyn_cast, export_pair, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a loop's, a `break`'s, a `continue`'s, a `lit.try`'s, or
@@ -136,7 +136,7 @@ pub fn set_label(ctx: &Context, op: Ptr<Operation>, label: Option<String>) {
 
 /// Whether `ty` is upstream's `BoolScalar`, `!kgen.scalar<bool>`.
 pub fn is_bool_scalar(ctx: &Context, ty: TypeHandle) -> bool {
-    read::<SimdType>(ctx, ty).is_some_and(|simd| {
+    dyn_cast::<SimdType>(ctx, ty).is_some_and(|simd| {
         simd.width == SimdWidthSlot::Known(1)
             && simd.dtype == SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool))
     })
@@ -892,7 +892,7 @@ impl Verify for ReturnOp {
         if returned.is_empty()
             && let Some(result) = results
                 .iter()
-                .find(|result| read::<NoneType>(ctx, **result).is_none())
+                .find(|result| !isa::<NoneType>(ctx, **result))
         {
             return verify_err!(
                 self.loc(ctx),

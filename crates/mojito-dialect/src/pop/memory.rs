@@ -56,7 +56,7 @@ use crate::kgen::constant::{
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
-use crate::types::{PayloadTyArg, export_pair, import_type, read};
+use crate::types::{PayloadTyArg, dyn_cast, export_pair, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -146,7 +146,7 @@ impl Verify for StackAllocationOp {
             }
         }
         let result = self.result_type(ctx);
-        if read::<PointerType>(ctx, result).is_none() {
+        if !isa::<PointerType>(ctx, result) {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.stack_allocation` yields a `!kgen.pointer`, not {}",
@@ -424,8 +424,8 @@ impl Verify for ArrayGepOp {
         let array = op.get_operand(0).get_type(ctx);
         let index = op.get_operand(1).get_type(ctx);
         drop(op);
-        let Some(element) = read::<PointerType>(ctx, array)
-            .and_then(|pointer| read::<ArrayType>(ctx, pointer.element))
+        let Some(element) = dyn_cast::<PointerType>(ctx, array)
+            .and_then(|pointer| dyn_cast::<ArrayType>(ctx, pointer.element))
             .map(|array| array.element)
         else {
             return verify_err!(
@@ -444,7 +444,7 @@ impl Verify for ArrayGepOp {
             );
         }
         let result = self.result_type(ctx);
-        if read::<PointerType>(ctx, result)
+        if dyn_cast::<PointerType>(ctx, result)
             .is_none_or(|pointer| !accessible_as(ctx, pointer.element, element))
         {
             return verify_err!(
@@ -499,7 +499,7 @@ impl Verify for PointerBitcastOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let input = self.get_operand(ctx).get_type(ctx);
         let output = self.result_type(ctx);
-        if read::<PointerType>(ctx, input).is_some() && read::<PointerType>(ctx, output).is_some() {
+        if isa::<PointerType>(ctx, input) && isa::<PointerType>(ctx, output) {
             return Ok(());
         }
         let (Some(from), Some(to)) = (pointer_struct(ctx, input), pointer_struct(ctx, output))
@@ -567,7 +567,8 @@ impl GlobalConstantOp {
     /// The value attribute standing for `value` on a `pop.global_constant`
     /// yielding `result`: typed as the element its result addresses.
     pub fn import_value(ctx: &Context, value: &Const, result: TypeHandle) -> Result<Constant> {
-        let element = read::<PointerType>(ctx, result).map_or(result, |pointer| pointer.element);
+        let element =
+            dyn_cast::<PointerType>(ctx, result).map_or(result, |pointer| pointer.element);
         import_constant(ctx, value, element)
     }
 
@@ -609,7 +610,7 @@ impl Verify for GlobalConstantOp {
             );
         };
         let result = self.result_type(ctx);
-        let Some(pointer) = read::<PointerType>(ctx, result) else {
+        let Some(pointer) = dyn_cast::<PointerType>(ctx, result) else {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.global_constant` yields a `!kgen.pointer`, not {}",
@@ -632,9 +633,9 @@ impl Verify for GlobalConstantOp {
 /// The element an address of type `ty` addresses: a `!kgen.pointer`'s, a
 /// `!lit.ref`'s referent, or a `Pointer`'s pointee.
 pub fn address_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    read::<PointerType>(ctx, ty)
+    dyn_cast::<PointerType>(ctx, ty)
         .map(|pointer| pointer.element)
-        .or_else(|| read::<RefType>(ctx, ty).map(|reference| reference.referent))
+        .or_else(|| dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent))
         .or_else(|| pointer_struct(ctx, ty).map(|pointer| pointer.element))
 }
 
@@ -647,7 +648,7 @@ pub struct PointerStruct {
 /// The parts of `ty` when it is a `Pointer` application, its provenance
 /// spelled or erased, as `TyKind::pointer_layout` reads one.
 pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
-    let pointer = read::<StructType>(ctx, ty)?;
+    let pointer = dyn_cast::<StructType>(ctx, ty)?;
     if pointer.symbol != LangItem::Pointer.linked() {
         return None;
     }

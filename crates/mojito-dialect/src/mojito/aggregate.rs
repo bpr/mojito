@@ -39,7 +39,7 @@ use crate::kgen::call::verify::verify_closure;
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, PointerType, StructType};
 use crate::lit::types::{RefType, StructType as NominalStructType};
-use crate::types::read;
+use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of the constant form of a `kgen.struct_extract`'s, a
@@ -94,7 +94,7 @@ impl FieldGetOp {
 #[op_interface_impl]
 impl MemoryEffectsInterface for FieldGetOp {
     fn effects(&self, ctx: &Context) -> Effects {
-        if read::<RefType>(ctx, self.get_operand(ctx).get_type(ctx)).is_some() {
+        if isa::<RefType>(ctx, self.get_operand(ctx).get_type(ctx)) {
             Effects::READS
         } else {
             Effects::PURE
@@ -149,10 +149,11 @@ impl Verify for FieldGetOp {
             return verify_err!(self.loc(ctx), "`mojito.field_get` carries its `field`");
         }
         let base = self.get_operand(ctx).get_type(ctx);
-        let read_struct = read::<RefType>(ctx, base).map_or(base, |reference| reference.referent);
-        let structured = read::<NominalStructType>(ctx, read_struct).is_some()
-            || read::<StructType>(ctx, read_struct).is_some()
-            || read::<ParamType>(ctx, read_struct).is_some();
+        let read_struct =
+            dyn_cast::<RefType>(ctx, base).map_or(base, |reference| reference.referent);
+        let structured = isa::<NominalStructType>(ctx, read_struct)
+            || isa::<StructType>(ctx, read_struct)
+            || isa::<ParamType>(ctx, read_struct);
         if !structured {
             return verify_err!(
                 self.loc(ctx),
@@ -230,7 +231,7 @@ impl Verify for ClosureMakeOp {
             return verify_err!(self.loc(ctx), "`mojito.closure_make` carries its `callee`");
         };
         let result = self.result_type(ctx);
-        if read::<FuncType>(ctx, result).is_none() && read::<GeneratorType>(ctx, result).is_none() {
+        if !isa::<FuncType>(ctx, result) && !isa::<GeneratorType>(ctx, result) {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.closure_make` yields a `!kgen.func` or a `!kgen.generator`, not {}",
@@ -239,7 +240,7 @@ impl Verify for ClosureMakeOp {
         }
         for (index, captured) in self.get_operation().deref(ctx).operands().enumerate() {
             let ty = captured.get_type(ctx);
-            if read::<PointerType>(ctx, ty).is_none() && read::<RefType>(ctx, ty).is_none() {
+            if !isa::<PointerType>(ctx, ty) && !isa::<RefType>(ctx, ty) {
                 return verify_err!(
                     self.loc(ctx),
                     "`mojito.closure_make`'s capture {index} is a {}, not an address",

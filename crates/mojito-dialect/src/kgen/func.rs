@@ -51,7 +51,7 @@ use crate::kgen::param::{PayloadBinder, export_key, import_key};
 use crate::lit::origin::{binder_slot, export_origin_type, origin_type};
 use crate::lit::signature::FnOriginMetadata;
 use crate::lit::types::{OriginSetType, OriginType, TraitType};
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -260,8 +260,7 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
 /// The function type `func` stands for, its expressions into `params`.
 pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Result<FuncTy> {
     let (inputs, results) = {
-        let values = func.values.deref(ctx);
-        let Some(values) = values.downcast_ref::<FunctionType>() else {
+        let Some(values) = dyn_cast::<FunctionType>(ctx, func.values) else {
             return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
         };
         (values.arg_types(), values.res_types())
@@ -594,12 +593,7 @@ pub fn export_generator_kind(
     generator: &GeneratorType,
 ) -> Result<TyKind> {
     let decls = export_generator(ctx, params, generator)?;
-    let body = generator
-        .body
-        .deref(ctx)
-        .downcast_ref::<FuncType>()
-        .cloned();
-    Ok(match body {
+    Ok(match dyn_cast::<FuncType>(ctx, generator.body) {
         Some(func) => TyKind::GenericFunc(Box::new(mojito_types::types::GenericFuncTy {
             decls,
             func: export_func(ctx, params, &func)?,
@@ -662,8 +656,7 @@ fn export_decl(
             trait_param,
             callable_bound,
         } => {
-            let Some(TraitType(bounds)) = input.deref(ctx).downcast_ref::<TraitType>().cloned()
-            else {
+            let Some(bounds) = dyn_cast::<TraitType>(ctx, input) else {
                 return refused();
             };
             let default = match &pog.default {
@@ -674,7 +667,7 @@ fn export_decl(
             ParamDecl::Type {
                 id: id(owner, *slot)?,
                 name,
-                bounds,
+                bounds: bounds.0.clone(),
                 trait_param: match trait_param {
                     OptionalBinder::Absent => None,
                     OptionalBinder::Some(binder) => Some(binder.reference()?),
@@ -732,11 +725,9 @@ fn export_decl(
             {
                 return refused();
             }
-            let input_ty = input.deref(ctx);
-            let mutability = if input_ty.is::<OriginSetType>() {
+            let mutability = if isa::<OriginSetType>(ctx, input) {
                 OriginMutability::Set
-            } else if input_ty.is::<OriginType>() {
-                drop(input_ty);
+            } else if isa::<OriginType>(ctx, input) {
                 match export_origin_type(ctx, params, input)? {
                     LitOriginMut::Known(mutable) => OriginMutability::Fixed(mutable),
                     LitOriginMut::Expr(read) => match Mutability::of_mut_argument(&read) {

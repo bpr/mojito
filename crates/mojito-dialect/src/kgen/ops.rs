@@ -18,6 +18,8 @@
 //! ([`FunctionLikeInterface`]), whose verifier checks every control-flow
 //! edge of its body ([`crate::hlcf::interfaces::verify_control_flow`]).
 
+use std::cell::Ref;
+
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{IntegerAttr, StringAttr, TypeAttr};
 use pliron::builtin::op_interfaces::{
@@ -56,7 +58,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
     ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
-use crate::types::{ExportContext, export_type};
+use crate::types::{ExportContext, dyn_cast, export_type};
 
 pliron::dict_key!(
     /// The key of a generator's `!kgen.generator` signature.
@@ -136,11 +138,7 @@ impl GeneratorOp {
 impl FunctionLikeInterface for GeneratorOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         function_type(ctx, self.get_operation())
-            .and_then(|ty| {
-                ty.deref(ctx)
-                    .downcast_ref::<FunctionType>()
-                    .map(FunctionType::res_types)
-            })
+            .and_then(|ty| dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.res_types()))
             .unwrap_or_default()
     }
 }
@@ -320,11 +318,7 @@ impl FuncOp {
 impl FunctionLikeInterface for FuncOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         body_function_type(ctx, self.get_operation())
-            .and_then(|ty| {
-                ty.deref(ctx)
-                    .downcast_ref::<FunctionType>()
-                    .map(FunctionType::res_types)
-            })
+            .and_then(|ty| dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.res_types()))
             .unwrap_or_default()
     }
 }
@@ -338,24 +332,14 @@ impl Verify for FuncOp {
             return verify_err!(self.loc(ctx), "a `kgen.func` sits in a `builtin.module`");
         }
         let signature = Signature::of(ctx, operation)?;
-        let generator = signature
-            .func_type_generator
-            .deref(ctx)
-            .downcast_ref::<GeneratorType>()
-            .cloned();
+        let generator = dyn_cast::<GeneratorType>(ctx, signature.func_type_generator);
         let concrete = generator.filter(|generator| {
             generator.inputs.is_empty()
                 && generator.decls.is_empty()
                 && generator.params.pogs.is_empty()
                 && generator.params.body_constraints.is_empty()
         });
-        let func = concrete.and_then(|generator| {
-            generator
-                .body
-                .deref(ctx)
-                .downcast_ref::<FuncType>()
-                .cloned()
-        });
+        let func = concrete.and_then(|generator| dyn_cast::<FuncType>(ctx, generator.body));
         let Some(func) = func else {
             return verify_err!(
                 self.loc(ctx),
@@ -521,7 +505,10 @@ pub fn concrete_signature(
     let (mut conventions, effects) = match declared {
         Some(declared) => {
             let func = signature_func(ctx, declared)?;
-            (func.metadata.conventions, func.metadata.effects)
+            (
+                func.metadata.conventions.clone(),
+                func.metadata.effects.clone(),
+            )
         }
         None => (
             Vec::new(),
@@ -572,12 +559,9 @@ pub fn concrete_signature(
 }
 
 /// The `!kgen.func` body of the `!kgen.generator` `signature`.
-pub fn signature_func(ctx: &Context, signature: TypeHandle) -> Result<FuncType> {
-    let body = signature
-        .deref(ctx)
-        .downcast_ref::<GeneratorType>()
-        .map(|generator| generator.body);
-    let func = body.and_then(|body| body.deref(ctx).downcast_ref::<FuncType>().cloned());
+pub fn signature_func(ctx: &Context, signature: TypeHandle) -> Result<Ref<'_, FuncType>> {
+    let func = dyn_cast::<GeneratorType>(ctx, signature)
+        .and_then(|generator| dyn_cast::<FuncType>(ctx, generator.body));
     func.map_or_else(
         || {
             verify_err!(
@@ -591,9 +575,7 @@ pub fn signature_func(ctx: &Context, signature: TypeHandle) -> Result<FuncType> 
 
 /// The inputs of the `builtin.function` `ty`.
 fn function_inputs(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
-    ty.deref(ctx)
-        .downcast_ref::<FunctionType>()
-        .map(FunctionType::arg_types)
+    dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.arg_types())
 }
 
 /// Check the slots a generator and an extern generator share, and return
@@ -650,12 +632,7 @@ fn verify_signed_body(
             arguments.len()
         );
     }
-    let results = |function: TypeHandle| {
-        function
-            .deref(ctx)
-            .downcast_ref::<FunctionType>()
-            .map(FunctionType::res_types)
-    };
+    let results = |function| dyn_cast::<FunctionType>(ctx, function).map(|ty| ty.res_types());
     if results(func.values) != function_type(ctx, operation).and_then(results) {
         return verify_err!(
             generator.loc(ctx),

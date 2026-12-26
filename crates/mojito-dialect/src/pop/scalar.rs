@@ -68,7 +68,7 @@ use crate::kgen::types::{
 };
 use crate::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use crate::pop::memory::pointer_struct;
-use crate::types::{ExportContext, PayloadDtype, export_type, import_type, read};
+use crate::types::{ExportContext, PayloadDtype, dyn_cast, export_type, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a compare's predicate ([`CmpPredAttr`], or
@@ -160,13 +160,13 @@ pub enum Lanes {
 
 /// The width and lanes of `ty` when it is a `!kgen.simd`.
 pub fn simd_lanes(ctx: &Context, ty: TypeHandle) -> Option<(SimdWidthSlot, Lanes)> {
-    read::<SimdType>(ctx, ty).map(|simd| {
+    dyn_cast::<SimdType>(ctx, ty).map(|simd| {
         let lanes = match simd.dtype {
             SimdDtypeSlot::Known(PayloadDtype(dtype)) => Lanes::Known(dtype),
             SimdDtypeSlot::Address => Lanes::Address,
             SimdDtypeSlot::Expr(_) => Lanes::Unbound,
         };
-        (simd.width, lanes)
+        (simd.width.clone(), lanes)
     })
 }
 
@@ -668,7 +668,7 @@ fn verify_string_address(op: StringAddressOp, ctx: &Context) -> Result<()> {
         );
     }
     let result = op.result_type(ctx);
-    let element = read::<PointerType>(ctx, result)
+    let element = dyn_cast::<PointerType>(ctx, result)
         .map(|pointer| pointer.element)
         .or_else(|| pointer_struct(ctx, result).map(|pointer| pointer.element));
     let byte = element
@@ -720,7 +720,7 @@ fn verify_dtype_from_ui8(op: DTypeFromUi8Op, ctx: &Context) -> Result<()> {
 /// (PI1).
 fn verify_pointer_to_index(op: PointerToIndexOp, ctx: &Context) -> Result<()> {
     let input = op.get_operand(ctx).get_type(ctx);
-    if read::<PointerType>(ctx, input).is_none() {
+    if !isa::<PointerType>(ctx, input) {
         return verify_err!(
             op.loc(ctx),
             "`pop.pointer_to_index` reads a `!kgen.pointer`, not {}",
@@ -745,7 +745,7 @@ fn verify_offset(op: OffsetOp, ctx: &Context) -> Result<()> {
     let pointer = operation.get_operand(0).get_type(ctx);
     let index = operation.get_operand(1).get_type(ctx);
     drop(operation);
-    if read::<PointerType>(ctx, pointer).is_none() {
+    if !isa::<PointerType>(ctx, pointer) {
         return verify_err!(
             op.loc(ctx),
             "`pop.offset` moves a `!kgen.pointer`, not {}",

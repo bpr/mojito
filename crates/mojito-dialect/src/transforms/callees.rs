@@ -43,7 +43,6 @@ use crate::mojito::call::{CallMethodOp, OptionalConvention};
 use crate::mojito::memory::passes_address_at;
 use crate::package::Removals;
 use crate::transforms::callee_reads::followed_callees;
-use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, which reads a function's declaration
@@ -341,17 +340,8 @@ pub(crate) fn deinit_receiver(
 
 /// Whether the calls reading `value` pass it by address: some call reads it,
 /// and each passes the address of the value its parameter takes.
-///
-/// # Errors
-///
-/// A type `types` cannot export.
-pub(crate) fn passed_by_address(
-    ctx: &Context,
-    value: Value,
-    types: &TrivialTypes,
-    adaptor: &FoldAdaptor<'_>,
-) -> Result<bool> {
-    let ty = types.export(ctx, value.get_type(ctx))?;
+pub(crate) fn passed_by_address(ctx: &Context, value: Value, adaptor: &FoldAdaptor<'_>) -> bool {
+    let ty = value.get_type(ctx);
     let mut called = false;
     for using in value.uses(ctx) {
         let op = using.user_op();
@@ -361,11 +351,11 @@ pub(crate) fn passed_by_address(
         }
         called = true;
         let index = using.find_index(ctx);
-        if !passes_address_at(ctx, op, index, &ty, adaptor) {
-            return Ok(false);
+        if !passes_address_at(ctx, op, index, ty, adaptor) {
+            return false;
         }
     }
-    Ok(called)
+    called
 }
 
 /// The signature of the requirement `witness` names, its trait's

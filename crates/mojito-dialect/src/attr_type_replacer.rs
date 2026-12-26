@@ -57,7 +57,7 @@ use crate::mojito::slot::{PlaceAttr, VarStoreAttr};
 use crate::pop::memory::index_attr;
 use crate::rewriter::region_blocks;
 use crate::types::{
-    ExportContext, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type, read,
+    ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_ty_args, import_type,
 };
 
 /// What a replacement makes of each kind of part, an error where it cannot
@@ -623,7 +623,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         if !R::REPLACES_CONTRACTS {
             return Ok(handle);
         }
-        let Some(generator) = read::<GeneratorType>(ctx, handle) else {
+        let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
             return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
         };
         let decls = export_generator(ctx, self.params, &generator)?;

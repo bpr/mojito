@@ -26,7 +26,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
 use crate::pop::memory::accessible_as;
-use crate::types::read;
+use crate::types::{dyn_cast, isa};
 use mojito_ir::effects::Effects;
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.
@@ -79,15 +79,15 @@ impl Verify for RefToPointerOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let reference = self.get_operand(ctx).get_type(ctx);
         let pointer = self.result_type(ctx);
-        if read::<RefType>(ctx, reference).is_none() {
+        if !isa::<RefType>(ctx, reference) {
             return verify_err!(
                 self.loc(ctx),
                 "`lit.ref_to_pointer` takes a `!lit.ref`, not {}",
                 reference.disp(ctx)
             );
         }
-        let as_pointer = read::<RefType>(ctx, reference).map(|reference| {
-            PointerType::get(ctx, reference.referent, reference.address_space).to_handle()
+        let as_pointer = dyn_cast::<RefType>(ctx, reference).map(|reference| {
+            PointerType::get(ctx, reference.referent, reference.address_space.clone()).to_handle()
         });
         if !as_pointer.is_some_and(|as_pointer| accessible_as(ctx, pointer, as_pointer)) {
             return verify_err!(
@@ -105,7 +105,8 @@ impl Verify for RefToPointerOp {
 /// is: its referent in its address space (upstream's
 /// `RefType::getAsPointerType`).
 pub fn is_reference_pointer(ctx: &Context, reference: TypeHandle, pointer: TypeHandle) -> bool {
-    read::<RefType>(ctx, reference).is_some_and(|reference| {
-        PointerType::get(ctx, reference.referent, reference.address_space).to_handle() == pointer
+    dyn_cast::<RefType>(ctx, reference).is_some_and(|reference| {
+        PointerType::get(ctx, reference.referent, reference.address_space.clone()).to_handle()
+            == pointer
     })
 }

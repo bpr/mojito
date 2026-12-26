@@ -24,6 +24,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use crate::hlcf::ops::new_op;
+use crate::types::dyn_cast;
 
 pliron::dict_key!(
     /// The key of a `mojito.trap_if`'s category, the `i32` the runtime's
@@ -73,11 +74,7 @@ impl TrapIfOp {
 impl Verify for TrapIfOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let condition = self.get_operand(ctx).get_type(ctx);
-        if condition
-            .deref(ctx)
-            .downcast_ref::<IntegerType>()
-            .is_none_or(|ty| ty.width() != 1)
-        {
+        if dyn_cast::<IntegerType>(ctx, condition).is_none_or(|ty| ty.width() != 1) {
             return verify_err!(self.loc(ctx), "`mojito.trap_if` expected an `i1` condition");
         }
         if self

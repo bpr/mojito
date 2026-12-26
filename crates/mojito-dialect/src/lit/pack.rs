@@ -24,7 +24,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::lit::types::RefPackType;
 use crate::mojito::slot::referent;
-use crate::types::read;
+use crate::types::isa;
 
 /// `lit.ref.pack.create`: the reference pack of its operands, one
 /// reference per element, in order.
@@ -88,7 +88,7 @@ impl Verify for RefPackConcatOp {
         }
         for (index, operand) in op.deref(ctx).operands().enumerate() {
             let ty = operand.get_type(ctx);
-            if read::<RefPackType>(ctx, ty).is_none() {
+            if !isa::<RefPackType>(ctx, ty) {
                 return verify_err!(
                     self.loc(ctx),
                     "`lit.ref_pack_concat` concatenates reference packs, and its operand \
@@ -104,7 +104,7 @@ impl Verify for RefPackConcatOp {
 /// `op`'s one result is a `!lit.ref_pack`.
 fn verify_pack_result(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     let result = op.deref(ctx).get_result(0).get_type(ctx);
-    if read::<RefPackType>(ctx, result).is_none() {
+    if !isa::<RefPackType>(ctx, result) {
         return verify_err!(
             op.deref(ctx).loc(),
             "`{}` builds a reference pack, not a {}",

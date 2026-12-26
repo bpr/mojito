@@ -63,7 +63,7 @@ use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::accessible_as;
-use crate::types::{ExportContext, export_type, import_type, read};
+use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 /// The elements of a literal struct type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl LiteralStruct {
         };
         match self {
             Self::Struct(_) => accessible_as(ctx, found, *element),
-            Self::RefPack(_) => read::<RefType>(ctx, found)
+            Self::RefPack(_) => dyn_cast::<RefType>(ctx, found)
                 .is_some_and(|reference| accessible_as(ctx, reference.referent, *element)),
         }
     }
@@ -99,9 +99,12 @@ impl LiteralStruct {
 
 /// The elements of `ty` when it is a literal struct.
 pub fn literal_struct(ctx: &Context, ty: TypeHandle) -> Option<LiteralStruct> {
-    read::<StructType>(ctx, ty)
-        .map(|StructType(elements)| LiteralStruct::Struct(elements))
-        .or_else(|| read::<RefPackType>(ctx, ty).map(|pack| LiteralStruct::RefPack(pack.elements)))
+    dyn_cast::<StructType>(ctx, ty)
+        .map(|literal| LiteralStruct::Struct(literal.0.clone()))
+        .or_else(|| {
+            dyn_cast::<RefPackType>(ctx, ty)
+                .map(|pack| LiteralStruct::RefPack(pack.elements.clone()))
+        })
 }
 
 /// `kgen.struct.create`: a struct of its result type from one value per
@@ -198,7 +201,7 @@ impl Verify for StructCreateOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let result = self.result_type(ctx);
         let Some(literal) = literal_struct(ctx, result) else {
-            if read::<NominalStructType>(ctx, result).is_some() {
+            if isa::<NominalStructType>(ctx, result) {
                 return Ok(());
             }
             return verify_err!(
@@ -490,9 +493,9 @@ impl Verify for StructLoadIndirectOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let pack = self.get_operand(ctx).get_type(ctx);
         let result = self.result_type(ctx);
-        let (Some(StructType(pointers)), Some(StructType(loaded))) = (
-            read::<StructType>(ctx, pack),
-            read::<StructType>(ctx, result),
+        let (Some(pointers), Some(loaded)) = (
+            dyn_cast::<StructType>(ctx, pack),
+            dyn_cast::<StructType>(ctx, result),
         ) else {
             return verify_err!(
                 self.loc(ctx),
@@ -501,12 +504,13 @@ impl Verify for StructLoadIndirectOp {
                 result.disp(ctx)
             );
         };
-        if is_open(ctx, &pointers) {
+        let (StructType(pointers), StructType(loaded)) = (&*pointers, &*loaded);
+        if is_open(ctx, pointers) {
             return Ok(());
         }
         let Some(pointees) = pointers
             .iter()
-            .map(|pointer| read::<PointerType>(ctx, *pointer).map(|pointer| pointer.element))
+            .map(|pointer| dyn_cast::<PointerType>(ctx, *pointer).map(|pointer| pointer.element))
             .collect::<Option<Vec<_>>>()
         else {
             return verify_err!(
@@ -518,7 +522,7 @@ impl Verify for StructLoadIndirectOp {
         let agree = pointees.len() == loaded.len()
             && pointees
                 .iter()
-                .zip(&loaded)
+                .zip(loaded)
                 .all(|(pointee, found)| accessible_as(ctx, *found, *pointee));
         if !agree {
             return verify_err!(
@@ -613,7 +617,7 @@ fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
 
 /// Whether `ty` is upstream's `index`, or the `Int` struct.
 fn is_index(ctx: &Context, ty: TypeHandle) -> Result<bool> {
-    Ok(ty.deref(ctx).is::<IndexType>() || ty == import_type(ctx, &Ty::int())?)
+    Ok(isa::<IndexType>(ctx, ty) || ty == import_type(ctx, &Ty::int())?)
 }
 
 /// The field types of `structure`, in order.
@@ -631,7 +635,7 @@ fn struct_fields(ctx: &Context, structure: StructDeclOp) -> Vec<TypeHandle> {
 /// itself included.
 fn nominal_creations(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<StructCreateOp>) {
     if let Some(create) = Operation::get_op::<StructCreateOp>(op, ctx)
-        && read::<NominalStructType>(ctx, create.result_type(ctx)).is_some()
+        && isa::<NominalStructType>(ctx, create.result_type(ctx))
     {
         out.push(create);
     }

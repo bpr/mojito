@@ -8,6 +8,11 @@
 //! spellings and decorations. Export rebuilds each node raw through
 //! [`Ty::new`] and folds nothing.
 //!
+//! A reader asks a handle what it is with [`dyn_cast`] and [`isa`], as
+//! upstream reads an `mlir::Type`, and matches on a parameter or an origin
+//! by its key's `get`. [`export_type`] is for the readers whose rules still
+//! take a [`Ty`].
+//!
 //! | `TyKind` | Pliron type |
 //! |---|---|
 //! | `Struct` | `lit.struct` |
@@ -34,7 +39,7 @@
 //! An `Overload` has no type: upstream resolves an overload set at its
 //! reference, so import refuses one by name.
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 
 use pliron::builtin::types::{IntegerType, Signedness};
 
@@ -249,6 +254,18 @@ pub fn export_type(ctx: &Context, params: &ExportContext, handle: TypeHandle) ->
     Ok(exported)
 }
 
+/// `handle` as a `T`, when it is one: upstream's `dyn_cast<T>`.
+///
+/// The type is borrowed from the context, not copied.
+pub fn dyn_cast<T: Type>(ctx: &Context, handle: TypeHandle) -> Option<Ref<'_, T>> {
+    Ref::filter_map(handle.deref(ctx), <dyn Type>::downcast_ref::<T>).ok()
+}
+
+/// Whether `handle` is a `T`: upstream's `isa<T>`.
+pub fn isa<T: Type>(ctx: &Context, handle: TypeHandle) -> bool {
+    handle.deref(ctx).is::<T>()
+}
+
 /// One argument of a struct type or an associated-type application
 /// ([`TyArg`]).
 #[format]
@@ -354,11 +371,6 @@ pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option
         .zip(export_type(ctx, &params, b).ok())
 }
 
-/// The `T` `handle` is, when it is one.
-pub(crate) fn read<T: Type + Clone>(ctx: &Context, handle: TypeHandle) -> Option<T> {
-    handle.deref(ctx).downcast_ref::<T>().cloned()
-}
-
 fn import_types(ctx: &Context, tys: &[Ty]) -> Result<Vec<TypeHandle>> {
     tys.iter().map(|ty| import_type(ctx, ty)).collect()
 }
@@ -382,7 +394,7 @@ fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Resu
     let key = |key: ParamKey| export_key(ctx, params, key);
     let kind = if let Some(dataless) = dataless_kind(ctx, handle) {
         dataless
-    } else if let Some(integer) = read::<IntegerType>(ctx, handle) {
+    } else if let Some(integer) = dyn_cast::<IntegerType>(ctx, handle) {
         match (integer.width(), integer.signedness()) {
             (1, Signedness::Signless) => TyKind::I1,
             (8, Signedness::Unsigned) => TyKind::Ui8,
@@ -393,55 +405,49 @@ fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Resu
                 );
             }
         }
-    } else if let Some(lit::StructType { symbol, args }) = read(ctx, handle) {
-        TyKind::Struct(SymbolRef::new(symbol), export_ty_args(ctx, params, &args)?)
-    } else if let Some(kgen::SimdType { width, dtype }) = read(ctx, handle) {
-        let width = match width {
-            kgen::SimdWidthSlot::Known(width) => SimdWidth::Known(width),
-            kgen::SimdWidthSlot::Expr(expr) => SimdWidth::Expr(key(expr)?),
+    } else if let Some(held) = dyn_cast::<lit::StructType>(ctx, handle) {
+        TyKind::Struct(
+            SymbolRef::new(held.symbol.clone()),
+            export_ty_args(ctx, params, &held.args)?,
+        )
+    } else if let Some(held) = dyn_cast::<kgen::SimdType>(ctx, handle) {
+        let width = match &held.width {
+            kgen::SimdWidthSlot::Known(width) => SimdWidth::Known(*width),
+            kgen::SimdWidthSlot::Expr(expr) => SimdWidth::Expr(key(*expr)?),
         };
-        match dtype {
+        match &held.dtype {
             kgen::SimdDtypeSlot::Known(dtype) => TyKind::KgenSimd {
                 dtype: SimdDtype::Known(dtype.0),
                 width,
             },
             kgen::SimdDtypeSlot::Expr(expr) => TyKind::KgenSimd {
-                dtype: SimdDtype::Expr(key(expr)?),
+                dtype: SimdDtype::Expr(key(*expr)?),
                 width,
             },
             kgen::SimdDtypeSlot::Address => TyKind::KgenAddressSimd { width },
         }
-    } else if let Some(kgen::PointerType {
-        element,
-        address_space,
-    }) = read(ctx, handle)
-    {
+    } else if let Some(held) = dyn_cast::<kgen::PointerType>(ctx, handle) {
         TyKind::KgenPointer {
-            element: ty(element)?,
-            address_space: address_space.export(ctx, params)?,
+            element: ty(held.element)?,
+            address_space: held.address_space.export(ctx, params)?,
         }
-    } else if let Some(lit::RefType {
-        referent,
-        origin,
-        address_space,
-    }) = read(ctx, handle)
-    {
-        let (origin, mutability) = origin.export(ctx, params)?;
+    } else if let Some(held) = dyn_cast::<lit::RefType>(ctx, handle) {
+        let (origin, mutability) = held.origin.export(ctx, params)?;
         TyKind::Ref(RefTy {
-            referent: ty(referent)?,
+            referent: ty(held.referent)?,
             origin,
             mutability,
-            address_space: address_space.export(ctx, params)?,
+            address_space: held.address_space.export(ctx, params)?,
         })
-    } else if let Some(lit::RefPackType { elements, origin }) = read(ctx, handle) {
-        let (origin, mutability) = origin.export(ctx, params)?;
+    } else if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, handle) {
+        let (origin, mutability) = held.origin.export(ctx, params)?;
         TyKind::LitRefPack {
-            elements: types(&elements)?,
+            elements: types(&held.elements)?,
             origin,
             mutability,
         }
-    } else if let Some(kgen::ParamType(body)) = read(ctx, handle) {
-        match body {
+    } else if let Some(held) = dyn_cast::<kgen::ParamType>(ctx, handle) {
+        match &held.0 {
             kgen::ParamTypeBody::Binder {
                 binder,
                 bounds,
@@ -449,54 +455,55 @@ fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Resu
                 trait_param,
             } => TyKind::Param {
                 binder: binder.reference()?,
-                bounds,
+                bounds: bounds.clone(),
                 callable_bound: callable_bound.map(ty).transpose()?,
                 trait_param: trait_param
+                    .as_ref()
                     .map(|binder| binder.reference().map(Box::new))
                     .transpose()?,
             },
             kgen::ParamTypeBody::SelfType => TyKind::SelfType,
             kgen::ParamTypeBody::Assoc { base, name, args } => TyKind::Assoc {
-                base: ty(base)?,
-                name,
-                args: export_ty_args(ctx, params, &args)?,
+                base: ty(*base)?,
+                name: name.clone(),
+                args: export_ty_args(ctx, params, args)?,
             },
             kgen::ParamTypeBody::Expr(expr) => {
-                TyKind::Dependent(DependentType::Parameter(key(expr)?))
+                TyKind::Dependent(DependentType::Parameter(key(*expr)?))
             }
         }
-    } else if let Some(pop::ArrayType { size, element }) = read(ctx, handle) {
+    } else if let Some(held) = dyn_cast::<pop::ArrayType>(ctx, handle) {
         TyKind::PopArray {
-            size: match size {
-                pop::ArraySizeSlot::Known(size) => ArraySize::Known(size),
-                pop::ArraySizeSlot::Expr(expr) => ArraySize::Expr(key(expr)?),
+            size: match &held.size {
+                pop::ArraySizeSlot::Known(size) => ArraySize::Known(*size),
+                pop::ArraySizeSlot::Expr(expr) => ArraySize::Expr(key(*expr)?),
             },
-            element: ty(element)?,
+            element: ty(held.element)?,
         }
-    } else if let Some(kgen::StructType(elements)) = read(ctx, handle) {
-        TyKind::Tuple(types(&elements)?)
-    } else if let Some(kgen::VariantType(alternatives)) = read(ctx, handle) {
-        TyKind::Variant(types(&alternatives)?)
-    } else if let Some(kgen::ParamListType(element)) = read(ctx, handle) {
-        TyKind::ParamList(ty(element)?)
-    } else if let Some(lit::TraitType(traits)) = read(ctx, handle) {
-        TyKind::Trait(traits)
-    } else if let Some(lit::MetaType(inner)) = read(ctx, handle) {
-        match read::<lit::TraitType>(ctx, inner) {
-            Some(lit::TraitType(traits)) => TyKind::AnyTrait(traits),
-            None => TyKind::AnyStruct(ty(inner)?),
+    } else if let Some(held) = dyn_cast::<kgen::StructType>(ctx, handle) {
+        TyKind::Tuple(types(&held.0)?)
+    } else if let Some(held) = dyn_cast::<kgen::VariantType>(ctx, handle) {
+        TyKind::Variant(types(&held.0)?)
+    } else if let Some(held) = dyn_cast::<kgen::ParamListType>(ctx, handle) {
+        TyKind::ParamList(ty(held.0)?)
+    } else if let Some(held) = dyn_cast::<lit::TraitType>(ctx, handle) {
+        TyKind::Trait(held.0.clone())
+    } else if let Some(held) = dyn_cast::<lit::MetaType>(ctx, handle) {
+        match dyn_cast::<lit::TraitType>(ctx, held.0) {
+            Some(traits) => TyKind::AnyTrait(traits.0.clone()),
+            None => TyKind::AnyStruct(ty(held.0)?),
         }
-    } else if read::<lit::OriginType>(ctx, handle).is_some() {
+    } else if isa::<lit::OriginType>(ctx, handle) {
         TyKind::LitOrigin(export_origin_type(ctx, params, handle)?)
-    } else if let Some(mojito::RuntimePackType(elements)) = read(ctx, handle) {
-        TyKind::RuntimePack(types(&elements)?)
-    } else if let Some(mojito::VariadicPackType(element)) = read(ctx, handle) {
-        TyKind::VariadicPack(ty(element)?)
-    } else if let Some(mojito::ComptimeListType(element)) = read(ctx, handle) {
-        TyKind::ComptimeList(ty(element)?)
-    } else if let Some(func) = read::<kgen::FuncType>(ctx, handle) {
+    } else if let Some(held) = dyn_cast::<mojito::RuntimePackType>(ctx, handle) {
+        TyKind::RuntimePack(types(&held.0)?)
+    } else if let Some(held) = dyn_cast::<mojito::VariadicPackType>(ctx, handle) {
+        TyKind::VariadicPack(ty(held.0)?)
+    } else if let Some(held) = dyn_cast::<mojito::ComptimeListType>(ctx, handle) {
+        TyKind::ComptimeList(ty(held.0)?)
+    } else if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, handle) {
         TyKind::Func(Box::new(export_func(ctx, params, &func)?))
-    } else if let Some(generator) = read::<kgen::GeneratorType>(ctx, handle) {
+    } else if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, handle) {
         export_generator_kind(ctx, params, &generator)?
     } else {
         return Err(input_error_noloc!(
@@ -539,7 +546,5 @@ fn dataless_kind(ctx: &Context, handle: TypeHandle) -> Option<TyKind> {
     })
 }
 
-/// A copy of the type `handle` names, when it is a `T`. The copy lets
-/// export recurse without holding the context's borrow.
 #[cfg(test)]
 mod tests;

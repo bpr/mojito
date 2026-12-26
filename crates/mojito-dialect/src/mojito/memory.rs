@@ -23,12 +23,11 @@ use pliron::value::{Use, Value};
 use pliron::verify_err;
 
 use mojito_ir::call_bindings::{
-    addressed_operand, call_operand_parameters, passes_receiver, signature_operand_parameters,
+    call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
 use mojito_ir::effects::Effects;
 use mojito_ir::fold as rules;
 use mojito_ir::type_facts::types_compatible;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
@@ -36,8 +35,9 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
+use crate::mojito::slot::referent;
 use crate::pop::memory::address_element;
-use crate::types::{ExportContext, export_type};
+use crate::types::{ExportContext, export_type, import_type};
 
 /// `mojito.pointer_convert`: its operand's address retyped among a `Pointer`,
 /// a `!kgen.pointer`, and a `!lit.ref` of one element, where no
@@ -164,32 +164,34 @@ pub(crate) fn fold_conversion(
         && result
             .uses(ctx)
             .iter()
-            .any(|using| passes_address(ctx, using, &dest, adaptor));
+            .any(|using| passes_address(ctx, using, result.get_type(ctx), adaptor));
     (!passed).then(|| adaptor.forward(ctx, value)).flatten()
 }
 
 /// Whether operand `index` of `op`, of type `operand`, is a call's operand
-/// that passes the address of the value its parameter takes. A receiver, a
-/// callee, and an operand whose parameter the call does not name are when they
-/// are references.
+/// that passes the address of the value its parameter takes: a `!lit.ref`
+/// whose referent is as many references deep as the parameter, as upstream's
+/// `ref<P>` argument is at a `P` parameter. A receiver, a callee, and an
+/// operand whose parameter the call does not name are when they are
+/// references.
 pub(crate) fn passes_address_at(
     ctx: &Context,
     op: Ptr<Operation>,
     index: usize,
-    operand: &Ty,
+    operand: TypeHandle,
     adaptor: &FoldAdaptor<'_>,
 ) -> bool {
-    let dynamic = Operation::get_op_dyn(op, ctx);
-    if !matches!(operand.kind(), TyKind::Ref(_)) {
+    let Some(value) = referent(ctx, operand) else {
         return false;
-    }
+    };
+    let dynamic = Operation::get_op_dyn(op, ctx);
     let Some(call) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()) else {
         return false;
     };
     index
         .checked_sub(call.leading_operands(ctx))
         .and_then(|position| parameter_ty(ctx, op, position, adaptor))
-        .is_none_or(|parameter| addressed_operand(operand, &parameter).is_some())
+        .is_none_or(|parameter| reference_depth(ctx, value) == reference_depth(ctx, parameter))
 }
 
 /// Whether `using`, of a value of type `operand`, is a call's operand that
@@ -198,7 +200,7 @@ pub(crate) fn passes_address_at(
 fn passes_address(
     ctx: &Context,
     using: &Use<Value>,
-    operand: &Ty,
+    operand: TypeHandle,
     adaptor: &FoldAdaptor<'_>,
 ) -> bool {
     passes_address_at(
@@ -218,14 +220,14 @@ fn parameter_ty(
     op: Ptr<Operation>,
     position: usize,
     adaptor: &FoldAdaptor<'_>,
-) -> Option<Ty> {
+) -> Option<TypeHandle> {
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
         let declaration = adaptor.callee_declaration(ctx, &call.callee(ctx)?.symbol)?;
         let arguments = call.arguments(ctx).len();
         let spread = spread_position(&call.gap(ctx)?.spread);
         let parameters = call_operand_parameters(declaration, arguments, spread)?;
         let bound = position.checked_sub(usize::from(passes_receiver(declaration)))?;
-        return declaration.value_ty((*parameters.get(bound)?)?).cloned();
+        return import_type(ctx, declaration.value_ty((*parameters.get(bound)?)?)?).ok();
     }
     let call = Operation::get_op::<CallIndirectOp>(op, ctx)?;
     let operands = call.call_operands(ctx)?;
@@ -233,5 +235,10 @@ fn parameter_ty(
     let signature = callee.as_func()?;
     let spread = spread_position(&call.gap(ctx)?.spread);
     let parameters = signature_operand_parameters(signature, operands.arguments.len(), spread)?;
-    signature.params.get((*parameters.get(position)?)?).cloned()
+    import_type(ctx, signature.params.get((*parameters.get(position)?)?)?).ok()
+}
+
+/// How many `!lit.ref`s deep `ty` is.
+fn reference_depth(ctx: &Context, ty: TypeHandle) -> usize {
+    std::iter::successors(referent(ctx, ty), |ty| referent(ctx, *ty)).count()
 }

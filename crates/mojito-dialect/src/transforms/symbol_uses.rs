@@ -54,7 +54,7 @@ use crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR;
 use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
 use crate::transforms::callee_reads::op_values;
-use crate::types::{ExportContext, PayloadTyArg, export_ty_args, export_type, read};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type};
 
 /// The symbols a module defines, by name, in its order, and the traits it
 /// declares.
@@ -273,7 +273,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             if let Some(resolved) = name_of(&gap.resolved) {
                 self.referenced.extend(self.table.lookup(&resolved));
             }
-            if let Some(generator) = read::<GeneratorType>(ctx, gap.param_decls) {
+            if let Some(generator) = dyn_cast::<GeneratorType>(ctx, gap.param_decls) {
                 let binders = export_generator(ctx, &self.params, &generator)?;
                 self.named.extend(self.table.uses(&binders));
             }

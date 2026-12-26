@@ -48,7 +48,7 @@ use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
 use crate::kgen::types::{StringType, StructType};
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, export_type, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`
@@ -426,7 +426,7 @@ impl Verify for CallLlvmIntrinsicOp {
                 );
             }
             let pack = operation.get_operand(index).get_type(ctx);
-            if read::<StructType>(ctx, pack).is_none() {
+            if !isa::<StructType>(ctx, pack) {
                 return verify_err!(
                     self.loc(ctx),
                     "`pop.call_llvm_intrinsic`'s 'expandPackOperandIdx' must refer to an operand \

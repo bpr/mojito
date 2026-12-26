@@ -95,7 +95,7 @@ use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, era
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
-use crate::types::{ExportContext, import_type};
+use crate::types::{ExportContext, dyn_cast, import_type};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "remove-unused-params";
@@ -1185,11 +1185,7 @@ fn make_clone(
         .map(|argument| argument.get_type(ctx))
         .collect();
     let results = function_type(ctx, op)
-        .and_then(|ty| {
-            ty.deref(ctx)
-                .downcast_ref::<FunctionType>()
-                .map(FunctionType::res_types)
-        })
+        .and_then(|ty| dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.res_types()))
         .unwrap_or_default();
     let function = FunctionType::get(ctx, inputs, results).into();
     signature.set(ctx, made, function);

@@ -53,7 +53,7 @@ use crate::kgen::call::RaiseEdgeInterface;
 use crate::lit::ops::TryOp;
 use crate::lit::types::RefType;
 use crate::rewriter::{arguments, operands, region_block, region_blocks, results, terminator};
-use crate::types::read;
+use crate::types::isa;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "hoist-trivial-invariants";
@@ -252,7 +252,7 @@ impl Walk<'_> {
             return Ok(None);
         };
         let ty = result.get_type(ctx);
-        if read::<RefType>(ctx, ty).is_none() && !self.types.copy_is_identity(ctx, ty)? {
+        if !isa::<RefType>(ctx, ty) && !self.types.copy_is_identity(ctx, ty)? {
             return Ok(None);
         }
         let mut point = Point {

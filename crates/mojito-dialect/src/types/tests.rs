@@ -327,3 +327,25 @@ fn a_type_exports_once() {
     assert_eq!(held, 2);
     assert_eq!(params.types.borrow().len(), held);
 }
+
+/// A cast borrows: a type's guard, its argument's guard, and an import live
+/// together, and a type is no other than its own.
+#[test]
+fn a_cast_borrows_the_type() {
+    let ctx = context();
+    let element: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
+    let outer: Ty = TyKind::Struct(SymbolRef::new("P"), vec![TyArg::Ty(element.clone())]).into();
+    let handle = import_type(&ctx, &outer).expect("imports");
+    let held = dyn_cast::<lit::StructType>(&ctx, handle).expect("a struct");
+    let [PayloadTyArg::Ty(argument)] = held.args.as_slice() else {
+        panic!("one type argument");
+    };
+    let bounds = dyn_cast::<lit::TraitType>(&ctx, *argument).expect("a trait");
+    let nested: Ty = TyKind::ComptimeList(outer).into();
+    let nested = import_type(&ctx, &nested).expect("imports under the guards");
+    assert_eq!(bounds.0, ["Copyable"]);
+    assert_eq!(held.symbol, "P");
+    assert!(isa::<mojito::ComptimeListType>(&ctx, nested));
+    assert!(!isa::<lit::StructType>(&ctx, nested));
+    assert!(dyn_cast::<lit::TraitType>(&ctx, handle).is_none());
+}

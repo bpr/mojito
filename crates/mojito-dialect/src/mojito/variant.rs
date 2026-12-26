@@ -43,7 +43,7 @@ use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::{selected, verify_selected};
 use crate::pop::memory::accessible_as;
-use crate::types::{import_type, read};
+use crate::types::{import_type, isa};
 
 pliron::dict_key!(
     /// The key of the member a `kgen.variant_create` or a
@@ -127,7 +127,7 @@ impl SideEffects for VariantTagOp {
 impl Verify for VariantTagOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let operand = self.get_operand(ctx).get_type(ctx);
-        if read::<VariantType>(ctx, operand).is_none() {
+        if !isa::<VariantType>(ctx, operand) {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.variant_tag` reads a `!kgen.variant`, not {}",

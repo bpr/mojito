@@ -60,7 +60,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
-use crate::types::{ExportContext, PayloadDtype, read};
+use crate::types::{ExportContext, PayloadDtype, dyn_cast};
 
 pliron::dict_key!(
     /// The key of an atomic op's ordering ([`Ordering`]): a `pop.load`'s, a
@@ -549,7 +549,7 @@ impl Verify for AtomicCmpxchgOp {
             SimdWidthSlot::Known(1),
             SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool)),
         );
-        let fits = read::<KgenStructType>(ctx, result).is_some_and(|pair| {
+        let fits = dyn_cast::<KgenStructType>(ctx, result).is_some_and(|pair| {
             matches!(pair.0.as_slice(), [held, stored]
                 if atomically_held(ctx, *held, expected) && *stored == flag.into())
         });
@@ -704,7 +704,7 @@ fn verify_element(
 /// `ty` is a `!kgen.scalar` of `lanes`, or of a dtype a template's
 /// parameter leaves open.
 fn verify_scalar(op: &dyn Op, ctx: &Context, ty: TypeHandle, lanes: Lanes) -> Result<()> {
-    let admitted = read::<SimdType>(ctx, ty).is_some_and(|simd| {
+    let admitted = dyn_cast::<SimdType>(ctx, ty).is_some_and(|simd| {
         simd.width == SimdWidthSlot::Known(1)
             && match simd.dtype {
                 SimdDtypeSlot::Known(PayloadDtype(dtype)) => match lanes {

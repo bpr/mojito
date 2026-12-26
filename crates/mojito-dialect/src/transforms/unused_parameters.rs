@@ -70,7 +70,7 @@ use crate::transforms::callee_reads::{
 };
 use crate::transforms::forward_view::{Body, View};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{export_type, read};
+use crate::types::{dyn_cast, export_type};
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_ir::CallParamArg;
@@ -504,7 +504,7 @@ impl DirectCall {
         let raises = split
             .as_ref()
             .and_then(|split| split.error_slot)
-            .and_then(|slot| read::<PointerType>(ctx, slot.get_type(ctx)))
+            .and_then(|slot| dyn_cast::<PointerType>(ctx, slot.get_type(ctx)))
             .map(|pointer| export(pointer.element))
             .transpose()?;
         let receiver_dropped = view.dropped.contains(&(op, 0));

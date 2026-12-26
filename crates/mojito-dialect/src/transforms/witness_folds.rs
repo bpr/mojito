@@ -51,7 +51,7 @@ use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallAttr, Ope
 use crate::rewriter::{nested_ops, operands};
 use crate::transforms::callees::declared_signature;
 use crate::transforms::method_calls::{replace_call, result_types};
-use crate::types::{ExportContext, export_ty_args, export_type, import_ty_args, read};
+use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_ty_args};
 
 /// Record on each call `instance` makes through a bound its receiver's type
 /// parameter spells the bound itself, as its `refined_bound`.
@@ -225,7 +225,7 @@ fn contract_decls(
     params: &ExportContext,
     handle: TypeHandle,
 ) -> Result<Vec<ParamDecl>> {
-    let Some(generator) = read::<GeneratorType>(ctx, handle) else {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
         return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
     };
     export_generator(ctx, params, &generator)

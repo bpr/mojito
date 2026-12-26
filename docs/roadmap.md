@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3703**.
+Next free ID: **R3704**.
 
 ## Ordered Work
 
@@ -1322,21 +1322,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3538 A pass reads a Pliron type by building a whole `Ty` from it**
-
-  Slice W6.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Give each type and parameter attribute a view its reader matches on
-    without building anything, as upstream's `dyn_cast` does. Find out first
-    whether each payload can be borrowed from the context with no guard.
-  - Move the type queries in `crates/mojito-dialect/src/types.rs` and
-    `transforms/callees.rs` onto it.
-  - Count the `export_*` calls again (49 files call `export_type` outside the
-    tests) and correct the entries of the four `waist-w6` tracks.
-  - Done when those two files export no type to answer a query of their own,
-    and the counts are in the pivot plan.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3539 A crate between the check and the dialects holds rules upstream
   keeps in its dialect libraries and its parser**
 
@@ -1364,7 +1349,7 @@ has one type.
 
   Slice W6.3 of `docs/pliron-backend-pivot-plan.md`.
   - `export_type_declarations` (`export.rs`) rebuilds the structs and traits
-    of `Declarations`, which 33 files of the crate name outside the tests.
+    of `Declarations`, which 34 files of the crate name outside the tests.
   - Read a struct, its fields, and its aliases from the module's symbol table,
     as upstream's `SymbolTableCollection` lookups do.
   - A rule still takes the table until its own entry in `waist-w6b` moves it.
@@ -1406,6 +1391,7 @@ has one type.
   - Move the `value`, `fold`, `scalar_truth`, and `read_only_memory` modules
     onto the constant attributes, as upstream folds an op over its operands'
     attributes.
+  - An `Operand`'s type stays a `Ty` here. R3703 (W6.16a) moves it.
   - Done when no pass exports a constant to fold an op.
   - Depends on R3539 (W6.2), R3542 (W6.5).
   - Model: Opus, Not Planned.
@@ -1429,6 +1415,7 @@ has one type.
     walkers in `attr_type_walker.rs` and `attr_type_replacer.rs`.
   - It takes the replacing half of the `instantiation` module
     (`Instantiation::instantiate` and its siblings).
+  - `attr_type_replacer.rs` replaces through 9 exports of its own.
   - Done when no pass substitutes through a `Ty`.
   - Depends on R3543 (W6.6), R3544 (W6.7).
   - Model: Opus, Planned.
@@ -1450,7 +1437,7 @@ holds the stage's rules.
   to ask one**
 
   Slice W6.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `type_facts` (76 matches), `lifecycle_rules` (28),
+  - Modules: `type_facts` (74 matches), `lifecycle_rules` (27),
     `storage_parts`, `aggregate_parts`, and `effects`' `lane_type`. Upstream's
     are `LITUtils` and `KGENUtils`.
   - Done when no function of the five takes or returns a `Ty`.
@@ -1460,7 +1447,7 @@ holds the stage's rules.
 - [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
 
   Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `struct_reads` (22 matches), `destructor_rules`, `pack_deaths`,
+  - Modules: `struct_reads` (24 matches), `destructor_rules`, `pack_deaths`,
     `pack_spreads`, `consumes`, and `construction`.
   - Done when no function of the six takes or returns a `Ty`.
   - Depends on R3546 (W6.9).
@@ -1471,6 +1458,9 @@ holds the stage's rules.
   Slice W6.11 of `docs/pliron-backend-pivot-plan.md`.
   - Modules: `call_bindings` (1,627 lines), `call_contract`,
     `callable_contract` (49 matches), and `memory_rules`.
+  - `parameter_ty` (`mojito/memory.rs`) exports a `kgen.call_indirect`'s callee
+    to ask `signature_operand_parameters`, then imports the parameter's type.
+    Its `reference_depth` and `call_bindings`' become one.
   - `owned_in_memory` still takes a `Ty` until R3561 (W6.24). Ask it at one
     place, which exports.
   - Done when no other function of the four takes or returns a `Ty`.
@@ -1500,7 +1490,7 @@ holds the stage's rules.
 
   Slice W6.14 of `docs/pliron-backend-pivot-plan.md`.
   - Modules R3539 (W6.2) moved to `mojito-emit`: `call_shape`,
-    `call_defaults`, `collectors`, and `origin_loans` (24 mentions of an
+    `call_defaults`, `collectors`, and `origin_loans` (30 mentions of an
     `Origin`).
   - Move with them the four functions `list_displays.rs` reads.
   - Done when no function of the four modules takes or returns a `Ty` or an
@@ -1524,8 +1514,10 @@ holds the stage's rules.
 
   Slice W6.16 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `mojito/slot/verify.rs` (12 exports), `mojito/lifecycle/verify.rs`
-    (4), `pop/call.rs` (5), and the other files of `lit/`, `mojito/`, and
-    `pop/` that export.
+    (4), `pop/call.rs` (5), the other files of `lit/`, `mojito/`, and `pop/`
+    that export, and `hlcf/ops.rs` and `hlcf/interfaces.rs`.
+  - Delete `export_pair` (`types.rs`), which the two `hlcf` files and
+    `pop/memory.rs` ask at four sites.
   - Done when no verifier in the crate exports.
   - Depends on R3548 (W6.11).
   - Model: Opus, Not Planned.
@@ -1537,11 +1529,27 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
+- [ ] **R3703 A fold reads its operands' types as `Ty`**
+
+  Slice W6.16a of `docs/pliron-backend-pivot-plan.md`.
+  - `FoldAdaptor::{ty, held, constants}` (`fold.rs`) export a type for each fold
+    that asks, 60 times in 15 files.
+  - `Operand` and `Held` hold a type handle instead, as an upstream fold reads
+    its op's `getType()`.
+  - Sites: `pop/simd.rs` (10), `pop/scalar.rs` (7), `kgen/aggregate.rs` (6),
+    `spliced_lifecycles.rs` (6), and the other 11 files.
+  - Done when `FoldAdaptor::ty` returns a type handle.
+  - Depends on R3546 (W6.9), R3548 (W6.11).
+  - Model: Opus, Not Planned.
+
 - [ ] **R3554 `check-lifetimes` exports each value's type to follow it**
 
   Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
   - Move the lattices it reads: `move_lattice`, `loan_lattice`,
     `register_loan_lattice`, `interior_lattice`, and `value_set`.
+  - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 25 times in
+    10 files: `constructor_calls.rs` (6), `destructor_calls.rs` (4),
+    `register_loans.rs` (3), and `destructors/stores.rs` (3) first.
   - Done when nothing under `transforms/check_lifetimes/` exports, and the
     cases of `tests/dialect_passes/check-lifetimes/` are unchanged.
   - Depends on R3547 (W6.10), R3548 (W6.11).
@@ -1553,9 +1561,15 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - Sites: the files of `crates/mojito-dialect/src/transforms/` outside
     `check_lifetimes/`, `symbol_uses.rs` (9 exports) and `witness_folds.rs`
     (5) first, and `attr_type_walker.rs` (15).
-  - Done when nothing under `transforms/` calls `export_type`.
-  - Depends on R3550 (W6.13), R3551 (W6.14).
-  - Model: Opus, Not Planned.
+  - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9),
+    `spliced_lifecycles.rs` (7), `lower_arg_conventions.rs` (6), and
+    `inlining_utils.rs` (5) first. `inline_cost.rs` wraps it in an `export` of
+    its own.
+  - 40 files export, so the plan sizes the work first.
+  - Done when nothing under `transforms/` calls `export_type` or
+    `TrivialTypes::export`.
+  - Depends on R3550 (W6.13), R3551 (W6.14), R3703 (W6.16a).
+  - Model: Opus, Planned.
 
 - [ ] **R3556 A symbol is mangled from a `Ty` and a `CtValue`**
 
@@ -1593,7 +1607,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 
   Slice W6.22 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `mono/specializer.rs` (3,529 lines), `mono/seam.rs`,
-    `mono/instances.rs`, and `mono/catalog.rs`.
+    `mono/instances.rs`, `mono/catalog.rs`, and the smaller `gather.rs`,
+    `unroll.rs`, `method_call.rs`, `rebind.rs`, and `select.rs`.
   - Key an instance by its parameter attributes, as upstream's elaborator
     does, whose equality is a pointer's.
   - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
@@ -1652,7 +1667,11 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 
   Slice W6.26 of `docs/pliron-backend-pivot-plan.md`.
   - Sites in `mojito-pliron`: `type_converter.rs`, `lower_kgen_to_llvm.rs`,
-    `constants.rs`, `lower/types.rs` (22 matches), and `lower/module_env.rs`.
+    its `aggregates.rs`, `lower_pop_to_llvm.rs` and its `simd.rs`,
+    `memory.rs`, and `atomics.rs`, `constants.rs`, `lower/types.rs` (22
+    matches), and `lower/module_env.rs`.
+  - Read a type with `types::{dyn_cast, isa}` in place of the 9 downcasts of a
+    borrowed one.
   - Done when the crate names no `Ty`.
   - Depends on R3560 (W6.23), R3561 (W6.24).
   - Model: Opus, Not Planned.
@@ -1664,6 +1683,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - Sites: `link.rs`, `artifact.rs`, `package.rs`, `kgen/call.rs`,
     `kgen_verifier.rs`, the VM's `machine/dialect.rs`, `type_converter.rs`,
     and the facade's `package.rs`, `compiler.rs`, and `main.rs`.
+  - Also the passes that still build the table once R3541 (W6.4) and R3555
+    (W6.18) land: 13 files of `transforms/` call one of the three today.
   - Read each declaration through the lookups of R3540 (W6.3) and R3541
     (W6.4).
   - Done when `export_declarations`, `export_type_declarations`, and

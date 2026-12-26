@@ -36,6 +36,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::pop::scalar::{ATTR_KEY_PRED, operator_folds};
+use crate::types::isa;
 
 /// `#index.cmp_predicate<p>`: an `index.cmp`'s predicate, a signed
 /// (`slt`) or unsigned (`ult`) ordering, or an equality.
@@ -140,7 +141,7 @@ macro_rules! index_op {
         impl Verify for $op {
             fn verify(&self, ctx: &Context) -> Result<()> {
                 let ty = self.result_type(ctx);
-                if !ty.deref(ctx).is::<IndexType>() {
+                if !isa::<IndexType>(ctx, ty) {
                     return verify_err!(
                         self.loc(ctx),
                         "`{}` computes an `index`, not {}",
@@ -245,7 +246,7 @@ impl Verify for CmpOp {
             return verify_err!(self.loc(ctx), "`index.cmp` carries its `pred`");
         }
         let operand = self.get_operation().deref(ctx).get_operand(0).get_type(ctx);
-        if !operand.deref(ctx).is::<IndexType>() {
+        if !isa::<IndexType>(ctx, operand) {
             return verify_err!(
                 self.loc(ctx),
                 "`index.cmp` compares `index` operands, not {}",

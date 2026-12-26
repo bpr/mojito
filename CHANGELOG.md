@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A pass reads a Pliron type by borrowing it, with `types::{dyn_cast, isa}` as
+  upstream spells them, where it copied the type's whole payload (R3538).
+  Whether a call passes a value by address is answered from the value's type
+  handle, with no `Ty` built. No behavior changes.
+
 - A place reached through a pointer is at the origin the pointer's type names,
   as at the pin (R3486). After `var p = Pointer(to=rows)`, a use of
   `Pointer(to=p[][0].a)` or of a slice of `p[]` once `rows` grows is "use of

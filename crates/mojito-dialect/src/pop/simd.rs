@@ -14,6 +14,8 @@
 //! width). The family has no gap: each op is the upstream op of its name, its
 //! operands upstream's types.
 
+use std::cell::Ref;
+
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
@@ -47,7 +49,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{ExportContext, PayloadDtype, import_type, read};
+use crate::types::{ExportContext, PayloadDtype, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.simd_shuffle`'s lane mask, a `kgen.param_expr`
@@ -296,7 +298,7 @@ impl Verify for ShuffleOp {
             return verify_err!(self.loc(ctx), "`pop.simd_shuffle` carries its `mask`");
         };
         let mask_ty = mask.payload(ctx).ty;
-        if read::<ArrayType>(ctx, mask_ty).is_none() {
+        if !isa::<ArrayType>(ctx, mask_ty) {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.simd_shuffle`'s `mask` is a `!pop.array`, not {}",
@@ -385,7 +387,7 @@ impl Verify for SimdSelectOp {
         }
         let mask = SimdType::get(
             ctx,
-            simd.width,
+            simd.width.clone(),
             SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool)),
         );
         if condition != mask.into() {
@@ -650,8 +652,13 @@ fn known_slots(ty: &Ty) -> Option<(Dtype, i64)> {
 }
 
 /// The `!kgen.simd` `ty`, an op's `what`.
-fn vector(op: &dyn Op, ctx: &Context, ty: TypeHandle, what: &str) -> Result<SimdType> {
-    match read::<SimdType>(ctx, ty) {
+fn vector<'c>(
+    op: &dyn Op,
+    ctx: &'c Context,
+    ty: TypeHandle,
+    what: &str,
+) -> Result<Ref<'c, SimdType>> {
+    match dyn_cast::<SimdType>(ctx, ty) {
         Some(simd) => Ok(simd),
         None => verify_err!(
             op.loc(ctx),

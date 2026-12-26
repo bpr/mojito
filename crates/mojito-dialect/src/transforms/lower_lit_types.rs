@@ -115,7 +115,7 @@ use crate::transforms::callees::{Callees, declared_signature, deinit_receiver, p
 use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::import_type;
+use crate::types::{dyn_cast, import_type};
 
 mod places;
 
@@ -978,7 +978,7 @@ impl Walk<'_, '_> {
             else {
                 continue;
             };
-            if !passed_by_address(ctx, receiver, self.types, &self.rewriter.adaptor)? {
+            if !passed_by_address(ctx, receiver, &self.rewriter.adaptor) {
                 continue;
             }
             let place = self.place_of(ctx, make, make.deref(ctx).get_operand(0))?;
@@ -1627,11 +1627,7 @@ fn retire_slots(
         .map(|argument| argument.get_type(ctx))
         .collect();
     let results = function_type(ctx, function)
-        .and_then(|ty| {
-            ty.deref(ctx)
-                .downcast_ref::<FunctionType>()
-                .map(FunctionType::res_types)
-        })
+        .and_then(|ty| dyn_cast::<FunctionType>(ctx, ty).map(|ty| ty.res_types()))
         .unwrap_or_default();
     let function_type = FunctionType::get(ctx, inputs, results).into();
     Signature::of(ctx, function)?.set(ctx, function, function_type);

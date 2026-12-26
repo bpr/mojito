@@ -23,7 +23,7 @@ use crate::pop::memory::{
     StoreOp,
 };
 use crate::pop::scalar::OffsetOp;
-use crate::types::read;
+use crate::types::dyn_cast;
 
 /// How one op uses an address.
 #[derive(Debug, Clone)]
@@ -122,5 +122,5 @@ pub fn pointer_use(ctx: &Context, user: Ptr<Operation>, operand: usize) -> Point
 
 /// The element type of the `!kgen.pointer` `value` holds.
 pub fn pointee(ctx: &Context, value: Value) -> Option<TypeHandle> {
-    read::<PointerType>(ctx, value.get_type(ctx)).map(|pointer| pointer.element)
+    dyn_cast::<PointerType>(ctx, value.get_type(ctx)).map(|pointer| pointer.element)
 }

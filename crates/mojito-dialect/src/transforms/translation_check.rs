@@ -33,7 +33,7 @@ use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};
 use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
-use crate::types::{ExportContext, export_type};
+use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// The pass's name.
 pub const PASS_NAME: &str = "check-llvm-translation";
@@ -130,9 +130,7 @@ impl Check<'_> {
         let signature: Vec<TypeHandle> = body_function_type(ctx, func)
             .iter()
             .flat_map(|ty| {
-                let ty = ty.deref(ctx);
-                let ty = ty.downcast_ref::<FunctionType>();
-                ty.map_or_else(Vec::new, |ty| {
+                dyn_cast::<FunctionType>(ctx, *ty).map_or_else(Vec::new, |ty| {
                     ty.arg_types().into_iter().chain(ty.res_types()).collect()
                 })
             })

@@ -40,7 +40,7 @@ use mojito_dialect::transforms::method_calls::{
     Placement, builtin_copy, concretize_callee, postlude_placement, read_reference_result,
 };
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{PayloadTyArg, export_ty_args, export_type};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, export_ty_args, export_type};
 use mojito_dialect::{PatternRewriter, named_register_bound};
 use mojito_types::types::{ParamDecl, Ty};
 
@@ -383,10 +383,7 @@ impl Instantiation<'_, '_, '_, '_> {
             return Ok(Vec::new());
         };
         let ctx = &*self.ctx;
-        let generator = handle
-            .deref(ctx)
-            .downcast_ref::<GeneratorType>()
-            .cloned()
+        let generator = dyn_cast::<GeneratorType>(ctx, handle)
             .ok_or_else(|| "a method call's `param_decls` is a `!kgen.generator`".to_string())?;
         export_generator(ctx, self.params, &generator).map_err(|error| error.disp(ctx).to_string())
     }

@@ -65,7 +65,7 @@ use crate::pop::memory::{
 };
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::declared_signature;
-use crate::types::{ExportContext, export_type, import_ty_args, import_type, read};
+use crate::types::{ExportContext, export_type, import_ty_args, import_type, isa};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -255,7 +255,7 @@ pub fn lower_destroy(
     };
     let Some(reference) = operands
         .leading
-        .filter(|reference| read::<RefType>(ctx, reference.get_type(ctx)).is_some())
+        .filter(|reference| isa::<RefType>(ctx, reference.get_type(ctx)))
     else {
         return pliron::input_err_noloc!("a destroy witness call whose receiver is no reference");
     };

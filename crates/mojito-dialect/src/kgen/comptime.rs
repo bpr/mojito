@@ -40,7 +40,7 @@ use super::param::ParamAttr;
 use super::types::StringType;
 use crate::fold::{Canonicalize, FoldAdaptor};
 use crate::hlcf::ops::{is_condition, new_op};
-use crate::types::{ExportContext, export_type, read};
+use crate::types::{ExportContext, export_type, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.param_assert`'s condition ([`ParamAttr`]).
@@ -238,7 +238,7 @@ impl Verify for ParamAssertOp {
 /// or, as a gap, the `StaticString` or `String` a message parameter is,
 /// where upstream's parser takes its `!kgen.string` (`_get_kgen_string`).
 fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
-    if read::<StringType>(ctx, ty).is_some() {
+    if isa::<StringType>(ctx, ty) {
         return true;
     }
     export_type(ctx, &ExportContext::default(), ty).is_ok_and(|ty| {

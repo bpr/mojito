@@ -67,7 +67,7 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
 use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
-use crate::types::{import_type, read};
+use crate::types::{dyn_cast, import_type};
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s [`SlotsAttr`].
@@ -551,7 +551,7 @@ pub fn slot_type(ctx: &Context, referent: &Ty) -> Result<TypeHandle> {
 
 /// The referent of the `!lit.ref` `ty`; `None` for any other type.
 pub fn referent(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    read::<RefType>(ctx, ty).map(|reference| reference.referent)
+    dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent)
 }
 
 /// Whether `value` is a slot: a `lit.var.decl`, or an argument of the

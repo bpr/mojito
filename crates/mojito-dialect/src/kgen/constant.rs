@@ -69,7 +69,9 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
     ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
-use crate::types::{ExportContext, PayloadDtype, PayloadTyArg, export_type, import_type, read};
+use crate::types::{
+    ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_type, import_type, isa,
+};
 
 pliron::dict_key!(
     /// The key of a `kgen.source_loc`'s inline count ([`ConstantAttr`]).
@@ -329,11 +331,9 @@ impl Verify for ParamConstantOp {
             return Ok(());
         };
         let expected = match value {
-            PayloadValue::KgenString(_) if read::<StringType>(ctx, result).is_none() => {
-                "`!kgen.string`"
-            }
-            PayloadValue::Index(_) if !result.deref(ctx).is::<IndexType>() => "`index`",
-            PayloadValue::Generator { .. } if read::<GeneratorType>(ctx, result).is_none() => {
+            PayloadValue::KgenString(_) if !isa::<StringType>(ctx, result) => "`!kgen.string`",
+            PayloadValue::Index(_) if !isa::<IndexType>(ctx, result) => "`index`",
+            PayloadValue::Generator { .. } if !isa::<GeneratorType>(ctx, result) => {
                 "a `!kgen.generator`"
             }
             _ => return Ok(()),
@@ -563,7 +563,7 @@ impl Verify for SourceLocOp {
         };
         let count = count.get_type(ctx);
         let int = import_type(ctx, &Ty::int())?;
-        if !count.deref(ctx).is::<IndexType>() && count != int {
+        if !isa::<IndexType>(ctx, count) && count != int {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.source_loc`'s `inlineCount` is an `index`, not {}",
@@ -784,19 +784,19 @@ fn read_closed(value: CtValue) -> Const {
 /// answer, a tuple of `StringLiteral`s or `!kgen.string`s.
 fn is_string_list(ctx: &Context, meta: TypeHandle) -> bool {
     let is_string = |element: &TypeHandle| {
-        read::<StringType>(ctx, *element).is_some()
-            || read::<StructType>(ctx, *element)
+        isa::<StringType>(ctx, *element)
+            || dyn_cast::<StructType>(ctx, *element)
                 .is_some_and(|literal| literal.symbol == LangItem::StringLiteral.linked())
     };
-    if let Some(ParamListType(element)) = read(ctx, meta) {
-        return read::<StringType>(ctx, element).is_some();
+    if let Some(list) = dyn_cast::<ParamListType>(ctx, meta) {
+        return isa::<StringType>(ctx, list.0);
     }
-    read::<MetaTupleType>(ctx, meta).is_some_and(|tuple| tuple.0.iter().all(is_string))
+    dyn_cast::<MetaTupleType>(ctx, meta).is_some_and(|tuple| tuple.0.iter().all(is_string))
 }
 
 /// Whether `ty` is an `Array[T, n]` application.
 fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
-    read::<StructType>(ctx, ty).is_some_and(|array| {
+    dyn_cast::<StructType>(ctx, ty).is_some_and(|array| {
         array.symbol == LangItem::Array.linked()
             && matches!(
                 array.args.as_slice(),
@@ -808,7 +808,7 @@ fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
 /// Whether `ty` is `Tuple[index, index, !kgen.string]`, by its template's
 /// name or by a concrete instance's.
 fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
-    let Some(tuple) = read::<StructType>(ctx, ty) else {
+    let Some(tuple) = dyn_cast::<StructType>(ctx, ty) else {
         return false;
     };
     let [
@@ -820,9 +820,9 @@ fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
         return false;
     };
     is_nominal_instance(&tuple.symbol, LangItem::Tuple.linked())
-        && line.deref(ctx).is::<IndexType>()
-        && column.deref(ctx).is::<IndexType>()
-        && read::<StringType>(ctx, *file).is_some()
+        && isa::<IndexType>(ctx, *line)
+        && isa::<IndexType>(ctx, *column)
+        && isa::<StringType>(ctx, *file)
 }
 
 #[cfg(test)]
