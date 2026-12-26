@@ -996,8 +996,8 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
 5. **Export rebuilds raw.** `ParamContext::decode` is upstream's builder
    for its generated parser beside the canonicalizing one: it builds the
    node as written, so nothing folds (A1 finding 7). An operator node must
-   be a fixed point of `ParamContext::rebuild`; export refuses one that is
-   not rather than give it another identity.
+   be a fixed point of `kgen::param::operator::rebuild`; export refuses one
+   that is not rather than give it another identity.
 6. **Origins are `lit` origin attributes** (§Origin attributes), a payload
    uniqued apart from the expression's.
 7. **A generator constant's type is built over its value's own

@@ -11,7 +11,7 @@ use pliron::context::Context;
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, lane_compare};
-use mojito_types::mlir::SimdReduction;
+use mojito_types::mlir::{SimdReduction, cast_lane};
 use mojito_types::param_expr::fold::{
     fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs, fold_uint,
     machine_float, machine_int, machine_uint, neg_lane,
@@ -255,28 +255,36 @@ pub fn fold_mask_reduction(op: ParamOp, mask: &PayloadValue) -> Result<bool, Par
     Ok(reduction.reduce_bools(lanes.into_iter()))
 }
 
-/// The vector of `width` lanes of `dtype` that the literal conversion `op`
-/// gives the `#pop` literal `literal`, in its host form: an `Int`, a `UInt`,
-/// or a `Float64` is held as that scalar.
+/// The vector of `width` lanes of `dtype` that `op`, a literal conversion,
+/// `pop.simd.splat`, or `pop.cast`, gives the one-lane `value`, in its host
+/// form: an `Int`, a `UInt`, or a `Float64` is held as that scalar.
 ///
-/// An integer lane wraps the integer as the pin does, a float lane rounds
-/// the exact value once, and a `bool` lane is whether the integer is
-/// nonzero. A float literal converts only into float lanes.
-pub fn literal_vector(
+/// A conversion takes a `#pop` literal, and the others an exact literal or a
+/// scalar, whose lane [`cast_lane`] converts. An integer lane wraps an exact
+/// integer as the pin does, a float lane rounds the exact value once, and a
+/// `bool` lane is whether the integer is nonzero. A float literal converts
+/// only into float lanes.
+pub fn lane_vector(
     op: ParamOp,
-    literal: &PayloadValue,
+    value: &PayloadValue,
     dtype: Dtype,
     width: i64,
 ) -> Option<PayloadValue> {
-    let lane = match (op, literal) {
-        (ParamOp::IntLiteralConvert, PayloadValue::PopIntLiteral(digits)) => {
-            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)
+    let lane = match (op, value) {
+        (ParamOp::IntLiteralConvert, PayloadValue::PopIntLiteral(digits))
+        | (ParamOp::SimdSplat | ParamOp::Cast, PayloadValue::IntLiteral(digits)) => {
+            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)?
         }
-        (ParamOp::FloatLiteralConvert, PayloadValue::PopFloatLiteral(text)) => {
-            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)
+        (ParamOp::FloatLiteralConvert, PayloadValue::PopFloatLiteral(text))
+        | (ParamOp::SimdSplat | ParamOp::Cast, PayloadValue::FloatLiteral(text)) => {
+            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)?
         }
-        _ => None,
-    }?;
+        (ParamOp::SimdSplat | ParamOp::Cast, value) => {
+            let (source, lane) = scalar_lane(value)?;
+            CtLane::of_lane(cast_lane(source, dtype, lane.lane()))
+        }
+        _ => return None,
+    };
     let hosted = match (dtype, &lane) {
         (_, _) if width != 1 => None,
         (Dtype::Float64, CtLane::Float(bits)) => Some(PayloadValue::Float(*bits)),
@@ -334,7 +342,15 @@ pub fn integer_value(value: &PayloadValue) -> Option<IntLiteral> {
     }
 }
 
-fn unsupported(message: &str) -> ParamError {
+/// The vector constant of `lanes` of `dtype`.
+pub(super) fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
+    PayloadValue::Simd {
+        dtype: PayloadDtype(dtype),
+        lanes: lanes.iter().map(PayloadLane::import).collect(),
+    }
+}
+
+pub(super) fn unsupported(message: &str) -> ParamError {
     ParamError::Unsupported(message.to_string())
 }
 
@@ -385,11 +401,20 @@ fn splat(value: &PayloadValue, dtype: Dtype, width: usize) -> Option<Vec<CtLane>
     Some(vec![lane; width])
 }
 
-fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
-    PayloadValue::Simd {
-        dtype: PayloadDtype(dtype),
-        lanes: lanes.iter().map(PayloadLane::import).collect(),
-    }
+/// The one lane of a scalar and its dtype, as [`CtLane::of_scalar`] reads
+/// it. `None` for any other value.
+fn scalar_lane(value: &PayloadValue) -> Option<(Dtype, CtLane)> {
+    Some(match value {
+        PayloadValue::Int(value) => (Dtype::Int, CtLane::Int(i128::from(*value))),
+        PayloadValue::UInt(value) => (Dtype::UInt, CtLane::Int(i128::from(*value))),
+        PayloadValue::Float(bits) => (Dtype::Float64, CtLane::Float(*bits)),
+        PayloadValue::Bool(value) => (Dtype::Bool, CtLane::Bool(*value)),
+        PayloadValue::Simd { dtype, lanes } => match lanes.as_slice() {
+            [lane] => (dtype.0, lane.lane()),
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 fn unimplemented_by(ty: &str, op: InfixOp) -> ParamError {

@@ -3,13 +3,14 @@ use std::collections::BTreeSet;
 use std::hash::Hasher;
 
 use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::origin::Origin;
 use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::types::{
-    GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
-    dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
+    DependentType, GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg,
+    TyKind, dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
 };
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -793,9 +794,6 @@ fn operator_agrees(
         (params.rebuild(op, exprs), operator::rebuild(ctx, op, keys)),
     ] {
         let what = || format!("{} over {exprs:?}: {checked:?}", op.name());
-        let built = built
-            .transpose()
-            .unwrap_or_else(|| panic!("{} has no fold on the attribute", op.name()));
         match (&checked, built) {
             (Ok(checked), Ok(built)) => {
                 folded += 1;
@@ -1175,6 +1173,304 @@ fn literal_conversions_fold_as_the_checks_do() {
     }
 }
 
+/// A frozen `UInt8` vector of one lane.
+fn byte(value: u8) -> CtValue {
+    CtValue::Simd {
+        dtype: Dtype::UInt8,
+        lanes: vec![CtLane::Int(value.into())],
+    }
+}
+
+/// A frozen instance of the bundled struct `item`.
+fn frozen(item: LangItem, fields: Vec<(&str, CtValue)>) -> CtValue {
+    CtValue::Struct {
+        name: SymbolRef::new(item.linked()),
+        fields: fields
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+    }
+}
+
+/// A frozen `List` whose storage is `slots`, `len` of them initialized.
+fn frozen_list(slots: Vec<Option<CtValue>>, len: i64) -> CtValue {
+    let held = |name: &str, field: &str, value| CtValue::Struct {
+        name: SymbolRef::new(name),
+        fields: vec![(field.to_string(), value)],
+    };
+    let pointer = CtValue::Pointer {
+        memory: Some(slots),
+        offset: 0,
+    };
+    let storage = held(
+        "Allocation",
+        "_alloc",
+        held("ThinAllocation", "_ptr", pointer),
+    );
+    let fields = vec![("_storage", storage), ("_len", CtValue::Int(len))];
+    frozen(LangItem::List, fields)
+}
+
+/// Constants the operators over strings, dtypes, targets, memory, and lists
+/// read: string views, dtypes and codes no dtype has, frozen collections,
+/// and references.
+fn read_constants() -> Vec<CtValue> {
+    let view = |slots: &[u8], offset, length| CtValue::Struct {
+        name: SymbolRef::new("View"),
+        fields: vec![
+            (
+                "_data".to_string(),
+                CtValue::Pointer {
+                    memory: Some(slots.iter().copied().map(byte).map(Some).collect()),
+                    offset,
+                },
+            ),
+            ("_len".to_string(), CtValue::Int(length)),
+        ],
+    };
+    let entry = |key: i64| CtValue::Struct {
+        name: SymbolRef::new("DictEntry"),
+        fields: vec![
+            ("key".to_string(), CtValue::Int(key)),
+            ("value".to_string(), CtValue::Bool(true)),
+        ],
+    };
+    let one = || Some(CtValue::Int(1));
+    let text = |text: &str| CtValue::KgenString(text.to_string());
+    let array = CtValue::PopArray {
+        element: Ty::int(),
+        elements: vec![CtValue::Int(4), CtValue::Int(5)],
+    };
+    vec![
+        view(b"abc", 1, 2),
+        view(b"abc", 2, 2),
+        view(b"abc", -1, 1),
+        view(&[0xff], 0, 1),
+        CtValue::Tuple(vec![view(b"abc", 0, 1), view("é".as_bytes(), 0, 2)]),
+        CtValue::List(Vec::new()),
+        CtValue::Tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())]),
+        byte(0),
+        byte(Dtype::Float32.code()),
+        text(""),
+        text("é"),
+        text("DEFINED"),
+        text("COUNT"),
+        text("triple"),
+        text("os"),
+        text("simd_bit_width"),
+        text("avx"),
+        text("sse4a"),
+        frozen_list(vec![one(), None], 1),
+        frozen_list(vec![one(), None], 2),
+        frozen_list(Vec::new(), 0),
+        frozen(LangItem::Array, vec![("_array", array)]),
+        frozen(LangItem::Set, vec![("items", frozen_list(vec![one()], 1))]),
+        frozen(
+            LangItem::Dict,
+            vec![("entries", frozen_list(vec![Some(entry(7))], 1))],
+        ),
+        CtValue::StoreToMem(Box::new(CtValue::Int(5))),
+        CtValue::Type(TyKind::KgenString.into()),
+        CtValue::Type(Ty::index()),
+        CtValue::Type(Ty::bool()),
+        CtValue::Type(TyKind::TypeType.into()),
+        CtValue::Type(Ty::int_literal_of(&3.into())),
+        CtValue::Type(kgen_simd_ty(Dtype::Float64, 1)),
+        CtValue::Type(kgen_simd_ty(Dtype::Int, 1)),
+        CtValue::Type(kgen_simd_ty(Dtype::UInt8, 4)),
+        CtValue::Type(kgen_simd_ty(Dtype::Bool, 2)),
+        CtValue::Type(kgen_simd_ty(Dtype::Float8E4M3Fn, 1)),
+    ]
+}
+
+/// Parameters the operators over strings, dtypes, targets, memory, and
+/// lists read: binders of each type, and each operator over them.
+fn read_operands(params: &ParamContext) -> Vec<ParamExpr> {
+    let build = |result: std::result::Result<ParamExpr, ParamError>| result.expect("builds");
+    let one = |op, value: &ParamExpr| build(params.op(op, std::slice::from_ref(value)));
+    let list = |slot, name, element| {
+        let meta = MetaTy::ParamList(Box::new(element));
+        params.register(ParamId::new("h", slot), name, meta)
+    };
+    let copyable: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
+    let text = value_binder(params, 60, "text", TyKind::KgenString.into());
+    let target = value_binder(params, 61, "target", TyKind::KgenTarget.into());
+    let dtype = value_binder(params, 62, "dt", TyKind::KgenDtype.into());
+    let code = value_binder(params, 63, "code", Ty::ui8());
+    let int_literal = value_binder(params, 64, "i", TyKind::PopIntLiteral.into());
+    let float_literal = value_binder(params, 65, "x", TyKind::PopFloatLiteral.into());
+    let n = value_binder(params, 66, "n", Ty::int());
+    let types = list(0, "Ts", MetaTy::Type);
+    let copied = list(1, "Cs", MetaTy::Trait(copyable.clone()));
+    let ints = list(2, "vs", MetaTy::int());
+    let type_list: Ty = TyKind::ParamList(TyKind::TypeType.into()).into();
+    let copied_list: Ty = TyKind::ParamList(copyable.clone()).into();
+    let t = params.register(ParamId::new("h", 3), "T", MetaTy::Type);
+    let element = params.type_shape(TyKind::Dependent(DependentType::Parameter(t)).into());
+    let rebind = |ty: &Ty, value: &ParamExpr| {
+        build(params.op(
+            ParamOp::Rebind,
+            &[params.type_shape(ty.clone()), value.clone()],
+        ))
+    };
+    let evaluated = params.apply("f", &[], ints.meta().clone());
+    let stored = one(ParamOp::StoreToMem, &n);
+    let reference = params.register(ParamId::new("h", 4), "r", stored.meta().clone());
+    let count = params
+        .rebuild(
+            ParamOp::FloorDiv,
+            &[8, 2].map(|value| params.constant(CtValue::Int(value)).expect("constant")),
+        )
+        .expect("an unfolded division");
+    let tabulated = params.decode(
+        ints.meta().clone(),
+        ParamKind::ListTabulate {
+            count,
+            element: params.index_ref(0, 0, MetaTy::int()),
+        },
+    );
+    let joined = params.decode(
+        ints.meta().clone(),
+        ParamKind::ListConcat {
+            lists: vec![ints.clone(), tabulated.clone(), evaluated.clone()],
+        },
+    );
+    vec![
+        one(ParamOp::DtypeToUi8, &dtype),
+        one(ParamOp::DtypeFromUi8, &code),
+        one(ParamOp::LoadFromMem, &reference),
+        one(ParamOp::IntToFloatLiteral, &int_literal),
+        one(ParamOp::FloatToIntLiteral, &float_literal),
+        rebind(&Ty::bool(), &n),
+        rebind(&type_list, &copied),
+        rebind(&copied_list, &types),
+        params.type_shape(type_list),
+        params.type_shape(copied_list),
+        params.type_shape(copyable),
+        params.type_shape(types.meta().value_ty().unwrap_or_else(Ty::int)),
+        text,
+        target,
+        dtype,
+        code,
+        int_literal,
+        float_literal,
+        types,
+        copied,
+        ints,
+        element,
+        evaluated,
+        stored,
+        reference,
+        tabulated,
+        joined,
+    ]
+}
+
+/// Each of `operators` over every operand of the tests here, or over every
+/// pair of them, is one parameter in both forms, or one error.
+fn read_operators_agree(operators: &[ParamOp]) {
+    use mojito_types::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut exprs = read_operands(&params);
+    exprs.extend(samples(&params));
+    exprs.extend(value_operands(&params));
+    for ty in vector_types(&params) {
+        exprs.push(params.type_shape(simd_storage(&ty).expect("a vector's storage")));
+        exprs.push(params.type_shape(ty));
+    }
+    for value in read_constants().into_iter().chain(scalars()) {
+        exprs.push(params.constant(value).expect("constant"));
+    }
+    let operands = keyed(&ctx, exprs);
+    let defines = [("DEFINED", "yes"), ("COUNT", "12")]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+    let defines = CompileTimeDefines::new(defines.into());
+    let count = |op: ParamOp| -> usize {
+        let over = |(left, left_key): &(ParamExpr, ParamKey)| {
+            if op.accepts_arity(1) {
+                let left = std::slice::from_ref(left);
+                return operator_agrees(&params, &ctx, op, left, &[*left_key]);
+            }
+            let pairs = operands.iter().map(|(right, right_key)| {
+                let exprs = [left.clone(), right.clone()];
+                operator_agrees(&params, &ctx, op, &exprs, &[*left_key, *right_key])
+            });
+            pairs.sum()
+        };
+        operands.iter().map(over).sum()
+    };
+    with_compile_time_defines(&defines, || {
+        for op in operators {
+            let folded = count(*op);
+            assert!(folded >= 4, "{folded} folds of {} compared", op.name());
+        }
+    });
+}
+
+#[test]
+fn dtype_memory_and_literal_operators_fold_as_the_checks_do() {
+    read_operators_agree(&[
+        ParamOp::DtypeToUi8,
+        ParamOp::DtypeFromUi8,
+        ParamOp::StoreToMem,
+        ParamOp::LoadFromMem,
+        ParamOp::IntToFloatLiteral,
+        ParamOp::FloatToIntLiteral,
+        ParamOp::FloatLiteralIsNan,
+        ParamOp::FloatLiteralIsNegZero,
+        ParamOp::FloatLiteralIsNormal,
+        ParamOp::StringSize,
+        ParamOp::StringAddress,
+    ]);
+}
+
+#[test]
+fn string_joins_fold_as_the_checks_do() {
+    read_operators_agree(&[ParamOp::StringConcat, ParamOp::DataToStr]);
+}
+
+#[test]
+fn target_reads_fold_as_the_checks_do() {
+    read_operators_agree(&[ParamOp::TargetGetField, ParamOp::TargetHasFeature]);
+}
+
+#[test]
+fn splats_and_defines_fold_as_the_checks_do() {
+    read_operators_agree(&[ParamOp::SimdSplat, ParamOp::GetEnv]);
+}
+
+#[test]
+fn casts_fold_as_the_checks_do() {
+    read_operators_agree(&[ParamOp::Cast]);
+}
+
+#[test]
+fn rebinds_and_arrays_fold_as_the_checks_do() {
+    read_operators_agree(&[ParamOp::Rebind, ParamOp::VariadicToArray]);
+}
+
+/// The length of a list is one parameter in both forms, or one error.
+#[test]
+fn list_lengths_are_counted_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut lists = read_operands(&params);
+    lists.extend(samples(&params));
+    for value in read_constants() {
+        lists.push(params.constant(value).expect("constant"));
+    }
+    for (list, key) in keyed(&ctx, lists) {
+        match (params.list_length(&list), list::length(&ctx, key)) {
+            (Ok(checked), Ok(built)) => {
+                let checked = import_param(&ctx, &checked).expect("imports").0;
+                assert!(order::same(&ctx, checked, built), "of {list:?}");
+            }
+            (checked, built) => assert_eq!(checked.err(), built.err(), "of {list:?}"),
+        }
+    }
+}
+
 /// A field read and a construction are one parameter in both forms: over
 /// every operand, at the storage type its value has.
 #[test]
@@ -1291,11 +1587,7 @@ fn integer_operators_are_canonical_on_the_attribute() {
     let k = key(&params.decl_ref(ParamId::new("f", 1), "k", MetaTy::int()));
     let renamed = key(&respelled("m"));
     let int = |value| key(&params.constant(CtValue::Int(value)).expect("constant"));
-    let get = |op, operands: &[ParamKey]| {
-        operator::get(&ctx, op, operands)
-            .expect("folds")
-            .expect("an integer operator")
-    };
+    let get = |op, operands: &[ParamKey]| operator::get(&ctx, op, operands).expect("folds");
     assert_ne!(n, renamed);
     assert_eq!(get(ParamOp::Sub, &[n, renamed]), int(0));
     let twice = get(ParamOp::Mul, &[int(2), n]);

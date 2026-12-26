@@ -2461,15 +2461,22 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `MetaTy` (`MetaTy::value`, `MetaTy::is_canonical`), with the constant payload
   in `kgen::param::value::{PayloadValue, import_value, export_value}`.
   `kgen::param::operator::{get, rebuild}` is upstream's
-  `ParamOperatorAttr::get`: it folds an operator over keys, and answers `None`
-  for one `ParamContext` still folds alone (R3707). The integer operators fold
-  through `kgen::param::polynomial::Polynomial`, the `Bool` ones, `cond`, and
-  the `i1` casts in `kgen::param::boolean`, the comparisons and mask reductions
-  in `kgen::param::comparison`, the literal conversions in
-  `kgen::param::literal`, and constants in `kgen::param::scalar`.
+  `ParamOperatorAttr::get`: it folds an operator over keys. The integer
+  operators fold through `kgen::param::polynomial::Polynomial`, the `Bool`
+  ones, `cond`, and the `i1` casts in `kgen::param::boolean`, the comparisons
+  and mask reductions in `kgen::param::comparison`, the literal conversions,
+  `simd_splat`, `cast`, and the attributes over one literal in
+  `kgen::param::literal`, the conversions of a dtype's code in
+  `kgen::param::dtype`, the string operators in `kgen::param::string`, the
+  target reads and `get_env` in `kgen::param::target`, `store_to_mem` and
+  `load_from_mem` in `kgen::param::memory`, `variadic_to_array` in
+  `kgen::param::list`, and constants in `kgen::param::scalar`.
+  `kgen::param::operator::closed_value` is the constant a closed operator is,
+  and `kgen::param::list::length` a parameter list's length.
   `kgen::param::struct_value::{field, struct_value}` build the `Field` and
   `StructValue` nodes, and `kgen::param::domain` answers what a fold asks of a
-  type (`int_domain`, `bool_domain`, `vector`, `storage`, `same_kind`).
+  type (`int_domain`, `bool_domain`, `vector`, `storage`, `same_kind`) and the
+  type a parameter names (`named_type`, `lane_type`).
   `export_param` checks each operator node by `rebuild`.
   `kgen::param::order::{compare, same, ordered}` is the canonical operand order
   and parameter identity over keys, the walk of

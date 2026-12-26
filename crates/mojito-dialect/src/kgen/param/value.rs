@@ -22,7 +22,9 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::param_expr::{MetaTy, ParamError};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, ct_value_is_symbolic};
+use mojito_types::types::{
+    GeneratorTy, Ty, TyKind, canonical_simd_ty, ct_value_is_symbolic, is_nominal_instance,
+};
 
 use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, import_key, import_meta};
 use crate::kgen::memory::is_parametric;
@@ -144,6 +146,83 @@ pub enum PayloadValue {
     RemovedArg,
 }
 
+impl PayloadValue {
+    /// The elements a compile-time collection read sees, in order, as
+    /// [`CtValue::comptime_iteration_elements`] gives them: a list's or a
+    /// set's elements, a dictionary's keys, a pack's elements, and those a
+    /// frozen bundled collection holds. `None` for any other value.
+    pub fn iteration_elements(&self) -> Option<Vec<&Self>> {
+        match self {
+            Self::Tuple(values)
+            | Self::List(values)
+            | Self::Set {
+                elements: values, ..
+            } => Some(values.iter().collect()),
+            Self::Dict { entries, .. } => Some(entries.iter().map(|entry| &entry.key).collect()),
+            _ => self.frozen_elements(),
+        }
+    }
+
+    /// The field `wanted` of a frozen struct instance.
+    fn field(&self, wanted: &str) -> Option<&Self> {
+        match self {
+            Self::Struct { fields, .. } => fields
+                .iter()
+                .find(|field| field.name == wanted)
+                .map(|field| &field.value),
+            _ => None,
+        }
+    }
+
+    /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
+    /// entries' keys), in insertion order; `None` for one whose storage is
+    /// not fully initialized.
+    fn frozen_elements(&self) -> Option<Vec<&Self>> {
+        let Self::Struct { name, .. } = self else {
+            return None;
+        };
+        let is = |item: LangItem| is_nominal_instance(name, item.linked());
+        if is(LangItem::Array) {
+            match self.field("_array")? {
+                Self::PopArray { elements, .. } => Some(elements.iter().collect()),
+                _ => None,
+            }
+        } else if is(LangItem::List) {
+            let Self::Int(len) = self.field("_len")? else {
+                return None;
+            };
+            if *len == 0 {
+                return Some(Vec::new());
+            }
+            let pointer = self.field("_storage")?.field("_alloc")?.field("_ptr")?;
+            let Self::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                offset,
+            } = pointer
+            else {
+                return None;
+            };
+            let start = usize::try_from(*offset).ok()?;
+            let end = start.checked_add(usize::try_from(*len).ok()?)?;
+            cells
+                .get(start..end)?
+                .iter()
+                .map(PayloadCell::written)
+                .collect()
+        } else if is(LangItem::Set) {
+            self.field("items")?.frozen_elements()
+        } else if is(LangItem::Dict) {
+            let entries = self.field("entries")?.frozen_elements()?;
+            entries
+                .into_iter()
+                .map(|entry| entry.field("key"))
+                .collect()
+        } else {
+            None
+        }
+    }
+}
+
 /// One dictionary entry.
 #[format("$key `: ` $value")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -242,6 +321,16 @@ pub enum PayloadCell {
     Empty,
 }
 
+impl PayloadCell {
+    /// The value the slot holds.
+    pub const fn written(&self) -> Option<&PayloadValue> {
+        match self {
+            Self::Written(value) => Some(value),
+            Self::Empty => None,
+        }
+    }
+}
+
 /// A compilation target's fields ([`KgenTarget`]).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -253,6 +342,32 @@ pub struct PayloadTarget {
     pub data_layout: String,
     pub index_bit_width: i64,
     pub simd_bit_width: i64,
+}
+
+impl PayloadTarget {
+    pub fn import(target: &KgenTarget) -> Self {
+        Self {
+            triple: target.triple.clone(),
+            stdlib_plugin: target.stdlib_plugin.clone(),
+            arch: target.arch.clone(),
+            features: target.features.clone(),
+            data_layout: target.data_layout.clone(),
+            index_bit_width: target.index_bit_width,
+            simd_bit_width: target.simd_bit_width,
+        }
+    }
+
+    pub fn target(&self) -> KgenTarget {
+        KgenTarget {
+            triple: self.triple.clone(),
+            stdlib_plugin: self.stdlib_plugin.clone(),
+            arch: self.arch.clone(),
+            features: self.features.clone(),
+            data_layout: self.data_layout.clone(),
+            index_bit_width: self.index_bit_width,
+            simd_bit_width: self.simd_bit_width,
+        }
+    }
 }
 
 /// Save `value` as its payload in `ctx`.
@@ -357,15 +472,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         CtValue::PopIntLiteral(literal) => PayloadValue::PopIntLiteral(literal.to_string()),
         CtValue::PopFloatLiteral(literal) => PayloadValue::PopFloatLiteral(literal.to_string()),
         CtValue::MlirAttr(text) => PayloadValue::MlirAttr(text.clone()),
-        CtValue::KgenTarget(target) => PayloadValue::KgenTarget(PayloadTarget {
-            triple: target.triple.clone(),
-            stdlib_plugin: target.stdlib_plugin.clone(),
-            arch: target.arch.clone(),
-            features: target.features.clone(),
-            data_layout: target.data_layout.clone(),
-            index_bit_width: target.index_bit_width,
-            simd_bit_width: target.simd_bit_width,
-        }),
+        CtValue::KgenTarget(target) => PayloadValue::KgenTarget(PayloadTarget::import(target)),
         CtValue::PopArray { element, elements } => PayloadValue::PopArray {
             element: import_type(ctx, element)?,
             elements: list(elements)?,
@@ -494,15 +601,7 @@ pub fn export_value(
         PayloadValue::PopIntLiteral(digits) => CtValue::PopIntLiteral(int_literal(digits)?),
         PayloadValue::PopFloatLiteral(text) => CtValue::PopFloatLiteral(float_literal(text)?),
         PayloadValue::MlirAttr(text) => CtValue::MlirAttr(text.clone()),
-        PayloadValue::KgenTarget(target) => CtValue::KgenTarget(Box::new(KgenTarget {
-            triple: target.triple.clone(),
-            stdlib_plugin: target.stdlib_plugin.clone(),
-            arch: target.arch.clone(),
-            features: target.features.clone(),
-            data_layout: target.data_layout.clone(),
-            index_bit_width: target.index_bit_width,
-            simd_bit_width: target.simd_bit_width,
-        })),
+        PayloadValue::KgenTarget(target) => CtValue::KgenTarget(Box::new(target.target())),
         PayloadValue::PopArray { element, elements } => CtValue::PopArray {
             element: ty(*element)?,
             elements: list(elements)?,

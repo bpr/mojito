@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3712**.
+Next free ID: **R3713**.
 
 ## Ordered Work
 
@@ -1323,38 +1323,20 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3707 A string, literal, target, dtype, or memory operator folds only
-  as a `ParamExpr`**
-
-  Slice W6.5b of `docs/pliron-backend-pivot-plan.md`, the rest of the
-  operators. `kgen::param::operator::get` names them in the one arm that
-  answers `None`.
-  - `dtype_to_ui8`, `dtype_from_ui8`, `string_size`, `string_address`,
-    `string_concat`, `data_to_str`, `simd_splat`, `cast`, `rebind`,
-    `target_get_field`, `target_has_feature`, `get_env`, `store_to_mem`,
-    `load_from_mem`, `variadic_to_array`, `int_to_float_literal`,
-    `float_to_int_literal`, and `float_literal_isa_*`.
-  - `get_env` keeps reading the shared table of defines
-    (`fold::compile_time_define`).
-  - Done when each folds alike in both forms, `kgen::param::operator::get`
-    returns no `Option`, and `mojito-dialect` no longer calls
-    `ParamContext::rebuild` (`export_key` in `kgen/param.rs`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3708 A parameter node that is no operator is built canonical only as
   a `ParamExpr`**
 
   Slice W6.5c of `docs/pliron-backend-pivot-plan.md`. Upstream folds each in
   its attribute's own `get`.
   - `identical`, `conforms`, `trivial`, `type_shape`, `select`, `list_get`,
-    `list_at`, `list_concat`, `list_length`, `list_elements`, `type_list`,
-    `value_list`, `pack_query`, `reflect_query`, `type_member`,
-    `construction`, `current_target`, and `layout_query` of `ParamContext`.
+    `list_at`, `list_concat`, `list_elements`, `type_list`, `value_list`,
+    `pack_query`, `reflect_query`, `type_member`, `construction`,
+    `current_target`, and `layout_query` of `ParamContext`. `list_length` is
+    `kgen::param::list::length` (R3707).
   - A fold that replaces an index or a binder through types waits for the
     replacer of R3545 (W6.8).
   - Done when each builds alike in both forms over the corpus.
-  - Depends on R3707 (W6.5b).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3543 A constant an op holds is read back as a `CtValue`**
@@ -12545,6 +12527,27 @@ Track: `divergences`.
     `crates/mojito-dialect/src/kgen/param/boolean.rs`.
   - Done when the pin and Mojito agree on it.
   - Found while landing R3706 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3712 A `get_env` in a type is the define's value before
+  elaboration**
+
+  The pin's `getParamOperator` never folds `get_env`: the parameter stays
+  `(get_env "FOO")` until the elaborator reads the define. Both of Mojito's
+  folds read it as soon as the name is constant.
+  - With no `FOO` defined, a `S[Bool(m)]`, where `m` is
+    `` __mlir_attr[`#kgen.param.expr<get_env, `, "FOO".value, `> : i1`] ``, is
+    taken for `S[False]`. The pin refuses it. `is_defined["FOO"]()` is
+    already refused by both.
+  - Change both copies: `build_get_env` in
+    `crates/mojito-types/src/param_expr.rs`, and `get_env` in
+    `crates/mojito-dialect/src/kgen/param/target.rs`. The elaborator then
+    reads the define, as the pin's `evaluateGetEnv` does, so
+    `comptime if is_defined["FOO"]()` still selects its arm.
+  - Done when the pin and Mojito agree on it, and the
+    `std.sys.defines` fixtures run as they do now.
+  - Found while landing R3707 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

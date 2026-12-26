@@ -1,7 +1,9 @@
 //! What a fold asks of the type of a parameter, over type handles.
 //!
 //! [`mojito_types::types`] answers the same questions of a `Ty`, and
-//! [`MetaTy`](mojito_types::param_expr::MetaTy) of a meta-type.
+//! [`MetaTy`](mojito_types::param_expr::MetaTy) of a meta-type. The type a
+//! parameter names ([`named_type`]) is the first operand of an operator
+//! whose result the operands do not type.
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
@@ -11,10 +13,11 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-use mojito_types::types::Ty;
+use mojito_types::param_expr::{ParamError, ParamOp};
+use mojito_types::types::{Ty, laneless_simd_message, struct_template};
 
 use super::value::PayloadValue;
-use super::{ParamKey, export_meta};
+use super::{ParamKey, PayloadNode, export_meta};
 use crate::kgen::types::{
     DTypeType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot, SimdType, SimdWidthSlot,
     StringType, TypeType,
@@ -47,6 +50,39 @@ pub fn closed_type(ctx: &Context, ty: &Ty) -> TypeHandle {
 pub fn spelled(ctx: &Context, ty: TypeHandle) -> String {
     export_meta(ctx, &ExportContext::default(), ty)
         .map_or_else(|_| ty.disp(ctx).to_string(), |meta| meta.to_string())
+}
+
+/// The type `ty` as a diagnostic spells it, where [`spelled`] spells the
+/// meta-type of its values.
+pub fn spelled_type(ctx: &Context, ty: TypeHandle) -> String {
+    export_type(ctx, &ExportContext::default(), ty)
+        .map_or_else(|_| ty.disp(ctx).to_string(), |ty| ty.to_string())
+}
+
+/// The type `result`, an operand of `op`, names.
+pub fn named_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHandle, ParamError> {
+    let payload = result.get(ctx);
+    match &payload.node {
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Ok(*ty),
+        _ => Err(ParamError::TypeMismatch {
+            operation: op.name().to_string(),
+            expected: "a type".to_string(),
+            found: spelled(ctx, payload.ty),
+        }),
+    }
+}
+
+/// The type `result` names, whose lanes `op` gives a value: one with a dtype
+/// no lane exists for is unsupported.
+pub fn lane_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHandle, ParamError> {
+    let ty = named_type(ctx, op, result)?;
+    match laneless_dtype(ctx, ty) {
+        Some(dtype) => Err(ParamError::Unsupported(format!(
+            "{} are not supported yet",
+            laneless_simd_message(dtype)
+        ))),
+        None => Ok(ty),
+    }
 }
 
 /// The integer domain of a value of the type `ty`, as [`IntDomain::of`]
@@ -195,6 +231,39 @@ pub fn is_type(ctx: &Context, ty: TypeHandle) -> bool {
     isa::<TypeType>(ctx, ty) || is_trait(ctx, ty)
 }
 
+/// Whether a value of the type `ty` is no type and no compile-time
+/// aggregate, as
+/// [`MetaTy::as_value`](mojito_types::param_expr::MetaTy::as_value) asks it.
+pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
+    !(is_type(ctx, ty)
+        || isa::<ParamListType>(ctx, ty)
+        || isa::<MetaTupleType>(ctx, ty)
+        || isa::<MetaListType>(ctx, ty)
+        || isa::<MetaSetType>(ctx, ty)
+        || isa::<MetaDictType>(ctx, ty))
+}
+
+/// Whether `ty` is a list of types, typed by a trait or not.
+pub fn is_type_list(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_type(ctx, list.0))
+}
+
+/// Whether `ty`, an aggregate's, binds to the parameter list type
+/// `declared`: each member has the list's element type, a frozen struct by
+/// its template's name.
+pub fn is_list_of(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
+    let (Some(members), Some(list)) = (
+        dyn_cast::<MetaTupleType>(ctx, ty),
+        dyn_cast::<ParamListType>(ctx, declared),
+    ) else {
+        return false;
+    };
+    members
+        .0
+        .iter()
+        .all(|member| same_kind(ctx, *member, list.0) || is_unresolved_struct(ctx, *member, list.0))
+}
+
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values
 /// are types, and `ty` for any other type, as
 /// [`MetaTy::value`](mojito_types::param_expr::MetaTy::value) spells it.
@@ -266,6 +335,17 @@ fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
         return false;
     };
     dyn_cast::<MetaType>(ctx, key.get(ctx).ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
+}
+
+/// Whether `found`, a frozen struct's type, names the template `declared`
+/// applies.
+fn is_unresolved_struct(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, found)
+        .zip(dyn_cast::<StructType>(ctx, declared))
+        .is_some_and(|(found, declared)| {
+            let pointer = found.symbol == LangItem::Pointer.linked() && !found.args.is_empty();
+            !pointer && struct_template(&found.symbol) == struct_template(&declared.symbol)
+        })
 }
 
 fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {

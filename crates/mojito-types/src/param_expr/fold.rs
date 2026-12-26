@@ -559,7 +559,7 @@ pub fn fold_literal_convert(
         ))
     };
     let vector_ty = crate::types::storage_value_ty(ty);
-    let (dtype, width) = crate::types::simd_shape(vector_ty.kind()).ok_or_else(no_value)?;
+    let (dtype, width) = vector_ty.kind().known_simd().ok_or_else(no_value)?;
     let lane = match (op, literal) {
         (ParamOp::IntLiteralConvert, CtValue::PopIntLiteral(value)) => {
             CtLane::of_int_literal(value, dtype)
@@ -661,7 +661,7 @@ pub fn fold_lane_op(
         ))
     };
     let vector_ty = crate::types::storage_value_ty(ty);
-    let (dtype, width) = crate::types::simd_shape(vector_ty.kind()).ok_or_else(no_value)?;
+    let (dtype, width) = vector_ty.kind().known_simd().ok_or_else(no_value)?;
     let lane = match value {
         CtValue::IntLiteral(_) | CtValue::FloatLiteral(_) => CtLane::from_value(value, dtype),
         scalar => CtLane::of_scalar(scalar).map(|(source, lane)| {

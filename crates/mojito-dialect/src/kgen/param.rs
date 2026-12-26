@@ -48,12 +48,17 @@ use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 pub mod boolean;
 pub mod comparison;
 pub mod domain;
+pub mod dtype;
+pub mod list;
 pub mod literal;
+pub mod memory;
 pub mod operator;
 pub mod order;
 pub mod polynomial;
 pub mod scalar;
+pub mod string;
 pub mod struct_value;
+pub mod target;
 pub mod value;
 
 use value::{PayloadValue, export_value, import_value};
@@ -555,9 +560,7 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
 /// name, and decoration survives, and nothing folds. An operator node must be
 /// a fixed point of [`operator::rebuild`], over its own operands, as every
 /// node the canonical constructors built is. One that is not is refused
-/// rather than given another identity. An operator whose fold is not on the
-/// attribute yet is checked by
-/// [`ParamContext::rebuild`](mojito_types::param_expr::ParamContext::rebuild).
+/// rather than given another identity.
 pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<ParamExpr> {
     export_key(ctx, params, attr.0)
 }
@@ -777,19 +780,9 @@ pub(crate) fn export_key(
     let decoded = params.params.decode(meta, kind);
     if let PayloadNode::Op { op, operands } = &payload.node {
         let unbuilt = |error| input_error_noloc!("`{decoded}` does not rebuild: {error}");
-        let rebuilt = match operator::rebuild(ctx, op.0, operands).map_err(unbuilt)? {
-            Some(rebuilt) if order::same(ctx, rebuilt, key) => None,
-            Some(rebuilt) => Some(export_key(ctx, params, rebuilt)?),
-            None => params
-                .params
-                .rebuild(
-                    op.0,
-                    &decoded.operands().into_iter().cloned().collect::<Vec<_>>(),
-                )
-                .map(|rebuilt| (rebuilt != decoded).then_some(rebuilt))
-                .map_err(unbuilt)?,
-        };
-        if let Some(rebuilt) = rebuilt {
+        let rebuilt = operator::rebuild(ctx, op.0, operands).map_err(unbuilt)?;
+        if !order::same(ctx, rebuilt, key) {
+            let rebuilt = export_key(ctx, params, rebuilt)?;
             return input_err_noloc!(
                 "the stored `{}` node `{decoded}` is not canonical: the front end rebuilds it as `{rebuilt}`",
                 op.0.name()
