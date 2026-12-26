@@ -1,21 +1,40 @@
-//! The length of a parameter list, upstream's `ParamListSizeAttr::get`, and
-//! the array of one, its `VariadicToArrayAttr::get`.
+//! The canonicalizing constructors of a parameter list and of what reads one.
+//!
+//! A length is upstream's `ParamListSizeAttr::get`, an element its
+//! `ParamListGetAttr::get`, a concatenation its `ParamListConcatAttr::get`,
+//! and the array of a list its `VariadicToArrayAttr::get`.
+//!
+//! `mojito_types::param_expr::ParamContext` holds the check's copies, and a
+//! change to one goes in both.
 
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_common::literal::IntLiteral;
+use mojito_types::ct::MLIR_VALUE_FIELD;
+use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{LIST_LENGTH_FUNCTION, ParamError, ParamOp};
 use mojito_types::types::Ty;
 
-use super::domain::{closed_type, is_list_of, is_type_list, named_type, spelled};
+use super::boolean::bool_constant;
+use super::domain::{
+    LiteralKind, closed_type, has_free_parameters, holds_value, int_domain, is_function,
+    is_list_of, is_simd_length, is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
+};
 use super::operator::{closed_value, get, node};
+use super::proposition::conforms;
 use super::scalar::integer_value;
-use super::struct_value::apply;
-use super::value::{PayloadValue, constant_of};
-use super::{ParamKey, ParamPayload, PayloadNode, PayloadPackQuery};
-use crate::kgen::types::ParamListType;
+use super::struct_value::{apply, create, field};
+use super::type_value::{resolve, type_shape};
+use super::value::{PayloadValue, constant, constant_of, type_of};
+use super::{
+    ParamAttr, ParamKey, ParamPayload, PayloadNode, PayloadPackQuery, export_key, import_key, order,
+};
+use crate::kgen::types::{ParamListType, TypeType};
+use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
-use crate::types::isa;
+use crate::types::{ExportContext, dyn_cast, isa};
 
 /// The length of the parameter list `list`, an `Int`.
 ///
@@ -87,6 +106,331 @@ pub fn variadic_to_array(
     Ok(node(ctx, array, op, vec![element, list]))
 }
 
+/// The type at `index` of a finite sequence of types, a parameter of the
+/// type `kind`, `!kgen.type` or the trait of the sequence's list.
+///
+/// A constant index selects its type, and any index into a sequence of one
+/// repeated type that type. A constant index outside the sequence is an
+/// error.
+pub fn select(
+    ctx: &Context,
+    elements: &[TypeHandle],
+    index: ParamKey,
+    kind: TypeHandle,
+) -> Result<ParamKey, ParamError> {
+    if !is_index(ctx, index) {
+        return Err(ParamError::TypeMismatch {
+            operation: "type selection".to_string(),
+            expected: "an Int dependent type index".to_string(),
+            found: spelled(ctx, index.get(ctx).ty),
+        });
+    }
+    let Some(position) = known(ctx, index) else {
+        return Ok(open_select(ctx, elements, index, kind));
+    };
+    if position.is_negative() {
+        return Err(ParamError::Arithmetic(format!(
+            "dependent type index {position} is negative"
+        )));
+    }
+    at(elements, &position)
+        .map(|ty| type_shape(ctx, *ty, kind))
+        .ok_or_else(|| {
+            ParamError::Arithmetic(format!(
+                "dependent type index {position} is out of range for {} element(s)",
+                elements.len()
+            ))
+        })
+}
+
+/// The element at `index` of the parameter list `list`, `declared` being the
+/// element type the read names, if any.
+///
+/// A list of types gives a type of the list's trait, or else of the declared
+/// one. A constant index gives the element of a list whose elements are
+/// known, and any index the element a tabulation builds there. A
+/// `SIMDLength` index is read as its lane count.
+pub fn list_get(
+    ctx: &Context,
+    list: ParamKey,
+    index: ParamKey,
+    declared: Option<TypeHandle>,
+) -> Result<ParamKey, ParamError> {
+    if is_simd_length(ctx, index.get(ctx).ty) {
+        return list_get(ctx, list, lane_count(ctx, index)?, declared);
+    }
+    let payload = list.get(ctx);
+    let own = dyn_cast::<ParamListType>(ctx, payload.ty).map(|list| list.0);
+    let declared = own.filter(|own| is_trait(ctx, *own)).or(declared);
+    let constant = payload.node.as_constant();
+    if let Some(types) = constant.and_then(held_types) {
+        let kind = declared.unwrap_or_else(|| TypeType::get(ctx).into());
+        return select(ctx, &types, index, kind);
+    }
+    let position = known(ctx, index);
+    let outside = |position: &IntLiteral, count: &dyn std::fmt::Display| {
+        ParamError::Arithmetic(format!(
+            "parameter list index {position} is out of range for {count} element(s)"
+        ))
+    };
+    if let Some(values) = constant.and_then(PayloadValue::iteration_elements)
+        && let Some(position) = &position
+    {
+        let value = *at(&values, position).ok_or_else(|| outside(position, &values.len()))?;
+        let value = constant_of(ctx, value.clone())?;
+        // A list of functions holds their symbols, each a value of the
+        // list's function type.
+        return Ok(match own.filter(|own| is_function(ctx, *own)) {
+            Some(function) => retyped(ctx, value, function),
+            None => value,
+        });
+    }
+    if let Some(rebound) = rebound(ctx, list) {
+        return list_get(ctx, rebound, index, declared);
+    }
+    match &payload.node {
+        PayloadNode::ListLiteral { elements } if let Some(position) = &position => {
+            return at(elements, position)
+                .map(|element| typed_element(ctx, *element, declared))
+                .ok_or_else(|| outside(position, &elements.len()));
+        }
+        PayloadNode::ListTabulate { count, element } => {
+            if let (Some(position), Some(count)) = (&position, known(ctx, *count))
+                && (position.is_negative() || *position >= count)
+            {
+                return Err(outside(position, &count));
+            }
+            let element = tabulated(ctx, *element, index)?;
+            return Ok(typed_element(ctx, element, declared));
+        }
+        // A constant index is an element of the list it falls in, while
+        // every list before it has a known length.
+        PayloadNode::ListConcat { lists } => {
+            let mut offset = position.as_ref().and_then(IntLiteral::to_i64);
+            for part in lists {
+                let length = known(ctx, length(ctx, *part)?).and_then(|length| length.to_i64());
+                let (Some(position), Some(length)) = (offset, length) else {
+                    break;
+                };
+                if position < length {
+                    let index = constant_of(ctx, PayloadValue::Int(position))?;
+                    return list_get(ctx, *part, index, declared);
+                }
+                offset = Some(position - length);
+            }
+        }
+        _ => {}
+    }
+    let mismatch = |expected: &str, found| ParamError::TypeMismatch {
+        operation: "parameter list element".to_string(),
+        expected: expected.to_string(),
+        found: spelled(ctx, found),
+    };
+    let element =
+        element_type(ctx, payload.ty).ok_or_else(|| mismatch("a parameter list", payload.ty))?;
+    if !is_index(ctx, index) {
+        return Err(mismatch("an Int parameter list index", index.get(ctx).ty));
+    }
+    if let Some(position) = position.filter(IntLiteral::is_negative) {
+        return Err(ParamError::Arithmetic(format!(
+            "parameter list index {position} is negative"
+        )));
+    }
+    let ty = declared
+        .filter(|declared| is_type(ctx, *declared) && is_type(ctx, element))
+        .unwrap_or(element);
+    let node = PayloadNode::ListGet { list, index };
+    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+}
+
+/// `list` bound where a list of the type `declared` is expected.
+///
+/// An open list of plain types at a list of a trait's types is typed by that
+/// trait, as upstream types an attribute by the slot it binds. Any other list
+/// is itself.
+pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey {
+    let element = |ty| dyn_cast::<ParamListType>(ctx, ty).map(|list| list.0);
+    let payload = list.get(ctx);
+    let plain = element(payload.ty).is_some_and(|element| isa::<TypeType>(ctx, element));
+    let Some(kind) = element(declared)
+        .filter(|kind| plain && is_trait(ctx, *kind) && payload.node.as_constant().is_none())
+    else {
+        return list;
+    };
+    match &payload.node {
+        PayloadNode::ListTabulate { count, element } if is_type(ctx, element.get(ctx).ty) => {
+            tabulation(ctx, *count, retyped(ctx, *element, kind))
+        }
+        _ => retyped(ctx, list, declared),
+    }
+}
+
+/// The elements of `lists` in order.
+///
+/// Nested concatenations flatten, empty constants drop, and adjacent
+/// constants merge, so one list or none is that list or the empty constant.
+pub fn concat(ctx: &Context, lists: &[ParamKey]) -> Result<ParamKey, ParamError> {
+    let mut flat: Vec<ParamKey> = Vec::new();
+    let mut pending: Vec<ParamKey> = lists.iter().rev().copied().collect();
+    while let Some(list) = pending.pop() {
+        let payload = list.get(ctx);
+        match &payload.node {
+            PayloadNode::ListConcat { lists } => pending.extend(lists.iter().rev()),
+            PayloadNode::Constant(PayloadValue::Tuple(values)) if values.is_empty() => {}
+            PayloadNode::Constant(PayloadValue::Tuple(values)) => {
+                let previous = flat
+                    .last()
+                    .and_then(|list| list.get(ctx).node.as_constant());
+                let joined = if let Some(PayloadValue::Tuple(previous)) = previous {
+                    let merged = previous.iter().chain(values).cloned().collect();
+                    flat.pop();
+                    constant_of(ctx, PayloadValue::Tuple(merged))?
+                } else {
+                    list
+                };
+                flat.push(joined);
+            }
+            PayloadNode::DeclRef(_)
+            | PayloadNode::ListTabulate { .. }
+            | PayloadNode::ListLiteral { .. } => flat.push(list),
+            _ if rebound(ctx, list).is_some() => flat.push(list),
+            _ => {
+                return Err(ParamError::TypeMismatch {
+                    operation: "parameter list concatenation".to_string(),
+                    expected: "a parameter list".to_string(),
+                    found: spelled(ctx, payload.ty),
+                });
+            }
+        }
+    }
+    if flat.len() < 2 {
+        return flat
+            .pop()
+            .map_or_else(|| constant_of(ctx, PayloadValue::Tuple(Vec::new())), Ok);
+    }
+    let element = flat
+        .iter()
+        .map(|list| list.get(ctx).ty)
+        .find_map(|ty| match dyn_cast::<ParamListType>(ctx, ty) {
+            Some(list) => Some(list.0),
+            None => dyn_cast::<MetaTupleType>(ctx, ty)?.0.first().copied(),
+        })
+        .unwrap_or_else(|| TypeType::get(ctx).into());
+    let ty = ParamListType::get(ctx, element).into();
+    let node = PayloadNode::ListConcat { lists: flat };
+    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+}
+
+/// The elements of `list` in order: those of a constant, of a list literal,
+/// of a tabulation of a constant count, or of a concatenation of such lists.
+/// `None` while a length is open.
+pub fn elements(ctx: &Context, list: ParamKey) -> Result<Option<Vec<ParamKey>>, ParamError> {
+    match &list.get(ctx).node {
+        PayloadNode::Constant(value) if let Some(values) = value.iteration_elements() => values
+            .into_iter()
+            .map(|value| constant_of(ctx, value.clone()))
+            .collect::<Result<_, _>>()
+            .map(Some),
+        PayloadNode::ListTabulate { count, element } => {
+            let Some(count) = known(ctx, *count) else {
+                return Ok(None);
+            };
+            let count = count.to_i64().filter(|count| *count >= 0).ok_or_else(|| {
+                ParamError::Arithmetic(format!("parameter list length {count} is negative"))
+            })?;
+            (0..count)
+                .map(|index| tabulated(ctx, *element, constant_of(ctx, PayloadValue::Int(index))?))
+                .collect::<Result<_, _>>()
+                .map(Some)
+        }
+        PayloadNode::ListLiteral { elements } => Ok(Some(elements.clone())),
+        PayloadNode::ListConcat { lists } => {
+            let mut joined = Vec::new();
+            for list in lists {
+                let Some(part) = elements(ctx, *list)? else {
+                    return Ok(None);
+                };
+                joined.extend(part);
+            }
+            Ok(Some(joined))
+        }
+        _ => rebound(ctx, list).map_or(Ok(None), |rebound| elements(ctx, rebound)),
+    }
+}
+
+/// The parameter list of the types `elements`: the constant once each is
+/// closed, and otherwise the tabulation selecting among them, an open list's
+/// one form.
+pub fn type_list(ctx: &Context, elements: &[TypeHandle]) -> ParamKey {
+    let kind: TypeHandle = TypeType::get(ctx).into();
+    if !elements.iter().any(|ty| has_free_parameters(ctx, *ty)) {
+        let ty = MetaTupleType::get(ctx, vec![kind; elements.len()]).into();
+        let types = elements.iter().copied().map(PayloadValue::Type).collect();
+        return constant(ctx, ty, PayloadValue::Tuple(types));
+    }
+    let int = closed_type(ctx, &Ty::int());
+    let count = constant(ctx, int, PayloadValue::Int(elements.len() as i64));
+    let node = PayloadNode::IndexRef { depth: 0, index: 0 };
+    let index = Uniqued::new(ctx, ParamPayload { ty: int, node });
+    tabulation(ctx, count, open_select(ctx, elements, index, kind))
+}
+
+/// The parameter list of a value pack's `elements`, upstream's one
+/// `#kgen.param_list<[…]>`: the constant when each is one, [`type_list`]'s
+/// list when each is a type, and otherwise the literal listing them.
+///
+/// Its type is the list of its elements' one type, and the tuple of their
+/// types when they differ, as a constant list of them has.
+pub fn value_list(ctx: &Context, elements: Vec<ParamKey>) -> Result<ParamKey, ParamError> {
+    let constants = elements
+        .iter()
+        .map(|element| element.get(ctx).node.as_constant().cloned())
+        .collect::<Option<Vec<_>>>();
+    if let Some(values) = constants {
+        let tuple = PayloadValue::Tuple(values);
+        let ty =
+            type_of(ctx, &tuple).map_err(|error| ParamError::Unsupported(error.to_string()))?;
+        return Ok(constant(ctx, ty, tuple));
+    }
+    let types: Vec<TypeHandle> = elements.iter().map(|key| key.get(ctx).ty).collect();
+    if types.iter().all(|ty| is_type(ctx, *ty)) {
+        let denoted: Vec<_> = elements.iter().map(|key| resolve(ctx, *key)).collect();
+        return Ok(type_list(ctx, &denoted));
+    }
+    let ty = match one_type(ctx, &types) {
+        Some(element) => ParamListType::get(ctx, element).into(),
+        None => MetaTupleType::get(ctx, types).into(),
+    };
+    let node = PayloadNode::ListLiteral { elements };
+    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+}
+
+/// `query` over the list `pack`, which the elaborator answers. A conformance
+/// test of a list of known types is the `and` of one test per type, as
+/// upstream's `TypeConformsToTraitAttr::get` splits a type list.
+pub fn pack_query(ctx: &Context, pack: ParamKey, query: PayloadPackQuery) -> ParamKey {
+    if let PayloadPackQuery::Conforms(trait_name) = &query
+        && let Some(types) = known_types(ctx, pack)
+        && let Ok(split) = conforms_each(ctx, &types, trait_name)
+    {
+        return split;
+    }
+    let ty = match &query {
+        PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => Ty::int(),
+        PayloadPackQuery::Conforms(_)
+        | PayloadPackQuery::Predicate { .. }
+        | PayloadPackQuery::Contains(_) => Ty::bool(),
+    };
+    let ty = closed_type(ctx, &ty);
+    let node = PayloadNode::PackQuery { pack, query };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The integer the constant `key` is.
+fn known(ctx: &Context, key: ParamKey) -> Option<IntLiteral> {
+    key.get(ctx).node.as_constant().and_then(integer_value)
+}
+
 /// The list a `kgen.rebind` of one list of types to another retypes: the
 /// same types, so its length is the operand's.
 fn rebound(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
@@ -102,6 +446,167 @@ fn rebound(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
         && is_type_list(ctx, payload.ty)
         && (is_type_list(ctx, ty) || is_list_of(ctx, ty, payload.ty)))
     .then_some(*operand)
+}
+
+/// The item at `position`, `None` outside `items`.
+fn at<'i, T>(items: &'i [T], position: &IntLiteral) -> Option<&'i T> {
+    items.get(usize::try_from(position.to_i64()?).ok()?)
+}
+
+/// The parameter `key` with its node typed `ty`.
+fn retyped(ctx: &Context, key: ParamKey, ty: TypeHandle) -> ParamKey {
+    ParamAttr(key).retyped(ctx, ty).0
+}
+
+/// Whether `index` has a type a list is indexed by: an `Int`, a `UInt`, or an
+/// integer literal, and no MLIR `index` or storage.
+fn is_index(ctx: &Context, index: ParamKey) -> bool {
+    matches!(
+        int_domain(ctx, index.get(ctx).ty),
+        Some(IntDomain::Int | IntDomain::UInt | IntDomain::Literal)
+    )
+}
+
+/// The one type every one of `types` is.
+fn one_type(ctx: &Context, types: &[TypeHandle]) -> Option<TypeHandle> {
+    let (first, rest) = types.split_first()?;
+    rest.iter()
+        .all(|ty| order::same_type(ctx, *ty, *first))
+        .then_some(*first)
+}
+
+/// The types a constant list holds, when it holds nothing else.
+fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
+    let PayloadValue::Tuple(values) = value else {
+        return None;
+    };
+    values
+        .iter()
+        .map(|value| match value {
+            PayloadValue::Type(ty) => Some(*ty),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The element `element` of a tabulation at `index`.
+///
+/// The index is bound through the types the element holds, which only the
+/// check's copy replaces in, so the element is exported.
+fn tabulated(ctx: &Context, element: ParamKey, index: ParamKey) -> Result<ParamKey, ParamError> {
+    let params = ExportContext::default();
+    let unsupported = |error: pliron::result::Error| ParamError::Unsupported(error.to_string());
+    let exported = |key| export_key(ctx, &params, key).map_err(unsupported);
+    let bound = params
+        .params
+        .tabulate_element(&exported(element)?, &exported(index)?)?;
+    import_key(ctx, &bound).map_err(unsupported)
+}
+
+/// The list of `count` elements, each `element` at its index, typed by the
+/// element.
+fn tabulation(ctx: &Context, count: ParamKey, element: ParamKey) -> ParamKey {
+    let ty = ParamListType::get(ctx, element.get(ctx).ty).into();
+    let node = PayloadNode::ListTabulate { count, element };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The selection by an index that is no constant: the one type every element
+/// is, and otherwise the node.
+fn open_select(
+    ctx: &Context,
+    elements: &[TypeHandle],
+    index: ParamKey,
+    kind: TypeHandle,
+) -> ParamKey {
+    if let Some(element) = one_type(ctx, elements) {
+        return type_shape(ctx, element, kind);
+    }
+    let elements = elements.to_vec();
+    let node = PayloadNode::Select { elements, index };
+    Uniqued::new(ctx, ParamPayload { ty: kind, node })
+}
+
+/// `selected`, a list's element, typed by the trait the read declares when it
+/// is a type, a shape, or a selection. Any other element keeps its own type.
+fn typed_element(ctx: &Context, selected: ParamKey, declared: Option<TypeHandle>) -> ParamKey {
+    let payload = selected.get(ctx);
+    let names_type = matches!(
+        payload.node,
+        PayloadNode::Constant(PayloadValue::Type(_))
+            | PayloadNode::TypeShape(_)
+            | PayloadNode::Select { .. }
+    ) && is_type(ctx, payload.ty);
+    match declared.filter(|declared| names_type && is_trait(ctx, *declared)) {
+        Some(declared) => retyped(ctx, selected, declared),
+        None => selected,
+    }
+}
+
+/// The type of the elements of a list of the type `ty`, when they have one.
+/// Literals of one family that differ in value have its default type, as
+/// upstream's `coerceTypesToEachOther` merges them.
+fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
+        return Some(list.0);
+    }
+    let members = match dyn_cast::<MetaTupleType>(ctx, ty) {
+        Some(members) => members.0.clone(),
+        None => dyn_cast::<MetaListType>(ctx, ty)?.0.clone(),
+    };
+    let family = |ty: TypeHandle| match literal_slot(ctx, ty)?.0 {
+        LiteralKind::Int => Some(Ty::int()),
+        LiteralKind::Float => Some(Ty::float64()),
+        LiteralKind::String => None,
+    };
+    let first = *members.first()?;
+    if !holds_value(ctx, first) {
+        return None;
+    }
+    one_type(ctx, &members).or_else(|| {
+        let merged = family(first)?;
+        members
+            .iter()
+            .all(|member| family(*member).as_ref() == Some(&merged))
+            .then(|| closed_type(ctx, &merged))
+    })
+}
+
+/// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
+fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
+    let count = field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?;
+    let storage = get(ctx, ParamOp::CastFromBuiltin, &[count])?;
+    create(ctx, IntDomain::Int, storage, None)
+}
+
+/// The types of the list `list`, when each is known.
+fn known_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
+    let payload = list.get(ctx);
+    if let Some(value) = payload.node.as_constant() {
+        return held_types(value);
+    }
+    if !is_type_list(ctx, payload.ty) {
+        return None;
+    }
+    elements(ctx, list)
+        .ok()??
+        .into_iter()
+        .map(|element| is_type(ctx, element.get(ctx).ty).then(|| resolve(ctx, element)))
+        .collect()
+}
+
+/// The `and` of `conforms_to(ty, trait_name)` over `types`, `True` for none.
+fn conforms_each(
+    ctx: &Context,
+    types: &[TypeHandle],
+    trait_name: &str,
+) -> Result<ParamKey, ParamError> {
+    let kind = TypeType::get(ctx).into();
+    types
+        .iter()
+        .map(|ty| conforms(ctx, type_shape(ctx, *ty, kind), trait_name))
+        .reduce(|left, right| get(ctx, ParamOp::BoolAnd, &[left?, right?]))
+        .unwrap_or_else(|| Ok(bool_constant(ctx, BoolDomain::Bool, true)))
 }
 
 /// The size slot of a `!pop.array` holding the `index` `size`: a count once

@@ -1,0 +1,75 @@
+//! A type as a parameter, upstream's `TypeParamAttr::get`, the type a
+//! parameter denotes, and the queries over a type the elaborator answers.
+//!
+//! `mojito_types::param_expr::ParamContext::{type_shape_as, reflect_query,
+//! type_member}` and `mojito_types::types::DependentType::resolve` are the
+//! check's copies, and a change to one goes in both.
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+
+use mojito_types::types::Ty;
+
+use super::domain::{closed_type, has_free_parameters};
+use super::value::{PayloadValue, constant};
+use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect};
+use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
+use crate::lit::types::TraitType;
+
+/// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait:
+/// a constant once `ty` is closed, and a shape while it has a free
+/// parameter.
+pub fn type_shape(ctx: &Context, ty: TypeHandle, kind: TypeHandle) -> ParamKey {
+    if has_free_parameters(ctx, ty) {
+        let node = PayloadNode::TypeShape(ty);
+        Uniqued::new(ctx, ParamPayload { ty: kind, node })
+    } else {
+        constant(ctx, kind, PayloadValue::Type(ty))
+    }
+}
+
+/// The type the parameter `key` denotes: the one a constant or a shape
+/// holds, a trait constant's trait, and otherwise the `!kgen.param` of `key`.
+pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
+    match &key.get(ctx).node {
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => *ty,
+        PayloadNode::Constant(PayloadValue::Trait(traits)) => {
+            TraitType::get(ctx, traits.clone()).into()
+        }
+        _ => ParamType::get(ctx, ParamTypeBody::Expr(key)).into(),
+    }
+}
+
+/// The reflection `query` of the type `subject`, which the elaborator
+/// answers.
+pub fn reflect(ctx: &Context, subject: ParamKey, query: PayloadReflect) -> ParamKey {
+    let ty = match &query {
+        PayloadReflect::IsStruct => closed_type(ctx, &Ty::bool()),
+        PayloadReflect::FieldCount | PayloadReflect::FieldIndex(_) => closed_type(ctx, &Ty::int()),
+        PayloadReflect::FieldTypes => ParamListType::get(ctx, TypeType::get(ctx).into()).into(),
+        PayloadReflect::FieldNames => ParamListType::get(ctx, StringType::get(ctx).into()).into(),
+        PayloadReflect::FieldNamed(_) => TypeType::get(ctx).into(),
+        PayloadReflect::TypeName(_) => StringType::get(ctx).into(),
+    };
+    let node = PayloadNode::Reflect { subject, query };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The compile-time member `name` of the type `subject`, applied to `args`
+/// when it is parameterized, of its declared type `ty`. The elaborator
+/// answers it from the subject's witness table.
+pub fn type_member(
+    ctx: &Context,
+    subject: ParamKey,
+    name: &str,
+    args: Vec<ParamKey>,
+    ty: TypeHandle,
+) -> ParamKey {
+    let node = PayloadNode::TypeMember {
+        subject,
+        name: name.to_string(),
+        args,
+    };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}

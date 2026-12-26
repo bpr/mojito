@@ -6,11 +6,12 @@ use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
-use mojito_types::origin::Origin;
+use mojito_types::origin::{CallableEnvironment, Origin};
 use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::types::{
-    DependentType, GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg,
-    TyKind, dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
+    DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericFuncTy, OriginKind, ParamDecl, SimdDtype,
+    SimdWidth, TransferSet, Ty, TyArg, TyKind, dtype_value, kgen_simd_ty, simd_length_ty,
+    simd_storage, storage_ty,
 };
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -1467,6 +1468,602 @@ fn list_lengths_are_counted_as_the_checks_do() {
                 assert!(order::same(&ctx, checked, built), "of {list:?}");
             }
             (checked, built) => assert_eq!(checked.err(), built.err(), "of {list:?}"),
+        }
+    }
+}
+
+/// The two forms of one fold: one parameter, or one error.
+fn assert_one(
+    ctx: &Context,
+    checked: std::result::Result<ParamExpr, ParamError>,
+    built: std::result::Result<ParamKey, ParamError>,
+    what: impl Fn() -> String,
+) {
+    match (checked, built) {
+        (Ok(checked), Ok(built)) => {
+            let imported = import_param(ctx, &checked).expect("imports").0;
+            assert!(
+                order::same(ctx, imported, built),
+                "{}: {checked:?}, but {}",
+                what(),
+                built.get(ctx).disp(ctx)
+            );
+        }
+        (Err(checked), Err(built)) => assert_eq!(checked, built, "{}", what()),
+        (checked, built) => panic!("{}: {checked:?}, but {built:?}", what()),
+    }
+}
+
+/// The function type of one argument of the type `argument` and the result
+/// `ret`.
+fn function(argument: Ty, ret: Ty) -> FuncTy {
+    FuncTy {
+        environment: CallableEnvironment::Thin,
+        params: vec![argument],
+        names: vec!["x".to_string()],
+        ret,
+        required: vec![true],
+        variadic: None,
+        variadic_convention: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: false,
+        error: None,
+        conventions: vec![None],
+        ref_params: vec![None],
+        ref_return: None,
+        transfers: TransferSet::default(),
+        defaults: None,
+    }
+}
+
+/// `def[T](T) -> T`, which binds the parameter it names: as a type binder, or
+/// as a parameter expression when `dependent`.
+fn generic_identity(dependent: bool) -> Ty {
+    let binder = ParamRef {
+        id: ParamId::new(GENERATOR_BINDER_OWNER, 0),
+        name: "T".into(),
+    };
+    let decl = ParamDecl::Type {
+        id: binder.id.clone(),
+        name: "T".to_string(),
+        bounds: Vec::new(),
+        trait_param: None,
+        callable_bound: None,
+        default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic: false,
+        constraints: Vec::new(),
+    };
+    let named: Ty = if dependent {
+        let params = ParamContext::detached();
+        DependentType::resolve(params.decl_ref(binder.id, "T", MetaTy::Type))
+    } else {
+        TyKind::Param {
+            binder,
+            bounds: Vec::new(),
+            callable_bound: None,
+            trait_param: None,
+        }
+        .into()
+    };
+    TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: vec![decl],
+        func: function(named.clone(), named),
+    }))
+    .into()
+}
+
+/// Every parameter the tests here build, each constant form among them.
+fn every_operand(params: &ParamContext) -> Vec<ParamExpr> {
+    let mut exprs = samples(params);
+    exprs.extend(value_operands(params));
+    exprs.extend(integer_operands(params));
+    exprs.extend(read_operands(params));
+    for value in read_constants().into_iter().chain(scalars()) {
+        exprs.push(params.constant(value).expect("constant"));
+    }
+    exprs
+}
+
+/// The propositions are one parameter in both forms, or one error: whether
+/// two parameters are one over every pair, and what is asked of a type over
+/// each.
+#[test]
+fn propositions_are_built_as_the_checks_are() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut exprs = every_operand(&params);
+    let spelled = |spelling| CtValue::Dict {
+        spelling,
+        entries: vec![(CtValue::Int(1), CtValue::Int(2))],
+    };
+    exprs.extend([
+        params.constant(spelled(None)).expect("constant"),
+        params
+            .constant(spelled(Some(struct_ty("Dict"))))
+            .expect("constant"),
+        // One value at two types.
+        params.decode(
+            MetaTy::value(TyKind::KgenDtype.into()),
+            ParamKind::Constant(dtype_value(Dtype::Int)),
+        ),
+    ]);
+    let operands = keyed(&ctx, exprs);
+    let mut same = 0;
+    for (left, left_key) in &operands {
+        for (right, right_key) in &operands {
+            let checked = params.identical(left, right);
+            same += usize::from(checked.as_bool() == Some(true));
+            let built = proposition::identical(&ctx, *left_key, *right_key);
+            assert_one(&ctx, Ok(checked), Ok(built), || {
+                format!("identical({left:?}, {right:?})")
+            });
+        }
+        assert_one(
+            &ctx,
+            params.conforms(left, "Copyable"),
+            proposition::conforms(&ctx, *left_key, "Copyable"),
+            || format!("conforms_to({left:?})"),
+        );
+        for lifecycle in [
+            TrivialLifecycle::Movable,
+            TrivialLifecycle::Copyable,
+            TrivialLifecycle::Deinitable,
+        ] {
+            assert_one(
+                &ctx,
+                params.trivial(lifecycle, left),
+                proposition::trivial(&ctx, PayloadLifecycle::from_lifecycle(lifecycle), *left_key),
+                || format!("{lifecycle:?} of {left:?}"),
+            );
+        }
+    }
+    assert!(same > operands.len(), "{same} pairs are one value");
+}
+
+/// The types the tests build a list of or a shape over: closed, open, and
+/// generic functions, which name a parameter they bind.
+fn shapes(params: &ParamContext) -> Vec<Ty> {
+    let t = params.register(ParamId::new("h", 3), "T", MetaTy::Type);
+    let at_index = params.list_get(
+        &params.register(ParamId::new("h", 0), "Ts", MetaTy::type_list()),
+        &params.tabulate_index(),
+    );
+    let mut types = vec![
+        Ty::int(),
+        Ty::bool(),
+        generic_identity(false),
+        generic_identity(true),
+        TyKind::Trait(vec!["Copyable".to_string()]).into(),
+        DependentType::resolve(t.clone()),
+        DependentType::resolve(at_index.expect("an element")),
+        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(t)]).into(),
+    ];
+    types.extend(vector_types(params));
+    types
+}
+
+/// The kinds a type is read at: `!kgen.type`, two traits, and one no type
+/// has.
+fn kinds() -> [MetaTy; 4] {
+    let of = |name: &str| MetaTy::Trait(TyKind::Trait(vec![name.to_string()]).into());
+    [
+        MetaTy::Type,
+        of("Copyable"),
+        of("Movable"),
+        MetaTy::value(Ty::int()),
+    ]
+}
+
+/// A type is one parameter in both forms, and so is what a parameter denotes,
+/// each reflection of it, and a member of it.
+#[test]
+fn types_are_built_as_the_checks_are() {
+    let params = ParamContext::new();
+    let ctx = context();
+    for ty in shapes(&params) {
+        let handle = import_type(&ctx, &ty).expect("imports");
+        assert_eq!(
+            domain::has_free_parameters(&ctx, handle),
+            mojito_types::types::has_free_parameters(&ty),
+            "{ty}"
+        );
+        for meta in kinds() {
+            let kind = import_meta(&ctx, &meta).expect("imports");
+            assert_one(
+                &ctx,
+                Ok(params.type_shape_as(ty.clone(), &meta)),
+                Ok(type_value::type_shape(&ctx, handle, kind)),
+                || format!("`{ty}` at {meta}"),
+            );
+        }
+    }
+    for dependent in [false, true] {
+        let generic = import_type(&ctx, &generic_identity(dependent)).expect("imports");
+        assert!(!crate::kgen::memory::is_parametric(&ctx, generic));
+        assert_eq!(domain::has_free_parameters(&ctx, generic), dependent);
+    }
+    let name = |form| ReflectQuery::TypeName(form);
+    let queries = [
+        ReflectQuery::IsStruct,
+        ReflectQuery::FieldCount,
+        ReflectQuery::FieldNames,
+        ReflectQuery::FieldTypes,
+        ReflectQuery::FieldIndex("x".to_string()),
+        ReflectQuery::FieldNamed("x".to_string()),
+        name(TypeNameForm::Name {
+            qualified_builtins: true,
+        }),
+        name(TypeNameForm::Base),
+        name(TypeNameForm::Unqualified),
+    ];
+    let int = import_meta(&ctx, &MetaTy::int()).expect("imports");
+    let operands = keyed(&ctx, every_operand(&params));
+    for (subject, key) in &operands {
+        let denoted = DependentType::resolve(subject.clone());
+        let denoted = import_type(&ctx, &denoted).expect("imports");
+        assert!(
+            order::same_type(&ctx, denoted, type_value::resolve(&ctx, *key)),
+            "{subject:?}"
+        );
+        for query in &queries {
+            assert_one(
+                &ctx,
+                Ok(params.reflect_query(subject, query.clone())),
+                Ok(type_value::reflect(
+                    &ctx,
+                    *key,
+                    PayloadReflect::from_query(query),
+                )),
+                || format!("{query:?} of {subject:?}"),
+            );
+        }
+        assert_one(
+            &ctx,
+            Ok(params.type_member(subject, "K", std::slice::from_ref(subject), MetaTy::int())),
+            Ok(type_value::type_member(&ctx, *key, "K", vec![*key], int)),
+            || format!("a member of {subject:?}"),
+        );
+    }
+}
+
+/// Lists of every form: constants of each kind, binders, tabulations of a
+/// known and an open count, one naming its index in a type, concatenations,
+/// literals, a `rebind`, functions, and literals of one family.
+fn lists(params: &ParamContext) -> Vec<ParamExpr> {
+    let build = |result: std::result::Result<ParamExpr, ParamError>| result.expect("builds");
+    let constant = |value| build(params.constant(value));
+    let int = |value| constant(CtValue::Int(value));
+    let binder = |slot, name: &str, element| {
+        params.register(
+            ParamId::new("l", slot),
+            name,
+            MetaTy::ParamList(Box::new(element)),
+        )
+    };
+    let tuple = |values: Vec<CtValue>| constant(CtValue::Tuple(values));
+    let float =
+        |text: &str| CtValue::FloatLiteral(FloatLiteral::parse_exact(text).expect("a rational"));
+    let copyable = MetaTy::Trait(TyKind::Trait(vec!["Copyable".to_string()]).into());
+    let n = value_binder(params, 66, "n", Ty::int());
+    let i = params.tabulate_index();
+    let types = binder(0, "Ts", MetaTy::Type);
+    let copied = binder(1, "Cs", copyable);
+    let ints = binder(2, "vs", MetaTy::int());
+    let selected = build(params.select(shapes(params), &i));
+    let pointers = TyKind::Struct(
+        SymbolRef::new("Box"),
+        vec![TyArg::Ty(DependentType::resolve(build(
+            params.list_get(&types, &i),
+        )))],
+    );
+    let pointers = params.type_shape(pointers.into());
+    let twice = build(params.infix(InfixOp::Mul, &i, &int(2)));
+    let tabulate = |count: &ParamExpr, element: &ParamExpr| {
+        params.decode(
+            MetaTy::ParamList(Box::new(element.meta().clone())),
+            ParamKind::ListTabulate {
+                count: count.clone(),
+                element: element.clone(),
+            },
+        )
+    };
+    let known = tabulate(&int(3), &twice);
+    let mixed = params.value_list(&[n.clone(), constant(CtValue::Bool(true))]);
+    let plain: Ty = TyKind::Func(Box::new(function(Ty::int(), Ty::int()))).into();
+    let symbol = |name: &str| {
+        CtValue::FuncSymbol(FuncSymbolRef {
+            symbol: SymbolRef::new(name),
+            arguments: Vec::new(),
+        })
+    };
+    let functions = |ty: Ty| {
+        build(params.constant_as(
+            CtValue::Tuple(vec![symbol("f"), symbol("g")]),
+            &TyKind::ParamList(ty).into(),
+        ))
+    };
+    let list_type = |element: Ty| params.type_shape(TyKind::ParamList(element).into());
+    let rebind = |ty, list: &ParamExpr| build(params.op(ParamOp::Rebind, &[ty, list.clone()]));
+    let mut lists = vec![
+        tuple(Vec::new()),
+        tuple(vec![CtValue::Int(10), CtValue::Int(20), CtValue::Int(30)]),
+        tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())]),
+        tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::int())]),
+        tuple(vec![CtValue::Type(Ty::int()), CtValue::Int(1)]),
+        tuple(vec![
+            CtValue::IntLiteral(1.into()),
+            CtValue::IntLiteral(2.into()),
+        ]),
+        tuple(vec![float("1/3"), float("5/2")]),
+        tuple(vec![CtValue::IntLiteral(1.into()), float("5/2")]),
+        tuple(vec![
+            CtValue::Str("a".to_string()),
+            CtValue::Str("b".to_string()),
+        ]),
+        constant(CtValue::List(vec![CtValue::Int(1), CtValue::Int(2)])),
+        rebind(list_type(TyKind::TypeType.into()), &copied),
+        rebind(
+            list_type(TyKind::Trait(vec!["Copyable".to_string()]).into()),
+            &types,
+        ),
+        functions(plain),
+        functions(generic_identity(false)),
+        params.type_list(shapes(params)),
+        tabulate(&n, &twice),
+        tabulate(&int(-1), &twice),
+        tabulate(&int(3), &pointers),
+        tabulate(&n, &pointers),
+        tabulate(&n, &selected),
+        build(params.list_concat(&[tuple(vec![CtValue::Int(1)]), known.clone(), ints.clone()])),
+        build(params.list_concat(&[ints.clone(), known.clone()])),
+        build(params.list_concat(&[types.clone(), copied.clone()])),
+        params.value_list(&[n.clone(), int(1)]),
+        params.apply("f", &[], ints.meta().clone()),
+        mixed,
+        known,
+        types,
+        copied,
+        ints,
+    ];
+    let constants = values(params, &n).into_iter().chain(read_constants());
+    lists.extend(constants.filter_map(|value| params.constant(value).ok()));
+    lists
+}
+
+/// Indices of every type: constants about each list's ends, open ones, and
+/// some no list takes.
+fn indices(params: &ParamContext) -> Vec<ParamExpr> {
+    let constant = |value| params.constant(value).expect("constant");
+    let n = value_binder(params, 66, "n", Ty::int());
+    let width = value_binder(params, 41, "w", simd_length_ty());
+    let next = params.infix(InfixOp::Add, &n, &constant(CtValue::Int(1)));
+    let mut indices: Vec<_> = [-1, 0, 1, 2, 3, 13, i64::MAX]
+        .into_iter()
+        .map(|value| constant(CtValue::Int(value)))
+        .collect();
+    indices.extend([
+        constant(CtValue::UInt(1)),
+        constant(CtValue::UInt(u64::MAX)),
+        constant(CtValue::Index(1)),
+        constant(CtValue::IntLiteral(1.into())),
+        constant(CtValue::IntLiteral(
+            IntLiteral::parse_radix("-123456789012345678901234567890", 10).expect("digits"),
+        )),
+        constant(CtValue::Bool(true)),
+        constant(mojito_types::types::simd_length_value(1)),
+        constant(mojito_types::types::simd_length_value(-1)),
+        value_binder(params, 67, "u", Ty::uint()),
+        value_binder(params, 68, "i", Ty::index()),
+        params.tabulate_index(),
+        next.expect("a sum"),
+        width,
+        n,
+    ]);
+    indices
+}
+
+/// A selection among types and the read of a list's element are one parameter
+/// in both forms, or one error, at every index and declared type.
+#[test]
+fn elements_are_read_as_the_checks_are() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let indices = keyed(&ctx, indices(&params));
+    let kinds = kinds().map(|meta| {
+        let kind = import_meta(&ctx, &meta).expect("imports");
+        (meta, kind)
+    });
+    let sequences = [
+        shapes(&params),
+        vec![Ty::int(); 2],
+        vec![Ty::int(), Ty::bool()],
+        Vec::new(),
+    ];
+    for (index, index_key) in &indices {
+        for types in &sequences {
+            let handles: Vec<_> = types
+                .iter()
+                .map(|ty| import_type(&ctx, ty).expect("imports"))
+                .collect();
+            for (meta, kind) in &kinds {
+                assert_one(
+                    &ctx,
+                    params.select_as(types.clone(), index, meta),
+                    list::select(&ctx, &handles, *index_key, *kind),
+                    || format!("{types:?} at {index:?}: {meta}"),
+                );
+            }
+        }
+    }
+    let mut read = 0;
+    for (list, key) in keyed(&ctx, lists(&params)) {
+        for (index, index_key) in &indices {
+            let declared = kinds.iter().map(|(meta, kind)| (Some(meta), Some(*kind)));
+            for (meta, kind) in declared.chain([(None, None)]) {
+                let checked = params.list_get_as(&list, index, meta);
+                read += usize::from(checked.is_ok());
+                let built = list::list_get(&ctx, key, *index_key, kind);
+                assert_one(&ctx, checked, built, || {
+                    format!("{list:?} at {index:?}: {meta:?}")
+                });
+            }
+        }
+    }
+    assert!(read > 1_500, "{read} elements read");
+}
+
+/// A list's elements, its retyping, a concatenation, a list of types, a pack's
+/// list, and each query over one are one parameter in both forms, or one
+/// error.
+#[test]
+fn lists_are_built_as_the_checks_are() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut declared: Vec<_> = kinds()
+        .into_iter()
+        .map(|kind| MetaTy::ParamList(Box::new(kind)))
+        .collect();
+    declared.push(MetaTy::int());
+    let lists = keyed(&ctx, lists(&params));
+    let element = keyed(&ctx, vec![value_binder(&params, 66, "n", Ty::int())]).remove(0);
+    let queries = [
+        PackQuery::Length,
+        PackQuery::Conforms("Copyable".to_string()),
+        PackQuery::Predicate {
+            predicate: PackPredicateRef::Trivial(TrivialLifecycle::Movable),
+            all: true,
+        },
+        PackQuery::Contains(element.0.clone()),
+        PackQuery::IndexOf(element.0),
+    ];
+    for (list, key) in &lists {
+        match (params.list_elements(list), list::elements(&ctx, *key)) {
+            (Ok(Some(checked)), Ok(Some(built))) => {
+                assert_eq!(checked.len(), built.len(), "{list:?}");
+                for (checked, built) in checked.into_iter().zip(built) {
+                    assert_one(&ctx, Ok(checked), Ok(built), || format!("{list:?}"));
+                }
+            }
+            (Ok(None), Ok(None)) => {}
+            (checked, built) => {
+                assert_eq!(checked.expect_err("an error"), built.expect_err("an error"));
+            }
+        }
+        for meta in &declared {
+            let ty = import_meta(&ctx, meta).expect("imports");
+            assert_one(
+                &ctx,
+                Ok(params.list_at(list, meta)),
+                Ok(list::list_at(&ctx, *key, ty)),
+                || format!("{list:?} at {meta}"),
+            );
+        }
+        for query in &queries {
+            let imported = PayloadPackQuery::import(&ctx, query).expect("imports");
+            assert_one(
+                &ctx,
+                Ok(params.pack_query(list, query.clone())),
+                Ok(list::pack_query(&ctx, *key, imported)),
+                || format!("{query:?} of {list:?}"),
+            );
+        }
+    }
+    let joined = |parts: &[&(ParamExpr, ParamKey)]| {
+        let (exprs, keys): (Vec<_>, Vec<_>) = parts.iter().map(|part| (*part).clone()).unzip();
+        let what = || format!("{exprs:?}");
+        assert_one(
+            &ctx,
+            params.list_concat(&exprs),
+            list::concat(&ctx, &keys),
+            what,
+        );
+        assert_one(
+            &ctx,
+            Ok(params.value_list(&exprs)),
+            list::value_list(&ctx, keys.clone()),
+            what,
+        );
+    };
+    joined(&[]);
+    for first in &lists {
+        joined(&[first]);
+        for second in &lists {
+            joined(&[first, second]);
+            joined(&[second, first, second]);
+        }
+    }
+    let types = shapes(&params);
+    for end in 0..=types.len() {
+        for start in 0..=end {
+            let held = &types[start..end];
+            let handles: Vec<_> = held
+                .iter()
+                .map(|ty| import_type(&ctx, ty).expect("imports"))
+                .collect();
+            let checked = params.type_list(held.to_vec());
+            assert_one(
+                &ctx,
+                Ok(checked),
+                Ok(list::type_list(&ctx, &handles)),
+                || format!("{held:?}"),
+            );
+        }
+    }
+}
+
+/// A pack's list, a construction, and the applications that read the
+/// compilation are one parameter in both forms, over every operand.
+#[test]
+fn packs_and_applications_are_built_as_the_checks_are() {
+    use mojito_types::param_expr::LayoutQuery;
+    let params = ParamContext::new();
+    let ctx = context();
+    let operands = keyed(&ctx, every_operand(&params));
+    assert_one(
+        &ctx,
+        Ok(params.current_target()),
+        Ok(target::current_target(&ctx)),
+        || "the target".to_string(),
+    );
+    for (left, left_key) in &operands {
+        for query in [LayoutQuery::Size, LayoutQuery::Align] {
+            assert_one(
+                &ctx,
+                Ok(params.layout_query(query, left, left)),
+                Ok(target::layout_query(&ctx, query, *left_key, *left_key)),
+                || format!("{query:?} of {left:?}"),
+            );
+        }
+        for (right, right_key) in &operands {
+            let exprs = [left.clone(), right.clone()];
+            assert_one(
+                &ctx,
+                Ok(params.value_list(&exprs)),
+                list::value_list(&ctx, vec![*left_key, *right_key]),
+                || format!("{exprs:?}"),
+            );
+            let fields = [("v".to_string(), left.clone())];
+            let keys = vec![PayloadField {
+                name: "v".to_string(),
+                value: *left_key,
+            }];
+            let built = struct_value::construction(&ctx, keys, *right_key);
+            // Two struct values are one whatever they are spelled as.
+            let spelling = |key: ParamKey| match &key.get(&ctx).node {
+                PayloadNode::StructValue { spelling, .. } => *spelling,
+                node => panic!("{node:?} is no struct value"),
+            };
+            assert!(order::same(&ctx, spelling(built), *right_key));
+            assert_one(
+                &ctx,
+                Ok(params.construction(&fields, right)),
+                Ok(built),
+                || format!("{left:?} as {right:?}"),
+            );
         }
     }
 }

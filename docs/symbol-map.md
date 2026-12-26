@@ -2471,14 +2471,28 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   target reads and `get_env` in `kgen::param::target`, `store_to_mem` and
   `load_from_mem` in `kgen::param::memory`, `variadic_to_array` in
   `kgen::param::list`, and constants in `kgen::param::scalar`.
-  `kgen::param::operator::closed_value` is the constant a closed operator is,
-  and `kgen::param::list::length` a parameter list's length.
-  `kgen::param::struct_value::{field, struct_value}` build the `Field` and
-  `StructValue` nodes, and `kgen::param::domain` answers what a fold asks of a
-  type (`int_domain`, `bool_domain`, `vector`, `storage`, `same_kind`) and the
-  type a parameter names (`named_type`, `lane_type`).
+  `kgen::param::operator::closed_value` is the constant a closed operator is.
+  The other nodes have constructors of their own.
+  `kgen::param::list::{select, list_get, list_at, concat, elements, type_list,
+  value_list, pack_query, length}` build a parameter list and what reads one,
+  `kgen::param::proposition::{identical, conforms, trivial}` the propositions,
+  `kgen::param::type_value::{type_shape, reflect, type_member}` a type and what
+  reads one (`resolve` is the type a parameter denotes, as
+  `DependentType::resolve` is over a `ParamExpr`),
+  `kgen::param::target::{current_target, layout_query}` the applications that
+  read the target, and
+  `kgen::param::struct_value::{field, struct_value, construction}` the `Field`
+  and `StructValue` nodes. `list::list_get` and `list::elements` export a
+  tabulation's element to bind its index
+  (`ParamContext::tabulate_element`), and tabulating a list and binding a
+  generator's parameters stay with `ParamContext`.
+  `kgen::param::domain` answers what a fold asks of a type (`int_domain`,
+  `bool_domain`, `vector`, `storage`, `same_kind`, `is_trait`, `is_function`,
+  `has_free_parameters`) and the type a parameter names (`named_type`,
+  `lane_type`).
   `export_param` checks each operator node by `rebuild`.
-  `kgen::param::order::{compare, same, ordered}` is the canonical operand order
+  `kgen::param::order::{compare, same, same_value, ordered}` is the canonical
+  operand order
   and parameter identity over keys, the walk of
   `mojito-types`' `param_expr::order::{Order, Term, compare}` that
   `ParamExpr`'s `Ord` is too. `param_expr::domain::{IntDomain, BoolDomain}` and

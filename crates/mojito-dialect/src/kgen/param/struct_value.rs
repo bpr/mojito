@@ -125,7 +125,16 @@ pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) 
             }
             _ => None,
         })
-        .unwrap_or_else(|| construction(ctx, ty, fields.to_vec(), spelling))
+        .unwrap_or_else(|| construction(ctx, fields.to_vec(), spelling))
+}
+
+/// The struct value of `fields` spelled `spelling`, kept a construction even
+/// over a value's own fields: a builtin body's struct-typed slot, whose field
+/// reads resolve before its struct's field types do.
+pub fn construction(ctx: &Context, fields: Vec<PayloadField>, spelling: ParamKey) -> ParamKey {
+    let ty = spelling.get(ctx).ty;
+    let node = PayloadNode::StructValue { fields, spelling };
+    Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
 /// The `Int` or `UInt` of the domain `scalar` created from `storage` over
@@ -228,7 +237,11 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
         name: MLIR_VALUE_FIELD.to_string(),
         value: storage,
     };
-    construction(ctx, ty, vec![field], spelling)
+    let node = PayloadNode::StructValue {
+        fields: vec![field],
+        spelling,
+    };
+    Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
 /// The compile-time application of `function` to `args`, which nothing
@@ -238,16 +251,6 @@ pub fn apply(ctx: &Context, function: &str, args: Vec<ParamKey>, ty: TypeHandle)
         function: function.to_string(),
         args,
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
-fn construction(
-    ctx: &Context,
-    ty: TypeHandle,
-    fields: Vec<PayloadField>,
-    spelling: ParamKey,
-) -> ParamKey {
-    let node = PayloadNode::StructValue { fields, spelling };
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 

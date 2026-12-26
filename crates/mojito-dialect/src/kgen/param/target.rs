@@ -1,23 +1,25 @@
-//! The operators that read the compilation.
+//! The operators and applications that read the compilation.
 //!
 //! A target's fields and features fold as `simplifyTargetGetField` and
 //! `simplifyHasFeature` do in upstream's `ParamOperatorAttr::get`. `get_env`
-//! reads the compile-time defines.
+//! reads the compile-time defines. The target itself and a type's layout
+//! under one are applications the elaborator answers.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_types::ct::{CtValue, KgenTarget};
 use mojito_types::param_expr::fold::compile_time_define;
-use mojito_types::param_expr::{ParamError, ParamOp};
+use mojito_types::param_expr::{CURRENT_TARGET_FUNCTION, LayoutQuery, ParamError, ParamOp};
 use mojito_types::types::Ty;
 
 use super::ParamKey;
 use super::domain::{closed_type, lane_type, spelled, spelled_type, value_type};
 use super::operator::node;
 use super::scalar::unsupported;
+use super::struct_value::apply;
 use super::value::{PayloadValue, constant_of, typed_constant};
-use crate::kgen::types::StringType;
+use crate::kgen::types::{StringType, TargetType};
 use crate::mojito::IndexType;
 use crate::types::isa;
 
@@ -75,6 +77,21 @@ pub fn get_env(ctx: &Context, result: ParamKey, name: ParamKey) -> Result<ParamK
         }
         _ => Ok(node(ctx, value_type(ctx, ty), op, vec![result, name])),
     }
+}
+
+/// The compilation's target, KGEN's `current_target`: the application of
+/// [`CURRENT_TARGET_FUNCTION`] to nothing.
+pub fn current_target(ctx: &Context) -> ParamKey {
+    let ty = TargetType::get(ctx).into();
+    apply(ctx, CURRENT_TARGET_FUNCTION, Vec::new(), ty)
+}
+
+/// The size or the alignment of the type `ty` under `target`, KGEN's
+/// `get_sizeof` and `get_alignof`: the application of `query`'s function, an
+/// `index`.
+pub fn layout_query(ctx: &Context, query: LayoutQuery, ty: ParamKey, target: ParamKey) -> ParamKey {
+    let index = IndexType::get(ctx).into();
+    apply(ctx, query.function(), vec![ty, target], index)
 }
 
 fn fold_target_read(

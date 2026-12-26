@@ -64,6 +64,12 @@ pub fn same(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
     compare(ctx, left, right).is_eq()
 }
 
+/// Whether two constants hold one value, whatever types them.
+pub fn same_value(ctx: &Context, left: &PayloadValue, right: &PayloadValue) -> bool {
+    let (left, right) = (value_term(ctx, left), value_term(ctx, right));
+    order::compare_terms(&KeyOrder::new(ctx), &left, &right).is_eq()
+}
+
 /// Whether two handles are one type, as two parameters of them compare.
 pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
     order::compare(&KeyOrder::new(ctx), &Node::Type(left), &Node::Type(right)).is_eq()

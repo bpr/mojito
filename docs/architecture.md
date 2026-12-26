@@ -2358,10 +2358,11 @@ second expression tree.
   operators; the checker, the elaborator, and native monomorphization call it.
 - Two operands of a commutative operator are ordered by their structure
   (`param_expr::order`), never by their printed text. The parameter attribute
-  orders by the same walk (`mojito_dialect::kgen::param::order`). It folds
-  every operator itself (`kgen::param::operator`), and a field read and a
-  struct value (`kgen::param::struct_value`), over the same scalar and lane
-  arithmetic. A change to one of the two forms' folds goes in both.
+  orders by the same walk (`mojito_dialect::kgen::param::order`). It builds and
+  folds every node itself, in the constructor of its kind (`kgen::param`), over
+  the same scalar and lane arithmetic, but for a tabulation, a partial binding,
+  and a replacement, which `ParamContext` alone builds. A change to one of the
+  two forms' folds goes in both.
 
 `docs/notes/param-expr-attributes.md` is the design record, with the pin
 evidence behind each rule.

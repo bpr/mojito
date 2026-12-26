@@ -19,8 +19,8 @@ use mojito_types::types::{Ty, laneless_simd_message, struct_template};
 use super::value::PayloadValue;
 use super::{ParamKey, PayloadNode, export_meta};
 use crate::kgen::types::{
-    DTypeType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot, SimdType, SimdWidthSlot,
-    StringType, TypeType,
+    DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
+    SimdType, SimdWidthSlot, StringType, TypeType,
 };
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{
@@ -264,6 +264,43 @@ pub fn is_list_of(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
         .all(|member| same_kind(ctx, *member, list.0) || is_unresolved_struct(ctx, *member, list.0))
 }
 
+/// Whether `ty` is a trait composition, or a parameter whose value is one.
+pub fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
+    if isa::<TraitType>(ctx, ty) {
+        return true;
+    }
+    let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) else {
+        return false;
+    };
+    let ParamTypeBody::Expr(key) = &parameter.0 else {
+        return false;
+    };
+    dyn_cast::<MetaType>(ctx, key.get(ctx).ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
+}
+
+/// Whether `ty` is a function type, generic or not, whose compile-time value
+/// is a function's symbol.
+pub fn is_function(ctx: &Context, ty: TypeHandle) -> bool {
+    let body = dyn_cast::<GeneratorType>(ctx, ty).map_or(ty, |generator| generator.body);
+    isa::<FuncType>(ctx, body)
+}
+
+/// Whether `ty` is the `SIMDLength` struct.
+pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
+    is_struct(ctx, ty, LangItem::SimdLength)
+}
+
+/// Whether `ty` names a parameter that nothing inside it binds, as
+/// [`mojito_types::types::has_free_parameters`] asks it.
+///
+/// A generic function type binds its own. One whose signature holds a
+/// `!kgen.param` expression is open even over its own, where
+/// [`is_parametric`](crate::kgen::memory::is_parametric) is false.
+pub fn has_free_parameters(ctx: &Context, ty: TypeHandle) -> bool {
+    export_type(ctx, &ExportContext::default(), ty)
+        .is_ok_and(|ty| mojito_types::types::has_free_parameters(&ty))
+}
+
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values
 /// are types, and `ty` for any other type, as
 /// [`MetaTy::value`](mojito_types::param_expr::MetaTy::value) spells it.
@@ -321,20 +358,6 @@ pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
     dyn_cast::<StructType>(ctx, ty)
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
-}
-
-/// Whether `ty` is a trait composition, or a parameter whose value is one.
-fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
-    if isa::<TraitType>(ctx, ty) {
-        return true;
-    }
-    let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) else {
-        return false;
-    };
-    let ParamTypeBody::Expr(key) = &parameter.0 else {
-        return false;
-    };
-    dyn_cast::<MetaType>(ctx, key.get(ctx).ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
 }
 
 /// Whether `found`, a frozen struct's type, names the template `declared`

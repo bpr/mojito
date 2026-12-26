@@ -67,6 +67,40 @@ pub fn compare<O: Order>(order: &O, left: &O::Node, right: &O::Node) -> Ordering
     compare_terms(order, &order.open(left), &order.open(right))
 }
 
+/// The order of two parts, as [`compare`] orders the nodes holding them.
+pub fn compare_terms<O: Order>(order: &O, left: &Term<O::Node>, right: &Term<O::Node>) -> Ordering {
+    const fn tag<N>(term: &Term<N>) -> u8 {
+        match term {
+            Term::Number(_) => 0,
+            Term::Int(_) => 1,
+            Term::Float(_) => 2,
+            Term::Text(_) => 3,
+            Term::Parts(_) => 4,
+            Term::List(_) => 5,
+            Term::Node(_) => 6,
+        }
+    }
+    let each = |left: &[Term<O::Node>], right: &[Term<O::Node>]| {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| compare_terms(order, left, right))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or_else(|| left.len().cmp(&right.len()))
+    };
+    match (left, right) {
+        (Term::Number(left), Term::Number(right)) => left.cmp(right),
+        (Term::Int(left), Term::Int(right)) => left.cmp(right),
+        (Term::Float(left), Term::Float(right)) => left.cmp(right),
+        (Term::Text(left), Term::Text(right)) => left.cmp(right),
+        (Term::Parts(left), Term::Parts(right)) => each(left, right),
+        (Term::List(left), Term::List(right)) => {
+            left.len().cmp(&right.len()).then_with(|| each(left, right))
+        }
+        (Term::Node(left), Term::Node(right)) => compare(order, left, right),
+        _ => tag(left).cmp(&tag(right)),
+    }
+}
+
 /// `value` as the order reads a form's number, flag, or tag.
 pub fn number<N>(value: impl Into<i128>) -> Term<N> {
     Term::Number(value.into())
@@ -141,39 +175,6 @@ impl Order for ExprOrder {
 }
 
 type Part = Term<ExprNode>;
-
-fn compare_terms<O: Order>(order: &O, left: &Term<O::Node>, right: &Term<O::Node>) -> Ordering {
-    const fn tag<N>(term: &Term<N>) -> u8 {
-        match term {
-            Term::Number(_) => 0,
-            Term::Int(_) => 1,
-            Term::Float(_) => 2,
-            Term::Text(_) => 3,
-            Term::Parts(_) => 4,
-            Term::List(_) => 5,
-            Term::Node(_) => 6,
-        }
-    }
-    let each = |left: &[Term<O::Node>], right: &[Term<O::Node>]| {
-        left.iter()
-            .zip(right)
-            .map(|(left, right)| compare_terms(order, left, right))
-            .find(|ordering| ordering.is_ne())
-            .unwrap_or_else(|| left.len().cmp(&right.len()))
-    };
-    match (left, right) {
-        (Term::Number(left), Term::Number(right)) => left.cmp(right),
-        (Term::Int(left), Term::Int(right)) => left.cmp(right),
-        (Term::Float(left), Term::Float(right)) => left.cmp(right),
-        (Term::Text(left), Term::Text(right)) => left.cmp(right),
-        (Term::Parts(left), Term::Parts(right)) => each(left, right),
-        (Term::List(left), Term::List(right)) => {
-            left.len().cmp(&right.len()).then_with(|| each(left, right))
-        }
-        (Term::Node(left), Term::Node(right)) => compare(order, left, right),
-        _ => tag(left).cmp(&tag(right)),
-    }
-}
 
 fn param(expr: &ParamExpr) -> Part {
     Term::Node(ExprNode::Param(expr.clone()))

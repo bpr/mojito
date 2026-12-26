@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3713**.
+Next free ID: **R3716**.
 
 ## Ordered Work
 
@@ -1323,22 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3708 A parameter node that is no operator is built canonical only as
-  a `ParamExpr`**
-
-  Slice W6.5c of `docs/pliron-backend-pivot-plan.md`. Upstream folds each in
-  its attribute's own `get`.
-  - `identical`, `conforms`, `trivial`, `type_shape`, `select`, `list_get`,
-    `list_at`, `list_concat`, `list_elements`, `type_list`, `value_list`,
-    `pack_query`, `reflect_query`, `type_member`, `construction`,
-    `current_target`, and `layout_query` of `ParamContext`. `list_length` is
-    `kgen::param::list::length` (R3707).
-  - A fold that replaces an index or a binder through types waits for the
-    replacer of R3545 (W6.8).
-  - Done when each builds alike in both forms over the corpus.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3543 A constant an op holds is read back as a `CtValue`**
 
   Slice W6.6 of `docs/pliron-backend-pivot-plan.md`.
@@ -1371,10 +1355,14 @@ has one type.
     (`Instantiation::instantiate` and its siblings).
   - `attr_type_replacer.rs` replaces through 9 exports of its own.
   - The folds of `ParamContext` that replace move with it: `tabulate_element`,
-    `list_reverse`, `bind_params`, and `shift`. So do the `answer_*` queries,
+    `list_tabulate`, `list_reverse`, `list_pointer_map`,
+    `list_pointer_remove`, `type_expr`, `bind_params`, `bind_shape_origins`,
+    `bind_value_origins`, and `shift`. So do the `answer_*` queries,
     upstream's `evaluateWithContext`.
+  - `tabulated` of `kgen/param/list.rs` exports a tabulation's element to bind
+    its index. It exports nothing when this entry is done.
   - Done when no pass substitutes through a `Ty`.
-  - Depends on R3543 (W6.6), R3544 (W6.7), R3708 (W6.5c).
+  - Depends on R3543 (W6.6), R3544 (W6.7).
   - Model: Opus, Planned.
 
 - [ ] **R3704 A rule that classifies a struct type reads the struct from
@@ -1425,6 +1413,9 @@ holds the stage's rules.
   - Modules: `type_facts` (74 matches), `lifecycle_rules` (27),
     `storage_parts`, `aggregate_parts`, and `effects`' `lane_type`. Upstream's
     are `LITUtils` and `KGENUtils`.
+  - `kgen::memory::is_parametric` and
+    `kgen::param::domain::has_free_parameters` each export the type they are
+    asked about.
   - `lifecycle_rules::destroyed_by` takes `Declarations` until then. It takes
     `KgenModule` after.
   - Done when no function of the five takes or returns a `Ty`.
@@ -12548,6 +12539,50 @@ Track: `divergences`.
   - Done when the pin and Mojito agree on it, and the
     `std.sys.defines` fixtures run as they do now.
   - Found while landing R3707 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3713 `A[T] == B[T]` in a type is not `False`**
+
+  The pin's `decideParamIdentical` (`PropositionFold.cpp`) folds two
+  applications of different structs to `False` while their arguments are open.
+  Mojito waits for the arguments.
+  - Probe: a value of `S[False]` is refused for a parameter of the type
+    `S[A[T] == B[T]]`, with `A` and `B` two structs. The pin takes it.
+  - Change both copies: the comparison of two types and `identical`, in
+    `crates/mojito-types/src/param_expr.rs` and in `comparison.rs` and
+    `proposition.rs` of `crates/mojito-dialect/src/kgen/param/`.
+  - Done when the pin and Mojito agree on it.
+  - Found while planning R3708 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3714 `conforms_to(T, Copyable)` in a type is not `True` for a
+  `T: Copyable`**
+
+  The pin's `TypeConformsToTraitAttr::evaluateWithContext`
+  (`KGENAttrsFolders.cpp`) reads the subject's own trait as evidence. Mojito
+  keeps the proposition until the elaborator answers it.
+  - Probe: a value of `S[True]` is refused for a parameter of the type
+    `S[conforms_to(T, Copyable)]`. The pin takes it.
+  - Done when the pin and Mojito agree on it.
+  - Found while planning R3708 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3715 A `ParameterList` cannot be subscripted in a type**
+
+  The pin reads an element of a list of values in a type through
+  `ParamListGetAttr::get`. Mojito refuses the subscript: "cannot be indexed
+  here".
+  - Probe: `S[ParameterList.Of[10, 20]()[1]]` is `S[20]` at the pin. Mojito
+    spells the member `of` (R3661).
+  - Probe: `S[ParameterList.Of[10, 10]()[n]]` is `S[10]` at the pin, whose
+    fold gives the element when all are equal. `ParamContext::list_get_as` and
+    `kgen::param::list::list_get` do so for a list of types alone, so change
+    both.
+  - Done when the pin and Mojito agree on the two.
+  - Found while planning R3708 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

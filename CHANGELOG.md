@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A parameter node that is no operator is built and folded on the parameter
+  attribute too (R3708): a parameter list and a read of its element, a type, a
+  proposition (`conforms_to`, `IsTrivially*`), a reflection or pack query, a
+  type's member, and the target's reads. Nothing reads these constructors yet,
+  and no program's behavior changes.
+
 - Every other parameter operator folds on the parameter attribute too (R3707):
   those over strings, dtypes' codes, targets, defines, compile-time memory, and
   lists, a splat, a cast, a `rebind`, and the attributes over one literal. The

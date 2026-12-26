@@ -1250,7 +1250,7 @@ package's checked syntax.
 | W6.5 | R3542 (landed 2026-12-26) | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. Landed for the integer operators, as `kgen::param::operator::{get, rebuild}`, upstream's `ParamOperatorAttr::get`, over `kgen::param::{polynomial, scalar}`; the rest are W6.5a to W6.5c. The operand order is now structural, in both copies (`param_expr::order` and `kgen::param::order`), where it compared printed text. Contrary to the entry: upstream folds in each attribute's own `get`, and its `ParameterEvaluator` only substitutes; no pass folded by exporting one attribute, but the canonical check of `export_key` rebuilt every operator, and it is the first reader; and the folds that replace a binder wait for W6.8. | Each integer operator folds alike in both forms over the corpus. What was measured is below. | W6.1 |
 | W6.5a | R3706 (landed 2026-12-26) | A `Bool`, comparison, or `SIMD` operator folds only as a `ParamExpr`. Landed as `kgen::param::{boolean, comparison, literal, struct_value}`, over `kgen::param::domain`, which asks of a type handle what `IntDomain::of`, `BoolDomain::of`, and `MetaTy` ask of a `Ty`. `struct_value::{field, struct_value}` are the constructors of `Field` and `StructValue`. Contrary to the entry: `and` is on a `ui8` storage in all but 18 of its 49,414 calls, `eq` is mostly over two `DType`s and `cond` over arms of any type, and an operator with no algebra also takes a `!kgen.dtype`, an `i1`, and a literal. `operator::get` answers `None` only for the operators of W6.5b, which one arm names. | Each of them folds alike in both forms. What was measured is below. | W6.5 |
 | W6.5b | R3707 (landed 2026-12-26) | A string, literal, target, dtype, or memory operator folds only as a `ParamExpr`. Landed as `kgen::param::{dtype, string, target, memory, list}`, with `simd_splat`, `cast`, and the attributes over one literal in `literal` and `rebind` in `operator`. `operator::{get, rebuild}` return no `Option`. `variadic_to_array` is typed by its list's length, so `list::length`, a constructor of W6.5c, landed here. | `mojito-dialect` no longer calls `ParamContext::rebuild`. What was measured is below. | W6.5a |
-| W6.5c | R3708 | A parameter node that is no operator is built canonical only as a `ParamExpr`. | Each builds alike in both forms. | W6.5b |
+| W6.5c | R3708 (landed 2026-12-26) | A parameter node that is no operator is built canonical only as a `ParamExpr`. Landed as `kgen::param::{list, proposition, type_value}`, with `current_target` and `layout_query` in `target` and `construction` in `struct_value`. Contrary to the entry: a read of a tabulation's element binds its index through types, and most fixtures have one, so `list_get` and `elements` export that element through one private function until W6.8; and `list_tabulate`, `list_pointer_map`, `list_pointer_remove`, `type_expr`, `bind_shape_origins`, and `bind_value_origins`, which no entry named, move in W6.8 too. | Each builds alike in both forms. What was measured is below. | W6.5b |
 | W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5b |
 | W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2 |
 | W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.5c, W6.6, W6.7 |
@@ -1494,6 +1494,26 @@ package's checked syntax.
   - The run output of the 2,198 fixtures and the module `emit-mir` prints for
     458 of them are byte-identical. `assets/ok/hello_world.mojo` in a release
     build, warm, still takes 260 ms and 82 MB.
+- What R3708 (W6.5c) found, on 2026-12-26:
+  - The replay of R3542, recording the constructors in place of the operators,
+    gives one parameter in both forms for each of 389,740 calls over 2,198
+    fixtures, `list_length`'s among them, and for each call of a compile that
+    checks the bundled library, the only one that asks for the target or a
+    layout.
+  - No call is an error there, and `list_concat`, `value_list`, and
+    `type_member` are rare, so tests build each node over every operand the
+    other tests use, and read lists of every form at every kind of index.
+  - 5,073 of the 16,851 distinct reads of a tabulation bind its index in a
+    type or in a nested read. That is the replacer of W6.8.
+  - `types::has_free_parameters` and `is_symbolic` differ on a generic function
+    type: one whose signature holds a parameter expression over its own binder
+    is open to the first and closed to the second. Both copies ask the first.
+  - Neither copy has three of the pin's folds: R3713 to R3715. Two more
+    differences were read in its source and not probed. The pin keeps a
+    concatenation nested until every part is known, and its
+    `TypeParamAttr::get` unwraps a type that is only a parameter.
+  - The run output of the 2,198 fixtures and the module `emit-mir` prints for
+    460 of them are byte-identical.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

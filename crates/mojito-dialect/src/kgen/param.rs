@@ -13,10 +13,13 @@
 //! a binder's name, and a type's decorations are all kept, so an export is
 //! the node imported, spelled as it was.
 //!
-//! [`operator`] builds and folds an operator over keys, [`struct_value`] a
-//! struct's field and a struct value, and [`order`] compares two keys. The
-//! other nodes' folds and replacement stay with
-//! [`ParamContext`](mojito_types::param_expr::ParamContext).
+//! Each node is built and folded over keys by the constructor of its kind:
+//! [`operator`] an operator, [`struct_value`] a struct's field and a struct
+//! value, [`list`] a parameter list and what reads one,
+//! [`proposition`] a proposition, [`type_value`] a type and what reads one,
+//! and [`target`] what reads the compilation. [`order`] compares two keys.
+//! Tabulating a list, binding a generator's parameters, and replacement stay
+//! with [`ParamContext`](mojito_types::param_expr::ParamContext).
 //! Import saves the node as it is; export rebuilds it raw
 //! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
 //! and folds nothing.
@@ -55,10 +58,12 @@ pub mod memory;
 pub mod operator;
 pub mod order;
 pub mod polynomial;
+pub mod proposition;
 pub mod scalar;
 pub mod string;
 pub mod struct_value;
 pub mod target;
+pub mod type_value;
 pub mod value;
 
 use value::{PayloadValue, export_value, import_value};

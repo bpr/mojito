@@ -397,7 +397,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata. |
 | ordering | `kgen::param::order`, the one walk of `param_expr::order` over keys and type handles. A fold asks its `same` whether two keys are one parameter, since a key is finer. |
-| folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and so do a field read and a struct value (`kgen::param::struct_value`). The other nodes are built as `ParamExpr`s until R3708 (W6.5c), and the check's folds until R3583 (W7.18). |
+| folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and every other node in the constructor of its kind (`kgen::param::{list, proposition, struct_value, target, type_value}`, R3706, R3708), but for a tabulation, a partial binding, and a replacement, which move with R3545 (W6.8). The check folds `ParamExpr`s until R3583 (W7.18). |
 | replacement, query descriptors | Unchanged pure Rust, until R3545 (W6.8). |
 | `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary until R3562 (W6.25) returns a compile-time result as an attribute. R3586 (W7.21) deletes `CtValue`. |
 

@@ -1052,6 +1052,18 @@ impl ParamContext {
         self.index_ref(0, 0, MetaTy::int())
     }
 
+    /// `element` of a tabulation with its index bound to `index`.
+    pub fn tabulate_element(
+        &self,
+        element: &ParamExpr,
+        index: &ParamExpr,
+    ) -> Result<ParamExpr, ParamError> {
+        let mut bindings = ParamBindings::new();
+        bindings.push_frame(vec![Some(index.clone())]);
+        let mut memo = HashMap::new();
+        self.replace_at(element, &bindings, 0, &mut memo)
+    }
+
     /// `param_list.tabulate`: the list of `count` elements, element `i`
     /// being `element` with [`Self::tabulate_index`] bound to `i`. A constant
     /// count whose elements are all constants folds to the constant list.
@@ -3900,18 +3912,6 @@ impl ParamContext {
                 },
             ),
         })
-    }
-
-    /// `element` of a tabulation with its index bound to `index`.
-    fn tabulate_element(
-        &self,
-        element: &ParamExpr,
-        index: &ParamExpr,
-    ) -> Result<ParamExpr, ParamError> {
-        let mut bindings = ParamBindings::new();
-        bindings.push_frame(vec![Some(index.clone())]);
-        let mut memo = HashMap::new();
-        self.replace_at(element, &bindings, 0, &mut memo)
     }
 
     fn count_fold(&self) {
