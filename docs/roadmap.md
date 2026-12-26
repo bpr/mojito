@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3678**.
+Next free ID: **R3679**.
 
 ## Ordered Work
 
@@ -2710,28 +2710,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3643 A call's result cannot be assigned over the place its argument
-  borrows**
-
-  `head = takes(head[byte=1:4])` runs at the pin, which builds the result in a
-  temporary when an argument's origin overlaps the target. Mojito reports
-  "aliasing values passed immutably to 'v' argument and constructed as a
-  result".
-  - The likely commit is `4a454d86e1f`, which shares one origin-path
-    comparison between call exclusivity and result-slot selection.
-  - The old value is destroyed after the call and before the assignment, as
-    for any assignment.
-  - The error remains at the pin for an initializer whose own storage an
-    argument names (`Mojo/test/mojo-parser/exprs/exclusivity_diags.mojo`).
-  - Sixteen `assets/type_error` fixtures (`assign_*_over_*` and
-    `list_slice_assigned_over_source`) are `divergence` rows of
-    `conformance/assets-mojo-errors.tsv` for it, and the cases
-    `assign-call-over-viewed-local` and `assign-named-view-over-source` are
-    `mojo-only`.
-  - Found at the 2026-12-25 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3644 A trivially copyable `read` argument is judged to alias a `mut`
   one**
 
@@ -2834,10 +2812,30 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `{imm x}` beside `mut k: Int`, and `{mut x}` beside `k: String`,
     are rejected at the pin too. `{mut x}` beside `k: Int` runs.
   - Probe: `f(r)` under `ref r = x` is the same error.
+  - Probe: `b = f()` over a `Movable where False` `b` that `f` captures
+    `{imm b}` is "aliasing values passed immutably to '' argument and
+    constructed as a result in '__call__' call" at the pin (`mutably` over
+    `{mut b}`).
   - Cause: the call is judged as a free call, with no receiver, so the
     origins the closure's storage type carries are never recorded
     (`Checker::check_argument_origin_exclusivity`).
   - Found while landing R2941 (2026-12-25).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3678 A conditional expression over a type that cannot be moved is
+  accepted**
+
+  `var b = mk(1) if c else mk(2)`, over a struct declared `Movable where
+  False`, runs in Mojito. The pin rejects each arm with "cannot transfer value
+  into destination, because 'Buf' doesn't conform to 'Movable'".
+  - Cause: the check never asks that an owned arm's type is movable, though
+    the arm's value is moved into the expression's own result.
+  - Probe: the line above.
+  - Probe: `b = rebuild(b) if c.n == 1 else rebuild(c)` is the same error at
+    the pin.
+  - `Checker::is_movable` answers for the type.
+  - Found while landing R3643 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10757,24 +10755,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R165 A free function returning an owned interior of its argument
-  escapes the call-result aliasing rule, so `w = keep(view_x(w))` runs**
-
-  Problem: a free function whose return declares an owned interior of an
-  argument is not judged by the call-result aliasing rule
-  (`checker/origins/result_alias.rs`). So `w = keep(view_x(w))` runs in
-  Mojito and is rejected upstream.
-  - `view_x(v: W) ->
-    StringSpan[origin_of(v.x)._get_owned_interior["bytes"]]` carries its
-    argument's origins unprojected.
-  - Cause: only methods record `view_result_interiors`.
-  - A free call needs the same side table keyed by the projected parameter.
-  - Free-function signatures keep no source return type the call site can
-    read, so the plan picks where the parameter projection is recorded.
-  - Ledger name: `result-alias-rule-coverage`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2041 A struct method's `origin_of(self)` result is not bound to
   its receiver, so a returned view of the wrong argument converts**
 
@@ -11104,12 +11084,12 @@ Track: `divergences`.
   - Model: Opus, Planned.
 
 - [ ] **R189 `String.split` returns owned strings where the pin returns
-  views, so assigning over the split source runs only in Mojito**
+  views, so a piece read after its source grows runs only in Mojito**
 
   Problem: `String.split`/`splitlines` return `List[String]` in Mojito and
   owned-interior `StringSlice` views upstream. So `var parts = s.split("
-  ")` then `s = String(parts[0])` runs in Mojito and hits upstream's
-  call-result aliasing rejection.
+  ")`, `s += "x"`, `print(parts[0])` runs in Mojito, where the pin reports
+  "use of invalidated interior reference 's["bytes"]'".
   - Pinned by `conformance/probes/split_returns_owned_strings.mojo`.
   - `StringLiteral.split` forwards to `StringSpan.split`, so it returns
     `List[String]` too, where upstream's returns `List[StaticString]`.
@@ -13147,6 +13127,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     b.span()` fails with "cannot implicitly convert" between two types
     that print alike, where the pin runs it (found landing R3429,
     2026-12-23).
+  - Probe: `return w.x.strip()` from `def f(w: W) ->
+    StringSpan[origin_of(w.x)._get_owned_interior["bytes"]]` fails the same
+    way, and so does `self.x.rstrip()` in a method. `w.x[byte=0:2]` runs.
   - Probe: the lenient struct spelling runs to a wrong value. Over
     `struct Cursor[mut: Bool, //, o: Origin[mut=mut]]` holding a `Pointer[Int,
     Self.o]`, `def r(ref x: Int) -> Cursor[origin_of(x)]: return

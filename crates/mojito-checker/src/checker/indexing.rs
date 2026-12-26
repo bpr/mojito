@@ -889,7 +889,9 @@ impl Checker {
         if !Self::require_writable_reference(&reference.mutability) {
             return Err(unwritable_reference(&reference.mutability, "__getitem__"));
         }
-        let found = self.infer_in_context(value, &element, true)?;
+        let found = self.infer_assigned(value, &element, || {
+            reference.origin.places().cloned().collect()
+        })?;
         if !self.record_implicit_conversion(value, &found, &element)? {
             return Err(TypeError::TypeMismatch {
                 expected: element.to_string(),

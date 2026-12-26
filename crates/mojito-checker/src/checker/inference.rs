@@ -282,7 +282,6 @@ impl Checker {
                 return Ok(());
             };
             self.register_named_bindings(value)?;
-            let found = self.infer(value)?;
             let base = self
                 .function_bases
                 .last()
@@ -291,12 +290,26 @@ impl Checker {
             // A walrus only updates a variable already in scope; it never
             // introduces one, so an unknown target is the same defect as a
             // var-less assignment, and a function's name is no variable.
-            let Some(existing) = self.scopes[base..]
+            let existing = self.scopes[base..]
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
-                .cloned()
-            else {
+                .cloned();
+            // The walrus yields its destination, read at the variable's type.
+            let destination = self
+                .lookup_ref_binding(name)
+                .map(|reference| reference.referent.clone())
+                .or_else(|| existing.clone());
+            let found = match &destination {
+                Some(assigned) => self.with_result_slot(
+                    value,
+                    assigned,
+                    || self.assigned_places(name),
+                    || self.infer(value),
+                )?,
+                None => self.infer(value)?,
+            };
+            let (Some(existing), Some(destination)) = (existing, destination) else {
                 let names_function = self.lookup(name).is_some_and(|ty| {
                     matches!(
                         ty.kind(),
@@ -319,10 +332,6 @@ impl Checker {
                     context: format!("walrus assignment to '{name}'"),
                 });
             }
-            // The walrus yields its destination, read at the variable's type.
-            let destination = self
-                .lookup_ref_binding(name)
-                .map_or(existing, |reference| reference.referent.clone());
             self.record_walrus(expression, destination);
             return Ok(());
         }

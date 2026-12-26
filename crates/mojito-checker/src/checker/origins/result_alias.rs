@@ -1,36 +1,99 @@
-//! The call-result aliasing rule: a call assigned straight back over its
-//! destination must not borrow an owned interior of that destination through
-//! one of its direct arguments.
+//! The call-result aliasing rule: the storage an assigned call constructs its
+//! result in is one more access of that call. A movable result is built in a
+//! temporary and moved over the target once the call returns, so `s =
+//! takes(s.rstrip())` runs, as upstream's result-slot selection
+//! (`isSafeToUseValueDestForDirectResult`) decides. A result that cannot be
+//! moved is constructed in the target itself, which no argument may reach.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use exclusivity::{ArgumentAccess, ExclusivityCallee};
+use mojito_types::origin::OriginPlace;
+
+/// The target's storage an assigned call constructs its result in, its type
+/// not being movable.
+pub(in crate::checker) struct ResultSlot {
+    call: SourceSpan,
+    places: Vec<OriginPlace>,
+}
 
 impl Checker {
-    /// Reject `D = f(args)` when a direct argument of the outermost call — the
-    /// receiver included — borrows an owned interior of `D` (`s = takes(s.rstrip())`,
-    /// whose view carries `s.<bytes>`), as current Mojo does. An argument
-    /// borrowing `D` itself (`StringSpan(s)`), a moved argument, a read of a
-    /// loan-free register-passable value, and the arguments of nested calls
-    /// do not alias.
-    pub(in crate::checker) fn check_result_aliases_destination(
+    /// Infer `value` against the type `expected` of the storage `places` it
+    /// is assigned over. When that type cannot be moved, a call that is the
+    /// value constructs its result there, and its exclusivity is judged with
+    /// that access ([`Self::check_result_slot`]).
+    pub(in crate::checker) fn infer_assigned(
         &self,
-        destination: &mojito_types::origin::OriginPlace,
         value: &Expr,
-    ) -> Result<(), TypeError> {
-        self.check_result_aliases(destination, value, true)
+        expected: &Ty,
+        places: impl FnOnce() -> Vec<OriginPlace>,
+    ) -> Result<Ty, TypeError> {
+        self.with_result_slot(value, expected, places, || {
+            self.infer_in_context(value, expected, true)
+        })
     }
 
-    /// Reject `C[i] = f(args)` through a nominal `__setitem__` when a direct
-    /// argument's value carries an owned interior of the container `C`
-    /// (`xs[0] = keep(xs[1].rstrip())`), as current Mojo does. Unlike a whole
-    /// assignment, an argument that merely reads an element place
-    /// (`xs[0] = xs[1].copy()`) does not alias.
-    pub(in crate::checker) fn check_result_carries_container_interior(
+    /// Run `infer`, the inference of `value`, with the storage `places` of
+    /// type `assigned` as the slot a call that is the value constructs its
+    /// result in ([`Self::infer_assigned`]).
+    pub(in crate::checker) fn with_result_slot(
         &self,
-        container: &mojito_types::origin::OriginPlace,
         value: &Expr,
+        assigned: &Ty,
+        places: impl FnOnce() -> Vec<OriginPlace>,
+        infer: impl FnOnce() -> Result<Ty, TypeError>,
+    ) -> Result<Ty, TypeError> {
+        let slot = (!self.is_movable(assigned)).then(|| ResultSlot {
+            call: value.source_span(),
+            places: places(),
+        });
+        let enclosing = self.result_slot.replace(slot);
+        let found = infer();
+        self.result_slot.replace(enclosing);
+        found
+    }
+
+    /// The storage an assignment to the variable `name` writes: a `ref`
+    /// binding's referents, else the variable's own.
+    pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<OriginPlace> {
+        match self.lookup_ref_binding(name) {
+            Some(reference) => reference.origin.places().cloned().collect(),
+            None => self
+                .lookup_owner(name)
+                .map(|root| OriginPlace {
+                    root,
+                    path: Vec::new(),
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Reject the call whose result slot an argument reaches (`b =
+    /// rebuild(b)`, `b = Buf(b.view())` over a `b` that cannot be moved),
+    /// naming the first such argument.
+    pub(super) fn check_result_slot(
+        &self,
+        callee: &ExclusivityCallee<'_>,
+        accesses: &[ArgumentAccess],
     ) -> Result<(), TypeError> {
-        self.check_result_aliases(container, value, false)
+        let slot = self.result_slot.borrow();
+        let Some(slot) = slot.as_ref().filter(|slot| slot.call == *callee.call) else {
+            return Ok(());
+        };
+        accesses
+            .iter()
+            .find_map(|access| {
+                access
+                    .reaches(&slot.places)
+                    .map(|mutable| TypeError::AliasingResultArgument {
+                        parameter: access.name.clone(),
+                        mutable,
+                        callee: callee.name.to_string(),
+                        initializer: callee.initializer,
+                    })
+            })
+            .map_or(Ok(()), Err)
     }
 
     /// Reject a `mut self` call whose read argument carries a borrow of the
@@ -69,20 +132,13 @@ impl Checker {
                 {
                     return None;
                 }
-                // An argument that is itself a call borrowing the receiver's
-                // interior through its own argument (`xs[0] = keep(xs[0].rstrip())`)
-                // is reported at that inner call, as upstream reports it.
-                Some(
-                    self.check_result_aliases(&receiver, argument, false)
-                        .err()
-                        .unwrap_or_else(|| TypeError::AliasingMutableReceiverArgument {
-                            parameter: parameter_names
-                                .get(index)
-                                .cloned()
-                                .unwrap_or_else(|| format!("arg{index}")),
-                            callee: method.to_string(),
-                        }),
-                )
+                Some(TypeError::AliasingMutableReceiverArgument {
+                    parameter: parameter_names
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| format!("arg{index}")),
+                    callee: method.to_string(),
+                })
             })
             .map_or(Ok(()), Err)
     }
@@ -104,221 +160,6 @@ impl Checker {
             return Vec::new();
         }
         self.aggregate_origins(expression)
-    }
-
-    fn check_result_aliases(
-        &self,
-        destination: &mojito_types::origin::OriginPlace,
-        value: &Expr,
-        place_arguments_alias: bool,
-    ) -> Result<(), TypeError> {
-        let mut call = value;
-        while let ExprKind::Transfer(inner) | ExprKind::Named { value: inner, .. } = &call.kind {
-            call = inner;
-        }
-        let Some((callee, initializer, arguments)) = self.result_call_arguments(call) else {
-            return Ok(());
-        };
-        arguments
-            .into_iter()
-            .find(|argument| {
-                self.argument_aliases_interior(destination, argument, place_arguments_alias)
-            })
-            .map_or(Ok(()), |argument| {
-                Err(TypeError::AliasingResultArgument {
-                    parameter: argument.parameter,
-                    callee,
-                    initializer,
-                })
-            })
-    }
-
-    /// The callee spelling, whether it is an initializer, and the direct
-    /// arguments in source order, for a call the rule judges.
-    fn result_call_arguments<'a>(
-        &self,
-        call: &'a Expr,
-    ) -> Option<(String, bool, Vec<AliasCandidate<'a>>)> {
-        let span = call.source_span();
-        match &call.kind {
-            ExprKind::Call {
-                name, args, kwargs, ..
-            } => Some((
-                name.rsplit('$').next().unwrap_or(name).to_string(),
-                self.structs.contains_key(name),
-                self.contract_arguments(&span, args, kwargs)?,
-            )),
-            ExprKind::MethodCall {
-                object,
-                method,
-                args,
-                kwargs,
-            } => {
-                let (receiver_convention, receiver_elided) = self
-                    .emitter
-                    .borrow()
-                    .get(&span)
-                    .and_then(|facts| facts.selected_call.as_deref())
-                    .map(|contract| (contract.receiver_convention, contract.receiver_elided))?;
-                let mut arguments = Vec::new();
-                if !receiver_elided {
-                    arguments.push(AliasCandidate {
-                        parameter: "self".to_string(),
-                        expression: object,
-                        convention: receiver_convention,
-                        parameter_ty: None,
-                    });
-                }
-                arguments.extend(self.contract_arguments(&span, args, kwargs)?);
-                Some((method.clone(), false, arguments))
-            }
-            _ => None,
-        }
-    }
-
-    /// The selected contract's source arguments at `span`, named by the
-    /// callee's recorded parameter names (`arg<i>` when none were recorded).
-    fn contract_arguments<'a>(
-        &self,
-        span: &SourceSpan,
-        args: &'a [Expr],
-        kwargs: &'a [mojito_ast::ast::KwArg],
-    ) -> Option<Vec<AliasCandidate<'a>>> {
-        use mojito_checked::checked::CheckedCallArgumentSource;
-        let parameters = self.call_parameters.borrow();
-        let parameters = parameters.get(span);
-        let records = self.emitter.borrow();
-        let Some(contract) = records
-            .get(span)
-            .and_then(|facts| facts.selected_call.as_deref())
-        else {
-            // A free call records no contract: positional arguments bind the
-            // leading parameters and keywords bind by name.
-            let parameters = parameters?;
-            return Some(
-                args.iter()
-                    .zip(parameters)
-                    .map(|(expression, parameter)| (parameter, expression))
-                    .chain(kwargs.iter().filter_map(|keyword| {
-                        parameters
-                            .iter()
-                            .find(|parameter| parameter.name == keyword.name)
-                            .map(|parameter| (parameter, &keyword.value))
-                    }))
-                    .map(|(parameter, expression)| AliasCandidate {
-                        parameter: parameter.name.clone(),
-                        expression,
-                        convention: parameter.convention,
-                        parameter_ty: Some(parameter.ty.clone()),
-                    })
-                    .collect(),
-            );
-        };
-        let mut arguments: Vec<_> = contract
-            .arguments
-            .iter()
-            .enumerate()
-            .filter_map(|(index, argument)| {
-                let (order, expression) = match argument.source {
-                    CheckedCallArgumentSource::Positional(position) => {
-                        (position, args.get(position)?)
-                    }
-                    CheckedCallArgumentSource::Keyword(position) => {
-                        (args.len() + position, &kwargs.get(position)?.value)
-                    }
-                    CheckedCallArgumentSource::Default => return None,
-                };
-                let parameter = parameters
-                    .and_then(|parameters| parameters.get(index))
-                    .map_or_else(|| format!("arg{index}"), |parameter| parameter.name.clone());
-                Some((
-                    order,
-                    AliasCandidate {
-                        parameter,
-                        expression,
-                        convention: argument.convention,
-                        parameter_ty: Some(argument.parameter_ty.clone()),
-                    },
-                ))
-            })
-            .collect();
-        arguments.sort_by_key(|(order, _)| *order);
-        Some(
-            arguments
-                .into_iter()
-                .map(|(_, argument)| argument)
-                .collect(),
-        )
-    }
-
-    /// Whether the argument borrows an owned interior of `destination`: through
-    /// the origins its value carries, or (when `place_arguments_alias`) as a
-    /// place under that interior.
-    fn argument_aliases_interior(
-        &self,
-        destination: &mojito_types::origin::OriginPlace,
-        argument: &AliasCandidate<'_>,
-        place_arguments_alias: bool,
-    ) -> bool {
-        match argument.convention {
-            Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => return false,
-            Some(ArgConvention::Mut | ArgConvention::Ref) => {}
-            Some(ArgConvention::Imm) | None => {
-                let ty = argument.parameter_ty.clone().or_else(|| {
-                    self.fact(&argument.expression.source_span(), |facts| {
-                        facts.ty.as_ref()
-                    })
-                });
-                if ty.is_some_and(|ty| self.is_loan_free_register_passable(&ty)) {
-                    return false;
-                }
-            }
-        }
-        let mut origins = self.carried_argument_origins(argument.expression);
-        if place_arguments_alias
-            && crate::checker::places::is_place_expr(argument.expression)
-            && let Ok(reference) = self.reference_actual(argument.expression)
-        {
-            origins.push(reference.origin);
-        }
-        origins
-            .iter()
-            .any(|origin| origin_in_owned_interior(origin, destination))
-    }
-
-    /// A read of this type copies a value that borrows nothing.
-    fn is_loan_free_register_passable(&self, ty: &Ty) -> bool {
-        self.is_trivial_register_passable(ty) && !self.type_carries_loans(ty)
-    }
-}
-
-/// One direct argument of an assigned call, with the parameter it binds.
-struct AliasCandidate<'a> {
-    parameter: String,
-    expression: &'a Expr,
-    convention: Option<ArgConvention>,
-    parameter_ty: Option<Ty>,
-}
-
-/// Whether `origin` lies under `destination` and crosses an owned-interior
-/// segment below it.
-fn origin_in_owned_interior(
-    origin: &mojito_types::origin::Origin,
-    destination: &mojito_types::origin::OriginPlace,
-) -> bool {
-    use mojito_types::origin::{Origin, OriginSeg};
-    match origin.uncast() {
-        Origin::Place(place) => {
-            place.root == destination.root
-                && place.path.starts_with(&destination.path)
-                && place.path[destination.path.len()..]
-                    .iter()
-                    .any(|segment| matches!(segment, OriginSeg::Interior(_)))
-        }
-        Origin::Union(members) => members
-            .iter()
-            .any(|member| origin_in_owned_interior(member, destination)),
-        _ => false,
     }
 }
 

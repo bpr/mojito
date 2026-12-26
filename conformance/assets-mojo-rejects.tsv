@@ -130,7 +130,7 @@
 # `comptime_match_patterns` left: the pin runs it again. Seven `enum` and
 # `union` fixtures moved in from `assets/extensions/ok`, since the pin now
 # has both declarations.
-# swept-count	2188
+# swept-count	2206
 fixture	family	first-error
 assets/ok/alias_partial_construction_infers_type.mojo	ledgered	error: no matching function in initialization
 assets/ok/allocation_tracked_unsafe_ptr.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?

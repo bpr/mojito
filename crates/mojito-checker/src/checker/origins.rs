@@ -43,5 +43,6 @@ pub(in crate::checker) use exclusivity::{
     CollectedArguments, ExclusivityCallee, ExclusivityReceiver, NestedOrigins, RefContracts,
 };
 pub(in crate::checker) use interior::validate_origin_signature;
+pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;
 pub(in crate::checker) use subst::*;

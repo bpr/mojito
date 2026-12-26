@@ -1109,19 +1109,19 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`record_call_through`, `apply_call_through_effects`,
   `translate_call_through`), and the span-keyed `CheckedCallTransfer` handoff
   to the emitter, destination interior paths included), and the call-result
-  aliasing rule (`origins/result_alias.rs`: `check_result_aliases_destination`,
-  called from the `Assign` and `SetPlace` arms, rejects `D = f(args)` when a
-  direct argument of the outermost call borrows an owned interior of `D`;
-  `check_result_carries_container_interior` judges a nominal `__setitem__`
-  store by the argument values' carried origins only; a view-returning method
+  aliasing rule (`origins/result_alias.rs`): `infer_assigned` infers an
+  assigned value with its target as the call's `ResultSlot` when the target's
+  type is not movable (`with_result_slot` for a walrus), and
+  `check_argument_origin_exclusivity` (`origins/exclusivity.rs`), which judges
+  every call's arguments, ends by judging them against that slot
+  (`check_result_slot`). A view-returning method
   call projects its carried origins through the tags
   `MethodSig::view_return_interior` lowers from its return annotation, kept per
   call in the checker's `view_result_interiors` table and handed to the emitter
   on `CheckedCallee::view_result`, where `aggregate_borrows` names them in an
-  element receiver's loan, and `call_parameters` names each argument), plus its
-  `mut self` twin (`check_mutable_receiver_carried_aliases`, called from
-  `infer_method_call`: a read argument whose value borrows the receiver's
-  storage, `s += s.rstrip()`, is rejected).
+  element receiver's loan. `check_mutable_receiver_carried_aliases`, called
+  from `infer_method_call`, rejects a `mut self` call whose read argument
+  carries a borrow of the receiver's storage (`s += s.rstrip()`).
 - `checker/scopes.rs` owns lexical scope, binding declaration/mutability, and
   nested-def capture-access checks (a compile-time binding of a validated
   body — a `comptime for` variable or a value parameter — captures nothing).

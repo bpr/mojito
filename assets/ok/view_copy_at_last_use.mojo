@@ -1,9 +1,8 @@
 # A `String` copied from a temporary view of a local at the local's last
 # use (a `return` expression, and a copy bound to a fresh name before the
 # local is reassigned): the view's source stays live until the copy or the
-# call has read it. Assigning such a call straight back to the viewed local
-# (`head = takes(head[byte=1:4])`) is rejected by both compilers (see
-# `assets/ownership_error/assign_call_over_viewed_local.mojo`).
+# call has read it. `assets/ok/assign_call_over_viewed_local.mojo` assigns
+# such a call straight back to the viewed local.
 def strip_return(fspath: String) -> String:
     var head = String(fspath[byte=:5])
     return String(head.rstrip("/"))

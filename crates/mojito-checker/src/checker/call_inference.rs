@@ -1059,7 +1059,6 @@ impl Checker {
                                 &bindings.unwrap_or_default(),
                             )?;
                             self.record_call_through(name, &prepared, args);
-                            self.record_call_parameter_names(&span, &prepared);
                             let callee_decls = match prepared.kind() {
                                 TyKind::GenericFunc(generic) => generic.argument_view(),
                                 _ => std::borrow::Cow::Borrowed(&[][..]),
@@ -1278,7 +1277,6 @@ impl Checker {
             self.record_at(span.clone()).declared_result = Some(generic.ret.clone());
         }
         self.record_free_call_result_origins(&span, &ty, origin_signatures.first(), args, kwargs);
-        self.record_call_parameter_names(&span, &ty);
         // A call through a module constant's function value (`comptime g =
         // twice[4]`, `g()`, or an overload its annotation selected), typed
         // by the selected signature, is the call of that function, as
@@ -1391,32 +1389,6 @@ impl Checker {
         self.function_symbol_signature(&function.symbol)?
             .as_generic_func()
             .map(|generic| generic.func.params.clone())
-    }
-
-    /// Record a direct callable's runtime parameters for the call at `span`;
-    /// a callable struct value records none.
-    pub(super) fn record_call_parameter_names(&self, span: &SourceSpan, callee: &Ty) {
-        if let Some(FuncTy {
-            names,
-            params,
-            conventions,
-            ..
-        }) = callee.callable()
-        {
-            self.call_parameters.borrow_mut().insert(
-                span.clone(),
-                names
-                    .iter()
-                    .zip(params)
-                    .zip(conventions)
-                    .map(|((name, ty), convention)| super::CallParameter {
-                        name: name.clone(),
-                        convention: *convention,
-                        ty: ty.clone(),
-                    })
-                    .collect(),
-            );
-        }
     }
 
     /// A non-method call whose result is a ref-field struct (a borrowing
@@ -1795,7 +1767,7 @@ impl Checker {
         let collected = self.collected_arguments((name, variadic_convention), collected);
         self.check_free_call_aliasing(
             &self.free_callee(
-                name,
+                (span, name),
                 &names,
                 (&declared, &params),
                 &ref_params,
@@ -2128,13 +2100,9 @@ impl Checker {
         let elements = variadic.as_ref();
         let collected =
             self.generic_collected_arguments(collector, elements, &overflow, args, resolve);
-        self.check_free_call_aliasing(
-            &self.free_callee(name, names, (params, &bound), &ref_params, Some(&collected)),
-            &effective_conventions,
-            &slots,
-            args,
-            kwargs,
-        )?;
+        let gathers = Some(&collected);
+        let callee = self.free_callee((span, name), names, (params, &bound), &ref_params, gathers);
+        self.check_free_call_aliasing(&callee, &effective_conventions, &slots, args, kwargs)?;
         let facts = self.declared_slots(conventions, params, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1565
+# swept-count	1556
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -147,6 +147,7 @@ assets/type_error/parametric_function_value_assignment.mojo	compile-reject	agree
 assets/type_error/parametric_function_value_binding.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/parametric_nested_function_value_binding.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/pointer_deinit_pointee_not_deinitable_rejected.mojo	compile-reject	agree	error: invalid call to 'unsafe_deinit_pointee': violated constraint
+assets/type_error/pointer_dereference_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'appen
 assets/type_error/pointer_placeholder_arguments_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'p' argument and passed mutably to 'q' argument in 'same' call
 assets/type_error/pointer_symbolic_origin_to_mut_binder.mojo	compile-reject	agree	error: invalid call to 'w': value passed to 'p' cannot be converted from 'Pointer[Int, o]' to 'Pointer[Int, o]'
 assets/type_error/pointer_take_pointee_immutable_rejected.mojo	compile-reject	agree	error: invalid call to 'unsafe_take_pointee': violated constraint
@@ -483,22 +484,7 @@ assets/type_error/array_element_assignment_immutable.mojo	compile-reject	agree	e
 assets/type_error/array_linear_element_needs_explicit_destroy.mojo	compile-reject	agree	error: 'a' abandoned without being explicitly destroyed: Use `deinit_with()` to explicitly destroy an `Array` of non-`Deinitable` elements
 assets/type_error/assert_statement_int_condition.mojo	compile-reject	agree	error: no matching function in call to 'debug_assert'
 assets/type_error/assert_statement_tuple_condition.mojo	compile-reject	agree	error: no matching function in call to 'debug_assert'
-assets/type_error/assign_call_over_viewed_local.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'takes' call (R3643)
-assets/type_error/assign_field_interior_view_over_whole.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'rebox' call (R3643)
-assets/type_error/assign_interior_element_over_list.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'x' argument and constructed as a result in 'rebuild' call (R3643)
-assets/type_error/assign_interior_mut_element_over_list.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed mutably to 'x' argument and constructed as a result in 'rebuild' call (R3643)
-assets/type_error/assign_interior_view_aggregate_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'h' argument and constructed as a result in 'consume' call (R3643)
-assets/type_error/assign_interior_view_initializer_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'args' argument and constructed as a result in 'String' initializer call (R3643)
-assets/type_error/assign_interior_view_over_field.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'args' argument and constructed as a result in 'String' initializer call (R3643)
-assets/type_error/assign_interior_view_over_mut_parameter.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'takes' call (R3643)
-assets/type_error/assign_interior_view_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'takes' call (R3643)
-assets/type_error/assign_interior_view_receiver_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'self' argument and constructed as a result in 'upper' call (R3643)
-assets/type_error/assign_interior_view_through_generic_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'args' argument and constructed as a result in 'String' initializer call (R3643)
-assets/type_error/assign_interior_view_user_initializer_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'W' initializer call (R3643)
 assets/type_error/assignment_target_not_mutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
-assets/type_error/assign_named_interior_view_aggregate_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'h' argument and constructed as a result in 'consume' call (R3643)
-assets/type_error/assign_named_interior_view_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'view' argument and constructed as a result in 'takes' call (R3643)
-assets/type_error/assign_subscript_call_over_viewed_element.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed immutably to 'v' argument and constructed as a result in 'keep' call (R3643)
 assets/type_error/associated_value_in_type_position.mojo	compile-reject	agree	error: expected a type, not a value
 assets/type_error/associated_where_unqualified_param.mojo	compile-reject	agree	error: unqualified access to struct parameter 'n'; use 'Self.n' instead
 assets/type_error/auto_parameterized_argument_unresolved.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'B' to 'W[x.v]', it depends on an unresolved parameter 'x.v'
@@ -913,7 +899,6 @@ assets/type_error/list_display_int_then_float_literal.mojo	compile-reject	agree	
 assets/type_error/list_display_literal_constructor_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["a"]' value to 'Int32'
 assets/type_error/list_element_not_hashable.mojo	compile-reject	agree	error: invalid call to 'hash': value passed to 'hashable' cannot be converted from 'List[Foo]' to 'T', argument type 'List[Foo]' does not conform to trait 'Hashable'
 assets/type_error/list_explicit_params_with_elements.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/list_slice_assigned_over_source.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed mutably to 'v' argument and constructed as a result in 'rebuild' call (R3643)
 assets/type_error/literal_pow_simd_exponent.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/literal_type_not_equatable.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'T' has 'Equatable' type, but value has type 'AnyStruct[IntLiteral[3]]'
 assets/type_error/literal_undeclared_dunder.mojo	compile-reject	agree	error: 'IntLiteral[2]' value has no attribute '__abs__'
@@ -1531,6 +1516,12 @@ assets/type_error/unbound_origin_arguments_alias.mojo	compile-reject	agree	error
 assets/type_error/unbound_struct_member_dependent.mojo	compile-reject	agree	error: cannot access comptime member 'Y' with unbound parameter 'D.T'
 assets/type_error/unbound_struct_member_through_sibling.mojo	compile-reject	agree	error: cannot access comptime member 'b' with unbound parameter 'S.T'
 assets/type_error/unknown_applied_type_argument.mojo	compile-reject	agree	error: use of unknown declaration 'Foo'
+assets/type_error/unmovable_initializer_over_viewed_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'Buf' initial
+assets/type_error/unmovable_operator_result_over_operand.mojo	compile-reject	agree	error: aliasing values passed immutably to 'o' argument and constructed as a result in '__add__' cal
+assets/type_error/unmovable_result_over_moved_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'b' argument and constructed as a result in 'eat' call
+assets/type_error/unmovable_result_over_pointee.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
+assets/type_error/unmovable_result_over_read_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
+assets/type_error/unmovable_walrus_over_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
 assets/type_error/unsafe_pointer_unknown.mojo	compile-reject	agree	error: use of unknown declaration 'UnsafePointer'
 assets/type_error/untaken_comptime_for_reflection_body.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["oops"]' value to 'Int'
 assets/type_error/untaken_comptime_if_fieldwise_pack_construction.mojo	compile-reject	agree	error: no matching function in initialization

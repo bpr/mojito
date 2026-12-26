@@ -685,6 +685,7 @@ impl Checker {
         let collected = self.method_collected_arguments(&selected, args);
         self.check_argument_origin_exclusivity(
             &ExclusivityCallee {
+                call: &span,
                 name: method,
                 parameter_names: &selected.parameter_names,
                 declared: &declared,

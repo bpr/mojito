@@ -1666,7 +1666,9 @@ impl Checker {
                 // collection display materializes against it (`values = [40]`
                 // stays `List[Int]` for a List-typed variable).
                 let found = match &assigned {
-                    Some(expected) => self.infer_in_context(value, expected, true)?,
+                    Some(expected) => {
+                        self.infer_assigned(value, expected, || self.assigned_places(name))?
+                    }
                     None => self.infer(value)?,
                 };
                 let conversion_borrows_source =
@@ -1679,23 +1681,6 @@ impl Checker {
                     Some(target) => {
                         if !self.is_binding_mutable(name) {
                             return Err(TypeError::ImmutableBinding(name.clone()));
-                        }
-                        // Judged before the old value's invalidation, so the
-                        // diagnostic names the aliasing call, not a stale use.
-                        let destination = match &reference {
-                            Some(reference) => match &reference.origin {
-                                mojito_types::origin::Origin::Place(place) => Some(place.clone()),
-                                _ => None,
-                            },
-                            None => self.lookup_owner(name).map(|root| {
-                                mojito_types::origin::OriginPlace {
-                                    root,
-                                    path: Vec::new(),
-                                }
-                            }),
-                        };
-                        if let Some(destination) = destination {
-                            self.check_result_aliases_destination(&destination, value)?;
                         }
                         match &reference {
                             // Assignment to a reference binding writes through
@@ -2810,12 +2795,6 @@ impl Checker {
         // aliases, captures, and raising behavior all use the same
         // machinery as explicit `.__setitem__(...)` syntax.
         if let Some(element) = self.check_nominal_subscript_assignment(place, value)? {
-            if let ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } =
-                &place.kind
-                && let Ok(container) = self.origin_place(object)
-            {
-                self.check_result_carries_container_interior(&container, value)?;
-            }
             self.record_place_write_invalidation(place.source_span(), place);
             return Ok(element);
         }
@@ -2833,10 +2812,7 @@ impl Checker {
         // The place's type is the assignment's expected context, so a
         // collection display materializes against it (`self.items =
         // [7, 8, 9]` stays `List[Int]` for a List-typed field).
-        let found = self.infer_in_context(value, &target, true)?;
-        if let Ok(destination) = self.origin_place(place) {
-            self.check_result_aliases_destination(&destination, value)?;
-        }
+        let found = self.infer_assigned(value, &target, || self.designated_places(place))?;
         // A store into storage that outlives this frame (a parameter
         // or `self` root) must not smuggle a frame-local loan outward
         // — the symmetric twin of the Return escape check. Nominal
@@ -5229,7 +5205,6 @@ impl Checker {
         self.emitter.borrow_mut().remove(span);
         self.call_result_origins.borrow_mut().remove(span);
         self.view_result_interiors.borrow_mut().remove(span);
-        self.call_parameters.borrow_mut().remove(span);
         self.statement_desugars.borrow_mut().remove(span);
         self.comprehension_iterables.borrow_mut().remove(span);
         self.nested_def_params.borrow_mut().remove(span);

@@ -28,7 +28,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::{
-    Mutability, Origin, OriginPlace, RefSig, SigMutability, places_overlap,
+    Mutability, Origin, OriginPlace, OriginSeg, RefSig, SigMutability, places_overlap,
 };
 use mojito_types::types::TyKind;
 
@@ -116,6 +116,8 @@ impl<'a> RefContracts<'a> {
 /// callee's name, its parameter names and types, and how it reaches the
 /// origins its argument types carry.
 pub(in crate::checker) struct ExclusivityCallee<'a> {
+    /// The call's occurrence, which a [`ResultSlot`] is matched against.
+    pub(in crate::checker) call: &'a SourceSpan,
     pub(in crate::checker) name: &'a str,
     pub(in crate::checker) parameter_names: &'a [String],
     /// Declared parameter types with the callee's origin binders bound for
@@ -165,8 +167,8 @@ pub(in crate::checker) struct ExclusivityReceiver<'a> {
 /// One argument's access to caller storage: its own place when passed by
 /// reference, read by borrow, or moved from, each it may designate when it
 /// is a reference to one of several, and the places its type carries.
-struct ArgumentAccess {
-    name: String,
+pub(super) struct ArgumentAccess {
+    pub(super) name: String,
     own: Vec<(OriginPlace, bool)>,
     carried: Vec<(OriginPlace, bool)>,
     /// The callee only reads the places the argument's type carries.
@@ -205,6 +207,14 @@ impl ArgumentAccess {
                     .paths()
                     .any(|(theirs, _)| places_overlap(place, theirs))
         })
+    }
+
+    /// The first path of `self` that overlaps one of `places`, as whether
+    /// it is mutable.
+    pub(super) fn reaches(&self, places: &[OriginPlace]) -> Option<bool> {
+        self.paths()
+            .find(|(place, _)| places.iter().any(|theirs| places_overlap(place, theirs)))
+            .map(|(_, mutable)| *mutable)
     }
 
     fn paths(&self) -> impl Iterator<Item = &(OriginPlace, bool)> {
@@ -312,13 +322,14 @@ impl Checker {
     /// A free function's side of the exclusivity rule.
     pub(in crate::checker) fn free_callee<'a>(
         &self,
-        name: &'a str,
+        (call, name): (&'a SourceSpan, &'a str),
         parameter_names: &'a [String],
         (declared, bound): (&'a [Ty], &'a [Ty]),
         references: &'a [Option<RefSig>],
         collected: Option<&'a CollectedArguments<'a>>,
     ) -> ExclusivityCallee<'a> {
         ExclusivityCallee {
+            call,
             name,
             parameter_names,
             declared,
@@ -441,18 +452,22 @@ impl Checker {
                 });
             }
         }
-        Ok(())
+        self.check_result_slot(callee, &accesses)
     }
 
     /// The caller storage `argument` names: the place its origin designates,
     /// read through a `ref` binding to its referent, each of several for a
-    /// reference to one of them (`ref r = x if c else y`, `r.a`), and a
-    /// reference-returning call's result. Empty for a value, a value getter's
+    /// reference to one of them (`ref r = x if c else y`, `r.a`), a
+    /// reference-returning call's result, and what a pointer points at
+    /// (`p[]`, `p[].a`). Empty for a value, a value getter's
     /// result among them, which a `mut` argument writes back once the call
     /// returns, and for a reference of an untracked origin.
     pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<OriginPlace> {
         if self.is_owned_subscript(argument) {
             return Vec::new();
+        }
+        if let Some(pointees) = self.pointee_places(argument) {
+            return pointees;
         }
         let Ok(place) = self.origin_place(argument) else {
             return self
@@ -480,6 +495,35 @@ impl Checker {
             Origin::Untracked { .. } | Origin::UnsafeAny { .. } => Vec::new(),
             _ if referents.is_empty() => vec![place],
             _ => project_places(&referents, &place),
+        }
+    }
+
+    /// The caller storage a pointer's dereference, or a field below it,
+    /// names. `None` for any other expression, and for a pointer whose
+    /// origin is no caller place.
+    fn pointee_places(&self, expression: &Expr) -> Option<Vec<OriginPlace>> {
+        match &expression.kind {
+            ExprKind::Member { object, field } => {
+                let mut places = self.pointee_places(object)?;
+                for place in &mut places {
+                    place.path.push(OriginSeg::Field(field.clone()));
+                }
+                Some(places)
+            }
+            ExprKind::Index { object, .. } => {
+                let pointer = self
+                    .fact(&object.source_span(), |facts| facts.ty.as_ref())
+                    .or_else(|| self.place_storage_ty(object))?;
+                let places: Vec<OriginPlace> = pointer
+                    .kind()
+                    .pointer_lit_ref()?
+                    .origin
+                    .places()
+                    .cloned()
+                    .collect();
+                (!places.is_empty()).then_some(places)
+            }
+            _ => None,
         }
     }
 

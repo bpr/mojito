@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call's result may be assigned over the place its argument borrows, as at
+  the pin: `head = takes(head[byte=1:4])` builds the result in a temporary
+  (R3643). Only a result whose type is not `Movable` is constructed in the
+  target, and there every argument that reaches the target is now rejected,
+  where only one viewing its owned interior was. A pointer's dereference
+  counts as the place it points at, so `append(p[], s)` over `p =
+  Pointer(to=s)` is an aliasing error too. R165 is closed with it.
+
 - Argument exclusivity is one rule over origins, where a second rule compared
   binding names. A `ref` binding passed beside the place it borrows is an
   aliasing error, as at the pin (R2941), and every such rejection has the

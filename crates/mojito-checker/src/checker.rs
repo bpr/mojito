@@ -745,6 +745,9 @@ pub struct Checker {
             Vec<mojito_types::origin::OriginPlace>,
         )>,
     >,
+    /// The storage the assigned call being inferred constructs its result
+    /// in, which its exclusivity is judged against.
+    result_slot: RefCell<Option<origins::ResultSlot>>,
     /// Each function's positional collector's parameter name, by function
     /// name, for the argument exclusivity rule's diagnostics. A name whose
     /// overloads disagree is absent.
@@ -944,10 +947,6 @@ pub struct Checker {
     /// [`MethodSig::view_return_interior`]). Checker-only: the emitted loans
     /// stay whole-place.
     view_result_interiors: RefCell<FactMap<SourceSpan, Vec<String>>>,
-    /// Per selected call, the callee's runtime parameters in declaration
-    /// order, for rules that name a parameter or read a free call's
-    /// conventions (free calls record no `CheckedCallContract`).
-    call_parameters: RefCell<FactMap<SourceSpan, Vec<CallParameter>>>,
     declaration_types: RefCell<FactMap<mojito_checked::checked::AnnotationSite, Ty>>,
     generic_parameters:
         RefCell<FactMap<mojito_checked::checked::GenericSite, Vec<mojito_types::types::ParamDecl>>>,
@@ -1234,6 +1233,7 @@ impl Checker {
             owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
             inplace_element: RefCell::new(None),
+            result_slot: RefCell::new(None),
             collector_names: declaration_table::DeclarationTable::default(),
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
@@ -1278,7 +1278,6 @@ impl Checker {
             comprehension_iterables: RefCell::new(FactMap::default()),
             nested_def_params: RefCell::new(FactMap::default()),
             view_result_interiors: RefCell::new(FactMap::default()),
-            call_parameters: RefCell::new(FactMap::default()),
             declaration_types: RefCell::new(FactMap::default()),
             generic_parameters: RefCell::new(FactMap::default()),
             declaration_effects: RefCell::new(FactMap::default()),
@@ -3368,7 +3367,6 @@ impl Checker {
         let result =
             self.infer_operator_method_call(&call_span, operand, &receiver_ty, "__bool__", &[]);
         let facts = self.emitter.borrow_mut().remove(&call_span);
-        self.call_parameters.borrow_mut().remove(&call_span);
         let Some(result) = result? else {
             return Err(TypeError::MatchPattern(format!(
                 "'{ty}' does not implement the '__bool__' method"
@@ -4650,14 +4648,6 @@ type CallResultOrigin = (
     mojito_types::origin::Origin,
     Option<mojito_types::origin::Mutability>,
 );
-
-/// One runtime parameter of a selected callee, recorded per call site.
-#[derive(Debug, Clone, PartialEq)]
-struct CallParameter {
-    name: String,
-    convention: Option<ArgConvention>,
-    ty: Ty,
-}
 
 /// How strictly a storage annotation must bind explicit origin slots.
 ///

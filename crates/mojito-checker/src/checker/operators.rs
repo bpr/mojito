@@ -644,7 +644,6 @@ impl Checker {
             let instantiated_args = self
                 .clear_fact(&span, |facts| facts.method_instantiation.take())
                 .unwrap_or_default();
-            self.call_parameters.borrow_mut().remove(&span);
             let interior_invalidations = self
                 .clear_fact(&span, |facts| facts.interior_invalidations.take())
                 .unwrap_or_default();

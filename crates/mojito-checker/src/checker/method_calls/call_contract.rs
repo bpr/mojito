@@ -270,20 +270,6 @@ impl Checker {
             self.record_view_result(site, resolved, &return_type);
         }
         let return_type = self.bind_call_result_origins(span, return_type);
-        self.call_parameters.borrow_mut().insert(
-            span.clone(),
-            resolved
-                .parameter_names
-                .iter()
-                .zip(&resolved.conventions)
-                .zip(&resolved.param_types)
-                .map(|((name, convention), ty)| crate::checker::CallParameter {
-                    name: name.clone(),
-                    convention: *convention,
-                    ty: ty.clone(),
-                })
-                .collect(),
-        );
         if reference_result.is_none() {
             self.record_at(span.clone()).declared_result = resolved
                 .declared_return

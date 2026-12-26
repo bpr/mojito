@@ -269,10 +269,12 @@ pub enum TypeError {
     DynamicParameterValue,
     /// A capturing lambda bound to a compile-time parameter.
     CapturingLambdaParameter,
-    /// A call assigned back over its destination borrows an owned interior
-    /// of that destination through one of its direct arguments.
+    /// A call constructs its result in the assignment's target, whose type
+    /// cannot be moved, and one of its arguments reaches that target.
     AliasingResultArgument {
         parameter: String,
+        /// The argument reaches it mutably.
+        mutable: bool,
         callee: String,
         initializer: bool,
     },
@@ -970,9 +972,11 @@ impl fmt::Display for TypeError {
             ),
             Self::AliasingResultArgument {
                 parameter,
+                mutable,
                 callee,
                 initializer,
             } => {
+                let access = if *mutable { "mutably" } else { "immutably" };
                 let call = if *initializer {
                     "initializer call"
                 } else {
@@ -980,7 +984,7 @@ impl fmt::Display for TypeError {
                 };
                 write!(
                     f,
-                    "aliasing values passed immutably to '{parameter}' argument and \
+                    "aliasing values passed {access} to '{parameter}' argument and \
                      constructed as a result in '{callee}' {call}"
                 )
             }

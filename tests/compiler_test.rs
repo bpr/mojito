@@ -1154,18 +1154,17 @@ fn type_names_accept_applied_pack_elements_and_nested_spellings() {
 }
 
 #[test]
-fn assigned_call_over_owned_interior_view_argument_rejects() {
-    // `s.rstrip()` borrows `s`'s owned bytes, so a call assigned straight
-    // back to `s` would replace the storage its argument still reads.
-    let error = Compiler::default()
+fn assigned_call_over_owned_interior_view_argument_is_accepted() {
+    // `s.rstrip()` borrows `s`'s owned bytes, which live until the call's
+    // result, built in a temporary, replaces them.
+    let compiler = Compiler::default();
+    let program = compiler
         .compile_unlinked(
             "def takes(v: StringSpan) -> String:\n    return String(v)\n\ndef main():\n    var s = String(\"abc  \")\n    s = takes(s.rstrip())\n    print(s)\n",
         )
-        .expect_err("the call result aliases its view argument");
-    assert_eq!(
-        error.to_string(),
-        "aliasing values passed immutably to 'v' argument and constructed as a result in 'takes' call"
-    );
+        .expect("a movable result does not alias its view argument");
+    let execution = compiler.execute(&program).expect("execute");
+    assert_eq!(execution.output, "abc\n");
 }
 
 #[test]
