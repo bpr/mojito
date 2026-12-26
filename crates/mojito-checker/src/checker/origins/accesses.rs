@@ -429,10 +429,16 @@ pub(super) fn refine_accesses(accesses: &mut Vec<ArgumentAccess>, sets: &[Specia
             }
         }
         if let Some(argument) = argument {
+            let (own, carried) = if set.storage {
+                (set.accesses.clone(), Vec::new())
+            } else {
+                (Vec::new(), set.accesses.clone())
+            };
             let explicit = ArgumentAccess {
                 name: accesses[argument].name.clone(),
                 slot: accesses[argument].slot,
-                own: set.accesses.clone(),
+                own,
+                carried,
                 ..ArgumentAccess::default()
             };
             accesses.push(explicit);

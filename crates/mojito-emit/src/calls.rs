@@ -73,7 +73,7 @@ use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg,
     CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
-    ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
+    ImplicitOp, InteriorInvalidation, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -301,12 +301,20 @@ pub struct FunctionCall {
     pub transfers: bool,
 }
 
+/// Interior invalidations a call makes, reported at `site`
+/// ([`Emitter::invalidate_after_call`]).
+pub struct CallInvalidation {
+    pub facts: Vec<InteriorInvalidation>,
+    pub site: SourceSpan,
+}
+
 /// What follows a call's op beside its collector's postlude
-/// ([`Emitter::collecting_call_op`]): the raise edge it raises through, its
-/// call node with the roots its transfers name, and what the closures it
-/// reaches add to it.
+/// ([`Emitter::collecting_call_op`]): the interior invalidations it makes,
+/// the raise edge it raises through, its call node with the roots its
+/// transfers name, and what the closures it reaches add to it.
 #[derive(Default)]
 pub struct CallTail<'a> {
+    pub invalidations: Vec<CallInvalidation>,
     pub edge: Option<&'a RaiseEdge>,
     pub transfers: Option<(&'a CheckedExpr, &'a TransferRoots)>,
     pub captures: CapturedAccesses,
@@ -327,7 +335,7 @@ impl<'a>
         Self {
             edge,
             transfers,
-            captures: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -562,7 +570,7 @@ impl Emitter<'_> {
             None => None,
         };
         let dest = self.fresh(&location, None);
-        self.call_invalidations(ctx, expression, node, &written)?;
+        let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
             ctx,
             (node.effects.raises.as_ref(), raise_conversion(node)),
@@ -608,6 +616,7 @@ impl Emitter<'_> {
             ),
             (dest, ty),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: call.transfers.then_some((node, &roots)),
                 captures,
@@ -866,6 +875,7 @@ impl Emitter<'_> {
         tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
         let CallTail {
+            invalidations,
             edge,
             transfers,
             captures,
@@ -919,13 +929,14 @@ impl Emitter<'_> {
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
-        let mut kept = match collector {
-            Some(collector) => {
-                let placed = (&collector.span, collector.location);
-                self.postlude(ctx, collector.postlude, placed)?
-            }
-            None => Vec::new(),
-        };
+        let mut kept: Vec<_> = self
+            .invalidate_after_call(ctx, &invalidations)?
+            .into_iter()
+            .collect();
+        if let Some(collector) = collector {
+            let placed = (&collector.span, collector.location);
+            kept.extend(self.postlude(ctx, collector.postlude, placed)?);
+        }
         for (span, borrow) in borrows {
             kept.extend(self.postlude(ctx, borrow, (&span, None))?);
         }
@@ -1002,12 +1013,13 @@ impl Emitter<'_> {
         let location = node.location();
         let returns = !ty.kind().is_none_or_none_type();
         let dest = returns.then(|| self.fresh(&location, None));
-        self.call_invalidations(ctx, expression, node, args)?;
+        let invalidations = self.call_invalidations(expression, node, args);
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let op = ExternalCallOp::new(ctx, symbol, operands, dest.iter().map(|_| handle).collect())
             .map_err(|error| self.failed(&error))?
             .get_operation();
         self.define(ctx, op, dest.as_slice());
+        self.invalidate_after_call(ctx, &invalidations)?;
         let arguments: Vec<Option<CheckedNodeId>> = args.iter().copied().map(Some).collect();
         let roots = self.transfer_roots(expression, node, None, &arguments)?;
         self.install_call_transfers(ctx, node, &roots)?;
@@ -1419,9 +1431,14 @@ impl Emitter<'_> {
         };
         let call_location = node.location();
         let dest = self.fresh(&call_location, None);
-        self.invalidate_argument(ctx, source)?;
-        let core = node.effects.invalidations.clone();
-        self.invalidate(ctx, &core, &call_location, None)?;
+        let invalidations: Vec<_> = self
+            .evaluation_invalidation(source)
+            .into_iter()
+            .chain([CallInvalidation {
+                facts: node.effects.invalidations.clone(),
+                site: call_location.clone(),
+            }])
+            .collect();
         self.call_sites
             .insert(call_location.clone().without_syntax());
         self.called.insert(node.id);
@@ -1432,6 +1449,7 @@ impl Emitter<'_> {
             }
             let op = pointer_conversion(ctx, read, handle);
             self.define(ctx, op, &[dest]);
+            self.invalidate_after_call(ctx, &invalidations)?;
             let value = op.deref(ctx).get_result(0);
             self.value_tys.insert(value, ty);
             return Ok(value);
@@ -1457,6 +1475,9 @@ impl Emitter<'_> {
             };
             let op = CallOp::new(ctx, callee, gap, vec![read], vec![handle]).get_operation();
             self.define(ctx, op, &[dest]);
+            if let Some(last) = self.invalidate_after_call(ctx, &invalidations)? {
+                self.postludes.insert(op, last);
+            }
             let value = op.deref(ctx).get_result(0);
             self.value_tys.insert(value, ty);
             return Ok(value);
@@ -1471,6 +1492,7 @@ impl Emitter<'_> {
         let constructor = self.constructor(ctx, &ty, UseMode::Copy)?;
         let op = ValueCopyOp::named(ctx, copied, handle, constructor).get_operation();
         self.define(ctx, op, &[dest]);
+        self.invalidate_after_call(ctx, &invalidations)?;
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
         self.constructed_copies.insert(value);
@@ -2594,72 +2616,89 @@ impl Emitter<'_> {
     /// makes: each argument's, unless its core is a call that has made its
     /// own, then the call's.
     pub fn call_invalidations(
-        &mut self,
-        ctx: &mut Context,
+        &self,
         expression: &HirExpr,
         node: &CheckedExpr,
         args: &[CheckedNodeId],
-    ) -> Result<(), EmitError> {
-        for argument in args {
-            if let Some(operand) = child(expression, *argument) {
-                self.invalidate_argument(ctx, operand)?;
-            }
-        }
-        let own = node.effects.invalidations.clone();
-        self.invalidate(ctx, &own, &node.location(), None)
+    ) -> Vec<CallInvalidation> {
+        args.iter()
+            .filter_map(|argument| self.evaluation_invalidation(child(expression, *argument)?))
+            .chain([CallInvalidation {
+                facts: node.effects.invalidations.clone(),
+                site: node.location(),
+            }])
+            .collect()
     }
 
     /// The interior invalidations the boundary of a call bound by `contract`
     /// at `site` makes: each argument's at its value, then the call's own at
     /// `site`.
     pub fn call_boundary(
-        &mut self,
-        ctx: &mut Context,
         contract: &CheckedCallContract,
         site: &SourceSpan,
-    ) -> Result<(), EmitError> {
-        for argument in &contract.boundary.arguments {
-            self.invalidate(ctx, &argument.invalidations, &argument.value_source, None)?;
-        }
-        self.invalidate(ctx, &contract.boundary.invalidations, site, None)
+    ) -> Vec<CallInvalidation> {
+        contract
+            .boundary
+            .arguments
+            .iter()
+            .map(|argument| (&argument.invalidations, &argument.value_source))
+            .chain([(&contract.boundary.invalidations, site)])
+            .map(|(facts, site)| CallInvalidation {
+                facts: facts.clone(),
+                site: site.clone(),
+            })
+            .collect()
     }
 
-    /// The interior invalidations of argument `operand`'s core, at the
-    /// argument, unless the core is a call that has made its own.
-    pub fn invalidate_argument(
-        &mut self,
-        ctx: &mut Context,
-        operand: &HirExpr,
-    ) -> Result<(), EmitError> {
-        let Some(core) = self.tables.expression(self.core(operand).node) else {
-            return Ok(());
-        };
+    /// The interior invalidations evaluating `operand` makes, its core's, at
+    /// `operand`, unless the core is a call that has made its own.
+    pub fn evaluation_invalidation(&self, operand: &HirExpr) -> Option<CallInvalidation> {
+        let core = self.tables.expression(self.core(operand).node)?;
         if self.called.contains(&core.id)
             || self.call_sites.contains(&core.location().without_syntax())
         {
-            return Ok(());
+            return None;
         }
-        self.interior_invalidations(ctx, operand)
+        self.core_invalidation(operand)
     }
 
     /// The interior invalidations of `operand`'s core, at `operand`.
+    pub fn core_invalidation(&self, operand: &HirExpr) -> Option<CallInvalidation> {
+        let core = self.tables.expression(self.core(operand).node)?;
+        Some(CallInvalidation {
+            facts: core.effects.invalidations.clone(),
+            site: self.tables.expression(operand.node)?.location(),
+        })
+    }
+
+    /// Make `invalidations` right after the call op just appended, as
+    /// upstream's `CheckLifetimes` checks a call's operands, then ends the
+    /// interiors the call mutates, then defines its results; the last op
+    /// made, if any.
+    pub fn invalidate_after_call(
+        &mut self,
+        ctx: &mut Context,
+        invalidations: &[CallInvalidation],
+    ) -> Result<Option<Ptr<Operation>>, EmitError> {
+        let call = self.block().deref(ctx).get_tail();
+        for CallInvalidation { facts, site } in invalidations {
+            self.invalidate(ctx, facts, site, None)?;
+        }
+        let last = self.block().deref(ctx).get_tail();
+        Ok(last.filter(|_| last != call))
+    }
+
+    /// Make the interior invalidations of `operand`'s core here, at
+    /// `operand`: those of a store or a read that is no call.
     pub fn interior_invalidations(
         &mut self,
         ctx: &mut Context,
         operand: &HirExpr,
     ) -> Result<(), EmitError> {
-        let Some(core) = self.tables.expression(self.core(operand).node) else {
-            return Ok(());
-        };
-        let Some(location) = self
-            .tables
-            .expression(operand.node)
-            .map(CheckedExpr::location)
-        else {
-            return Ok(());
-        };
-        let invalidations = core.effects.invalidations.clone();
-        self.invalidate(ctx, &invalidations, &location, None)
+        match self.core_invalidation(operand) {
+            Some(CallInvalidation { facts, site }) => self.invalidate(ctx, &facts, &site, None),
+            None => Ok(()),
+        }
     }
 
     /// Whether `operand`, under the uses over it, is a place the call reads at

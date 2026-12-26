@@ -150,7 +150,7 @@ The window's language work, in the order to land it:
   subject's reassignment (R2905), the library's pointers, spans, and
   iterators carry interior origins (landed with R2922), a call passing a
   value whose type names a mutable origin invalidates that origin's
-  interiors unless it declares `__accesses(none o)` (R2969), and the pin now accepts a
+  interiors unless it declares `__accesses(none o)` (landed with R2969), and the pin now accepts a
   field's origin returned as its holder's (R2928), a reassigned stale view
   (R2930), and a comprehension that transfers a consumed list's elements
   (R2931).

@@ -40,7 +40,8 @@ use mojito_ir::call_shape::{ShapedCallee, resolve_callee, subscript_keyword_name
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
 use crate::calls::{
-    CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
+    CallInvalidation, CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child,
+    raise_conversion,
 };
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
@@ -49,12 +50,8 @@ use crate::methods::{MethodCallee, instantiated_args};
 /// How an accessor call's result register is reserved
 /// ([`Emitter::accessor`]).
 pub enum ResultRegister {
-    /// Fresh at the call's location, before the call's invalidations, as
-    /// a read numbers it.
+    /// Fresh at the call's location.
     Fresh,
-    /// Fresh at the call's location, after the call's invalidations, as a
-    /// store's getter numbers it.
-    Bounded,
     /// Numbered after the body's values at a span of its own
     /// ([`Emitter::late`]): a store's setter call, at its receiver's span.
     Late(SourceSpan),
@@ -108,10 +105,10 @@ impl<'a> Emitter<'a> {
     /// as the parameter it binds takes it, a keyword one passed at its
     /// parameter ([`Self::place_subscript_operands`]), a variadic accessor's
     /// overflow in a collector ([`crate::collectors`]); the call's raise flag,
-    /// numbered before its result; each index's interior invalidations,
-    /// keyword ones included, then the subscript's; and the call of the
-    /// accessor over the receiver and the indexes, with no transfers, its
-    /// error region after it when it raises. An accessor taking no run-time
+    /// numbered before its result; and the call of the accessor over the
+    /// receiver and the indexes, with no transfers, making each index's
+    /// interior invalidations, keyword ones included, then the subscript's,
+    /// its error region after it when it raises. An accessor taking no run-time
     /// index is passed none ([`Self::compile_time_index`]). A type-keyed read
     /// (`v[T]`, or a literal compile-time index the check closed) is
     /// [`Self::type_keyed_read`]'s.
@@ -175,12 +172,12 @@ impl<'a> Emitter<'a> {
 
     /// The call `call` of an accessor of subscript `node`, typed `ty`, its
     /// result reserved by `result`: the compile-time arguments it carries; its
-    /// raise flag, numbered before its result; the invalidations `invalidate`
-    /// makes; the defaults it fills, then the collector of a variadic
-    /// accessor's indexes, a setter's spanned at its value's span and located
-    /// where its call is, as the fill builds a store's; then the call over the
-    /// receiver and the operands, with no transfers, its error region after it
-    /// when it raises. An accessor taking no run-time index is passed none
+    /// raise flag, numbered before its result; the defaults it fills, then the
+    /// collector of a variadic accessor's indexes, a setter's spanned at its
+    /// value's span and located where its call is, as the fill builds a
+    /// store's; then the call over the receiver and the operands, with no
+    /// transfers, making `invalidations`, its error region after it when it
+    /// raises. An accessor taking no run-time index is passed none
     /// ([`Self::compile_time_index`]).
     pub fn accessor(
         &mut self,
@@ -188,7 +185,7 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         call: AccessorCall<'_>,
         (result, ty): (ResultRegister, Ty),
-        invalidate: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+        invalidations: Vec<CallInvalidation>,
     ) -> Result<Value, EmitError> {
         let AccessorCall {
             contract,
@@ -244,12 +241,9 @@ impl<'a> Emitter<'a> {
         )?;
         target.set_param_args(param_args);
         let dest = match &result {
-            ResultRegister::Fresh => Some(self.fresh(&location, None)),
-            ResultRegister::Bounded => None,
-            ResultRegister::Late(span) => Some(Self::late(span)),
+            ResultRegister::Fresh => self.fresh(&location, None),
+            ResultRegister::Late(span) => Self::late(span),
         };
-        invalidate(self, ctx)?;
-        let dest = dest.unwrap_or_else(|| self.fresh(&location, None));
         let stored = written
             .last()
             .filter(|_| matches!(result, ResultRegister::Late(_)))
@@ -297,6 +291,7 @@ impl<'a> Emitter<'a> {
             (target, operands, collector),
             (dest, ty),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: None,
                 captures,
@@ -464,23 +459,23 @@ impl<'a> Emitter<'a> {
             written,
             edge: AccessorEdge::AtCall,
         };
-        let location = node.location();
-        let own = node.effects.invalidations.clone();
-        self.accessor(ctx, node, call, (ResultRegister::Fresh, ty), |this, ctx| {
-            for index in &indexes {
-                if let Some(operand) = child(expression, *index) {
-                    this.interior_invalidations(ctx, operand)?;
-                }
-            }
-            this.invalidate(ctx, &own, &location, None)
-        })
+        let invalidations = indexes
+            .iter()
+            .filter_map(|index| self.evaluation_invalidation(child(expression, *index)?))
+            .chain([CallInvalidation {
+                facts: node.effects.invalidations.clone(),
+                site: node.location(),
+            }])
+            .collect();
+        self.accessor(ctx, node, call, (ResultRegister::Fresh, ty), invalidations)
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`
-    /// evaluates: the receiver where written, the result, the receiver's
-    /// interior invalidations, the raise flag, then the call of the accessor
-    /// `contract` selected at the compile-time arguments the check solved,
-    /// with no run-time argument, its result typed `result` when given. A
+    /// evaluates: the receiver where written, the result, the raise flag, then
+    /// the call of the accessor `contract` selected at the compile-time
+    /// arguments the check solved, with no run-time argument, making the
+    /// receiver's interior invalidations, unless the receiver is a call that
+    /// has made its own, then its own, its result typed `result` when given. A
     /// literal compile-time index the check closed (`Grid(5)[1]`) is read this
     /// way too. It is a method call, whose result a binding stored next is
     /// produced in place.
@@ -503,7 +498,14 @@ impl<'a> Emitter<'a> {
         };
         let location = node.location();
         let dest = self.fresh(&location, None);
-        self.interior_invalidations(ctx, receiver)?;
+        let invalidations = self
+            .evaluation_invalidation(receiver)
+            .into_iter()
+            .chain([CallInvalidation {
+                facts: node.effects.invalidations.clone(),
+                site: node.location(),
+            }])
+            .collect();
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         let target = self.method_call_target(
@@ -520,6 +522,7 @@ impl<'a> Emitter<'a> {
             vec![receiver_value],
             (dest, ty),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: None,
                 captures,

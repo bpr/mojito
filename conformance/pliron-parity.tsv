@@ -174,6 +174,7 @@ assets/ok/capturing_generic_callable_parameter_environment.mojo	main	exe-differe
 assets/ok/capturing_lambda_array_display.mojo	main	exe-differential	sanitized
 assets/ok/capturing_lambda_display_inlined.mojo	main	exe-differential	sanitized
 assets/ok/capturing_lambda_storage.mojo	main	exe-differential	sanitized
+assets/ok/carrier_calls_keep_interiors.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_converted_middle.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_link_drop_order.mojo	main	exe-differential	sanitized
@@ -2218,7 +2219,6 @@ assets/extensions/ok/match_enum_tag_clusters.mojo	main	exe-differential	sanitize
 assets/extensions/ok/match_payload_reads_beside_hidden_subject.mojo	main	exe-differential	sanitized
 assets/extensions/ok/self_hosted_algorithms.mojo	main	exe-differential	sanitized
 assets/extensions/ok/subtree_pointer_generic_field.mojo	main	exe-differential	sanitized
-assets/extensions/ok/subtree_pointer_generic_return_deref.mojo	main	exe-differential	sanitized
 assets/extensions/ok/template_served_iterable_def.mojo	main	exe-differential	sanitized
 assets/extensions/ok/union_construction.mojo	main	exe-differential	sanitized
 assets/extensions/ok/union_many_cases.mojo	main	exe-differential	sanitized

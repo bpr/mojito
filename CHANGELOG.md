@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call that takes a value whose type names a mutable origin invalidates
+  references into that origin's interiors, as at the pin (R2969): after
+  `ref r = l[1]` and `a.get()`, over a struct `a` holding `Pointer(to=l)`,
+  `print(r)` is "use of invalidated interior reference 'l["element"]'". The
+  same holds for an argument, an operator, `bool(a)`, and a mutable
+  `._subtree` pointer, which is stale itself after a call takes it (R2973). A
+  callee declaring `__accesses(none o)` or `imm o`, and an immutable origin,
+  keep the references valid. A call invalidates once its arguments are used,
+  so its own operands may be the references it stales.
+
 - A signature may end in an `__accesses(...)` clause declaring which origins
   the function reaches, `none`, `imm`, or `mut`, as at the pin (R2959), and a
   call's arguments are judged for aliasing by what the callee declares. The

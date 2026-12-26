@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1587
+# swept-count	1594
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -207,6 +207,10 @@ assets/origin_error/returned_local.mojo	compile-reject	agree	error: cannot retur
 assets/origin_error/returned_pointer_deref_immutable_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/ownership_error/by_value_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/capturing_lambda_display_moved_capture.mojo	compile-reject	agree	error: use of uninitialized value 'label'
+assets/ownership_error/carrier_argument_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
+assets/ownership_error/carrier_field_beside_method_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'data["element"]'
+assets/ownership_error/carrier_method_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
+assets/ownership_error/carrier_truth_test_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/closure_called_after_captured_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/comprehension_interior_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/comprehension_shadowing_binder_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
@@ -301,6 +305,7 @@ assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo	co
 assets/ownership_error/register_borrow_of_transferred_argument.mojo	compile-reject	agree	error: use of uninitialized value 'x'
 assets/ownership_error/reversed_list_stale_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.name["bytes"]'
+assets/ownership_error/span_argument_stales_nested_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]["element"]'
 assets/ownership_error/span_conversion_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/span_of_list_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/span_of_list_stale_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
@@ -310,6 +315,8 @@ assets/ownership_error/string_span_stale_after_iadd.mojo	compile-reject	agree	er
 assets/ownership_error/string_view_survives_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/subtree_branch_join_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_loop_backedge_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_pointer_argument_stales_subtree.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(a).subtree'
+assets/ownership_error/subtree_pointer_generic_return_deref.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(a).subtree'
 assets/ownership_error/subtree_ref_result_stale_after_sibling_write.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_second_augmented_write_rejected.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_second_write_rejected.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'

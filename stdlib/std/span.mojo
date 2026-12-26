@@ -267,9 +267,12 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
 
     # Borrowed iteration yields element references like List's (write-through
     # on a mutable source); the iterator borrows the span itself, whose loans
-    # keep the underlying List alive.
+    # keep the underlying List alive. The clause is that of upstream's consuming
+    # `__iter__`, which a temporary span selects there (R3694).
     @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)] __accesses(
+        none Self.origin
+    ):
         return _SpanIter(0, self)
 
     # An element is the span's own origin, as upstream's getters return

@@ -1386,11 +1386,9 @@ impl Emitter<'_> {
         if let Some(binding) = binding {
             self.owner_slots.insert(binding, dest);
         }
-        let core = self
-            .tables
-            .expression(self.core(expression).node)
-            .map_or_else(Vec::new, |core| core.effects.invalidations.clone());
-        self.invalidate(ctx, &core, &location, None)?;
+        if let Some(evaluated) = self.evaluation_invalidation(expression) {
+            self.invalidate(ctx, &evaluated.facts, &location, None)?;
+        }
         self.invalidate(ctx, invalidations, &location, Some(dest))?;
         if self.write_through_binding(ctx, dest, value, &location)? {
             return Ok(());

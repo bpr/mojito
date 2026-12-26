@@ -56,7 +56,7 @@ use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-use crate::calls::{AwaitedStart, CallSetup, child};
+use crate::calls::{AwaitedStart, CallInvalidation, CallSetup, CallTail, child};
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
@@ -1220,15 +1220,22 @@ impl<'a> Emitter<'a> {
         .then(|| self.value_places.get(&right_value).cloned())
         .flatten()
         .filter(|place| !place_holds_reference(place, self.ref_bindings.contains(&place.root)));
-        self.invalidate(ctx, &link.interior_invalidations, &location, None)?;
         let argument_lent = if reflected {
             sides.left_lends
         } else {
             sides.right_lends
         };
-        if argument_lent {
-            self.interior_invalidations(ctx, if reflected { left_operand } else { operand })?;
-        }
+        let argument = if reflected { left_operand } else { operand };
+        let invalidations = std::iter::once(CallInvalidation {
+            facts: link.interior_invalidations.clone(),
+            site: location.clone(),
+        })
+        .chain(
+            argument_lent
+                .then(|| self.evaluation_invalidation(argument))
+                .flatten(),
+        )
+        .collect();
         let (receiver_value, argument_value) = if reflected && op.mirrored_comparison().is_some() {
             (right_value, left)
         } else {
@@ -1248,7 +1255,10 @@ impl<'a> Emitter<'a> {
             target,
             vec![receiver_value, argument_value],
             (dest, result_ty.clone()),
-            (None, None),
+            CallTail {
+                invalidations,
+                ..CallTail::default()
+            },
         )?;
         if index + 1 == chain.rest.len() {
             return Ok(compared);

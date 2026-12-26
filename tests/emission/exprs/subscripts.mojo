@@ -128,9 +128,11 @@ struct Cursor:
 # CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
 # CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
+# CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
+# CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
 # CHECK: kgen.call ([[ARGUMENT]]) [] [callee: kgen.func_symbol <"bump"
@@ -139,6 +141,7 @@ struct Cursor:
 # CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
 # CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
+# CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
@@ -332,6 +335,7 @@ def returned_reference():
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
 # CHECK-NOT: kgen.func_symbol <"next_index"
 # CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}, [[INDEX]]) [] [callee: kgen.func_symbol <"Cell.__getitem__"
+# CHECK-NEXT: mojito.interiors_invalidate ([[CELL]])
 # CHECK-NEXT: lit.ref_store ([[RESULT]], [[HANDLE]])
 # CHECK-NOT: kgen.func_symbol <"next_index"
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])

@@ -22,7 +22,7 @@ use mojito_ir::{Const, Place, place_holds_reference, place_value_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, literal_materializes_to, trivially_register_passable_leaf};
 
-use crate::calls::{CallSetup, CallTail, binding, child, raise_conversion};
+use crate::calls::{CallInvalidation, CallSetup, CallTail, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
 use crate::places::read_origin;
 use crate::subscripts::{AccessorCall, AccessorEdge, AccessorShape, ResultRegister};
@@ -97,14 +97,14 @@ impl<'a> Emitter<'a> {
                 let receiver =
                     self.receiver_of_place(ctx, &held, (&location, core_node), wanted)?;
                 let operand = self.in_place_operand(ctx, contract, value)?;
-                self.interior_invalidations(ctx, place)?;
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand)
+                let stored = self.core_invalidation(place);
+                self.in_place_dunder(ctx, core_node, (receiver, contract), operand, stored)
             }
             None => {
                 let receiver = self.in_place_receiver(ctx, contract, self.unborrowed(place))?;
                 let operand = self.in_place_operand(ctx, contract, value)?;
-                self.interior_invalidations(ctx, place)?;
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand)
+                let stored = self.core_invalidation(place);
+                self.in_place_dunder(ctx, core_node, (receiver, contract), operand, stored)
             }
             Some(CheckedSubscriptLValue::Store(plan)) => match plan.setter.as_ref() {
                 None => self.augmented_reference(ctx, (core, core_node), (plan, contract), value),
@@ -296,8 +296,8 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (ResultRegister::Bounded, getter.result_ty.clone()),
-            |this, ctx| this.call_boundary(ctx, getter, &location),
+            (ResultRegister::Fresh, getter.result_ty.clone()),
+            Self::call_boundary(getter, &location),
         )?;
         let Some(reg) = self.value_regs.get(&current).copied() else {
             return self.refuse("expr.unnumbered");
@@ -367,7 +367,7 @@ impl<'a> Emitter<'a> {
             node,
             call,
             (ResultRegister::Late(span), Ty::none()),
-            |this, ctx| this.call_boundary(ctx, setter, &location),
+            Self::call_boundary(setter, &location),
         )?;
         Ok(())
     }
@@ -466,14 +466,16 @@ impl<'a> Emitter<'a> {
     }
 
     /// The call of in-place dunder `contract` at `site` on `receiver` with
-    /// `operand`, its built right-hand side: its boundary
-    /// invalidations, then the call, its error converted as the site's.
+    /// `operand`, its built right-hand side, its error converted as the
+    /// site's: it makes the interior invalidations of the place it stores to,
+    /// `stored`, and its boundary's.
     fn in_place_dunder(
         &mut self,
         ctx: &mut Context,
         site: &CheckedExpr,
         (receiver, contract): (Value, &CheckedCallContract),
         operand: Value,
+        stored: Option<CallInvalidation>,
     ) -> Result<(), EmitError> {
         let location = site.location();
         let conversion = raise_conversion(site).cloned();
@@ -487,7 +489,6 @@ impl<'a> Emitter<'a> {
             &ty,
         )?;
         let dest = self.fresh(&location, None);
-        self.call_boundary(ctx, contract, &location)?;
         let edge = self.raise_edge(
             ctx,
             (contract.raises.as_ref(), conversion.as_ref()),
@@ -499,9 +500,12 @@ impl<'a> Emitter<'a> {
             vec![receiver, operand],
             (dest, ty),
             CallTail {
+                invalidations: stored
+                    .into_iter()
+                    .chain(Self::call_boundary(contract, &location))
+                    .collect(),
                 edge: edge.as_ref(),
-                transfers: None,
-                captures: Vec::new(),
+                ..CallTail::default()
             },
         )?;
         Ok(())
@@ -541,8 +545,8 @@ impl<'a> Emitter<'a> {
             .then_some(Mutability::Mutable);
         let receiver = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
         let operand = self.in_place_operand(ctx, inplace, value)?;
-        self.interior_invalidations(ctx, target)?;
-        self.in_place_dunder(ctx, node, (receiver, inplace), operand)
+        let stored = self.core_invalidation(target);
+        self.in_place_dunder(ctx, node, (receiver, inplace), operand, stored)
     }
 
     /// The augmented store into subscript `target`, whose core is `node`,
@@ -577,7 +581,7 @@ impl<'a> Emitter<'a> {
             .receiver_requires_place
             .then_some(Mutability::Mutable);
         let updated = self.receiver_of_place(ctx, &element, (&location, node), wanted)?;
-        self.in_place_dunder(ctx, node, (updated, inplace), operand)?;
+        self.in_place_dunder(ctx, node, (updated, inplace), operand, None)?;
         self.store_subscript(
             ctx,
             (target, node),
@@ -778,18 +782,19 @@ impl<'a> Emitter<'a> {
             .value_spans
             .get(&call.receiver)
             .map_or_else(|| node.location(), |(span, _)| span.clone());
+        let invalidations = indexes
+            .iter()
+            .filter_map(|index| child(target, *index))
+            .chain(value)
+            .filter_map(|operand| self.evaluation_invalidation(operand))
+            .chain(self.core_invalidation(target))
+            .collect();
         self.accessor(
             ctx,
             node,
             call,
             (ResultRegister::Late(span), Ty::none()),
-            |this, ctx| {
-                let indexes = indexes.iter().filter_map(|index| child(target, *index));
-                for operand in indexes.chain(value) {
-                    this.interior_invalidations(ctx, operand)?;
-                }
-                this.interior_invalidations(ctx, target)
-            },
+            invalidations,
         )?;
         Ok(())
     }
@@ -899,8 +904,8 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (ResultRegister::Bounded, getter.result_ty.clone()),
-            |this, ctx| this.call_boundary(ctx, getter, &location),
+            (ResultRegister::Fresh, getter.result_ty.clone()),
+            Self::call_boundary(getter, &location),
         )
     }
 

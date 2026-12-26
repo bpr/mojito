@@ -3522,7 +3522,7 @@ result_convention, raises, interior_invalidations, …}`): none for an implicit
 operation but an `@implicit` conversion's raised error and result convention,
 which its `ImplicitConstruct` records, as upstream's conversion is a call of
 its own; the invalidations a value's evaluation makes are its core's
-(`Emitter::interior_invalidations`). A temporary's slot is no op the emitter
+(`Emitter::evaluation_invalidation`), made right after its op. A temporary's slot is no op the emitter
 lowers on its own: its consumer stores the value there, so the emitter's handle
 of the slot's node is its operand's carrying the slot (`Node::new`,
 `Node::materialized`). An occurrence the check emitted no node or op for is an
@@ -7467,7 +7467,13 @@ MLIR op reports what it writes through its memory effects), and the interior
 region a reference points into on the callee that returns it
 (`CheckedCallee::interior_reference`) or on a variant projection
 (`VariantOp::Project::interior`). Lowering preserves those facts as a
-`mojito.interiors_invalidate` immediately before the operation. The facts serve
+`mojito.interiors_invalidate`: right after the op of the call that makes the
+access, where upstream's `CheckLifetimes` invalidates once a call's operands are
+used and before its results are defined, and before a store or read that is no
+call. A call accesses the place each argument is, and every origin an argument's
+type names. The latter come from the exclusivity check's effective accesses
+(`Checker::record_carried_invalidations`), so what the callee declares it does
+not access or mutate invalidates nothing. The facts serve
 the ownership analysis and drop elaboration only; `lower-lit` erases them after
 drop elaboration (§Pre-Elaboration Pipeline). Whole-owner replacement
 (including writes through references, reference-valued aggregate fields, and

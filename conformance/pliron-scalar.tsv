@@ -173,6 +173,7 @@ assets/ok/capturing_generic_callable_parameter_environment.mojo	-	ineligible	no-
 assets/ok/capturing_lambda_array_display.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/capturing_lambda_display_inlined.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/capturing_lambda_storage.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/carrier_calls_keep_interiors.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_converted_middle.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_link_drop_order.mojo	-	ineligible	no-scalar-entry-shape
@@ -2179,7 +2180,6 @@ assets/extensions/ok/match_enum_tag_clusters.mojo	-	ineligible	no-scalar-entry-s
 assets/extensions/ok/match_payload_reads_beside_hidden_subject.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/self_hosted_algorithms.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/subtree_pointer_generic_field.mojo	-	ineligible	no-scalar-entry-shape
-assets/extensions/ok/subtree_pointer_generic_return_deref.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/template_served_iterable_def.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/union_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/union_many_cases.mojo	-	ineligible	no-scalar-entry-shape

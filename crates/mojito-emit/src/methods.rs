@@ -360,8 +360,11 @@ impl<'a> Emitter<'a> {
         target.set_param_args(method_param_args(node));
         let location = node.location();
         let dest = self.fresh(&location, None);
-        self.invalidate_argument(ctx, receiver)?;
-        self.call_invalidations(ctx, expression, node, &written)?;
+        let invalidations: Vec<_> = self
+            .evaluation_invalidation(receiver)
+            .into_iter()
+            .chain(self.call_invalidations(expression, node, &written))
+            .collect();
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         let roots =
@@ -391,6 +394,7 @@ impl<'a> Emitter<'a> {
             (target, operands, collector),
             (dest, ty),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: Some((node, &roots)),
                 captures,
@@ -481,8 +485,11 @@ impl<'a> Emitter<'a> {
         )?;
         let location = node.location();
         let dest = self.fresh(&location, None);
-        self.invalidate_argument(ctx, container)?;
-        self.call_invalidations(ctx, expression, node, &[*value])?;
+        let invalidations: Vec<_> = self
+            .evaluation_invalidation(container)
+            .into_iter()
+            .chain(self.call_invalidations(expression, node, &[*value]))
+            .collect();
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         self.called.insert(node.id);
@@ -495,6 +502,7 @@ impl<'a> Emitter<'a> {
             operands,
             (dest, Ty::bool()),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: None,
                 captures,
@@ -916,8 +924,9 @@ impl<'a> Emitter<'a> {
 
     /// The call `truthiness` records of `callee`, the tested operand's
     /// `__bool__`, on `receiver`, already built: its result typed `Bool` and
-    /// numbered at `location`, then its error region when it raises,
-    /// converting its error as the check recorded, with no transfers.
+    /// numbered at `location`, then its boundary's interior invalidations,
+    /// and its error region when it raises, converting its error as the check
+    /// recorded, with no transfers.
     pub fn bool_call_on(
         &mut self,
         ctx: &mut Context,
@@ -947,7 +956,11 @@ impl<'a> Emitter<'a> {
             target,
             vec![receiver],
             (dest, Ty::bool()),
-            (edge.as_ref(), None),
+            CallTail {
+                invalidations: Self::call_boundary(contract, location),
+                edge: edge.as_ref(),
+                ..CallTail::default()
+            },
         )
     }
 

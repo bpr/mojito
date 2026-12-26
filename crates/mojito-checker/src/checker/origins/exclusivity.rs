@@ -28,6 +28,11 @@
 //! when its type is trivial, so its own place conflicts with a mutable path
 //! to the same storage: the pin rejects `r(x, x)` over `r[*Ts](ref b: Int,
 //! *rest: *Ts)`, and `both(k, k)` over `both(mut a: Int, *b: Int)`.
+//!
+//! A mutable access through a carried origin writes that origin, so an
+//! accepted call ends the interior references below it, as upstream's
+//! `invalidateOnMutation` ends them for each access of the same
+//! `EffectiveCallAccesses`: `f(Pointer(to=xs))` stales `ref r = xs[0]`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -353,7 +358,9 @@ impl Checker {
                 });
             }
         }
-        self.check_result_slot(callee, &accesses)
+        self.check_result_slot(callee, &accesses)?;
+        self.record_carried_invalidations(callee.call, &accesses);
+        Ok(())
     }
 
     /// The accesses a call makes of the caller's storage, upstream's
@@ -549,6 +556,19 @@ impl Checker {
                     .paths()
                     .any(|(theirs, _)| self.may_alias(place, theirs))
         })
+    }
+
+    /// Record that the call at `call` mutates each place its arguments'
+    /// types carry mutably. The code that checks an argument's convention
+    /// records the argument's own place.
+    fn record_carried_invalidations(&self, call: &SourceSpan, accesses: &[ArgumentAccess]) {
+        for (place, _) in accesses
+            .iter()
+            .flat_map(|access| &access.carried)
+            .filter(|(_, mutable)| *mutable)
+        {
+            self.record_origin_invalidation(call.clone(), place.clone(), None);
+        }
     }
 
     /// Whether the scope's assumptions prove that one of the index `pairs`

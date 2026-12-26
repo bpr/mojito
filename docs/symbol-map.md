@@ -1120,7 +1120,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   type is not movable (`with_result_slot` for a walrus), and
   `check_argument_origin_exclusivity` (`origins/exclusivity.rs`), which judges
   every call's arguments, ends by judging them against that slot
-  (`check_result_slot`). A view-returning method
+  (`check_result_slot`) and records the interiors the origins its arguments'
+  types name lose to it (`record_carried_invalidations`). A view-returning method
   call projects its carried origins through the tags
   `MethodSig::view_return_interior` lowers from its return annotation, kept per
   call in the checker's `view_result_interiors` table and handed to the emitter
@@ -2184,7 +2185,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
 - `calls.rs` owns direct calls: operand setup and its order (`CallSetup`,
   `call_operands`), result storage (`result_storage`), by-address operands
   (`retained_operand`), the error region (`raise_edge`), and the
-  invalidations at the call's boundary. `methods.rs` owns method, operator,
+  invalidations a call makes, placed right after its op (`CallInvalidation`,
+  `call_boundary`, `invalidate_after_call`). `methods.rs` owns method, operator,
   witness, and `__bool__` calls and their receivers; `callables.rs` a
   function value's; `subscripts.rs` accessor calls; `stores.rs` augmented
   assignments and subscript stores; `defaults.rs`, `collectors.rs`, and

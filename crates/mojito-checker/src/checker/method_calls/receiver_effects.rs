@@ -370,6 +370,7 @@ impl Checker {
                     Some(info) => (
                         {
                             let mut bindings = info.instance_substitution(targs);
+                            bindings.govern(&info.params);
                             bindings.infer_mutabilities(&|_, origin| {
                                 self.rooted_binder_mutability(origin)
                             });

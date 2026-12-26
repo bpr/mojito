@@ -386,7 +386,7 @@ impl Emitter<'_> {
         self.close_setup(ctx, node, setup);
         let location = node.location();
         let dest = self.fresh(&location, None);
-        self.call_invalidations(ctx, expression, node, &written)?;
+        let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
             ctx,
             (node.effects.raises.as_ref(), raise_conversion(node)),
@@ -424,6 +424,7 @@ impl Emitter<'_> {
             (target, operands, collector),
             (dest, ty),
             CallTail {
+                invalidations,
                 edge: edge.as_ref(),
                 transfers: Some((node, &roots)),
                 captures,

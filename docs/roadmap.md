@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3694**.
+Next free ID: **R3701**.
 
 ## Ordered Work
 
@@ -2847,6 +2847,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Cause: the call is judged as a free call, with no receiver, so the
     origins the closure's storage type carries are never recorded
     (`Checker::check_argument_origin_exclusivity`).
+  - The same accesses invalidate at the pin, so `def grow() {mut l}:
+    l.append(3)`, `ref r = l[1]`, `grow()`, `print(r)` is rejected there.
+    Here it stops in the VM with "use after Pointer deallocation".
+  - Probe: `look()` over a closure capturing `{var p}`, a struct holding
+    `Pointer(to=l)`, invalidates `r` at the pin and not here.
+  - `run(grow)`, and a closure called through `var g = add`, are caught.
   - Found while landing R2941 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -3069,39 +3075,117 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2969 A call that takes a value whose type names a mutable origin
-  does not invalidate that origin's interiors**
+- [ ] **R3694 `Span` has no consuming `__iter__`**
 
-  At the pin, passing a value whose type names a mutable origin `o` (a
-  `Span(l)`, a struct holding `Pointer[_, o]`) by `read` is a mutable
-  access of `o`, so it invalidates `o`'s interiors unless the callee
-  declares `__accesses(none o)` or `imm o`. Mojito treats the call as a
-  read and keeps the interior references live.
-  - Probe: `var s = Span(l); ref r = l[0]; print(len(s)); print(r)` runs,
-    where the pin reports "use of invalidated interior reference
-    'l["element"]'" at `len(s)`. The same holds for a user `def f(s:
-    Span[Int, _])` and for `print(s)`.
-  - Probe: `a.get()` over a user `P[o]` holding `Pointer(to=xs)`, between
-    `ref r = xs[1]` and `print(r)`, runs, where the pin rejects it.
-  - Probe: `s.__len__()` (the pin's `__accesses(none Self.origin)`) and a
-    `Span[Int, ImmOrigin(origin_of(l))]` argument run at the pin and must
-    keep running.
-  - Negative fixtures: the three original shapes R2922 respelled,
-    `print(l[0], len(s))` (`assets/ok/loan_beside_owner_access.mojo`),
-    `v.src[][0] + v.first()` (`pointer_field_reborrow_read.mojo`), and
-    `p[][1] + a.get()` (`pointer_to_owner_twice.mojo`), as
-    `assets/ownership_error` fixtures.
-  - Lever: feed the per-argument carried-origin access
-    `checker/origins/exclusivity.rs` already computes
-    (`Checker::effective_call_accesses`) into
-    `record_aggregate_origin_invalidation` at the call. What the callee's
-    `AccessContract` declares (`__accesses(none Self.origin)` on the bundled
-    `Pointer` and `Span` members) is the exemption.
-  - It reaches every call that passes an origin-carrying value: enforce
-    it sites-first with `scripts/smoke --suites` and `scripts/focused`.
-  - Found while landing R2922 (2026-12-07).
+  The pin's `Span` has `__iter__(var self) -> Self.IteratorOwnedType
+  __accesses(none Self.origin)` beside the borrowing one, and a temporary or
+  a transferred span selects it. Mojito has the borrowing one alone.
+  - The bundled borrowing `__iter__` declares `__accesses(none Self.origin)`
+    in the meantime, which the pin's does not, so that
+    `var it = Span(l).__iter__()` keeps `ref r = l[0][1]` valid. The clause
+    goes when this lands, and `s.__iter__()` over a named span then
+    invalidates `r`, as at the pin.
+  - What stops the port: `for x in Span(l)` over it fails in the VM with "use
+    after Pointer deallocation". The iterator a consuming `__iter__` returns
+    does not carry the loans its receiver carried, so `l` dies before the
+    loop. Naming the concrete iterator type in the result does not help.
+  - Probe: `var it = s^.__iter__()` as the last use of `l`, then `for x in
+    it`.
+  - Probe: `s^.__iter__()` over `var s = Span(l)`, with `ref r = l[0][1]`
+    read after it, is rejected at the pin and runs here.
+  - `downcast` is not in the bundled library. `List`'s consuming `__iter__`
+    states the bound with `where conforms_to(...)` instead.
+  - Found while landing R2969 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3695 A `for` loop's `__iter__` and `__next__` calls do not invalidate
+  references into what they access**
+
+  `for q in ps` over a list of `Pointer(to=l)` keeps `ref r = l[1]` live. The
+  pin counts the loop's `__iter__` as a mutable access of `l`, since the
+  list's type names it, and rejects the later `print(r)`.
+  - Probe: a comprehension over `ps`, a user iterable holding a pointer, and
+    `for x in s` over `var s = Span(l)` with `ref r = l[0][1]` are rejected
+    at the pin alike.
+  - Probe: `for x in Span(l)` and `for x in Span(l).__iter__()` run at the
+    pin, through the consuming `__iter__`.
+  - Lever: `struct_iteration_protocol` asks
+    `Checker::effective_call_accesses` about the `__iter__` it selects, and
+    `IterationProtocol` carries the result to the emitter's `prepare` call. A
+    prototype of about 40 lines gave the pin's verdicts. `__next__` needs the
+    same on `CheckedIteratorCall`.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on R3694 (or `for x in Span(l)` is falsely rejected).
+  - Model: Opus, Planned.
+
+- [ ] **R3696 A call taking a function's own origin parameter does not
+  invalidate references below it**
+
+  Inside `def f[o: MutOrigin](p: Pointer[List[Int], o])`, `ref r = p[][1]`
+  stays live across `g(p)`. The pin rejects the later `print(r)` with "use of
+  invalidated interior reference 'o._mlir_origin["element"]'".
+  - Probe: the same over a `ref[o] l: List[Int]` parameter and
+    `g(Pointer(to=l))`, a method whose reference goes through `self.p[]`, and
+    a binder spelled `o: Origin[mut=m]`.
+  - Cause: `Checker::origin_places` gives an `Origin::Param` no place, while
+    `r` is rooted at the parameter `p`.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3697 The left operand of a built-in operator is read before the right
+  one is evaluated**
+
+  `ref r = l[1]` then `print(r + grow(l))`, where `grow` appends to `l`, runs.
+  The pin passes `r` by reference and reads it at the call, after `grow`, so
+  it reports "use of invalidated interior reference 'l["element"]'".
+  - Probe: `a.get() + r`, whose left operand is the call, is caught.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3698 An implicit copy or conversion of a value holding a mutable
+  origin does not invalidate that origin's interiors**
+
+  The pin makes a call of each, and the call accesses the origin mutably, so
+  `ref r = l[1]` is stale after it. Mojito keeps `r` live.
+  - Probe: `var b = a`, where `a` holds a `Pointer(to=l)` and its struct
+    writes its own copy initializer.
+  - Probe: `im(p)` over `var p = Pointer(to=l)` and `def im[o: ImmOrigin](p:
+    Pointer[List[Int], o])`. The pin rejects `r` at the conversion.
+  - Probe: `var b = a` over a struct with a synthesized copy runs at the pin
+    and must keep running.
+  - Sites: the copies the emitter makes for a read of a place, and the
+    `call_op`s of `mojito-emit/src/conversions.rs`.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3699 Dereferencing a pointer's copy makes no copy call**
+
+  `print(p.copy()[][0])` over `var p = Pointer(to=l)` keeps `ref r = l[1]`
+  live, where the pin's copy call takes `p`, whose type names `l` mutably, and
+  invalidates `r`.
+  - Probe: `print(p.copy()[])` then `print(p[])` over a pointer at a mutable
+    `._subtree` origin is rejected at the pin and runs here.
+  - `var q = p.copy()` is right in both shapes.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3700 One argument whose type names overlapping mutable origins is not
+  judged against itself**
+
+  `w.f()` over `var w = W[origin_of(l), origin_of(l[0])]()` and `struct W[a:
+  MutOrigin, b: MutOrigin]` runs. The pin rejects it with "aliasing values
+  passed mutably to 'self' argument and passed mutably to 'self' argument in
+  'f' call".
+  - Lever: `Checker::check_argument_origin_exclusivity`
+    (`origins/exclusivity.rs`) compares only accesses of different arguments.
+  - Found while landing R2969 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3486 A field of an element reached through a pointer is not
   rooted at the pointer's pointee**
@@ -3127,6 +3211,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     a pointer and a slice taken this way. The slice reads freed storage.
   - Probe: `Pointer(to=Pointer(to=rows)[][0].a)`, and `p[].append(...)` as
     the mutation, whose diagnostic should name `rows`, not `p[…]`.
+  - Probe (stops in the VM with "use after Pointer deallocation", the pin
+    rejects `r`): `ref r = p[][1]`, `p[].append(3)`, `print(r)` over
+    `var p = Pointer(to=l)`. Over a parameter `p` it is caught.
   - Found while landing R3426 (2026-12-23), whose loans these origins feed.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10029,38 +10116,6 @@ Track: `divergences`.
     `b.append(element)` and `operator_operand_borrow`'s `out.append(x)`,
     which install the same interior loan.
   - Found while planning R3411 (2026-12-21).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2973 A mutable subtree pointer stays live after a call takes it**
-
-  The pin counts passing a value that carries a mutable `._subtree` origin
-  to a call as a write through it, so the call stales the subtree and the
-  next use is "use of invalidated interior reference
-  'origin_of(a).subtree'". Mojito invalidates only on a store through the
-  pointer, so it accepts every probe below.
-  - Over `def view(ref self) -> Pointer[Int, origin_of(self)._subtree]`
-    and `var p = a.view()`.
-  - Probe: `print(peek(p))` then `print(p[])`, over `def peek(p:
-    Pointer[Int, _]) -> Int`, is rejected at `p[]` with the invalidation
-    at the call. So is `def peek[o: MutOrigin](p: Pointer[Int, o])`.
-  - Probe: `print(p.copy()[])` then `print(p[])`, and `var q =
-    p.copy()` then `print(p[])`, are rejected alike.
-  - Probe: `print(ident(p)[])` then `print(p[])`, over `def
-    ident[T: Copyable](t: T) -> T`, is rejected alike.
-  - Probe: `assets/extensions/ok/subtree_pointer_generic_return_deref.mojo`
-    is rejected at `first(h)[]`, the invalidation at `h.get()[]`. On
-    landing it moves to `assets/ownership_error` with an `agree` row.
-  - Not invalidating at the pin: `p[]` read twice, `var q = p`, two
-    `a.view()` calls, and `peek(p)` with no later use of `p`. A pointer
-    over an immutable receiver (`def view(self)`) stays live after
-    `peek(p)`.
-  - Sites: the first-write rule is `interior_origin_invalidated_by` and
-    the excepted-handle carve-out in
-    `crates/mojito-dialect/src/transforms/check_lifetimes/interior.rs`; a
-    call argument
-    carrying a mutable subtree origin records no invalidation there.
-  - Found while landing R2932 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
