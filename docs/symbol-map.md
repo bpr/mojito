@@ -1020,7 +1020,10 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `Checker::{nested_origins_read_only_functions,
   nested_origins_read_none_functions}` for a free function, each exported as
   its own `InterfaceTable`), an `ExclusivityReceiver` the receiver; reporting
-  upstream's `AliasingArguments`; an argument's own places are
+  upstream's `AliasingArguments`; `Checker::may_alias` compares two places,
+  by `OriginPlace::may_overlap` (upstream's `OriginPath::mayOverlap`), whose
+  pairs of symbolic element indices are disjoint only where
+  `assumptions_prove` one unequal; an argument's own places are
   `Checker::designated_places`, which reads a `ref` binding through to its
   referent, or to each of several, names nothing for a value getter's result,
   and reads an in-place operator's element temporary as the element
@@ -1899,7 +1902,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   enclosing scopes know (`push_assumptions`/`pop_assumptions`, filled by
   `declared_propositions`/`method_propositions` and the conformance atoms
   `guaranteed_facts` reads off a `where` clause), `assumptions_prove` its
-  canonical-identity proof, `implied` its three-valued reading (upstream's
+  proof (`entailed_by`, upstream's function of that name: canonical identity
+  of the leaves, through conjunctions, disjunctions, and negations), `implied` its three-valued reading (upstream's
   `isPropositionImplied`, a disproof proving the negation),
   `select_conditional_arm` the arm it selects of a conditional type (upstream's
   `selectCondTypeArm`, through nested conditionals), and

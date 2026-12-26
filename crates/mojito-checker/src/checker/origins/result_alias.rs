@@ -85,10 +85,15 @@ impl Checker {
             .iter()
             .find_map(|access| {
                 access
-                    .reaches(&slot.places)
-                    .map(|mutable| TypeError::AliasingResultArgument {
+                    .paths()
+                    .find(|(place, _)| {
+                        slot.places
+                            .iter()
+                            .any(|target| self.may_alias(place, target))
+                    })
+                    .map(|(_, mutable)| TypeError::AliasingResultArgument {
                         parameter: access.name.clone(),
-                        mutable,
+                        mutable: *mutable,
                         callee: callee.name.to_string(),
                         initializer: callee.initializer,
                     })

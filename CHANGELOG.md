@@ -22,6 +22,17 @@ to evolve under the `0.x` compatibility rules.
   `total(x, x^)` is a use of an uninitialized value, and the owners of two such
   arguments die in argument order.
 
+- Tuple elements at two different symbolic indices may be one element, so
+  `swap_add(t[i], t[j])` is an aliasing error, as at the pin (R3646), unless
+  the scope states that the indices differ (`where i != j`, `comptime if i !=
+  j`). A binder beside a closed index and a `comptime for` index are judged
+  alike.
+
+- A scope's assumptions prove a disjunction by one of its disjuncts, and the
+  negation of whatever would imply a proposition they negate, as at the pin:
+  `where i != 0` discharges a callee's `where i != 0 or j != 0`, and an `else`
+  under `comptime if c or i == j` knows `i != j`.
+
 - A call's result may be assigned over the place its argument borrows, as at
   the pin: `head = takes(head[byte=1:4])` builds the result in a temporary
   (R3643). Only a result whose type is not `Movable` is constructed in the

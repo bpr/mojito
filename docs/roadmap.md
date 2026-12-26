@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3680**.
+Next free ID: **R3683**.
 
 ## Ordered Work
 
@@ -2725,17 +2725,20 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3646 Tuple elements at two different parametric indices are accepted
-  as disjoint**
+- [ ] **R3680 A `ref[t[0]]` result returns any element of `t`**
 
-  `swap_add(t[i], t[j])` over index parameters `i` and `j` is an aliasing
-  error at the pin since `4a454d86e1f`, unless the enclosing constraints prove
-  the indices differ.
-  - Mojito compares the two indices structurally and calls distinct binders
-    distinct elements.
-  - `assets/ok/tuple_elements_passed_mut.mojo` spells it in `gen` and
-    `beside_first`, and is ledgered here.
-  - Found at the 2026-12-25 re-pin.
+  `def pick(ref t: Tuple[Int, Int]) -> ref[t[0]] Int: return t[1]` runs, where
+  the pin says "cannot return reference with incompatible origin:
+  'origin_of(t[1])' vs 'origin_of(t[0])'".
+  - Cause: `project_sig_origin` (`checker/origins/subst.rs`) lowers a subscript
+    in a `ref` clause to `OriginSeg::AnyIndex`, whatever its index, and
+    `origin_is_declared` lets that stand for any element.
+  - The lever: a tuple subscript in a clause is the element its accessor
+    returns, `OriginSeg::Element`, as in a body (`Checker::subscript_element`).
+    `ref[origin_of(t)._get_element[0]]` already lowers so.
+  - Probe: `ref[t[j]]` over an index parameter `j`, returning `t[i]`.
+  - Probe: `ref[self.t[0]]` on a method, returning `self.t[1]`.
+  - Found while landing R3646 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -5224,6 +5227,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     Deinitable]()`. The pin says "lacking evidence", Mojito "violated
     constraint".
   - Found while landing R1364 (2026-10-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3681 A `where` clause that follows from two assumptions together is
+  not proven**
+
+  `need[A, B]()` over `where A == B`, called under `where A == C and B == C`,
+  is "lacking evidence to prove correctness", where the pin runs it. Mojito
+  reads the assumptions one at a time.
+  - Upstream folds them into one set (`insertClause`,
+    `KGENDialect/PropositionFold.cpp`), which merges overlapping equalities
+    and finds contradictions. Mojito keeps a list, and `entailed_by`
+    (`checker/constraints.rs`) looks each proposition up in it.
+  - Probe: the same over `Int` parameters, `where a == c and b == c`.
+  - Probe: under `comptime if j == 0` and a nested `comptime if j != 0`, the
+    pin proves any clause, since the scope contradicts itself.
+  - Found while landing R3646 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9668,6 +9688,20 @@ Track: `divergences`.
     `tests/overload_rejection_test.rs` spell them. No fixture under `assets/`
     does.
   - Found while landing R3507 (2026-12-24).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3682 `i != i + 1` is proven, where the pin leaves it undecided**
+
+  `need[i, i + 1]()` over `where i != j` runs from a generic body, where the
+  pin says "lacking evidence to prove correctness".
+  - Cause: `build_comparison` (`crates/mojito-types/src/param_expr.rs`) decides
+    an integer `==` whose sides differ by a constant. The pin keeps it, and
+    folds only equal operands.
+  - `Checker::any_proven_unequal` (`checker/origins/exclusivity.rs`) skips
+    such a fold by hand, which this makes unnecessary.
+  - Probe: `need[i, i]()` over `where i + 1 != j + 2`.
+  - Found while landing R3646 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

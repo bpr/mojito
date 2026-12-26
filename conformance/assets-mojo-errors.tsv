@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1558
+# swept-count	1562
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1472,6 +1472,7 @@ assets/type_error/try_unhandled_error_types_in_raising_function.mojo	compile-rej
 assets/type_error/tstring_annotation.mojo	compile-reject	agree	error: cannot implicitly convert 'TString[origin_of(anonymous*), origin_of(__call_result_tmp__)]' value to 'String'
 assets/type_error/tstring_concat.mojo	compile-reject	agree	error: 'TString[ImmUnsafeUntrackedOrigin, origin_of(__call_result_tmp__)]' does not implement the '__add__' method
 assets/type_error/tstring.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/tuple_comptime_for_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_concat_non_tuple.mojo	compile-reject	agree	error: invalid call to 'concat': value passed to 'other' cannot be converted from 'IntLiteral[3]' to 'Tuple[*OtherTs]', it depends on an unresolved parameter 'OtherTs.values'
 assets/type_error/tuple_default_element_not_defaultable.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/tuple_deinit_with_abandoned_element.mojo	compile-reject	agree	error: 'element' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
@@ -1482,6 +1483,8 @@ assets/type_error/tuple_display_storage_non_movable_element.mojo	compile-reject	
 assets/type_error/tuple_element_passed_mut_beside_tuple.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call
 assets/type_error/tuple_folded_alias_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_literal_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'Tuple[Span[Int, origin_of(xs["element"])], Span[Int, origin_of(xs["element"])]]' initializer call
+assets/type_error/tuple_parametric_element_beside_closed_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
+assets/type_error/tuple_parametric_elements_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_reverse_explicit_parameter.mojo	compile-reject	agree	error: invalid call to 'reverse': unexpected parameter
 assets/type_error/tuple_reverse_requires_transfer.mojo	compile-reject	agree	error: value of type 'Tuple[Token, Token]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/tuple_same_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
@@ -1572,6 +1575,7 @@ assets/type_error/where_builtin_dtype_code_violated.mojo	compile-reject	agree	er
 assets/type_error/where_builtin_method_violated.mojo	compile-reject	agree	error: invalid call to 'bounded': violated constraint
 assets/type_error/where_conforms_to_unknown_pack.mojo	compile-reject	agree	error: use of unknown declaration 'Us'
 assets/type_error/where_conforms_to_unknown_subject.mojo	compile-reject	agree	error: use of unknown declaration 'Undeclared'
+assets/type_error/where_disjunction_proves_only_itself.mojo	compile-reject	agree	error: invalid call to 'need': lacking evidence to prove correctness
 assets/type_error/where_dtype_predicate_lacks_evidence.mojo	compile-reject	agree	error: invalid call to 'lane_kind': lacking evidence to prove correctness
 assets/type_error/where_dtype_predicate_violated.mojo	compile-reject	agree	error: invalid call to 'lane_kind': violated constraint
 assets/type_error/where_inherited_trait_default_operator_unproven.mojo	compile-reject	agree	error: invalid call to 'g': lacking evidence to prove correctness

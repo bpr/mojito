@@ -97,9 +97,9 @@ pub enum OriginSeg {
     /// A direct element of an inline aggregate (a tuple, a variadic pack),
     /// upstream's `#lit.origin.element<base, index>`
     /// (`o._get_element[index]`). Like a field it is part of the base value
-    /// itself: two elements conflict only when their indices are the same
-    /// structurally, as the pin compares them (a binder and a closed index
-    /// are distinct elements), while liveness and initialization treat an
+    /// itself: two elements are distinct when their indices are two closed
+    /// values, while two different symbolic indices may select one element
+    /// ([`OriginPlace::may_overlap`]). Liveness and initialization treat an
     /// element access as one of the whole base.
     Element(ElementIndex),
     /// Storage owned behind a container, identified by a compile-time tag.
@@ -245,6 +245,22 @@ impl<K: ProjectionKey> ProjectionOperand<K> {
         match self {
             Self::Known(value) => value.subscript(),
             other => other.to_string(),
+        }
+    }
+}
+
+impl ElementIndex {
+    /// The parameter expression this index is, `None` for a contract's
+    /// binder, which only a call decides.
+    #[must_use]
+    pub fn param_expr(
+        &self,
+        context: &crate::param_expr::ParamContext,
+    ) -> Option<crate::param_expr::ParamExpr> {
+        match self {
+            Self::Known(index) => Some(context.value_argument(crate::ct::CtValue::Int(*index))),
+            Self::Expr(index) => Some(index.clone()),
+            Self::Binder(_) => None,
         }
     }
 }
@@ -1516,16 +1532,43 @@ impl SigOrigin {
     }
 }
 
-/// Whether two projected owner places may designate overlapping storage.
+/// Whether two projected owner places may designate overlapping storage in
+/// some instance.
 pub fn places_overlap(left: &OriginPlace, right: &OriginPlace) -> bool {
-    if left.root != right.root {
-        return false;
+    left.may_overlap(right).is_some()
+}
+
+impl OriginPlace {
+    /// Compare two places as upstream's `OriginPath::mayOverlap` compares
+    /// accesses: `None` when they are disjoint, else the pairs of element
+    /// indices any one of which being unequal makes them disjoint
+    /// (`t[i][j]` and `t[k][l]` when `i != k` or `j != l`), empty when no
+    /// such condition would. The comparison stops where either path ends: an
+    /// access to a place covers all below it.
+    #[must_use]
+    pub fn may_overlap<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> Option<Vec<(&'a ElementIndex, &'a ElementIndex)>> {
+        if self.root != other.root {
+            return None;
+        }
+        let mut unequal = Vec::new();
+        for (left, right) in self.path.iter().zip(&other.path) {
+            match (left, right) {
+                (left, right) if left == right => {}
+                (OriginSeg::AnyIndex | OriginSeg::Subtree, _)
+                | (_, OriginSeg::AnyIndex | OriginSeg::Subtree) => {}
+                (OriginSeg::Element(left), OriginSeg::Element(right))
+                    if left.known().is_none() || right.known().is_none() =>
+                {
+                    unequal.push((left, right));
+                }
+                _ => return None,
+            }
+        }
+        Some(unequal)
     }
-    left.path.iter().zip(&right.path).all(|(a, b)| {
-        a == b
-            || matches!(a, OriginSeg::AnyIndex | OriginSeg::Subtree)
-            || matches!(b, OriginSeg::AnyIndex | OriginSeg::Subtree)
-    })
 }
 
 /// Whether a reference under `from`'s origin and mutability coerces to one
@@ -2209,10 +2252,13 @@ mod tests {
     }
 
     #[test]
-    fn elements_overlap_only_at_the_same_index() {
+    fn elements_are_disjoint_only_at_two_closed_indices() {
         let first = OriginSeg::Element(ElementIndex::Known(0));
         let second = OriginSeg::Element(ElementIndex::Known(1));
-        assert!(!place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[second])));
+        assert!(
+            !place(1, std::slice::from_ref(&first))
+                .overlaps(&place(1, std::slice::from_ref(&second)))
+        );
         assert!(
             place(1, std::slice::from_ref(&first))
                 .overlaps(&place(1, std::slice::from_ref(&first)))
@@ -2220,10 +2266,36 @@ mod tests {
         // An element is part of its base, and a dynamic index may be any.
         assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[])));
         assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[OriginSeg::AnyIndex])));
-        // Indices compare structurally, as the pin compares them: a binder
-        // and a closed index are distinct elements, the same binder is not.
-        assert!(!place(1, &[binder_element()]).overlaps(&place(1, &[first])));
-        assert!(place(1, &[binder_element()]).overlaps(&place(1, &[binder_element()])));
+        // A binder may be any index, so it is disjoint from a closed one only
+        // where they are unequal. The same binder is always one element.
+        let symbolic = place(1, &[binder_element()]);
+        let closed = place(1, std::slice::from_ref(&first));
+        assert!(symbolic.overlaps(&closed));
+        assert!(symbolic.overlaps(&symbolic));
+        let conditions = |left: &Origin, right: &Origin| match (left, right) {
+            (Origin::Place(left), Origin::Place(right)) => {
+                left.may_overlap(right).map(|unequal| unequal.len())
+            }
+            _ => unreachable!("both are places"),
+        };
+        assert_eq!(conditions(&symbolic, &closed), Some(1));
+        assert_eq!(conditions(&symbolic, &symbolic), Some(0));
+        // `t[i][i]` and `t[0][0]` are disjoint if either step is, and
+        // `t[i][0]` and `t[0][1]` are whatever `i` is.
+        assert_eq!(
+            conditions(
+                &place(1, &[binder_element(), binder_element()]),
+                &place(1, &[first.clone(), first.clone()]),
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            conditions(
+                &place(1, &[binder_element(), first.clone()]),
+                &place(1, &[first, second]),
+            ),
+            None
+        );
     }
 
     #[test]

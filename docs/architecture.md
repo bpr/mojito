@@ -4717,10 +4717,12 @@ A subscript whose checked accessor returns a reference at an element of its
 object's own origin (`Tuple.__getitem_param__`'s
 `ref[origin_of(self)._get_element[idx]]`, upstream's `#lit.origin.element`) is
 that element's place (`Checker::subscript_element`), so `f(mut t[0], mut t[1])` is
-allowed and `f(mut t[0], mut t[0])` rejected. Element indices compare
-structurally, as the pin compares them: two distinct binders, or a binder and a
-closed index, are distinct elements, and a `comptime` alias folds to its
-constant first. Any other subscript stays a dynamic index that overlaps every
+allowed and `f(mut t[0], mut t[0])` rejected. Paths compare as upstream's
+`OriginPath::mayOverlap` compares them (`OriginPlace::may_overlap`): two
+closed indices that differ are distinct elements, and two that differ with a
+symbolic one among them may be one element, unless the scope's assumptions
+prove one such pair unequal (`Checker::may_alias`). A `comptime` alias folds to
+its constant first. Any other subscript stays a dynamic index that overlaps every
 element. An element is part of its base value, so
 `Origin::union` absorbs an element beside its base, a declared origin covers
 the fields and elements of it a body returns, stopping at an interior

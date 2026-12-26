@@ -6559,14 +6559,12 @@ impl Checker {
         selected
     }
 
-    /// Whether every conjunct of a residual proposition is one an enclosing
-    /// scope assumes. Canonical node identity is the whole proof: there is
-    /// no solver behind it.
+    /// Whether the enclosing scopes' assumptions prove a residual
+    /// proposition ([`entailed_by`]).
     pub(super) fn assumptions_prove(&self, proposition: &ParamExpr) -> bool {
         let assumptions = self.assumptions.borrow();
-        conjuncts(proposition)
-            .iter()
-            .all(|conjunct| assumptions.iter().flatten().any(|known| known == conjunct))
+        let known: Vec<&ParamExpr> = assumptions.iter().flatten().collect();
+        entailed_by(&known, proposition)
     }
 
     /// The residual proposition `constraint` states with every binder in
@@ -7887,6 +7885,55 @@ fn conjuncts(proposition: &ParamExpr) -> Vec<ParamExpr> {
             operands,
         } => operands.clone(),
         _ => vec![proposition.clone()],
+    }
+}
+
+/// Whether the conjuncts `known` prove `goal`, upstream's `entailedBy`:
+/// each conjunct of the goal is one of them, a disjunction one of whose
+/// disjuncts they prove, or the negation of what would imply a proposition
+/// they negate (`not (c or i == j)` proves `i != j`). Canonical node
+/// identity is the whole proof of a leaf, and a known disjunction proves
+/// only itself: there is no solver behind it.
+fn entailed_by(known: &[&ParamExpr], goal: &ParamExpr) -> bool {
+    conjuncts(goal).iter().all(|conjunct| {
+        known.contains(&conjunct)
+            || disjuncts(conjunct)
+                .iter()
+                .any(|disjunct| entailed_by(known, disjunct))
+            || negated_operand(conjunct).is_some_and(|inner| {
+                let inner = conjuncts(inner);
+                let inner: Vec<&ParamExpr> = inner.iter().collect();
+                known
+                    .iter()
+                    .filter_map(|known| negated_operand(known))
+                    .any(|refuted| entailed_by(&inner, refuted))
+            })
+    })
+}
+
+/// What a negation (`not x`, which is `x ^ True`) negates, `None` for any
+/// other proposition.
+fn negated_operand(proposition: &ParamExpr) -> Option<&ParamExpr> {
+    match proposition.kind() {
+        mojito_types::param_expr::ParamKind::Op {
+            op: ParamOp::BoolXor,
+            operands,
+        } => match operands.as_slice() {
+            [operand, constant] if constant.as_bool() == Some(true) => Some(operand),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The operands of a disjunction, none for any other proposition.
+fn disjuncts(proposition: &ParamExpr) -> &[ParamExpr] {
+    match proposition.kind() {
+        mojito_types::param_expr::ParamKind::Op {
+            op: ParamOp::BoolOr,
+            operands,
+        } => operands,
+        _ => &[],
     }
 }
 

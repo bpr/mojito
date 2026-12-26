@@ -16,8 +16,10 @@
 //! spelled through: the pin rejects `swap_add(r, x)` under `ref r = x`, as it
 //! rejects `f(items, items[0])` and `self.bump(self.sizes[0])` over `def
 //! bump(self, mut hits: Int)`. Places are field-sensitive: `f(p.a, p.b)`
-//! reaches disjoint storage. Each argument a positional collector (`*args`)
-//! gathers is an argument of its own under the collector's name, and a
+//! reaches disjoint storage. Two tuple elements at different symbolic
+//! indices may be one in some instance, so `f(t[i], t[j])` is rejected
+//! unless the scope's assumptions prove `i != j`. Each argument a positional
+//! collector (`*args`) gathers is an argument of its own under the collector's name, and a
 //! tuple literal is its `Tuple` initializer's call over `var *args`: the pin
 //! rejects `show(Span(xs), Span(xs))` and `(Span(xs), Span(xs))` over a
 //! `var xs`. A gathered argument read by borrow is held by reference even
@@ -28,7 +30,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::{
-    Mutability, Origin, OriginPlace, OriginSeg, RefSig, SigMutability, places_overlap,
+    ElementIndex, Mutability, Origin, OriginPlace, OriginSeg, RefSig, SigMutability,
 };
 use mojito_types::types::TyKind;
 
@@ -199,25 +201,7 @@ impl ArgumentAccess {
         }
     }
 
-    /// Whether a mutable path of `self` overlaps any path of `other`.
-    fn mutably_overlaps(&self, other: &Self) -> bool {
-        self.paths().any(|(place, mutable)| {
-            *mutable
-                && other
-                    .paths()
-                    .any(|(theirs, _)| places_overlap(place, theirs))
-        })
-    }
-
-    /// The first path of `self` that overlaps one of `places`, as whether
-    /// it is mutable.
-    pub(super) fn reaches(&self, places: &[OriginPlace]) -> Option<bool> {
-        self.paths()
-            .find(|(place, _)| places.iter().any(|theirs| places_overlap(place, theirs)))
-            .map(|(_, mutable)| *mutable)
-    }
-
-    fn paths(&self) -> impl Iterator<Item = &(OriginPlace, bool)> {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &(OriginPlace, bool)> {
         self.own.iter().chain(&self.carried)
     }
 }
@@ -437,8 +421,8 @@ impl Checker {
         }
         for (left, first) in accesses.iter().enumerate() {
             for second in &accesses[left + 1..] {
-                let first_mutable = first.mutably_overlaps(second);
-                let second_mutable = second.mutably_overlaps(first);
+                let first_mutable = self.mutably_aliases(first, second);
+                let second_mutable = self.mutably_aliases(second, first);
                 if !first_mutable && !second_mutable {
                     continue;
                 }
@@ -496,6 +480,48 @@ impl Checker {
             _ if referents.is_empty() => vec![place],
             _ => project_places(&referents, &place),
         }
+    }
+
+    /// Whether accesses to `left` and `right` may reach common storage in
+    /// some instance the enclosing scope allows, as upstream's
+    /// `ExclusivityChecker` judges a pair of paths.
+    pub(super) fn may_alias(&self, left: &OriginPlace, right: &OriginPlace) -> bool {
+        left.may_overlap(right)
+            .is_some_and(|unequal| !self.any_proven_unequal(&unequal))
+    }
+
+    /// Whether a mutable path of `access` may alias any path of `other`.
+    fn mutably_aliases(&self, access: &ArgumentAccess, other: &ArgumentAccess) -> bool {
+        access.paths().any(|(place, mutable)| {
+            *mutable
+                && other
+                    .paths()
+                    .any(|(theirs, _)| self.may_alias(place, theirs))
+        })
+    }
+
+    /// Whether the scope's assumptions prove that one of the index `pairs`
+    /// is unequal. Only an assumption proves it: the pin keeps `i != i + 1`
+    /// undecided, where `ParamContext::infix` folds it, so `t[i]` and
+    /// `t[i + 1]` may alias.
+    fn any_proven_unequal(&self, pairs: &[(&ElementIndex, &ElementIndex)]) -> bool {
+        let context = &self.param_context;
+        pairs
+            .iter()
+            .filter_map(|(left, right)| {
+                let left = left.param_expr(context)?;
+                let right = right.param_expr(context)?;
+                context
+                    .infix(InfixOp::Ne, &left, &right)
+                    .ok()
+                    .filter(|unequal| unequal.as_bool().is_none())
+            })
+            .reduce(|any, unequal| {
+                context
+                    .infix(InfixOp::Or, &any, &unequal)
+                    .expect("two residual comparisons are `Bool` operands")
+            })
+            .is_some_and(|disjoint| self.assumptions_prove(&disjoint))
     }
 
     /// The caller storage a pointer's dereference, or a field below it,
