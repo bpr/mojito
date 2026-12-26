@@ -4714,8 +4714,13 @@ f(mut p, p^)
 A subscript whose checked accessor returns a reference at an element of its
 object's own origin (`Tuple.__getitem_param__`'s
 `ref[origin_of(self)._get_element[idx]]`, upstream's `#lit.origin.element`) is
-that element's place (`Checker::subscript_element`), so `f(mut t[0], mut t[1])` is
-allowed and `f(mut t[0], mut t[0])` rejected. Paths compare as upstream's
+that element's place, so `f(mut t[0], mut t[1])` is allowed and
+`f(mut t[0], mut t[0])` rejected. A pointer's subscript is at the origin the
+pointer's type names, so `p[].a` over `var p = Pointer(to=s)` is `s.a`
+(`Checker::subscript_reference`). At an origin that is no single place, a union
+of places or an untracked origin, the subscript and the fields below it are at
+that origin (`Checker::place_origin`). A pointer at the function's own origin
+parameter keeps the place `p[…]`. Paths compare as upstream's
 `OriginPath::mayOverlap` compares them (`OriginPlace::may_overlap`): two
 closed indices that differ are distinct elements, and two that differ with a
 symbolic one among them may be one element, unless the scope's assumptions

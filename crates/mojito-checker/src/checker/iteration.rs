@@ -156,6 +156,8 @@ impl Checker {
             ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::Invoke { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::MultiIndex { .. }
                 | ExprKind::IfExpr { .. }
         ) && let Some(reference) =
             self.fact(&iter.source_span(), |facts| facts.reference_result.as_ref())
@@ -168,7 +170,7 @@ impl Checker {
             self.record_at(iter.source_span()).reference_value_use = Some(mutable);
             return (Some(reference.origin), mutable);
         }
-        let source = self.origin_place(iter).ok().map(Origin::Place);
+        let source = self.place_origin(iter).ok();
         let mutable = source.as_ref().is_none_or(owned_mutably);
         (source, mutable)
     }

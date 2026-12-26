@@ -1254,6 +1254,7 @@ assets/ok/pliron_uninit_roundtrip.mojo	main	exe-differential	sanitized
 assets/ok/pliron_wrap_int_arith.mojo	main	exe-differential	sanitized
 assets/ok/pliron_wrap_pow.mojo	main	exe-differential	sanitized
 assets/ok/pliron_wrap_uint_arith.mojo	main	exe-differential	sanitized
+assets/ok/pointee_places_at_pointer_origin.mojo	main	exe-differential	sanitized
 assets/ok/pointer_address_builtins.mojo	main	exe-differential	sanitized
 assets/ok/pointer_address_counts_bytes.mojo	main	exe-differential	sanitized
 assets/ok/pointer_address_decodes_inside_storage.mojo	main	exe-differential	sanitized

@@ -1135,11 +1135,9 @@ impl Checker {
             .aggregate_escape_contexts
             .last()
             .is_some_and(|(_, allowed)| {
-                place_root_name(place)
-                    .and_then(|root| self.lookup_owner(root))
-                    .is_some_and(|owner| {
-                        allowed.contains(&owner) || self.owner_in_enclosing_scope(owner)
-                    })
+                self.stored_into(place).0.is_some_and(|owner| {
+                    allowed.contains(&owner) || self.owner_in_enclosing_scope(owner)
+                })
             });
         if outward && (self.type_carries_loans(found) || reference.is_some()) {
             let mut origins = self.aggregate_origins(value);
@@ -1147,9 +1145,9 @@ impl Checker {
             // itself, which a plain value expression does not surface
             // as an aggregate origin.
             if reference.is_some()
-                && let Ok(rhs_place) = self.origin_place(value)
+                && let Ok(rhs) = self.place_origin(value)
             {
-                origins.push(mojito_types::origin::Origin::Place(rhs_place));
+                origins.push(rhs);
             }
             if origins
                 .iter()
@@ -1559,8 +1557,8 @@ impl Checker {
                     // The annotation's explicit origins are demands on the
                     // initializer: the value must borrow what they name.
                     let mut actual_origins = aggregate_origins.clone();
-                    if conversion_borrows_source && let Ok(place) = self.origin_place(value) {
-                        actual_origins.push(mojito_types::origin::Origin::Place(place));
+                    if conversion_borrows_source && let Ok(source) = self.place_origin(value) {
+                        actual_origins.push(source);
                     }
                     self.check_storage_origin_demands(
                         &format!("variable '{name}'"),
@@ -1742,9 +1740,10 @@ impl Checker {
                         let origin_demands = self.lookup_storage_origin_demands(name);
                         if !origin_demands.is_empty() {
                             let mut actual_origins = aggregate_origins.clone();
-                            if conversion_borrows_source && let Ok(place) = self.origin_place(value)
+                            if conversion_borrows_source
+                                && let Ok(source) = self.place_origin(value)
                             {
-                                actual_origins.push(mojito_types::origin::Origin::Place(place));
+                                actual_origins.push(source);
                             }
                             self.check_storage_origin_demands(
                                 &format!("assignment to '{name}'"),

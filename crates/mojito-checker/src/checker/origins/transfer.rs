@@ -187,8 +187,10 @@ impl Checker {
     ) -> mojito_checked::checked::CallThroughArg {
         use mojito_types::origin::Origin;
         let mut out = mojito_checked::checked::CallThroughArg::default();
-        if let Ok(place) = self.origin_place(arg) {
-            let origin = Origin::Place(place);
+        if let Ok(origin) = self.place_origin(arg)
+            && !matches!(origin, Origin::Static)
+            && !origin.is_untracked()
+        {
             match self.abstract_body_origin(&origin, param_owners, self_owner) {
                 Some(sig) => out.place = Some(sig),
                 None => out.local = true,
@@ -449,12 +451,9 @@ impl Checker {
                     // Compose the actual's own interior path with the
                     // effect's: `feed(t.a, ...)` storing into its param's
                     // `.items` lands at `t.a.items`.
-                    let mut path = self.origin_place(expr).map_or_default(|place| place.path);
+                    let (root, mut path) = self.stored_into(expr);
                     path.extend(effect_path.iter().cloned());
-                    (
-                        place_root_name(expr).and_then(|root| self.lookup_owner(root)),
-                        path,
-                    )
+                    (root, path)
                 }
             };
             // A `Bound` source is already a concrete caller-side origin.
@@ -521,12 +520,10 @@ impl Checker {
                     // A borrowed-parameter source loans the actual's own
                     // storage.
                     if effect.src_is_place
-                        && let Ok(place) = self.origin_place(src_expr)
+                        && let Ok(origin) = self.place_origin(src_expr)
+                        && !sources.contains(&origin)
                     {
-                        let origin = mojito_types::origin::Origin::Place(place);
-                        if !sources.contains(&origin) {
-                            sources.push(origin);
-                        }
+                        sources.push(origin);
                     }
                     sources
                 }
@@ -700,6 +697,25 @@ impl Checker {
         Ok(())
     }
 
+    /// The owner of the storage a store into the place `expr` lands in, and
+    /// the path below it: a pointee's are its pointer's origin's. A place at
+    /// no single origin is its base name's, at no path.
+    pub(in crate::checker) fn stored_into(
+        &self,
+        expr: &Expr,
+    ) -> (
+        Option<mojito_types::origin::OwnerId>,
+        Vec<mojito_types::origin::OriginSeg>,
+    ) {
+        match self.place_origin(expr) {
+            Ok(mojito_types::origin::Origin::Place(place)) => (Some(place.root), place.path),
+            _ => (
+                place_root_name(expr).and_then(|root| self.lookup_owner(root)),
+                Vec::new(),
+            ),
+        }
+    }
+
     /// Record an accepted outliving store as a transfer effect on the
     /// enclosing callable's accumulation frame. Constructor bodies record
     /// nothing (their arguments are caller-visible; the local aggregate path
@@ -720,22 +736,16 @@ impl Checker {
         if self.self_initializing {
             return;
         }
+        // The interior path below the destination root survives on the
+        // effect, so call sites can install domain-precise loans.
+        let (Some(owner), dest_path) = self.stored_into(place) else {
+            return;
+        };
         let mut frames = self.transfer_frames.borrow_mut();
         let nested = frames.len() > 1;
         let Some(frame) = frames.last_mut() else {
             return;
         };
-        let Some(root) = place_root_name(place) else {
-            return;
-        };
-        let Some(owner) = self.lookup_owner(root) else {
-            return;
-        };
-        // The interior path below the destination root survives on the
-        // effect, so call sites can install domain-precise loans.
-        let dest_path = self
-            .origin_place(place)
-            .map_or_default(|destination| destination.path);
         let dest = if Some(owner) == frame.self_owner {
             SigOrigin::Self_
         } else if let Some(index) = frame

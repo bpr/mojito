@@ -1001,6 +1001,20 @@ impl Origin {
         })
     }
 
+    /// Whether every origin this one names below its mutability casts is a
+    /// place, or storage no caller tracks: none is an origin binder's, the
+    /// receiver's, or unbound.
+    #[must_use]
+    pub fn names_no_binder(&self) -> bool {
+        match self.uncast() {
+            Self::Place(_) | Self::Static | Self::Untracked { .. } | Self::UnsafeAny { .. } => true,
+            Self::Union(members) => {
+                !members.is_empty() && members.iter().all(Self::names_no_binder)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a pointer under this origin argument statically designates
     /// one checked place: a place, or the receiver's `origin_of(self)`, not
     /// projected into a multi-element domain. Such a pointer is a

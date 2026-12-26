@@ -744,24 +744,6 @@ pub(super) fn walrus_destination(e: &Expr) -> Option<&Expr> {
 }
 
 impl Checker {
-    /// The element of its object's own origin the subscript `e`'s checked
-    /// accessor returns a reference at, `None` for any other subscript.
-    pub(super) fn subscript_element(&self, e: &Expr) -> Option<mojito_types::origin::ElementIndex> {
-        use mojito_types::origin::{Origin, OriginSeg};
-        let ExprKind::Index { object, .. } = &e.kind else {
-            return None;
-        };
-        let reference = self.fact(&e.source_span(), |facts| facts.reference_result.as_ref())?;
-        let Origin::Place(place) = reference.origin.uncast() else {
-            return None;
-        };
-        let (OriginSeg::Element(index), base) = place.path.split_last()? else {
-            return None;
-        };
-        let object = self.origin_place(object).ok()?;
-        (object.root == place.root && object.path == base).then(|| index.clone())
-    }
-
     /// Read-convention place arguments a call may bind by borrow instead of the
     /// implicit `__copyinit__` read. An argument qualifies when its effective
     /// convention is a shared read and it names a place. An exclusive access of

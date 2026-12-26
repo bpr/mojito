@@ -258,7 +258,7 @@ impl Emitter<'_> {
             return Ok(Vec::new());
         }
         let loans = self.aggregate_borrows(object)?;
-        if !loans.is_empty() || !self.names_place(object) {
+        if !loans.is_empty() || !(self.names_place(object) || self.crosses_reference(object)) {
             return Ok(loans);
         }
         let lent = self.storage_loans(object, false, false)?;
@@ -332,10 +332,11 @@ impl Emitter<'_> {
     /// The roots of the destinations call `node`'s transfers name: the
     /// root of what it is called on, `receiver`, or of its positional
     /// argument among `args`, under the uses over it, `None` for a default
-    /// the call fills. A reference result is rooted wherever the places its
-    /// origin names are ([`Self::reference_roots`]), and a destination
-    /// rooted nowhere, such as a filled default, is refused as
-    /// `call.transfer_destination`.
+    /// the call fills. One reached through a reference is rooted wherever the
+    /// places the reference's origin names are ([`Self::projected_roots`]),
+    /// nowhere when they are no slot's of this frame, whose storage the
+    /// enclosing callable's own effect describes. Any other rooted nowhere,
+    /// such as a filled default, is refused as `call.transfer_destination`.
     pub fn transfer_roots(
         &mut self,
         expression: &HirExpr,
@@ -368,9 +369,9 @@ impl Emitter<'_> {
             };
             *root = match self.place(operand) {
                 Ok(place) => vec![place.root],
-                Err(_) => self.reference_roots(operand),
+                Err(_) => self.projected_roots(operand),
             };
-            if root.is_empty() {
+            if root.is_empty() && self.stands_in_place(operand) {
                 return self.refuse("call.transfer_destination");
             }
         }
@@ -558,21 +559,24 @@ impl Emitter<'_> {
     }
 
     /// The loans `source`, the receiver of a view result or a place argument
-    /// it lends, gives the view: its own loans, then, for an element of a
-    /// container, the interior `named` below it, or its whole subtree when the
-    /// view names the receiver itself; for any other place, a loan of the
-    /// place, unless it is a local `ref` binding's slot or a whole loan of it
-    /// is already among them.
+    /// it lends, gives the view: its own loans, then, for a container's element
+    /// or a pointer's pointee, the interior `named` below it, or an element's
+    /// whole subtree when the view names the receiver itself; for any other
+    /// place, a loan of the place, unless it is a local `ref` binding's slot
+    /// or a whole loan of it is already among them.
     fn lent_to_view(
         &mut self,
         source: &HirExpr,
         named: &[String],
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = self.aggregate_borrows(source)?;
-        let interiors = self.element_interiors(source);
-        if !interiors.is_empty() {
+        let mut lent = self.subscripted_origins(source);
+        if named.is_empty() {
+            lent.retain(lies_in_interior);
+        }
+        if !lent.is_empty() {
             let container = self.container_place(source)?.map(|place| place.root);
-            for mut origin in interiors {
+            for mut origin in lent {
                 if named.is_empty() {
                     origin.path.push(OriginSeg::Subtree);
                 } else {
@@ -709,17 +713,14 @@ impl Emitter<'_> {
         Ok(container.and_then(|container| self.place(container).ok()))
     }
 
-    /// The interior origins of a view receiver `source` read out of a
-    /// container's element: those the check recorded for the subscript, below
-    /// which its fields lie; none for a receiver no name's subscript reaches.
-    fn element_interiors(&self, source: &HirExpr) -> Vec<OriginPlace> {
+    /// The origins a view receiver `source` read through a subscript lies
+    /// at: those of the reference the subscript returns, below which its
+    /// fields lie; none for a receiver no name's subscript reaches.
+    fn subscripted_origins(&self, source: &HirExpr) -> Vec<OriginPlace> {
         if self.subscript_root(source).is_none() {
             return Vec::new();
         }
         self.projected_origins(source)
-            .into_iter()
-            .filter(lies_in_interior)
-            .collect()
     }
 
     /// Whether borrowed place `expression` is reached by fields and
@@ -761,6 +762,19 @@ impl Emitter<'_> {
             place.path.extend(fields.iter().rev().cloned());
         }
         places
+    }
+
+    /// The slots borrowed place `expression` may lie in when a subscript or a
+    /// call's reference result reaches it ([`Self::projected_origins`]).
+    fn projected_roots(&self, expression: &HirExpr) -> Vec<VarId> {
+        let mut roots: Vec<VarId> = self
+            .projected_origins(expression)
+            .iter()
+            .filter_map(|place| self.owner_slots.get(&place.root).copied())
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
     }
 
     /// Whether `expression` reads its place through a subscript or a call's

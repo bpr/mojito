@@ -454,21 +454,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The slots the reference result `expression` reads may point into:
-    /// each owner's that its origin names in this frame.
-    pub fn reference_roots(&self, expression: &HirExpr) -> Vec<VarId> {
-        let Some((reference, _)) = self.read_reference(expression) else {
-            return Vec::new();
-        };
-        let mut roots: Vec<VarId> = origin_place_roots(&reference.origin)
-            .iter()
-            .filter_map(|owner| self.owner_slots.get(owner).copied())
-            .collect();
-        roots.sort_unstable();
-        roots.dedup();
-        roots
-    }
-
     /// Store `handle`, a reference typed `ty`, into slot `slot`, a binding
     /// of it.
     pub fn store_handle(

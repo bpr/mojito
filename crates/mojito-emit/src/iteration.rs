@@ -50,7 +50,10 @@ impl Emitter<'_> {
     /// A source the check materialized (a value pack's `for v in values`)
     /// is first stored in its owner's slot, which is then the place. A
     /// reference a call returns or a conditional selects is held as it is
-    /// ([`Self::reference_binding`]), loaning every place `origin` names.
+    /// ([`Self::reference_binding`]), loaning every place `origin` names, and
+    /// so is a subscript's at an origin that is no single place. A field
+    /// below such a subscript loans each place `origin` names, and none for
+    /// an untracked origin.
     pub fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
@@ -65,10 +68,11 @@ impl Emitter<'_> {
             .read_reference(expression)
             .and_then(|(_, call)| self.tables.expression(call.node))
             .filter(|node| {
-                !matches!(
-                    node.op,
-                    CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                )
+                !matches!(origin, Origin::Place(_))
+                    || !matches!(
+                        node.op,
+                        CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                    )
             });
         if let Some(node) = returned {
             let binding = (expression, dest);
@@ -77,9 +81,6 @@ impl Emitter<'_> {
             self.iteration_sources.insert(dest, place);
             return Ok(());
         }
-        let Origin::Place(origin) = origin else {
-            return self.refuse("iter.origin");
-        };
         let place = self.lvalue(ctx, expression)?;
         let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
             return self.refuse("expr.unchecked");
@@ -88,30 +89,40 @@ impl Emitter<'_> {
         let Some(value_ty) = node.ty.clone().or_else(|| place.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
-        let mut loan_place = place.clone();
-        let Some(canonical) = interior_origin(&mut self.owner_slots, origin, Some(place.root))
-        else {
-            return self.refuse("iter.origin");
-        };
-        if canonical.root != loan_place.root && loan_place.through.is_none() {
-            loan_place.through = Some(loan_place.root);
-        }
-        let interior = canonical
-            .path
-            .iter()
-            .any(|segment| matches!(segment, OriginSeg::Interior(_)))
-            .then_some(canonical);
-        let mut ref_origin = origin.clone();
-        if let Some(first) = ref_origin
-            .path
-            .iter()
-            .position(|segment| matches!(segment, OriginSeg::Interior(_)))
-        {
-            ref_origin.path.truncate(first);
+        // A single place is the one lowered here; each of a union's is its
+        // owner's slot.
+        let whole = matches!(origin, Origin::Place(_));
+        let mut loans = Vec::new();
+        for named in origin.places() {
+            let Some(canonical) =
+                interior_origin(&mut self.owner_slots, named, whole.then_some(place.root))
+            else {
+                continue;
+            };
+            let mut loan_place = if whole || canonical.root == place.root {
+                place.clone()
+            } else {
+                Place::root(canonical.root, self.slot_tys.get(&canonical.root).cloned())
+            };
+            if canonical.root != loan_place.root && loan_place.through.is_none() {
+                loan_place.through = Some(loan_place.root);
+            }
+            let interior = canonical
+                .path
+                .iter()
+                .any(|segment| matches!(segment, OriginSeg::Interior(_)))
+                .then_some(canonical);
+            loans.push(PlaceLoan {
+                place: loan_place,
+                mutable,
+                interior,
+                shared: false,
+                setup: false,
+            });
         }
         let ref_ty = Ty::new(TyKind::Ref(RefTy {
             referent: value_ty,
-            origin: Origin::Place(ref_origin),
+            origin: outside_interiors(origin),
             mutability: Mutability::Immutable,
             address_space: AddressSpaceSlot::GENERIC,
         }));
@@ -120,13 +131,6 @@ impl Emitter<'_> {
         self.iteration_sources.insert(dest, place.clone());
         let handle = self.place_reference(ctx, &place, &ref_ty, (&span, place.root))?;
         self.store_binding(ctx, dest, handle, &ref_ty)?;
-        let loans = vec![PlaceLoan {
-            place: loan_place,
-            mutable,
-            interior,
-            shared: false,
-            setup: false,
-        }];
         self.establish_loans(ctx, dest, &loans, &span)?;
         self.aggregate_loans.insert(dest, loans);
         Ok(())
@@ -374,5 +378,24 @@ impl Emitter<'_> {
         let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
         Ok(())
+    }
+}
+
+/// `origin` with each place it names cut before its first `Interior`
+/// segment.
+fn outside_interiors(origin: &Origin) -> Origin {
+    match origin {
+        Origin::Place(place) => {
+            let mut place = place.clone();
+            let outside = place
+                .path
+                .iter()
+                .position(|segment| matches!(segment, OriginSeg::Interior(_)))
+                .unwrap_or(place.path.len());
+            place.path.truncate(outside);
+            Origin::Place(place)
+        }
+        Origin::Union(members) => Origin::union(members.iter().map(outside_interiors)),
+        other => other.clone(),
     }
 }

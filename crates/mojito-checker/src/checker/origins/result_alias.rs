@@ -115,9 +115,7 @@ impl Checker {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
         use mojito_ast::call::ArgSlot;
-        let Ok(receiver) = self.origin_place(receiver) else {
-            return Ok(());
-        };
+        let receivers = self.designated_places(receiver);
         slots
             .iter()
             .enumerate()
@@ -133,7 +131,11 @@ impl Checker {
                 if !self
                     .carried_argument_origins(argument)
                     .iter()
-                    .any(|origin| origin_overlaps_place(origin, &receiver))
+                    .any(|origin| {
+                        receivers
+                            .iter()
+                            .any(|receiver| origin_overlaps_place(origin, receiver))
+                    })
                 {
                     return None;
                 }

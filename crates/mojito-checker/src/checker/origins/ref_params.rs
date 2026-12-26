@@ -677,9 +677,9 @@ impl Checker {
                     self.address_op(&expression.source_span()),
                     Some(mojito_checked::checked::AddressOp::MvalueAsLitRef { .. })
                 ) && let Some(argument) = args.first()
-                    && let Ok(place) = self.origin_place(argument)
+                    && let Ok(origin) = self.place_origin(argument)
                 {
-                    return vec![Origin::Place(place)];
+                    return vec![origin];
                 }
                 if let Some(origins) = self.pointer_result_origins(expression) {
                     return origins;
@@ -829,9 +829,9 @@ impl Checker {
                     if matches!(
                         object.kind,
                         ExprKind::Identifier(_) | ExprKind::Member { .. } | ExprKind::Index { .. }
-                    ) && let Ok(place) = self.origin_place(object)
+                    ) && let Ok(origin) = self.place_origin(object)
                     {
-                        append_unique(&mut carried, [Origin::Place(place)]);
+                        append_unique(&mut carried, [origin]);
                     }
                     return self.project_view_result_interior(expression, carried);
                 }
@@ -866,12 +866,9 @@ impl Checker {
             if matches!(
                 object.kind,
                 ExprKind::Identifier(_) | ExprKind::Member { .. }
-            ) && let Ok(place) = self.origin_place(object)
+            ) && let Ok(origin) = self.place_origin(object)
             {
-                return self.project_view_result_interior(
-                    expression,
-                    vec![mojito_types::origin::Origin::Place(place)],
-                );
+                return self.project_view_result_interior(expression, vec![origin]);
             }
         }
         Vec::new()
@@ -931,8 +928,8 @@ impl Checker {
         if !named.is_empty() {
             return Some(named);
         }
-        if let Ok(place) = self.origin_place(expression) {
-            return Some(vec![Origin::Place(place)]);
+        if let Ok(origin) = self.place_origin(expression) {
+            return Some(vec![origin]);
         }
         // A reference result lends the referent its origin names.
         if let Some(reference) = self.infer_reference_value(expression) {

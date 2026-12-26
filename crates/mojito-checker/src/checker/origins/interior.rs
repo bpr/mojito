@@ -66,7 +66,7 @@ impl Checker {
             // through itself when the same checked expression is revisited.
             return;
         }
-        if let Ok(mut origin) = self.origin_place(base) {
+        if let Ok(mojito_types::origin::Origin::Place(mut origin)) = self.place_origin(base) {
             origin
                 .path
                 .push(mojito_types::origin::OriginSeg::Interior(name.into()));
@@ -79,7 +79,7 @@ impl Checker {
     /// through that handle preserve its own generation while still invalidating
     /// interiors nested underneath it.
     pub(in crate::checker) fn record_interior_invalidation(&self, site: SourceSpan, base: &Expr) {
-        let Ok(origin) = self.origin_place(base) else {
+        let Ok(origin) = self.place_origin(base) else {
             return;
         };
         let except = match &base.kind {
@@ -88,7 +88,7 @@ impl Checker {
             }
             _ => None,
         };
-        self.record_origin_invalidation(site, origin, except);
+        self.record_aggregate_origin_invalidation_except(site, origin, except);
     }
 
     /// Record the storage generation replaced by a checked place write. Index
@@ -491,9 +491,8 @@ impl Checker {
                                     .get(index)
                                     .is_some_and(Option::is_some)
                                     .then(|| {
-                                        self.origin_place(argument)
+                                        self.place_origin(argument)
                                             .ok()
-                                            .map(mojito_types::origin::Origin::Place)
                                             .into_iter()
                                             .collect::<Vec<_>>()
                                     })

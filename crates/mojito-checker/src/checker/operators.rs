@@ -1332,7 +1332,7 @@ impl Checker {
                 | ExprKind::Index { .. }
         );
         let inferred = call.then(|| self.infer(value)).transpose()?;
-        let place = self.origin_place(value).map_err(|error| match error {
+        let origin = self.place_origin(value).map_err(|error| match error {
             TypeError::UndefinedVariable(_) => error,
             _ => TypeError::Unsupported(
                 "__get_mvalue_as_litref requires a place expression".to_string(),
@@ -1346,7 +1346,7 @@ impl Checker {
             self.record_at(value.source_span()).reference_value_use =
                 Some(reference.mutability == Mutability::Mutable);
         }
-        let mutability = self.owner_reference_mutability(place.root);
+        let mutability = self.place_mutability(value, &origin);
         // A call's reference result is the `!lit.ref` itself, under the
         // origin its callee declares (`p[]` over `Pointer[T, o]` is
         // `ref[o] T`), as upstream's builtin gives an mvalue that already
@@ -1358,7 +1358,7 @@ impl Checker {
                 ..reference
             });
         }
-        address(element, Origin::Place(place), mutability)
+        address(element, origin, mutability)
     }
 
     /// Check the address builtin `name` at `call`: the place a `!lit.ref`

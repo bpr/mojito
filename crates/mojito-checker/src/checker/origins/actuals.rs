@@ -96,14 +96,18 @@ impl Checker {
                     path: Vec::new(),
                 })
             }
-            // An element accessor's subscript names its element
-            // ([`Self::subscript_element`]); any other a dynamic index.
+            // A subscript is the place its accessor's result origin names; one
+            // that names no single place, a dynamic index of its object.
+            ExprKind::Index { .. } | ExprKind::MultiIndex { .. }
+                if let Some(mojito_types::origin::Origin::Place(place)) = self
+                    .subscript_reference(expr)
+                    .map(|reference| reference.origin) =>
+            {
+                Ok(place)
+            }
             ExprKind::Index { object, .. } => {
                 let mut place = self.origin_place(object)?;
-                place.path.push(
-                    self.subscript_element(expr)
-                        .map_or(OriginSeg::AnyIndex, OriginSeg::Element),
-                );
+                place.path.push(OriginSeg::AnyIndex);
                 Ok(place)
             }
             // A reference-returning call is a place: the one its result
@@ -134,6 +138,96 @@ impl Checker {
                 "reference binding to a non-place expression".to_string(),
             )),
         }
+    }
+
+    /// The origin the place `expr` is at: [`Self::origin_place`]'s place,
+    /// or, for a subscript or call returning a reference at an origin that is
+    /// no single place, and for a field below one, that origin. A union
+    /// names each of its places, and an untracked or static origin none the
+    /// caller tracks.
+    pub(in crate::checker) fn place_origin(
+        &self,
+        expr: &Expr,
+    ) -> Result<mojito_types::origin::Origin, TypeError> {
+        use mojito_types::origin::Origin;
+        let (base, fields) = field_chain(expr);
+        if let Some(reference) = self.returned_reference(base)
+            && reference.origin.names_no_binder()
+            && !matches!(reference.origin, Origin::Place(_))
+        {
+            return Ok(super::project_origin(reference.origin, &fields));
+        }
+        self.origin_place(expr).map(Origin::Place)
+    }
+
+    /// The mutability of a reference to the place `expr`: that of the
+    /// reference a subscript or call on its path returns, whatever the
+    /// storage the reference points into allows, or the owner's
+    /// ([`Self::owner_reference_mutability`]).
+    pub(in crate::checker) fn place_mutability(
+        &self,
+        expr: &Expr,
+        origin: &mojito_types::origin::Origin,
+    ) -> mojito_types::origin::Mutability {
+        use mojito_types::origin::{Mutability, Origin};
+        if let Some(reference) = self.returned_reference(field_chain(expr).0) {
+            return reference.mutability;
+        }
+        match origin {
+            Origin::Place(place) => self.owner_reference_mutability(place.root),
+            _ => Mutability::Immutable,
+        }
+    }
+
+    /// The reference the subscript or call `expr` returns, read in the
+    /// enclosing body ([`Self::subscript_reference`]). `None` for one
+    /// returning a value, and for any other expression.
+    fn returned_reference(&self, expr: &Expr) -> Option<mojito_types::origin::RefTy> {
+        match &expr.kind {
+            ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => self.subscript_reference(expr),
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
+                self.fact(&expr.source_span(), |facts| facts.reference_result.as_ref())
+            }
+            _ => None,
+        }
+    }
+
+    /// The reference the subscript `expr` is: its accessor's result, or a
+    /// pointer's `ref[Self.origin]` where the subscript's own check records
+    /// none (a store's target). `origin_of(self)` and a parameter's clause
+    /// binder are read at the receiver's and the parameter's place.
+    fn subscript_reference(&self, expr: &Expr) -> Option<mojito_types::origin::RefTy> {
+        let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &expr.kind
+        else {
+            return None;
+        };
+        let mut reference = self
+            .fact(&expr.source_span(), |facts| facts.reference_result.as_ref())
+            .or_else(|| {
+                self.fact(&object.source_span(), |facts| facts.ty.as_ref())
+                    .or_else(|| self.infer(object).ok())?
+                    .pointer_lit_ref()
+            })?;
+        reference.origin = self.origin_in_body(reference.origin);
+        Some(reference)
+    }
+
+    /// `origin` as the enclosing body's places name it, below its mutability
+    /// casts: `origin_of(self)` at the receiver's place, and the clause
+    /// binder of a `ref[o]` parameter at the parameter's.
+    fn origin_in_body(&self, origin: mojito_types::origin::Origin) -> mojito_types::origin::Origin {
+        use mojito_types::origin::{Origin, OriginPlace};
+        let origin = match self.lookup_owner("self") {
+            Some(root) => super::subst::rebase_self_origin(
+                &origin,
+                &Origin::Place(OriginPlace {
+                    root,
+                    path: Vec::new(),
+                }),
+            ),
+            None => origin,
+        };
+        self.clause_binders_in_body(origin).uncast().clone()
     }
 
     /// Resolve the reference capability actually supplied by an expression.
@@ -181,12 +275,11 @@ impl Checker {
         if let Some(reference) = self.compile_time_memory_reference(expr) {
             return reference;
         }
-        let place = self.origin_place(expr)?;
-        let mutability = self.owner_reference_mutability(place.root);
+        let origin = self.place_origin(expr)?;
         Ok(RefTy {
             referent: self.infer(expr)?,
-            origin: Origin::Place(place),
-            mutability,
+            mutability: self.place_mutability(expr, &origin),
+            origin,
             address_space: self.place_address_space(expr),
         })
     }
@@ -322,19 +415,13 @@ impl Checker {
         &self,
         expr: &'e Expr,
     ) -> Option<(&'e Expr, Vec<mojito_types::origin::OriginSeg>)> {
-        let mut path = Vec::new();
-        let mut root = expr;
-        while let ExprKind::Member { object, field } = &root.kind {
-            path.push(mojito_types::origin::OriginSeg::Field(field.clone()));
-            root = object;
-        }
+        let (root, path) = field_chain(expr);
         // A reference-returning call is a place of its own, not storage.
         let owns_storage =
-            self.origin_place(root).is_err() || self.materialized_temporary_owner(root).is_some();
+            self.place_origin(root).is_err() || self.materialized_temporary_owner(root).is_some();
         if path.is_empty() || !is_fresh_temporary(root) || !owns_storage {
             return None;
         }
-        path.reverse();
         Some((root, path))
     }
 
@@ -699,7 +786,7 @@ impl Checker {
         &self,
         expr: &Expr,
     ) -> Option<mojito_types::origin::Origin> {
-        use mojito_types::origin::Origin;
+        use mojito_types::origin::{Origin, OriginSeg};
         fn is_abstract(origin: &Origin) -> bool {
             match origin {
                 Origin::Place(_) => false,
@@ -744,11 +831,21 @@ impl Checker {
             }
             // A reference-valued place carries its declared origin directly; a
             // field/element projected out of one stays within that origin's region.
-            ExprKind::Member { object, .. } => self
+            // The clause binder of a `ref[o]` parameter is the parameter's place,
+            // and a field below it that place's field.
+            ExprKind::Member { object, field } => self
                 .infer_reference_value(expr)
                 .map(|reference| reference.origin)
                 .filter(is_abstract)
-                .or_else(|| self.returned_reference_parameter_origin(object)),
+                .or_else(|| {
+                    let object = self.returned_reference_parameter_origin(object)?;
+                    let place = self.clause_binders_in_body(object.clone());
+                    Some(if matches!(place.uncast(), Origin::Place(_)) {
+                        super::project_origin(place, &[OriginSeg::Field(field.clone())])
+                    } else {
+                        object
+                    })
+                }),
             // A subscript's selected getter names the origin its reference
             // result has, as upstream reads it off the getter's result type:
             // dereferencing a pointer whose origin is a binder (`self.p[0]`,
@@ -1385,6 +1482,19 @@ impl Checker {
                 || (scope == 0 && self.installs(interface::Table::ComptimeParameters, name))
         })
     }
+}
+
+/// The expression the field chain `expr` (`e.a.b`) projects, and the fields
+/// it projects below it: `expr` itself and none when it is no chain.
+fn field_chain(expr: &Expr) -> (&Expr, Vec<mojito_types::origin::OriginSeg>) {
+    let mut path = Vec::new();
+    let mut root = expr;
+    while let ExprKind::Member { object, field } = &root.kind {
+        path.push(mojito_types::origin::OriginSeg::Field(field.clone()));
+        root = object;
+    }
+    path.reverse();
+    (root, path)
 }
 
 /// The origin a pointer or `!lit.ref` under the origin argument `origin`

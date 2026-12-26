@@ -37,8 +37,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::{
-    AccessContract, ElementIndex, Mutability, NestedOriginAccess, Origin, OriginPlace, OriginSeg,
-    RefSig, SigMutability,
+    AccessContract, ElementIndex, Mutability, NestedOriginAccess, Origin, OriginPlace, RefSig,
+    SigMutability,
 };
 use mojito_types::types::TyKind;
 
@@ -508,17 +508,18 @@ impl Checker {
         if self.is_owned_subscript(argument) {
             return Vec::new();
         }
-        if let Some(pointees) = self.pointee_places(argument) {
-            return pointees;
-        }
-        let Ok(place) = self.origin_place(argument) else {
-            return self
-                .fact(&argument.source_span(), |facts| {
-                    facts.reference_result.as_ref()
-                })
-                .map_or_else(Vec::new, |reference| {
-                    reference.origin.places().cloned().collect()
-                });
+        let place = match self.place_origin(argument) {
+            Ok(Origin::Place(place)) => place,
+            Ok(origin) => return origin.places().cloned().collect(),
+            Err(_) => {
+                return self
+                    .fact(&argument.source_span(), |facts| {
+                        facts.reference_result.as_ref()
+                    })
+                    .map_or_else(Vec::new, |reference| {
+                        reference.origin.places().cloned().collect()
+                    });
+            }
         };
         if let Some((element, referents)) = &*self.inplace_element.borrow()
             && *element == place.root
@@ -593,35 +594,6 @@ impl Checker {
                     .expect("two residual comparisons are `Bool` operands")
             })
             .is_some_and(|disjoint| self.assumptions_prove(&disjoint))
-    }
-
-    /// The caller storage a pointer's dereference, or a field below it,
-    /// names. `None` for any other expression, and for a pointer whose
-    /// origin is no caller place.
-    fn pointee_places(&self, expression: &Expr) -> Option<Vec<OriginPlace>> {
-        match &expression.kind {
-            ExprKind::Member { object, field } => {
-                let mut places = self.pointee_places(object)?;
-                for place in &mut places {
-                    place.path.push(OriginSeg::Field(field.clone()));
-                }
-                Some(places)
-            }
-            ExprKind::Index { object, .. } => {
-                let pointer = self
-                    .fact(&object.source_span(), |facts| facts.ty.as_ref())
-                    .or_else(|| self.place_storage_ty(object))?;
-                let places: Vec<OriginPlace> = pointer
-                    .kind()
-                    .pointer_lit_ref()?
-                    .origin
-                    .places()
-                    .cloned()
-                    .collect();
-                (!places.is_empty()).then_some(places)
-            }
-            _ => None,
-        }
     }
 
     /// An argument passed by reference (`mut`/`ref`) reaches its own place,

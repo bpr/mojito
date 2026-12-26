@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3701**.
+Next free ID: **R3703**.
 
 ## Ordered Work
 
@@ -2758,7 +2758,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     in a `ref` clause to `OriginSeg::AnyIndex`, whatever its index, and
     `origin_is_declared` lets that stand for any element.
   - The lever: a tuple subscript in a clause is the element its accessor
-    returns, `OriginSeg::Element`, as in a body (`Checker::subscript_element`).
+    returns, `OriginSeg::Element`, as in a body (`Checker::subscript_reference`).
     `ref[origin_of(t)._get_element[0]]` already lowers so.
   - Probe: `ref[t[j]]` over an index parameter `j`, returning `t[i]`.
   - Probe: `ref[self.t[0]]` on a method, returning `self.t[1]`.
@@ -3128,6 +3128,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the same over a `ref[o] l: List[Int]` parameter and
     `g(Pointer(to=l))`, a method whose reference goes through `self.p[]`, and
     a binder spelled `o: Origin[mut=m]`.
+  - Probe: `var s = p[][0:1]`, `p[].append(2)`, `print(len(s))` inside the
+    same function is rejected at the pin and runs here (found while landing
+    R3486).
   - Cause: `Checker::origin_places` gives an `Origin::Param` no place, while
     `r` is rooted at the parameter `p`.
   - Found while landing R2969 (2026-12-26).
@@ -3187,34 +3190,36 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3486 A field of an element reached through a pointer is not
-  rooted at the pointer's pointee**
+- [ ] **R3701 A struct at `ImmOrigin(origin_of(a))` does not match an
+  `ImmOrigin` binder**
 
-  `Pointer(to=p[][0].a)` over `var p = Pointer(to=rows)` is typed at an
-  origin below `p`, not at `rows["element"].a`, so mutating `rows` leaves
-  it live. The pin rejects the later use with "use of invalidated interior
-  reference 'rows["element"]'".
-  - Probe (accepted, the pin rejects): `swap_add(p[], t)` over
-    `var p = Pointer(to=t)`, and `swap_add(r, s.a)` under `ref r = p[].a`
-    over `var p = Pointer(to=s)`, are aliasing errors at the pin.
-  - Probe (rejected, the pin accepts): `swap_add(p[], p[])` over a
-    `Pointer[Int, MutUntrackedOrigin]`.
-  - Cause: `Checker::origin_place` (`origins/actuals.rs`) reads the
-    dereference `p[]` as a dynamic index of `p`, where upstream's place is
-    the origin the pointer's type names. The element alone (`p[][0]`)
-    takes its accessor's result origin and is right.
-  - `temporary_field_chain` and `materialized_reference_actual` test
-    `origin_place` for an error, so a pointer no origin names keeps its
-    present answer.
-  - Probe:
-    `conformance/probes/element_field_through_pointer_stale_after_append.mojo`,
-    a pointer and a slice taken this way. The slice reads freed storage.
-  - Probe: `Pointer(to=Pointer(to=rows)[][0].a)`, and `p[].append(...)` as
-    the mutation, whose diagnostic should name `rows`, not `p[…]`.
-  - Probe (stops in the VM with "use after Pointer deallocation", the pin
-    rejects `r`): `ref r = p[][1]`, `p[].append(3)`, `print(r)` over
-    `var p = Pointer(to=l)`. Over a parameter `p` it is caught.
-  - Found while landing R3426 (2026-12-23), whose loans these origins feed.
+  `put(k)` over `def put[o: ImmOrigin](k: Keep[o])` and `var k =
+  Keep[ImmOrigin(origin_of(a))](1)`, where `a` is a mutable local, is
+  rejected with "expected Keep, found Keep". The pin runs it.
+  - Probe: `Keep[origin_of(a)](1)`, without the cast, runs.
+  - Probe: `put[ImmOrigin(origin_of(a))](k)` is rejected the same way.
+  - Probe: `feed(l, Pointer(to=a))` over `def feed[o: ImmOrigin](mut items:
+    List[Pointer[Int, o]], p: Pointer[Int, o])` and a list of
+    `Pointer[Int, ImmOrigin(origin_of(a))]` is "arguments bind conflicting
+    origins for parameter 'items'".
+  - Probe: `Bag[ImmOrigin(origin_of(a))]([])` over a field
+    `List[Pointer[Int, Self.o]]` is "expected a pointer whose origin is the
+    supplied 'o' argument". R3038 has the same shape over a display with
+    elements.
+  - Found while landing R3486 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3702 A slice of a reference-returning call's result does not run**
+
+  `one(l)[1:]` over `def one(ref a: List[Int]) -> ref[a] List[Int]` checks,
+  then fails in elaboration: "`kgen.call` of `one$mono` returns a
+  List$mono$TInt[Int], but its callee returns a reference to
+  List$mono$TInt[Int]". The pin runs it.
+  - Probe: `one(s)[byte=1:]` over a `String` fails the same way.
+  - `one(l)[1]` and `len(one(l))` run, so the slice's receiver is the site
+    that types the call's result as a value.
+  - Found while landing R3486 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4341,6 +4346,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     and `assets/ok/temporary_span_reference_result_store.mojo` fail the
     same way, the returned origin `o` projected to its `element` interior
     (found while landing R2652).
+  - Probe: `def f(p: Pointer[S, _]) -> ref[p.origin] Int: return p[].a`,
+    and `return p[]` under `ref[p.origin] S`, are rejected with "returned
+    reference escapes storage outside its declared origin", where the pin
+    runs both (found while landing R3486).
   - Found while landing R2604 (2026-11-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11734,6 +11743,10 @@ Track: `divergences`.
   - The two `Borrowed` rebinding tests of `tests/drops_test.rs` rely on the
     conversion. Respelling them with an explicit `unsafe_origin_cast` needs
     the owners kept alive first.
+  - Probe: `var p: Pointer[Int, ImmUnsafeAnyOrigin] = Pointer(to=x)`, and
+    `l.append(Pointer(to=x))` over a `List[Pointer[Int,
+    ImmUnsafeAnyOrigin]]`, run here and are rejected at the pin (found while
+    landing R3486).
   - Found in the 2026-10-24 overnight-gate triage.
   - Depends on R1323, which the respelled tests need.
   - Model: Opus, Not Planned.
@@ -13351,6 +13364,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     6`, where the pin prints `6`. The caller's result type keeps `r`'s
     parameter place (`origin_place { root: <r's x> }`), never rebased onto
     `y`, so the caller drops `y` before the read.
+  - Probe: `def f(ref a: S) -> Pointer[Int, origin_of(a.b)]`, over a field
+    of the parameter, fails the same way (found while landing R3486).
   - Found while landing R2429 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.

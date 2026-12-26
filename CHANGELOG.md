@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A place reached through a pointer is at the origin the pointer's type names,
+  as at the pin (R3486). After `var p = Pointer(to=rows)`, a use of
+  `Pointer(to=p[][0].a)` or of a slice of `p[]` once `rows` grows is "use of
+  invalidated interior reference 'rows["element"]'", `p[].append(3)`
+  invalidates references into `rows`, and `swap_add(p[], t)` over
+  `Pointer(to=t)` is an aliasing error. `swap_add(p[], p[])` at an untracked
+  origin now runs, as do a loop over a pointee at one of several origins and
+  `return p[].a` under `ref[row.a]`.
+
 - A call that takes a value whose type names a mutable origin invalidates
   references into that origin's interiors, as at the pin (R2969): after
   `ref r = l[1]` and `a.get()`, over a struct `a` holding `Pointer(to=l)`,

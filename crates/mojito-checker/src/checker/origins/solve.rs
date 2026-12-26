@@ -390,11 +390,11 @@ impl Checker {
                     ArgSlot::Keyword(position) => &kwargs[*position].value,
                     ArgSlot::Default => continue,
                 };
-                match self.origin_place(expression) {
-                    Ok(place) => {
+                match self.place_origin(expression) {
+                    Ok(origin) => {
                         let carried = self.aggregate_origins(expression);
                         origins[index] = Some(if carried.is_empty() {
-                            Origin::Place(place)
+                            origin
                         } else {
                             Origin::union(carried)
                         });
