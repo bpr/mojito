@@ -13,7 +13,9 @@
 //! a binder's name, and a type's decorations are all kept, so an export is
 //! the node imported, spelled as it was.
 //!
-//! Construction, folding, and replacement stay with [`ParamContext`](mojito_types::param_expr::ParamContext).
+//! [`operator`] builds and folds an integer operator over keys, and
+//! [`order`] compares two. The other folds and replacement stay with
+//! [`ParamContext`](mojito_types::param_expr::ParamContext).
 //! Import saves the node as it is; export rebuilds it raw
 //! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
 //! and folds nothing.
@@ -42,6 +44,10 @@ use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, Meta
 use crate::spelled::spelled_leaf;
 use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
+pub mod operator;
+pub mod order;
+pub mod polynomial;
+pub mod scalar;
 pub mod value;
 
 use value::{PayloadValue, export_value, import_value};
@@ -264,6 +270,62 @@ pub enum PayloadNode {
     Hole { kind: PayloadHole, token: u64 },
 }
 
+impl PayloadNode {
+    /// The value this node is, when it is a constant.
+    pub const fn as_constant(&self) -> Option<&PayloadValue> {
+        match self {
+            Self::Constant(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The parameters directly below this node, in the order
+    /// [`ParamExpr::operands`] lists them. The parameters within its types
+    /// are none.
+    pub fn operands(&self) -> Vec<ParamKey> {
+        match self {
+            Self::Op { operands, .. } => operands.clone(),
+            Self::Identical(left, right) => vec![*left, *right],
+            Self::Conforms { subject, .. }
+            | Self::Trivial { subject, .. }
+            | Self::Reflect { subject, .. }
+            | Self::Field { base: subject, .. } => vec![*subject],
+            Self::TypeMember { subject, args, .. } => {
+                std::iter::once(subject).chain(args).copied().collect()
+            }
+            Self::Select { index, .. } => vec![*index],
+            Self::ListGet { list, index } => vec![*list, *index],
+            Self::ListTabulate { count, element } => vec![*count, *element],
+            Self::ListConcat { lists } => lists.clone(),
+            Self::ListLiteral { elements } => elements.clone(),
+            Self::PackQuery {
+                pack,
+                query: PayloadPackQuery::Contains(element) | PayloadPackQuery::IndexOf(element),
+            } => vec![*pack, *element],
+            Self::PackQuery { pack, .. } => vec![*pack],
+            Self::Apply { args, .. } => args.clone(),
+            Self::BindParams { generator, args } => std::iter::once(*generator)
+                .chain(args.iter().filter_map(|slot| match slot {
+                    PayloadSlot::Bound(arg) => Some(*arg),
+                    PayloadSlot::Unbound => None,
+                }))
+                .collect(),
+            Self::StructValue { fields, spelling } => fields
+                .iter()
+                .map(|field| field.value)
+                .chain(std::iter::once(*spelling))
+                .collect(),
+            Self::Constant(_)
+            | Self::DeclRef(_)
+            | Self::IndexRef { .. }
+            | Self::TypeShape(_)
+            | Self::Origin(_)
+            | Self::Unsolved
+            | Self::Hole { .. } => Vec::new(),
+        }
+    }
+}
+
 /// A [`ParamOp`], spelled by [`ParamOp::name`].
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy)]
 pub struct PayloadOp(pub ParamOp);
@@ -484,9 +546,12 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
 /// Rebuild the expression `attr` names into `params`, raw.
 ///
 /// Export goes through [`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode): every spelling, binder
-/// name, and decoration survives, and nothing folds. An operator node must be a fixed point of
-/// [`ParamContext::rebuild`](mojito_types::param_expr::ParamContext::rebuild), as every node the canonical constructors
-/// built is; one that is not is refused rather than given another identity.
+/// name, and decoration survives, and nothing folds. An operator node must be
+/// a fixed point of [`operator::rebuild`], over its own operands, as every
+/// node the canonical constructors built is. One that is not is refused
+/// rather than given another identity. An operator whose fold is not on the
+/// attribute yet is checked by
+/// [`ParamContext::rebuild`](mojito_types::param_expr::ParamContext::rebuild).
 pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<ParamExpr> {
     export_key(ctx, params, attr.0)
 }
@@ -704,15 +769,24 @@ pub(crate) fn export_key(
         },
     };
     let decoded = params.params.decode(meta, kind);
-    if let ParamKind::Op { op, operands } = decoded.kind() {
-        let rebuilt = params
-            .params
-            .rebuild(*op, operands)
-            .map_err(|error| input_error_noloc!("`{decoded}` does not rebuild: {error}"))?;
-        if rebuilt != decoded {
+    if let PayloadNode::Op { op, operands } = &payload.node {
+        let unbuilt = |error| input_error_noloc!("`{decoded}` does not rebuild: {error}");
+        let rebuilt = match operator::rebuild(ctx, op.0, operands).map_err(unbuilt)? {
+            Some(rebuilt) if order::same(ctx, rebuilt, key) => None,
+            Some(rebuilt) => Some(export_key(ctx, params, rebuilt)?),
+            None => params
+                .params
+                .rebuild(
+                    op.0,
+                    &decoded.operands().into_iter().cloned().collect::<Vec<_>>(),
+                )
+                .map(|rebuilt| (rebuilt != decoded).then_some(rebuilt))
+                .map_err(unbuilt)?,
+        };
+        if let Some(rebuilt) = rebuilt {
             return input_err_noloc!(
                 "the stored `{}` node `{decoded}` is not canonical: the front end rebuilds it as `{rebuilt}`",
-                op.name()
+                op.0.name()
             );
         }
     }

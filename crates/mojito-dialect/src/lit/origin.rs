@@ -418,4 +418,4 @@ fn known_mutability(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

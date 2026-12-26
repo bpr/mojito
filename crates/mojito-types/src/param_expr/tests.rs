@@ -1630,6 +1630,46 @@ fn type_comparison_is_a_bool_decided_by_type_identity() {
     assert_eq!(fold(&minted, &other), CtValue::Bool(false));
 }
 
+/// The operand order reads structure: a constant precedes a binder, two
+/// `DType`s order by code, two types by their Pliron types' names, and a
+/// binder's spelling decides nothing.
+#[test]
+fn operands_order_by_structure() {
+    let context = ParamContext::new();
+    let constant = |value| context.constant(value).expect("constant");
+    let dtype = |dtype| constant(crate::types::dtype_value(dtype));
+    let n = int_param(&context, "f", 0, "n");
+    let renamed = ParamContext::detached().decl_ref(ParamId::new("f", 0), "z", MetaTy::int());
+    let applied = |name| {
+        let ty = TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(Ty::bool())]);
+        context.type_shape(ty.into())
+    };
+    let sorted = [
+        constant(CtValue::Int(-3)),
+        constant(CtValue::Int(2)),
+        dtype(Dtype::Bool),
+        dtype(Dtype::Float64),
+        dtype(Dtype::Int8),
+        context.type_shape(TyKind::KgenString.into()),
+        applied("Aa"),
+        applied("Ab"),
+        n.clone(),
+        int_param(&context, "f", 1, "k"),
+        infix(&context, InfixOp::Add, &n, &literal(&context, 1)),
+    ];
+    for (left_at, left) in sorted.iter().enumerate() {
+        for (right_at, right) in sorted.iter().enumerate() {
+            assert_eq!(
+                left.cmp(right),
+                left_at.cmp(&right_at),
+                "`{left}` and `{right}`"
+            );
+        }
+    }
+    assert_eq!(n.cmp(&renamed), Ordering::Equal);
+    assert_eq!(renamed.cmp(&sorted[9]), Ordering::Less);
+}
+
 #[test]
 fn ordering_is_not_defined_on_types() {
     let context = ParamContext::new();

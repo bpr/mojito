@@ -363,6 +363,11 @@ pub fn export_ty_args(
         .collect()
 }
 
+/// Whether `handle` is a type of the vocabulary that carries no data.
+pub(crate) fn is_dataless(ctx: &Context, handle: TypeHandle) -> bool {
+    dataless_kind(ctx, handle).is_some()
+}
+
 /// `a` and `b` as [`Ty`]s, when both export.
 pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option<(Ty, Ty)> {
     let params = ExportContext::default();
@@ -547,4 +552,4 @@ fn dataless_kind(ctx: &Context, handle: TypeHandle) -> Option<TyKind> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

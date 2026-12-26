@@ -2459,7 +2459,17 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   attribute a `ParamExpr` imports into and exports from (raw, through
   `ParamContext::decode`), a `TypedAttrInterface` typed by its node's canonical
   `MetaTy` (`MetaTy::value`, `MetaTy::is_canonical`), with the constant payload
-  in `kgen::param::value::{PayloadValue, import_value, export_value}`;
+  in `kgen::param::value::{PayloadValue, import_value, export_value}`.
+  `kgen::param::operator::{get, rebuild}` is upstream's
+  `ParamOperatorAttr::get`: it folds an integer operator over keys, through
+  `kgen::param::polynomial::{Polynomial, int_domain}` and
+  `kgen::param::scalar::fold_infix`, and answers `None` for an operator
+  `ParamContext` still folds alone (R3706, R3707). `export_param` checks each
+  operator node by `rebuild`. `kgen::param::order::{compare, same, ordered}` is
+  the canonical operand order and parameter identity over keys, the walk of
+  `mojito-types`' `param_expr::order::{Order, Term, compare}` that
+  `ParamExpr`'s `Ord` is too. `param_expr::domain::IntDomain` and the scalar
+  arithmetic of `param_expr::fold` are shared by the two;
   `types::{dyn_cast, isa}` borrow a type handle as one Pliron type, as
   upstream's do;
   `types::{import_type, export_type}` maps each `TyKind` to and from its

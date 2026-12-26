@@ -6,7 +6,7 @@ use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::origin::Origin;
-use mojito_types::param_expr::ParamContext;
+use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::types::{GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, Ty, TyArg, TyKind};
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -530,4 +530,293 @@ fn the_attribute_is_typed_by_its_canonical_meta_type() {
         let error = import_param(&ctx, &expr).expect_err("refused");
         assert!(error.to_string().contains("is not canonical"), "{error}");
     }
+}
+
+/// The two orders of a parameter, over its expression and over its key, are
+/// one order, and `same` tells two keys apart exactly where equality tells
+/// their expressions apart.
+#[test]
+fn keys_order_as_their_expressions_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut exprs = samples(&params);
+    let types = crate::types::tests::samples(&params)
+        .into_iter()
+        .chain(crate::kgen::func::tests::samples(&params))
+        .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)))
+        .map(|ty| params.decode(MetaTy::Type, ParamKind::Constant(CtValue::Type(ty))));
+    exprs.extend(types);
+    exprs.extend(
+        crate::lit::origin::tests::samples(&params)
+            .into_iter()
+            .map(|origin| params.origin(origin, Ty::int())),
+    );
+    let samples: Vec<_> = exprs
+        .into_iter()
+        .map(|expr| {
+            let key = import_param(&ctx, &expr).expect("imports").0;
+            (expr, key)
+        })
+        .collect();
+    for (left, left_key) in &samples {
+        for (right, right_key) in &samples {
+            assert_eq!(
+                order::same(&ctx, *left_key, *right_key),
+                left == right,
+                "`{left}` and `{right}`"
+            );
+            assert_eq!(
+                order::compare(&ctx, *left_key, *right_key),
+                left.cmp(right),
+                "`{left}` and `{right}`"
+            );
+        }
+    }
+}
+
+/// Each constant of every integer form at the values where a rule changes,
+/// and one literal attribute of each kind.
+fn integers() -> Vec<CtValue> {
+    let mut values = Vec::new();
+    for value in [0, 1, -1, 2, -7, 63, 64, i64::MIN, i64::MAX] {
+        values.extend([
+            CtValue::Int(value),
+            CtValue::Index(value),
+            CtValue::UInt(value as u64),
+            CtValue::IntLiteral(value.into()),
+            CtValue::PopIntLiteral(value.into()),
+        ]);
+    }
+    let big = IntLiteral::parse_radix("-123456789012345678901234567890", 10).expect("digits");
+    let half = FloatLiteral::parse_exact("5/2").expect("a rational");
+    let zero = FloatLiteral::parse_exact("0.0").expect("zero");
+    values.extend([
+        CtValue::IntLiteral(big.clone()),
+        CtValue::PopIntLiteral(big),
+        CtValue::PopFloatLiteral(half),
+        CtValue::PopFloatLiteral(zero),
+    ]);
+    values
+}
+
+const INTEGER_OPERATORS: [ParamOp; 15] = [
+    ParamOp::Add,
+    ParamOp::Mul,
+    ParamOp::Neg,
+    ParamOp::Sub,
+    ParamOp::Div,
+    ParamOp::FloorDiv,
+    ParamOp::Mod,
+    ParamOp::Pow,
+    ParamOp::Shl,
+    ParamOp::Shr,
+    ParamOp::BitAnd,
+    ParamOp::BitOr,
+    ParamOp::BitXor,
+    ParamOp::CastToBuiltin,
+    ParamOp::CastFromBuiltin,
+];
+
+/// The scalar folds over payloads give the value, or the error, that the
+/// folds over `CtValue`s give.
+#[test]
+fn scalar_folds_agree_with_the_checks() {
+    use mojito_types::param_expr::fold;
+    let ctx = context();
+    let values: Vec<_> = integers()
+        .into_iter()
+        .map(|value| {
+            let payload = import_value(&ctx, &value).expect("imports");
+            (value, payload)
+        })
+        .collect();
+    let agree = |checked: std::result::Result<CtValue, ParamError>, folded, what: &str| {
+        let checked = checked.map(|value| import_value(&ctx, &value).expect("imports"));
+        assert_eq!(folded, checked, "{what}");
+    };
+    let infixes = INTEGER_OPERATORS
+        .into_iter()
+        .filter_map(ParamOp::infix)
+        .chain([
+            InfixOp::Eq,
+            InfixOp::Ne,
+            InfixOp::Lt,
+            InfixOp::Gt,
+            InfixOp::Le,
+            InfixOp::Ge,
+        ]);
+    // Two forms no operator joins fail alike, though a literal attribute
+    // compares with nothing else.
+    for op in infixes {
+        for (left, left_payload) in &values {
+            for (right, right_payload) in &values {
+                agree(
+                    fold::fold_infix(op, left, right),
+                    scalar::fold_infix(op, left_payload, right_payload),
+                    &format!("{left:?} {op:?} {right:?}"),
+                );
+            }
+        }
+    }
+    for (value, payload) in &values {
+        agree(
+            fold::fold_neg(value),
+            scalar::fold_neg(payload),
+            &format!("-{value:?}"),
+        );
+    }
+}
+
+/// The first binder of `f` spelled `name`: a context keeps one spelling of
+/// a binder, and a key every one.
+fn respelled(name: &str) -> ParamExpr {
+    ParamContext::detached().decl_ref(ParamId::new("f", 0), name, MetaTy::int())
+}
+
+/// Operands of every integer domain: constants, binders, a binder under
+/// two spellings, sums, products, partial atoms, casts, and storages.
+fn integer_operands(params: &ParamContext) -> Vec<ParamExpr> {
+    let build = |result: std::result::Result<ParamExpr, ParamError>| result.expect("builds");
+    let int = |value| params.constant(CtValue::Int(value)).expect("constant");
+    let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
+    let renamed = respelled("m");
+    let k = params.register(ParamId::new("f", 1), "k", MetaTy::int());
+    let u = params.register(ParamId::new("f", 2), "u", MetaTy::value(Ty::uint()));
+    let i = params.register(ParamId::new("f", 3), "i", MetaTy::value(Ty::index()));
+    let slot = params.register(
+        ParamId::new("f", 4),
+        "v",
+        MetaTy::value(TyKind::PopIntLiteral.into()),
+    );
+    let literal = params.register(
+        ParamId::new("f", 5),
+        "x",
+        MetaTy::value(Ty::int_literal_at(TyArg::expr(slot.clone()))),
+    );
+    let float = params.register(
+        ParamId::new("f", 6),
+        "w",
+        MetaTy::value(TyKind::PopFloatLiteral.into()),
+    );
+    let byte = params.register(ParamId::new("f", 7), "b", MetaTy::value(Ty::ui8()));
+    let storage = MetaTy::value(mojito_types::types::storage_ty(&Ty::int()));
+    let stored = params.register(ParamId::new("f", 8), "s", storage.clone());
+    let sum = build(params.infix(InfixOp::Add, &n, &int(1)));
+    let divided = build(params.infix(InfixOp::FloorDiv, &n, &int(0)));
+    let spelling = params.apply("Int.__init__", std::slice::from_ref(&stored), MetaTy::int());
+    let fields = [("_mlir_value".to_string(), stored.clone())];
+    vec![
+        renamed,
+        sum.clone(),
+        build(params.infix(InfixOp::Mul, &n, &k)),
+        build(params.op(ParamOp::Neg, std::slice::from_ref(&k))),
+        build(params.infix(InfixOp::Mul, &sum, &divided)),
+        divided,
+        build(params.op(ParamOp::CastFromBuiltin, std::slice::from_ref(&i))),
+        build(params.op(ParamOp::CastToBuiltin, std::slice::from_ref(&sum))),
+        build(params.op(ParamOp::CastFromBuiltin, std::slice::from_ref(&byte))),
+        build(params.field(&sum, "_mlir_value", storage)),
+        params.struct_value(&fields, &spelling),
+        build(params.infix(InfixOp::Mul, &literal, &literal)),
+        n,
+        k,
+        u,
+        i,
+        slot,
+        literal,
+        float,
+        byte,
+        stored,
+    ]
+}
+
+/// Every integer operator over every pair of operands is one parameter in
+/// both forms, built and rebuilt, or one error.
+#[test]
+fn integer_operators_fold_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let exprs: Vec<_> = integer_operands(&params)
+        .into_iter()
+        .chain(
+            integers()
+                .into_iter()
+                .map(|value| params.constant(value).expect("constant")),
+        )
+        .collect();
+    let operands: Vec<_> = exprs
+        .into_iter()
+        .map(|expr| {
+            let key = import_param(&ctx, &expr).expect("imports").0;
+            (expr, key)
+        })
+        .collect();
+    let mut folded = 0;
+    let mut agree = |op: ParamOp, exprs: &[ParamExpr], keys: &[ParamKey]| {
+        for (checked, built) in [
+            (params.op(op, exprs), operator::get(&ctx, op, keys)),
+            (params.rebuild(op, exprs), operator::rebuild(&ctx, op, keys)),
+        ] {
+            let what = || format!("{} over {exprs:?}: {checked:?}", op.name());
+            match (&checked, built.transpose()) {
+                (_, None) => {}
+                (Ok(checked), Some(Ok(built))) => {
+                    folded += 1;
+                    let imported = import_param(&ctx, checked).expect("imports").0;
+                    assert!(order::same(&ctx, imported, built), "{}", what());
+                }
+                (Err(checked), Some(Err(error))) => assert_eq!(*checked, error, "{}", what()),
+                (_, Some(other)) => panic!("{}, but {other:?}", what()),
+            }
+        }
+    };
+    for op in INTEGER_OPERATORS {
+        for (left, left_key) in &operands {
+            if op.accepts_arity(1) {
+                agree(op, std::slice::from_ref(left), &[*left_key]);
+                continue;
+            }
+            for (right, right_key) in &operands {
+                agree(op, &[left.clone(), right.clone()], &[*left_key, *right_key]);
+            }
+        }
+    }
+    assert!(folded > 20_000, "{folded} folds compared");
+}
+
+/// The identities the integer polynomial gives, on the attribute alone.
+#[test]
+fn integer_operators_are_canonical_on_the_attribute() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let key = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
+    let n = key(&params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int()));
+    let k = key(&params.decl_ref(ParamId::new("f", 1), "k", MetaTy::int()));
+    let renamed = key(&respelled("m"));
+    let int = |value| key(&params.constant(CtValue::Int(value)).expect("constant"));
+    let get = |op, operands: &[ParamKey]| {
+        operator::get(&ctx, op, operands)
+            .expect("folds")
+            .expect("an integer operator")
+    };
+    assert_ne!(n, renamed);
+    assert_eq!(get(ParamOp::Sub, &[n, renamed]), int(0));
+    let twice = get(ParamOp::Mul, &[int(2), n]);
+    assert_eq!(get(ParamOp::Sub, &[twice, n]), n);
+    let product = |left, right| get(ParamOp::Mul, &[left, right]);
+    assert_eq!(
+        get(ParamOp::Add, &[product(n, k), product(k, n)]),
+        get(ParamOp::Mul, &[int(2), k, n])
+    );
+    let sum = get(ParamOp::Add, &[n, int(1)]);
+    let index = get(ParamOp::CastToBuiltin, &[sum]);
+    let storage = get(ParamOp::CastFromBuiltin, &[index]);
+    assert_eq!(get(ParamOp::CastToBuiltin, &[storage]), index);
+    let PayloadNode::Op { op, operands } = &get(ParamOp::Div, &[n, int(0)]).get(&ctx).node else {
+        panic!("a division by zero stays a node");
+    };
+    assert_eq!(
+        (op.0, operands.as_slice()),
+        (ParamOp::Div, &[n, int(0)][..])
+    );
 }

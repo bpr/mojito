@@ -5,106 +5,9 @@ use mojito_types::types::LitOriginMut;
 use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
 use pliron::parsable::{Parsable, parse_from_str};
 
-fn context() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    ctx
-}
-
-/// Every [`TyKind`]'s name; a new kind fails to compile here until a
-/// sample covers it.
-fn kind_name(kind: &TyKind) -> &'static str {
-    match kind {
-        TyKind::None => "None",
-        TyKind::Never => "Never",
-        TyKind::Infer => "Infer",
-        TyKind::Func(_) => "Func",
-        TyKind::GenericFunc(_) => "GenericFunc",
-        TyKind::Overload(_) => "Overload",
-        TyKind::Param { .. } => "Param",
-        TyKind::Assoc { .. } => "Assoc",
-        TyKind::Dependent(_) => "Dependent",
-        TyKind::SelfType => "SelfType",
-        TyKind::Struct(..) => "Struct",
-        TyKind::ComptimeList(_) => "ComptimeList",
-        TyKind::ParamList(_) => "ParamList",
-        TyKind::AnyTrait(_) => "AnyTrait",
-        TyKind::AnyStruct(_) => "AnyStruct",
-        TyKind::Trait(_) => "Trait",
-        TyKind::TypeType => "TypeType",
-        TyKind::KgenString => "KgenString",
-        TyKind::PopIntLiteral => "PopIntLiteral",
-        TyKind::PopFloatLiteral => "PopFloatLiteral",
-        TyKind::KgenDeferred => "KgenDeferred",
-        TyKind::KgenTarget => "KgenTarget",
-        TyKind::Index => "Index",
-        TyKind::I1 => "I1",
-        TyKind::Ui8 => "Ui8",
-        TyKind::KgenDtype => "KgenDtype",
-        TyKind::KgenSimd { .. } => "KgenSimd",
-        TyKind::KgenAddressSimd { .. } => "KgenAddressSimd",
-        TyKind::Generator(_) => "Generator",
-        TyKind::Tuple(_) => "Tuple",
-        TyKind::PopArray { .. } => "PopArray",
-        TyKind::LitOrigin(_) => "LitOrigin",
-        TyKind::LitOriginSet => "LitOriginSet",
-        TyKind::RuntimePack(_) => "RuntimePack",
-        TyKind::VariadicPack(_) => "VariadicPack",
-        TyKind::Variant(_) => "Variant",
-        TyKind::KgenPointer { .. } => "KgenPointer",
-        TyKind::Ref(_) => "Ref",
-        TyKind::LitRefPack { .. } => "LitRefPack",
-    }
-}
-
-const KINDS: usize = 39;
-
-fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
-    ParamRef {
-        id: ParamId::new(owner, slot),
-        name: name.into(),
-    }
-}
-
-fn param(binder: ParamRef, callable_bound: Option<Ty>, trait_param: Option<ParamRef>) -> Ty {
-    TyKind::Param {
-        binder,
-        bounds: vec!["Copyable".to_string(), "Movable".to_string()],
-        callable_bound,
-        trait_param: trait_param.map(Box::new),
-    }
-    .into()
-}
-
-fn func() -> FuncTy {
-    FuncTy {
-        environment: CallableEnvironment::default(),
-        params: vec![Ty::int()],
-        names: vec!["x".to_string()],
-        ret: Ty::int(),
-        required: vec![true],
-        variadic: None,
-        variadic_convention: None,
-        kw_variadic: None,
-        positional_only: None,
-        keyword_only: None,
-        raises: false,
-        error: None,
-        conventions: vec![None],
-        ref_params: vec![None],
-        ref_return: None,
-        transfers: TransferSet::default(),
-        defaults: None,
-    }
-}
-
-fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.register(ParamId::new("f", slot), name, meta)
-}
-
 /// At least one type of every kind, each slot both known and symbolic
 /// where it has both.
-fn samples(params: &ParamContext) -> Vec<Ty> {
+pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
     let n = binder_expr(params, 0, "n", MetaTy::int());
     let dt = binder_expr(params, 1, "dt", MetaTy::value(Ty::kgen_dtype()));
     let size = binder_expr(params, 2, "size", MetaTy::value(Ty::index()));
@@ -217,6 +120,103 @@ fn samples(params: &ParamContext) -> Vec<Ty> {
         }
         .into(),
     ]
+}
+
+fn context() -> Context {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).expect("registers");
+    ctx
+}
+
+/// Every [`TyKind`]'s name; a new kind fails to compile here until a
+/// sample covers it.
+fn kind_name(kind: &TyKind) -> &'static str {
+    match kind {
+        TyKind::None => "None",
+        TyKind::Never => "Never",
+        TyKind::Infer => "Infer",
+        TyKind::Func(_) => "Func",
+        TyKind::GenericFunc(_) => "GenericFunc",
+        TyKind::Overload(_) => "Overload",
+        TyKind::Param { .. } => "Param",
+        TyKind::Assoc { .. } => "Assoc",
+        TyKind::Dependent(_) => "Dependent",
+        TyKind::SelfType => "SelfType",
+        TyKind::Struct(..) => "Struct",
+        TyKind::ComptimeList(_) => "ComptimeList",
+        TyKind::ParamList(_) => "ParamList",
+        TyKind::AnyTrait(_) => "AnyTrait",
+        TyKind::AnyStruct(_) => "AnyStruct",
+        TyKind::Trait(_) => "Trait",
+        TyKind::TypeType => "TypeType",
+        TyKind::KgenString => "KgenString",
+        TyKind::PopIntLiteral => "PopIntLiteral",
+        TyKind::PopFloatLiteral => "PopFloatLiteral",
+        TyKind::KgenDeferred => "KgenDeferred",
+        TyKind::KgenTarget => "KgenTarget",
+        TyKind::Index => "Index",
+        TyKind::I1 => "I1",
+        TyKind::Ui8 => "Ui8",
+        TyKind::KgenDtype => "KgenDtype",
+        TyKind::KgenSimd { .. } => "KgenSimd",
+        TyKind::KgenAddressSimd { .. } => "KgenAddressSimd",
+        TyKind::Generator(_) => "Generator",
+        TyKind::Tuple(_) => "Tuple",
+        TyKind::PopArray { .. } => "PopArray",
+        TyKind::LitOrigin(_) => "LitOrigin",
+        TyKind::LitOriginSet => "LitOriginSet",
+        TyKind::RuntimePack(_) => "RuntimePack",
+        TyKind::VariadicPack(_) => "VariadicPack",
+        TyKind::Variant(_) => "Variant",
+        TyKind::KgenPointer { .. } => "KgenPointer",
+        TyKind::Ref(_) => "Ref",
+        TyKind::LitRefPack { .. } => "LitRefPack",
+    }
+}
+
+const KINDS: usize = 39;
+
+fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
+    ParamRef {
+        id: ParamId::new(owner, slot),
+        name: name.into(),
+    }
+}
+
+fn param(binder: ParamRef, callable_bound: Option<Ty>, trait_param: Option<ParamRef>) -> Ty {
+    TyKind::Param {
+        binder,
+        bounds: vec!["Copyable".to_string(), "Movable".to_string()],
+        callable_bound,
+        trait_param: trait_param.map(Box::new),
+    }
+    .into()
+}
+
+fn func() -> FuncTy {
+    FuncTy {
+        environment: CallableEnvironment::default(),
+        params: vec![Ty::int()],
+        names: vec!["x".to_string()],
+        ret: Ty::int(),
+        required: vec![true],
+        variadic: None,
+        variadic_convention: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: false,
+        error: None,
+        conventions: vec![None],
+        ref_params: vec![None],
+        ref_return: None,
+        transfers: TransferSet::default(),
+        defaults: None,
+    }
+}
+
+fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
+    params.register(ParamId::new("f", slot), name, meta)
 }
 
 #[test]

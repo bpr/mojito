@@ -25,8 +25,11 @@
 //! evidence behind each rule.
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
+pub mod domain;
 pub mod fold;
+pub mod order;
 
+use self::domain::IntDomain;
 use crate::ct::CtValue;
 use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
@@ -4959,52 +4962,31 @@ impl PartialOrd for ParamExpr {
 }
 
 impl Ord for ParamExpr {
-    /// The canonical operand order: kind, then payload. Never an address, an
-    /// allocation order, a randomized hash, or a source location.
+    /// The canonical operand order ([`order`]): kind, then payload, then
+    /// type, read from the nodes' structure. Never printed text, an address,
+    /// an allocation order, a randomized hash, or a source location. The
+    /// fingerprint decides only between two nodes that differ in what a type
+    /// keeps and the order leaves out, a display's spelling or a callable
+    /// type's defaults.
     fn cmp(&self, other: &Self) -> Ordering {
         if self == other {
             return Ordering::Equal;
         }
-        self.rank()
-            .cmp(&other.rank())
-            .then_with(|| match (self.kind(), other.kind()) {
-                (ParamKind::Constant(a), ParamKind::Constant(b)) => constant_order(a, b),
-                (ParamKind::DeclRef(a), ParamKind::DeclRef(b)) => a.id.cmp(&b.id),
-                (
-                    ParamKind::IndexRef { depth, index },
-                    ParamKind::IndexRef {
-                        depth: other_depth,
-                        index: other_index,
-                    },
-                ) => (depth, index).cmp(&(other_depth, other_index)),
-                (
-                    ParamKind::Op { op, operands },
-                    ParamKind::Op {
-                        op: other_op,
-                        operands: other_operands,
-                    },
-                ) => op.cmp(other_op).then_with(|| operands.cmp(other_operands)),
-                (
-                    ParamKind::Apply { function, args, .. },
-                    ParamKind::Apply {
-                        function: other_function,
-                        args: other_args,
-                        ..
-                    },
-                ) => function
-                    .cmp(other_function)
-                    .then_with(|| args.cmp(other_args)),
-                (
-                    ParamKind::StructValue { fields, .. },
-                    ParamKind::StructValue {
-                        fields: other_fields,
-                        ..
-                    },
-                ) => fields.cmp(other_fields),
-                _ => Ordering::Equal,
+        let quick =
+            self.rank()
+                .cmp(&other.rank())
+                .then_with(|| match (self.kind(), other.kind()) {
+                    (ParamKind::DeclRef(a), ParamKind::DeclRef(b)) => a.id.cmp(&b.id),
+                    _ => Ordering::Equal,
+                });
+        quick
+            .then_with(|| {
+                order::compare(
+                    &order::ExprOrder,
+                    &order::ExprNode::Param(self.clone()),
+                    &order::ExprNode::Param(other.clone()),
+                )
             })
-            .then_with(|| self.meta().to_string().cmp(&other.meta().to_string()))
-            .then_with(|| self.to_string().cmp(&other.to_string()))
             .then_with(|| self.0.fingerprint.cmp(&other.0.fingerprint))
     }
 }
@@ -5520,7 +5502,8 @@ impl ParamOp {
         Self::VariadicToArray,
     ];
 
-    const fn accepts_arity(self, arity: usize) -> bool {
+    /// Whether the operator takes `arity` operands.
+    pub const fn accepts_arity(self, arity: usize) -> bool {
         match self {
             Self::Neg
             | Self::CastToBuiltin
@@ -5550,7 +5533,8 @@ impl ParamOp {
         }
     }
 
-    const fn infix(self) -> Option<InfixOp> {
+    /// The source operator whose scalar rule folds this one, if any.
+    pub const fn infix(self) -> Option<InfixOp> {
         Some(match self {
             Self::Add => InfixOp::Add,
             Self::Mul => InfixOp::Mul,
@@ -6877,105 +6861,6 @@ impl Node {
     }
 }
 
-/// The integer domains the canonical polynomial ranges over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IntDomain {
-    Int,
-    UInt,
-    /// `Int`'s `!kgen.scalar<index>` storage, its `_mlir_value`.
-    IntStorage,
-    /// `UInt`'s `!kgen.scalar<ui64>` storage.
-    UIntStorage,
-    /// The MLIR builtin `index` of the 64-bit host target.
-    Index,
-    Literal,
-}
-
-impl IntDomain {
-    /// The domain of a value of type `meta`. A scalar's `!kgen.scalar`
-    /// storage is a domain of its own, which `struct.extract` and
-    /// `struct.create` map to and from the scalar's.
-    fn of(meta: &MetaTy) -> Option<Self> {
-        let ty = meta.as_value()?;
-        let storage = matches!(ty.kind(), TyKind::KgenSimd { .. });
-        let value = crate::types::storage_value_ty(ty);
-        match value.kind() {
-            kind if kind.is_int() => Some(if storage { Self::IntStorage } else { Self::Int }),
-            kind if kind.is_uint() => Some(if storage {
-                Self::UIntStorage
-            } else {
-                Self::UInt
-            }),
-            TyKind::Index if !storage => Some(Self::Index),
-            kind if kind.is_int_literal() && !storage => Some(Self::Literal),
-            _ => None,
-        }
-    }
-
-    /// The type of a value of a machine domain. The literal domain has no
-    /// one type: each of its values is `IntLiteral[v]` over its own value
-    /// ([`ParamContext::literal_node_meta`]).
-    fn ty(self) -> Option<Ty> {
-        match self {
-            Self::Int => Some(Ty::int()),
-            Self::UInt => Some(Ty::uint()),
-            Self::IntStorage => Some(crate::types::storage_ty(&Ty::int())),
-            Self::UIntStorage => Some(crate::types::storage_ty(&Ty::uint())),
-            Self::Index => Some(Ty::index()),
-            Self::Literal => None,
-        }
-    }
-
-    /// The domain's name in a diagnostic.
-    fn name(self) -> String {
-        self.ty().map_or_else(
-            || LangItem::IntLiteral.linked().to_string(),
-            |ty| ty.to_string(),
-        )
-    }
-
-    /// The meta-type of a value of a machine domain.
-    fn meta(self) -> MetaTy {
-        self.ty().map_or_else(MetaTy::int, MetaTy::value)
-    }
-
-    /// The storage domain of a scalar domain, its `_mlir_value`'s.
-    const fn storage(self) -> Option<Self> {
-        match self {
-            Self::Int => Some(Self::IntStorage),
-            Self::UInt => Some(Self::UIntStorage),
-            _ => None,
-        }
-    }
-
-    /// Reduce a coefficient into the domain: machine domains wrap at 64 bits,
-    /// the literal domain is exact.
-    fn reduce(self, value: &IntLiteral) -> IntLiteral {
-        match self {
-            Self::Int | Self::IntStorage | Self::Index => value
-                .wrapping_signed(64)
-                .map_or_else(|| value.clone(), IntLiteral::from),
-            Self::UInt | Self::UIntStorage => value
-                .wrapping_unsigned(64)
-                .map_or_else(|| value.clone(), IntLiteral::from),
-            Self::Literal => value.clone(),
-        }
-    }
-
-    fn constant(self, value: &IntLiteral) -> CtValue {
-        match self {
-            Self::Int | Self::IntStorage => {
-                CtValue::Int(value.wrapping_signed(64).unwrap_or_default())
-            }
-            Self::UInt | Self::UIntStorage => {
-                CtValue::UInt(value.wrapping_unsigned(64).unwrap_or_default())
-            }
-            Self::Index => CtValue::Index(value.wrapping_signed(64).unwrap_or_default()),
-            Self::Literal => CtValue::IntLiteral(value.clone()),
-        }
-    }
-}
-
 /// A `Bool` or its `!kgen.scalar<bool>` storage: the two domains of
 /// `Bool`'s operators, whose builtin bodies apply `pop.simd.and`, `or`, and
 /// `xor` to the storages and create the `Bool` back. One canonical form
@@ -7359,21 +7244,6 @@ fn ordered(left: ParamExpr, right: ParamExpr) -> (ParamExpr, ParamExpr) {
         (right, left)
     } else {
         (left, right)
-    }
-}
-
-/// Exact numeric constants order mathematically; floats by a specified bit
-/// order; everything else by variant and rendering.
-fn constant_order(left: &CtValue, right: &CtValue) -> Ordering {
-    match (fold::integer_value(left), fold::integer_value(right)) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        _ => match (left, right) {
-            (CtValue::Float(a), CtValue::Float(b)) => a.cmp(b),
-            (CtValue::FloatLiteral(a), CtValue::FloatLiteral(b)) => a.numeric_cmp(b),
-            (CtValue::Bool(a), CtValue::Bool(b)) => a.cmp(b),
-            (CtValue::Str(a), CtValue::Str(b)) => a.cmp(b),
-            _ => Ordering::Equal,
-        },
     }
 }
 

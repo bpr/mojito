@@ -381,6 +381,10 @@ above `lit` (R3287, planned 2026-12-24).
     W7.21, the check's over `Ty` and the dialects'. A fix goes in both, and
     each port is compared with the original over the corpus. W7.21 deletes the
     old copy.
+    - What names no form of a parameter is shared, not copied: the integer
+      domains (`param_expr::domain`), the scalar arithmetic
+      (`param_expr::fold`), and the walk that compares two nodes
+      (`param_expr::order::compare`), which each form opens for itself.
 13. **A checked node becomes final before it becomes an op.** W9.9 to W9.16 make
     every expression final while nodes remain, a family at a time. Emitting a
     family at a time is rejected: an emitted call's ops would come before
@@ -1243,10 +1247,13 @@ package's checked syntax.
 | W6.2 | R3539 (landed 2026-12-26) | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. Landed as a move with no rule changed. `mojito-emit` took `origin_loans`, `call_shape`, `call_defaults`, and `collectors`, the last as `collector_rules`, since the emitter has a `collectors` that builds the ops. `mojito-dialect` took the rest under their own names, but for `fold`, now `fold::rules`, and `effects` and `location`, which joined the modules of those names. `VarId` and `SHADOW_SLOT_TAG` are in `mojito_common::slot`, so the dialects no longer reach `mojito-hir`. Contrary to the entry: `list_displays.rs` reads five functions of `collectors`, not four, and they are `mojito_dialect::variadic_list`. `replace_abstract_self` is in `instantiation`. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
 | W6.3 | R3540 (landed 2026-12-26) | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. Landed as `kgen::module::KgenModule`, upstream's `KGENModule`, whose `lookup_struct` finds a struct's op in the program's module or in that of the package it links: `load_package` imports the package's structs as ops into a module of their own. A lifecycle member and a struct's parameters are read from the op (`StructDeclOp::{member, param_decls}`), and the passes that need a whole declaration export that one op. Contrary to the entry: the table's main source was `export_declarations`, not `export_type_declarations`; 51 files named it, not 34; and no pass looks an alias up by name. The rules that classify a type stay on the table, in methods of `Declarations` no entry named, which is W6.8a. | No file under `transforms/` looks a struct or a field up in `Declarations` itself. What was measured is below. | W6.1, W6.2 |
 | W6.4 | R3541 (landed 2026-12-26) | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. Landed as more lookups of `KgenModule`: `lookup_trait` and `lookup_function` find the op, `callee` reads a function's declaration once, and `witness` and `witness_signature` read a conformance table and a trait's requirement. `load_package` imports a package's traits and functions as ops beside its structs. Contrary to the entry: a program's function is a `kgen.generator` or a `kgen.extern_generator`, and a `lit.fn` is a trait's requirement alone; and the `symbol_table` module looks nothing up. | No file under `transforms/` looks one up in `Declarations` itself. What was measured is below. | W6.3 |
-| W6.5 | R3542 | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. | Each operator folds alike in both forms over the operators the corpus's modules hold, and no pass folds through an export. | W6.1 |
-| W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5 |
-| W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2, W6.5 |
-| W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.6, W6.7 |
+| W6.5 | R3542 (landed 2026-12-26) | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. Landed for the integer operators, as `kgen::param::operator::{get, rebuild}`, upstream's `ParamOperatorAttr::get`, over `kgen::param::{polynomial, scalar}`; the rest are W6.5a to W6.5c. The operand order is now structural, in both copies (`param_expr::order` and `kgen::param::order`), where it compared printed text. Contrary to the entry: upstream folds in each attribute's own `get`, and its `ParameterEvaluator` only substitutes; no pass folded by exporting one attribute, but the canonical check of `export_key` rebuilt every operator, and it is the first reader; and the folds that replace a binder wait for W6.8. | Each integer operator folds alike in both forms over the corpus. What was measured is below. | W6.1 |
+| W6.5a | R3706 | A `Bool`, comparison, or `SIMD` operator folds only as a `ParamExpr`. | Each of them folds alike in both forms. | W6.5 |
+| W6.5b | R3707 | A string, literal, target, dtype, or memory operator folds only as a `ParamExpr`. | `mojito-dialect` no longer calls `ParamContext::rebuild`. | W6.5a |
+| W6.5c | R3708 | A parameter node that is no operator is built canonical only as a `ParamExpr`. | Each builds alike in both forms. | W6.5b |
+| W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5b |
+| W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2 |
+| W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
@@ -1435,6 +1442,26 @@ package's checked syntax.
     `ownership_error`, and `runtime_error`) is byte-identical, as is the
     emitted module of 170 of `assets/ok`, 60 of them in a debug build. The
     bundled library's package differs only in its build hash.
+- What R3542 (W6.5) found, on 2026-12-26:
+  - The two orders share one walk (`param_expr::order::compare`), which each
+    form opens a node at a time for, in place of a comparison written twice.
+    A test sorts every pair of 146 samples alike in both forms, and equality
+    agrees with `order::same` on each.
+  - A throwaway build recorded every distinct call of `ParamContext::op` and
+    `rebuild` over 2,197 fixtures (`assets/ok` and `ownership_ok`) and the
+    bundled library, and folded each again on the attribute: 348,269 integer
+    folds over the fixtures, and no mismatch. Some operators are rare there
+    (`pow` is folded 36 times), so a test also folds each integer operator
+    over every pair of 70 operands.
+  - The operand order changed the emitted module of 20 of 318 sampled
+    fixtures, 77 lines in all, each a reordering of one operator's operands:
+    `DType`s by code, and types by their Pliron types' names. No case of
+    `tests/dialect_passes`, `tests/dialect_verifier`, or `tests/emission`
+    changed.
+  - The run output of 2,232 fixtures and the `check` output of 1,519 are
+    byte-identical.
+  - `assets/ok/hello_world.mojo` in a release build, warm, takes 260 ms and
+    82 MB, where it took 260 ms and 81 MB.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

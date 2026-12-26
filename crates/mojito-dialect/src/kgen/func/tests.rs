@@ -18,6 +18,57 @@ use pliron::r#type::TypeHandle;
 
 use crate::types::{ExportContext, export_type, import_type};
 
+pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
+    let bare = |mutate: fn(&mut FuncTy)| -> Ty {
+        let mut func = func(3);
+        mutate(&mut func);
+        TyKind::Func(Box::new(func)).into()
+    };
+    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: decls(params),
+        func: full_func(params),
+    }))
+    .into();
+    vec![
+        TyKind::Func(Box::new(full_func(params))).into(),
+        TyKind::Func(Box::new(func(0))).into(),
+        bare(|func| func.environment = CallableEnvironment::Default),
+        bare(|func| func.raises = true),
+        bare(|func| func.variadic = Some(Ty::int())),
+        bare(|func| {
+            func.variadic = Some(Ty::int());
+            func.variadic_convention = Some(ArgConvention::Var);
+        }),
+        bare(|func| func.kw_variadic = Some(Ty::int())),
+        bare(|func| func.keyword_only = Some(0)),
+        bare(|func| {
+            func.keyword_only = Some(1);
+            func.variadic = Some(Ty::int());
+        }),
+        bare(|func| func.positional_only = Some(3)),
+        bare(|func| {
+            func.positional_only = Some(1);
+            func.keyword_only = Some(1);
+        }),
+        generic.clone(),
+        TyKind::GenericFunc(Box::new(GenericFuncTy {
+            decls: decls(params)[3..].to_vec(),
+            func: func(1),
+        }))
+        .into(),
+        TyKind::Generator(Box::new(GeneratorTy {
+            params: decls(params),
+            result: TyKind::Struct(SymbolRef::new("S"), Vec::new()).into(),
+        }))
+        .into(),
+        TyKind::Generator(Box::new(GeneratorTy {
+            params: decls(params)[..1].to_vec(),
+            result: generic,
+        }))
+        .into(),
+    ]
+}
+
 fn context() -> Context {
     let mut ctx = Context::new();
     crate::register(&mut ctx).expect("registers");
@@ -264,57 +315,6 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
             lit: false,
             mlir_origin: None,
         },
-    ]
-}
-
-fn samples(params: &ParamContext) -> Vec<Ty> {
-    let bare = |mutate: fn(&mut FuncTy)| -> Ty {
-        let mut func = func(3);
-        mutate(&mut func);
-        TyKind::Func(Box::new(func)).into()
-    };
-    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
-        decls: decls(params),
-        func: full_func(params),
-    }))
-    .into();
-    vec![
-        TyKind::Func(Box::new(full_func(params))).into(),
-        TyKind::Func(Box::new(func(0))).into(),
-        bare(|func| func.environment = CallableEnvironment::Default),
-        bare(|func| func.raises = true),
-        bare(|func| func.variadic = Some(Ty::int())),
-        bare(|func| {
-            func.variadic = Some(Ty::int());
-            func.variadic_convention = Some(ArgConvention::Var);
-        }),
-        bare(|func| func.kw_variadic = Some(Ty::int())),
-        bare(|func| func.keyword_only = Some(0)),
-        bare(|func| {
-            func.keyword_only = Some(1);
-            func.variadic = Some(Ty::int());
-        }),
-        bare(|func| func.positional_only = Some(3)),
-        bare(|func| {
-            func.positional_only = Some(1);
-            func.keyword_only = Some(1);
-        }),
-        generic.clone(),
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
-            decls: decls(params)[3..].to_vec(),
-            func: func(1),
-        }))
-        .into(),
-        TyKind::Generator(Box::new(GeneratorTy {
-            params: decls(params),
-            result: TyKind::Struct(SymbolRef::new("S"), Vec::new()).into(),
-        }))
-        .into(),
-        TyKind::Generator(Box::new(GeneratorTy {
-            params: decls(params)[..1].to_vec(),
-            result: generic,
-        }))
-        .into(),
     ]
 }
 

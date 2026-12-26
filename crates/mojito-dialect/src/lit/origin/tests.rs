@@ -7,46 +7,9 @@ use pliron::printable::Printable;
 
 use crate::types::{ExportContext, export_type, import_type};
 
-fn context() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    ctx
-}
-
-/// Every [`Origin`] form's name; a new form fails to compile here until a
-/// sample covers it.
-fn form_name(origin: &Origin) -> &'static str {
-    match origin {
-        Origin::Param(_) => "Param",
-        Origin::SelfParam => "SelfParam",
-        Origin::Place(_) => "Place",
-        Origin::Union(_) => "Union",
-        Origin::Static => "Static",
-        Origin::Untracked { .. } => "Untracked",
-        Origin::Unbound => "Unbound",
-        Origin::MutCast(..) => "MutCast",
-        Origin::Projected(..) => "Projected",
-        Origin::UnsafeAny { .. } => "UnsafeAny",
-        Origin::Of(_) => "Of",
-    }
-}
-
-const FORMS: usize = 11;
-
-fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.register(ParamId::new("f", slot), name, meta)
-}
-
-fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
-    Origin::Place(OriginPlace {
-        root: OwnerId(root),
-        path,
-    })
-}
-
 /// At least one origin of every form, each projection step and operand
 /// kind included.
-fn samples(params: &ParamContext) -> Vec<Origin> {
+pub(crate) fn samples(params: &ParamContext) -> Vec<Origin> {
     let i = binder_expr(params, 0, "i", MetaTy::int());
     let name = binder_expr(params, 1, "name", MetaTy::value(TyKind::KgenString.into()));
     let mutable = binder_expr(params, 2, "m", MetaTy::bool());
@@ -92,6 +55,43 @@ fn samples(params: &ParamContext) -> Vec<Origin> {
         Origin::UnsafeAny { mutable: true },
         Origin::UnsafeAny { mutable: false },
     ]
+}
+
+fn context() -> Context {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).expect("registers");
+    ctx
+}
+
+/// Every [`Origin`] form's name; a new form fails to compile here until a
+/// sample covers it.
+fn form_name(origin: &Origin) -> &'static str {
+    match origin {
+        Origin::Param(_) => "Param",
+        Origin::SelfParam => "SelfParam",
+        Origin::Place(_) => "Place",
+        Origin::Union(_) => "Union",
+        Origin::Static => "Static",
+        Origin::Untracked { .. } => "Untracked",
+        Origin::Unbound => "Unbound",
+        Origin::MutCast(..) => "MutCast",
+        Origin::Projected(..) => "Projected",
+        Origin::UnsafeAny { .. } => "UnsafeAny",
+        Origin::Of(_) => "Of",
+    }
+}
+
+const FORMS: usize = 11;
+
+fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
+    params.register(ParamId::new("f", slot), name, meta)
+}
+
+fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
+    Origin::Place(OriginPlace {
+        root: OwnerId(root),
+        path,
+    })
 }
 
 #[test]

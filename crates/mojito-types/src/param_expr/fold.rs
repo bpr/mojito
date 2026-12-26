@@ -711,6 +711,121 @@ pub fn splat_lanes(value: &CtValue, dtype: Dtype, width: usize) -> Option<Vec<Ct
     Some(vec![lane; width])
 }
 
+/// Fold `a op b` over two machine `Int`s or `index`es, wrapping at 64 bits.
+pub fn fold_int(op: InfixOp, a: i64, b: i64) -> Result<i64, ParamError> {
+    match op {
+        // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
+        InfixOp::Pow => {
+            return Ok(match b as i32 {
+                exponent if exponent < 0 => match a {
+                    1 => 1,
+                    -1 if exponent % 2 == 0 => 1,
+                    -1 => -1,
+                    _ => 0,
+                },
+                exponent => a.wrapping_pow(exponent.unsigned_abs()),
+            });
+        }
+        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
+        InfixOp::Shl | InfixOp::Shr => {
+            shift_amount(b)?;
+        }
+        _ => {}
+    }
+    match operator_lane(op, Dtype::Int, Lane::Int(a.into()), Lane::Int(b.into())) {
+        Some(Lane::Int(lane)) => Ok(lane as i64),
+        _ => Err(unsupported("unsupported compile-time operator")),
+    }
+}
+
+/// Fold `a op b` over two machine `UInt`s, wrapping at 64 bits.
+pub fn fold_uint(op: InfixOp, a: u64, b: u64) -> Result<u64, ParamError> {
+    match op {
+        // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
+        InfixOp::Pow => {
+            return Ok(match b as i32 {
+                exponent if exponent < 0 => match a {
+                    1 => 1,
+                    u64::MAX if exponent % 2 == 0 => 1,
+                    u64::MAX => u64::MAX,
+                    _ => 0,
+                },
+                exponent => a.wrapping_pow(exponent.unsigned_abs()),
+            });
+        }
+        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
+        InfixOp::Shl | InfixOp::Shr => {
+            shift_amount(i64::try_from(b).unwrap_or(-1))?;
+        }
+        _ => {}
+    }
+    match operator_lane(op, Dtype::UInt, Lane::Int(a.into()), Lane::Int(b.into())) {
+        Some(Lane::Int(lane)) => Ok(lane as u64),
+        _ => Err(unsupported("unsupported compile-time operator")),
+    }
+}
+
+/// Fold `a op b` over two exact integers: an integer, or `/`'s exact
+/// quotient.
+pub fn fold_int_literal(
+    op: InfixOp,
+    a: &IntLiteral,
+    b: &IntLiteral,
+) -> Result<CtValue, ParamError> {
+    let value = match op {
+        InfixOp::Add => Some(CtValue::IntLiteral(a.add(b))),
+        InfixOp::Sub => Some(CtValue::IntLiteral(a.sub(b))),
+        InfixOp::Mul => Some(CtValue::IntLiteral(a.mul(b))),
+        InfixOp::Div => FloatLiteral::from_int(a)
+            .div(&FloatLiteral::from_int(b))
+            .map(CtValue::FloatLiteral),
+        InfixOp::FloorDiv => a.floor_div(b).map(CtValue::IntLiteral),
+        InfixOp::Mod => a.floor_mod(b).map(CtValue::IntLiteral),
+        InfixOp::Pow => a.pow(b).map(CtValue::IntLiteral),
+        InfixOp::Shl => a.shl(b).map(CtValue::IntLiteral),
+        InfixOp::Shr => a.shr(b).map(CtValue::IntLiteral),
+        InfixOp::BitAnd => Some(CtValue::IntLiteral(a.bitand(b))),
+        InfixOp::BitOr => Some(CtValue::IntLiteral(a.bitor(b))),
+        InfixOp::BitXor => Some(CtValue::IntLiteral(a.bitxor(b))),
+        _ => return Err(unsupported("unsupported exact compile-time operator")),
+    };
+    value.ok_or_else(|| arithmetic("invalid exact compile-time arithmetic"))
+}
+
+/// Fold `a op b` over two exact rationals.
+pub fn fold_float_literal(
+    op: InfixOp,
+    a: &FloatLiteral,
+    b: &FloatLiteral,
+) -> Result<FloatLiteral, ParamError> {
+    let value = match op {
+        InfixOp::Add => Some(a.add(b)),
+        InfixOp::Sub => Some(a.sub(b)),
+        InfixOp::Mul => Some(a.mul(b)),
+        InfixOp::Div => a.div(b),
+        InfixOp::FloorDiv => a.floor_div(b),
+        InfixOp::Mod => a.floor_mod(b),
+        _ => {
+            return Err(unsupported("unsupported exact compile-time float operator"));
+        }
+    };
+    value.ok_or_else(|| arithmetic("invalid exact compile-time arithmetic"))
+}
+
+/// The machine `Int` a literal beside one converts to.
+pub fn machine_int(value: &IntLiteral) -> Result<i64, ParamError> {
+    value
+        .wrapping_signed(64)
+        .ok_or_else(|| arithmetic("compile-time integer overflow"))
+}
+
+/// The machine `UInt` a literal beside one converts to.
+pub fn machine_uint(value: &IntLiteral) -> Result<u64, ParamError> {
+    value
+        .wrapping_unsigned(64)
+        .ok_or_else(|| arithmetic("compile-time integer overflow"))
+}
+
 /// Fold `left op right` lane by lane ([`operator_lane`]): a width-1 SIMD operand or a literal splats to the other operand's shape,
 /// and a comparison gives a `bool` mask. A shift whose amount is outside the
 /// lane width is refused, since the pinned Mojo rejects it as a constant.
@@ -767,58 +882,6 @@ fn exact(value: &CtValue) -> Option<FloatLiteral> {
     }
 }
 
-fn fold_int(op: InfixOp, a: i64, b: i64) -> Result<i64, ParamError> {
-    match op {
-        // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
-        InfixOp::Pow => {
-            return Ok(match b as i32 {
-                exponent if exponent < 0 => match a {
-                    1 => 1,
-                    -1 if exponent % 2 == 0 => 1,
-                    -1 => -1,
-                    _ => 0,
-                },
-                exponent => a.wrapping_pow(exponent.unsigned_abs()),
-            });
-        }
-        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
-        InfixOp::Shl | InfixOp::Shr => {
-            shift_amount(b)?;
-        }
-        _ => {}
-    }
-    match operator_lane(op, Dtype::Int, Lane::Int(a.into()), Lane::Int(b.into())) {
-        Some(Lane::Int(lane)) => Ok(lane as i64),
-        _ => Err(unsupported("unsupported compile-time operator")),
-    }
-}
-
-fn fold_uint(op: InfixOp, a: u64, b: u64) -> Result<u64, ParamError> {
-    match op {
-        // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
-        InfixOp::Pow => {
-            return Ok(match b as i32 {
-                exponent if exponent < 0 => match a {
-                    1 => 1,
-                    u64::MAX if exponent % 2 == 0 => 1,
-                    u64::MAX => u64::MAX,
-                    _ => 0,
-                },
-                exponent => a.wrapping_pow(exponent.unsigned_abs()),
-            });
-        }
-        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
-        InfixOp::Shl | InfixOp::Shr => {
-            shift_amount(i64::try_from(b).unwrap_or(-1))?;
-        }
-        _ => {}
-    }
-    match operator_lane(op, Dtype::UInt, Lane::Int(a.into()), Lane::Int(b.into())) {
-        Some(Lane::Int(lane)) => Ok(lane as u64),
-        _ => Err(unsupported("unsupported compile-time operator")),
-    }
-}
-
 /// One lane of the source operator `op` over two lanes of `dtype`, as the
 /// pin folds `SIMD`'s operator dunder: the `binary` lane its body computes
 /// ([`binary_lane`]), where an integer `//` or `%` by a zero lane is the
@@ -857,46 +920,6 @@ fn shift_amount(amount: i64) -> Result<u32, ParamError> {
         .ok_or_else(|| arithmetic("invalid or resource-limited compile-time shift"))
 }
 
-fn fold_int_literal(op: InfixOp, a: &IntLiteral, b: &IntLiteral) -> Result<CtValue, ParamError> {
-    let value = match op {
-        InfixOp::Add => Some(CtValue::IntLiteral(a.add(b))),
-        InfixOp::Sub => Some(CtValue::IntLiteral(a.sub(b))),
-        InfixOp::Mul => Some(CtValue::IntLiteral(a.mul(b))),
-        InfixOp::Div => FloatLiteral::from_int(a)
-            .div(&FloatLiteral::from_int(b))
-            .map(CtValue::FloatLiteral),
-        InfixOp::FloorDiv => a.floor_div(b).map(CtValue::IntLiteral),
-        InfixOp::Mod => a.floor_mod(b).map(CtValue::IntLiteral),
-        InfixOp::Pow => a.pow(b).map(CtValue::IntLiteral),
-        InfixOp::Shl => a.shl(b).map(CtValue::IntLiteral),
-        InfixOp::Shr => a.shr(b).map(CtValue::IntLiteral),
-        InfixOp::BitAnd => Some(CtValue::IntLiteral(a.bitand(b))),
-        InfixOp::BitOr => Some(CtValue::IntLiteral(a.bitor(b))),
-        InfixOp::BitXor => Some(CtValue::IntLiteral(a.bitxor(b))),
-        _ => return Err(unsupported("unsupported exact compile-time operator")),
-    };
-    value.ok_or_else(|| arithmetic("invalid exact compile-time arithmetic"))
-}
-
-fn fold_float_literal(
-    op: InfixOp,
-    a: &FloatLiteral,
-    b: &FloatLiteral,
-) -> Result<FloatLiteral, ParamError> {
-    let value = match op {
-        InfixOp::Add => Some(a.add(b)),
-        InfixOp::Sub => Some(a.sub(b)),
-        InfixOp::Mul => Some(a.mul(b)),
-        InfixOp::Div => a.div(b),
-        InfixOp::FloorDiv => a.floor_div(b),
-        InfixOp::Mod => a.floor_mod(b),
-        _ => {
-            return Err(unsupported("unsupported exact compile-time float operator"));
-        }
-    };
-    value.ok_or_else(|| arithmetic("invalid exact compile-time arithmetic"))
-}
-
 /// Machine `Float64` arithmetic is IEEE and is never reassociated; only the
 /// four field operations fold.
 fn fold_float(op: InfixOp, a: f64, b: f64) -> Result<CtValue, ParamError> {
@@ -911,18 +934,6 @@ fn fold_float(op: InfixOp, a: f64, b: f64) -> Result<CtValue, ParamError> {
         _ => None,
     })
     .ok_or_else(|| unsupported("unsupported compile-time operands"))
-}
-
-fn machine_int(value: &IntLiteral) -> Result<i64, ParamError> {
-    value
-        .wrapping_signed(64)
-        .ok_or_else(|| arithmetic("compile-time integer overflow"))
-}
-
-fn machine_uint(value: &IntLiteral) -> Result<u64, ParamError> {
-    value
-        .wrapping_unsigned(64)
-        .ok_or_else(|| arithmetic("compile-time integer overflow"))
 }
 
 fn machine_float(value: &CtValue) -> Result<f64, ParamError> {

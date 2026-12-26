@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An integer parameter operator (`n + 1`, `n * k`, a shift by a constant, or an
+  `index` cast) folds on the parameter attribute, as upstream's
+  `ParamOperatorAttr::get` folds it (R3542). The check that a stored operator
+  is canonical asks that fold, where it exported the operands and folded a
+  `ParamExpr`. The operands of a commutative operator are
+  ordered by their structure instead of their printed text, so `emit-mir` may
+  print two of them the other way round. No program's behavior changes.
+
 - A pass finds a trait, a conformance's witness, and a function through
   `KgenModule` too, as the ops that declare them (R3541). A loaded package's
   traits and functions are ops in the context beside its structs, and a

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3706**.
+Next free ID: **R3710**.
 
 ## Ordered Work
 
@@ -1317,23 +1317,65 @@ has one type.
   elaborator that ask them (`waist-w6c`), then the backends (`waist-w6d`).
 - A reader not yet moved keeps its export, and a caller above the seam that
   still holds a `Ty`, as the emitter does, imports it first.
-- A slice leaves the emitted module's text and the object files unchanged.
+- A slice leaves the emitted module's text and the object files unchanged. The
+  one exception is the order of a commutative operator's operands.
 - A slice records its cost and is never gated on it. Only a slowdown of
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3542 A parameter attribute is folded by exporting it to a
-  `ParamExpr`, folding that, and importing the result**
+- [ ] **R3706 A `Bool`, comparison, or `SIMD` operator folds only as a
+  `ParamExpr`**
 
-  Slice W6.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Fold a `ParamAttr` where it is built, as upstream's `ParameterEvaluator`
-    does. The folds are in `mojito-types`' `param_expr/fold.rs` and
-    `param_expr.rs`.
-  - The check keeps the `ParamExpr` folds until `waist-w7c`. A change to one
-    copy goes in both until then.
-  - Done when each operator folds alike in both forms over the operators the
-    corpus's modules hold, and no pass folds through an export.
-  - Depends on R3538 (W6.1).
+  Slice W6.5a of `docs/pliron-backend-pivot-plan.md`. The integer operators
+  fold on the attribute since R3542, in `kgen::param::operator`, whose `get`
+  and `rebuild` answer `None` for these.
+  - Port from `ParamContext` (`crates/mojito-types/src/param_expr.rs`):
+    `cond`, `eq`, `lt`, `le`; `and`, `or`, `xor`, `bool_and`, `bool_or`, and
+    `bool_xor` on `Bool` and its storage; `simd_cmp_*` and `simd_reduce_*`;
+    the `Bool` casts; `int_literal_convert` and `float_literal_convert`; and
+    the operators on `SIMD` and on a builtin `ui8`, whose lane folds go in
+    `kgen::param::scalar`.
+  - Port the constructors of `Field` and `StructValue` too (`field`,
+    `struct_value`, `build_create`). `extract` in `operator.rs` is the
+    integer half of `field`.
+  - Compare the two copies over the corpus as R3542 did: record each call of
+    `ParamContext::op` and `rebuild` in a throwaway build, and fold it again
+    on the attribute at exit.
+  - Done when each of these folds alike in both forms.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3707 A string, literal, target, dtype, or memory operator folds only
+  as a `ParamExpr`**
+
+  Slice W6.5b of `docs/pliron-backend-pivot-plan.md`, the rest of the
+  operators.
+  - `dtype_to_ui8`, `dtype_from_ui8`, `string_size`, `string_address`,
+    `string_concat`, `data_to_str`, `simd_splat`, `cast`, `rebind`,
+    `target_get_field`, `target_has_feature`, `get_env`, `store_to_mem`,
+    `load_from_mem`, `variadic_to_array`, `int_to_float_literal`,
+    `float_to_int_literal`, and `float_literal_isa_*`.
+  - `get_env` keeps reading the shared table of defines
+    (`fold::compile_time_define`).
+  - Done when each folds alike in both forms, `kgen::param::operator::get`
+    returns no `Option`, and `mojito-dialect` no longer calls
+    `ParamContext::rebuild` (`export_key` in `kgen/param.rs`).
+  - Depends on R3706 (W6.5a).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3708 A parameter node that is no operator is built canonical only as
+  a `ParamExpr`**
+
+  Slice W6.5c of `docs/pliron-backend-pivot-plan.md`. Upstream folds each in
+  its attribute's own `get`.
+  - `identical`, `conforms`, `trivial`, `type_shape`, `select`, `list_get`,
+    `list_at`, `list_concat`, `list_length`, `list_elements`, `type_list`,
+    `value_list`, `pack_query`, `reflect_query`, `type_member`,
+    `construction`, `current_target`, and `layout_query` of `ParamContext`.
+  - A fold that replaces an index or a binder through types waits for the
+    replacer of R3545 (W6.8).
+  - Done when each builds alike in both forms over the corpus.
+  - Depends on R3707 (W6.5b).
   - Model: Opus, Planned.
 
 - [ ] **R3543 A constant an op holds is read back as a `CtValue`**
@@ -1344,7 +1386,7 @@ has one type.
     operands' attributes.
   - An `Operand`'s type stays a `Ty` here. R3703 (W6.16a) moves it.
   - Done when no pass exports a constant to fold an op.
-  - Depends on R3539 (W6.2), R3542 (W6.5).
+  - Depends on R3539 (W6.2), R3707 (W6.5b).
   - Model: Opus, Not Planned.
 
 - [ ] **R3544 A place is read out of its op as a Rust `Place`, its types and
@@ -1356,7 +1398,7 @@ has one type.
   - Every lattice of `check-lifetimes` reads `Place`, so it moves before them.
   - Done when the `place` module names no `Ty` and no `mojito_types::origin`
     type.
-  - Depends on R3539 (W6.2), R3542 (W6.5).
+  - Depends on R3539 (W6.2).
   - Model: Opus, Not Planned.
 
 - [ ] **R3545 A parameter is replaced in a type by exporting the type**
@@ -1367,8 +1409,11 @@ has one type.
   - It takes the replacing half of the `instantiation` module
     (`Instantiation::instantiate` and its siblings).
   - `attr_type_replacer.rs` replaces through 9 exports of its own.
+  - The folds of `ParamContext` that replace move with it: `tabulate_element`,
+    `list_reverse`, `bind_params`, and `shift`. So do the `answer_*` queries,
+    upstream's `evaluateWithContext`.
   - Done when no pass substitutes through a `Ty`.
-  - Depends on R3543 (W6.6), R3544 (W6.7).
+  - Depends on R3543 (W6.6), R3544 (W6.7), R3708 (W6.5c).
   - Model: Opus, Planned.
 
 - [ ] **R3704 A rule that classifies a struct type reads the struct from
@@ -1921,9 +1966,10 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 - [ ] **R3583 The checker builds and folds `ParamExpr`s**
 
   Slice W7.18 of `docs/pliron-backend-pivot-plan.md`.
-  - Its 431 mentions of `ParamExpr` and 156 of `ParamKind` become R3542
-    (W6.5)'s attributes, folded as they are built. Upstream's parser folds
-    through `ParserEvaluationContext::getAndFold`.
+  - Its 431 mentions of `ParamExpr` and 156 of `ParamKind` become the
+    attributes that R3542 and R3706 to R3708 (W6.5 to W6.5c) build, folded as
+    they are built. Upstream's parser folds through
+    `ParserEvaluationContext::getAndFold`.
   - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
     `type_resolution.rs`.
   - Done when no file of `mojito-checker` names either type.
@@ -12468,6 +12514,28 @@ Track: `divergences`.
     its registers as its loop is elaborated, so both copies must change
     together to keep the elaborator's census equal to `mono`.
   - Found while landing R3317 (2026-12-18).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3709 The operands of a commutative parameter operator are ordered
+  unlike the pin**
+
+  The operands of `n + 1` or `T == U` in a type are sorted by a canonical
+  order, and the pin's `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`)
+  sorts them otherwise. A program sees it only where a printed type or an
+  emitted module shows such an operator.
+  - The pin puts operators first and constants last. Mojito puts constants
+    first, and `+`'s constant last by a rule of its own.
+  - The pin orders the other kinds by the attribute's name. Mojito orders
+    them by a fixed number (`ParamExpr::rank`).
+  - The pin orders two operators by opcode name, then the one with more
+    operands first. Mojito orders them by the operator's position in
+    `ParamOp`, then operand by operand.
+  - The order is in two places that must change at once:
+    `mojito_types::param_expr::order` and
+    `mojito_dialect::kgen::param::order`. The test
+    `keys_order_as_their_expressions_do` holds them equal.
+  - Found while landing R3542 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

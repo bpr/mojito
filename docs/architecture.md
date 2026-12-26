@@ -2356,6 +2356,11 @@ second expression tree.
   decides the query over the closed list (`proposition_constraint`).
 - `param_expr::fold` is the one implementation of compile-time scalar
   operators; the checker, the elaborator, and native monomorphization call it.
+- Two operands of a commutative operator are ordered by their structure
+  (`param_expr::order`), never by their printed text. The parameter attribute
+  orders by the same walk (`mojito_dialect::kgen::param::order`) and folds an
+  integer operator itself (`kgen::param::operator`), over the same scalar
+  arithmetic. A change to one of the two forms' folds goes in both.
 
 `docs/notes/param-expr-attributes.md` is the design record, with the pin
 evidence behind each rule.
