@@ -52,10 +52,10 @@ pub fn emit_program(
             for (name, body) in emitted {
                 match body {
                     Err(error) => errors.push(error.to_string()),
-                    Ok(op) if defined.insert(name.clone()) => {
-                        module.define(ctx, &name, op);
-                        functions.push(name);
-                    }
+                    Ok(op) if defined.insert(name.clone()) => match module.define(ctx, &name, op) {
+                        Ok(()) => functions.push(name),
+                        Err(error) => errors.push(error.disp(ctx).to_string()),
+                    },
                     Ok(op) => pliron::operation::Operation::erase(op, ctx),
                 }
             }

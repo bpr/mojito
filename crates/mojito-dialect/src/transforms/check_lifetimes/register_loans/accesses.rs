@@ -173,7 +173,7 @@ impl StepReader<'_> {
             // A call reads the storage each by-address operand addresses,
             // as upstream's `lit.call` uses its `!lit.ref` operands, and
             // the root of each captured owner.
-            let receiver = deinit_receiver(ctx, op, self.declarations);
+            let receiver = deinit_receiver(ctx, op, body.reader.types.module())?;
             for operand in call
                 .leading
                 .into_iter()

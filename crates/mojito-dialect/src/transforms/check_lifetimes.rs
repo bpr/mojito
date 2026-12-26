@@ -148,8 +148,7 @@ impl LifetimeCheck {
             adaptor: &adaptor,
         };
         let symbol = GeneratorSignature::of(ctx, function)?.symbol;
-        let declarations = self.types.declarations();
-        let signature = declarations.signature(&symbol);
+        let signature = self.types.module().signature(ctx, &symbol)?;
         let body = facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Check)?;
         let receiver = {
             let slots = facts::Slots::of(ctx, function)?;
@@ -269,7 +268,6 @@ impl LifetimeCheck {
             types: &self.types,
             adaptor: &adaptor,
         };
-        let declarations = self.types.declarations();
         let (stores, exits, initializer) = {
             let ctx: &Context = ctx;
             let slots = facts::Slots::of(ctx, function)?;
@@ -282,7 +280,7 @@ impl LifetimeCheck {
                 Some(values::DropValues::of(ctx, function, &body, &ends, false)?)
             };
             let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
-            let signature = declarations.signature(&slots.symbol);
+            let signature = self.types.module().signature(ctx, &slots.symbol)?;
             let moves =
                 facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
             let stores =
@@ -512,6 +510,23 @@ impl LifetimeCheck {
         self.emit_destructor_calls(ctx, function, &mut next)?;
         self.lower_copies_and_moves(ctx, function, &mut next)
     }
+
+    /// Each of `generators`' reference-parameter masks, by its declaration,
+    /// which [`CalleeRefParams`] reads for a callee it declares no parameter
+    /// of.
+    fn reference_masks(
+        &self,
+        ctx: &Context,
+        generators: &[(String, Ptr<Operation>)],
+    ) -> Result<Vec<(String, Vec<bool>)>> {
+        generators
+            .iter()
+            .map(|(symbol, _)| {
+                let signature = self.types.module().signature(ctx, symbol)?;
+                Ok((symbol.clone(), signature.ref_mask()))
+            })
+            .collect()
+    }
 }
 
 /// Upstream's `CheckLifetimes` over the generators of `module`, declared
@@ -533,7 +548,7 @@ pub fn check_and_elaborate(
 ) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
-    let masks = reference_masks(&generators, declarations);
+    let masks = check.reference_masks(ctx, &generators)?;
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
         if let Err(violation) = check.check(ctx, function, &callees)? {
@@ -588,7 +603,7 @@ pub fn check_module(
 ) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
-    let masks = reference_masks(&generators, declarations);
+    let masks = check.reference_masks(ctx, &generators)?;
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
         if let Err(violation) = check.check(ctx, function, &callees)? {
@@ -619,7 +634,7 @@ pub fn elaborate_drops(
 ) -> Result<()> {
     let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
-    let masks = reference_masks(&generators, declarations);
+    let masks = check.reference_masks(ctx, &generators)?;
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
         check.elaborate(ctx, function, &callees)?;
@@ -657,19 +672,6 @@ fn generators(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Operat
         }
     }
     Ok(generators)
-}
-
-/// Each of `generators`' reference-parameter masks, by its declaration in
-/// `declarations`, which [`CalleeRefParams`] reads for a callee it
-/// declares no parameter of.
-fn reference_masks(
-    generators: &[(String, Ptr<Operation>)],
-    declarations: &Declarations,
-) -> Vec<(String, Vec<bool>)> {
-    generators
-        .iter()
-        .map(|(symbol, _)| (symbol.clone(), declarations.signature(symbol).ref_mask()))
-        .collect()
 }
 
 #[cfg(test)]

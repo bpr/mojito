@@ -2,30 +2,42 @@
 //! upstream's `#kgen<link.dependencies[...]>`, which names the packages
 //! whose declarations the program imports by reference.
 //!
-//! A linked name resolves through the packages a context has loaded.
+//! A linked name resolves through the packages a context has loaded, and a
+//! symbol of the module or of its package through [`KgenModule`].
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use elsa::sync::FrozenMap;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
-use mojito_checked::declarations::{Declarations, ImportedDeclarations};
+use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
+use mojito_checked::declarations::{
+    Declarations, ImportedDeclarations, Signature as DeclaredSignature, receiver_value_ty,
+};
 use mojito_checked::package::PackageDeclarations;
+use mojito_symbol::symbol::{MODULE_INITIALIZER, is_trait_dispatch_symbol};
+use mojito_types::types::{Ty, TyKind, struct_template};
 
-use super::ops::Signature;
-use crate::export::Packages;
+use super::decl::import_declaration;
+use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use crate::export::{Packages, export_function_declaration};
 use crate::lit::structs::{StructDeclOp, import_struct};
+use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
+use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
 use crate::transforms::lower_lit_types::module_functions;
-use mojito_symbol::symbol::MODULE_INITIALIZER;
+use crate::types::ExportContext;
+use crate::value::GetWitness;
 
 pliron::dict_key!(
     /// The key of a module's [`LinkDependenciesAttr`]. Upstream hangs it on
@@ -58,17 +70,21 @@ pliron::dict_key!(
 /// Record `declarations` as the package `name` the context has loaded, as
 /// upstream's context holds each package a module links once it is loaded.
 ///
-/// Each struct the package declares becomes a `lit.struct_decl` in a module
-/// of the package's own, once: loading the same package again keeps those ops
-/// and answers through the new view. A record that does not decode is left
-/// out, for the lookup that reaches it to note ([`KgenModule::lookup_struct`]).
+/// Each struct, trait, and function the package declares becomes an op in a
+/// module of the package's own, once: loading the same package again keeps
+/// those ops and answers through the new view. A function is a
+/// `kgen.extern_generator`, as upstream's loader makes a function's op with
+/// its attributes and leaves its body unread. A record that does not decode
+/// is left out, for the lookup that reaches it to note
+/// ([`KgenModule::lookup_struct`]). A `_REMOVED_ARG` clone the package gains
+/// after joins them through [`declare_package_function`].
 ///
 /// A module linking `name` resolves through it ([`linked_package`]), so a
-/// pass reads an imported struct as it reads the module's own.
+/// pass reads an imported declaration as it reads the module's own.
 ///
 /// # Errors
 ///
-/// A struct declaration that does not import.
+/// A declaration that does not import.
 pub fn load_package(
     ctx: &mut Context,
     name: &str,
@@ -77,10 +93,10 @@ pub fn load_package(
     let held = packages(ctx)
         .and_then(|loaded| loaded.get(name))
         .filter(|held| Arc::ptr_eq(held.view.package(), declarations.package()))
-        .map(|held| Arc::clone(&held.structs));
-    let structs = match held {
-        Some(structs) => structs,
-        None => Arc::new(import_structs(ctx, name, declarations.package())?),
+        .map(|held| Arc::clone(&held.ops));
+    let ops = match held {
+        Some(ops) => ops,
+        None => Arc::new(import_package(ctx, name, declarations.package())?),
     };
     let index = if let Some(&index) = ctx.aux_data_map.get(&AUX_KEY_LOADED_PACKAGES) {
         index
@@ -95,11 +111,35 @@ pub fn load_package(
             name.to_string(),
             LoadedPackage {
                 view: declarations,
-                structs,
+                ops,
             },
         );
     }
     Ok(())
+}
+
+/// Declare the function `declaration` in the package `name` the context has
+/// loaded, once.
+///
+/// It is a `_REMOVED_ARG` clone a body's finish made, which the package's
+/// records hold none of. A context that has not loaded the package is left
+/// as it is.
+///
+/// Every [`KgenModule`] of the context linking the package finds it, those
+/// built before among them.
+///
+/// # Errors
+///
+/// A declaration that does not import.
+pub fn declare_package_function(
+    ctx: &mut Context,
+    name: &str,
+    declaration: &FunctionDeclaration,
+) -> Result<()> {
+    let ops = packages(ctx)
+        .and_then(|loaded| loaded.get(name))
+        .map(|held| Arc::clone(&held.ops));
+    ops.map_or(Ok(()), |ops| ops.declare(ctx, declaration))
 }
 
 /// Answer for the package `name`, which the context has loaded
@@ -123,35 +163,131 @@ pub fn loaded_package(ctx: &Context, name: &str) -> Option<ImportedDeclarations>
     Some(packages(ctx)?.get(name)?.view.clone())
 }
 
-/// A program's module and the structs its symbols name: upstream's
+/// A function a call may name.
+pub struct Callee {
+    /// The `!kgen.generator` a call of it types its callee by.
+    pub signature: TypeHandle,
+    pub declaration: FunctionDeclaration,
+}
+
+/// The function ops of one module, by the symbol each carries.
+///
+/// A function's declaration is read from its op when something first asks
+/// for it, and kept: no pass rewrites the signature or the `mojito.fn_decl`
+/// of an op it leaves in place.
+#[derive(Default)]
+pub struct FunctionTable(FrozenMap<String, Box<DeclaredFunction>>);
+
+impl FunctionTable {
+    /// The op of the function `symbol`.
+    pub fn op(&self, symbol: &str) -> Option<Ptr<Operation>> {
+        self.0.get(symbol).map(|function| function.op)
+    }
+
+    /// The function `symbol` names; `None` for one that carries no
+    /// declaration, such as the module initializer.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not export.
+    pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&Callee>> {
+        self.0
+            .get(symbol)
+            .map_or(Ok(None), |function| function.callee(ctx))
+    }
+
+    /// Answer the function op `op` too, by the symbol it carries, unless a
+    /// function op already answers it.
+    ///
+    /// # Errors
+    ///
+    /// An op whose symbol does not read.
+    pub fn insert(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+        let symbol = Signature::of(ctx, op)?.symbol;
+        self.0.insert(symbol, Box::new(DeclaredFunction::new(op)));
+        Ok(())
+    }
+
+    /// Each function's symbol, in no order.
+    pub fn symbols(&self) -> Vec<String> {
+        self.0.keys_cloned()
+    }
+}
+
+/// A program's module and the declarations its symbols name: upstream's
 /// `KGENModule`, whose lookups go through a `SymbolTableCollection`.
 ///
-/// A struct the module does not declare is one of the package it links, as
-/// the context has loaded it ([`load_package`]).
+/// A struct, a trait, or a function the module does not declare is one of
+/// the package it links, as the context has loaded it ([`load_package`]).
+/// The default declares nothing.
 #[derive(Default)]
 pub struct KgenModule {
     structs: HashMap<String, StructDeclOp>,
+    traits: HashMap<String, TraitDeclOp>,
+    functions: Arc<FunctionTable>,
     package: Option<LoadedPackage>,
 }
 
 impl KgenModule {
-    /// The structs `module` declares, with those of the package it links.
+    /// What `module` declares, with what the package it links does.
     ///
     /// # Errors
     ///
-    /// A `lit.struct_decl` without its symbol, more than one linked package,
-    /// or a linked package the context has not loaded.
+    /// A declaration without its symbol, more than one linked package, or a
+    /// linked package the context has not loaded.
     pub fn of(ctx: &Context, module: ModuleOp) -> Result<Self> {
         let structs = struct_decls(ctx, module)?.into_iter().collect();
+        let traits = trait_decls(ctx, module)?.into_iter().collect();
+        let functions = FunctionTable::default();
+        for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+            if Operation::is_op::<FuncOp>(op, ctx)
+                || Operation::is_op::<GeneratorOp>(op, ctx)
+                || Operation::is_op::<ExternGeneratorOp>(op, ctx)
+            {
+                functions.insert(ctx, op)?;
+            }
+        }
         let package = match link_dependencies(ctx, module).as_slice() {
             [] => None,
-            [name] => match packages(ctx).and_then(|loaded| loaded.get(name)) {
-                Some(package) => Some(package.clone()),
-                None => return input_err_noloc!("package `{name}` does not resolve"),
-            },
+            [name] => Some(resolved(ctx, name)?),
             _ => return input_err_noloc!("a program imports one package"),
         };
-        Ok(Self { structs, package })
+        Ok(Self {
+            structs,
+            traits,
+            functions: Arc::new(functions),
+            package,
+        })
+    }
+
+    /// What the package `name` the context has loaded declares, for a reader
+    /// with no module of its own.
+    ///
+    /// # Errors
+    ///
+    /// A package the context has not loaded.
+    pub fn of_package(ctx: &Context, name: &str) -> Result<Self> {
+        Ok(Self {
+            package: Some(resolved(ctx, name)?),
+            ..Self::default()
+        })
+    }
+
+    /// The module's own functions, which hold each one [`Self::insert`]
+    /// adds later.
+    pub const fn functions(&self) -> &Arc<FunctionTable> {
+        &self.functions
+    }
+
+    /// Answer the function op `op` too, by the symbol it carries, unless a
+    /// function op of the module already answers it: one a pass added to the
+    /// module.
+    ///
+    /// # Errors
+    ///
+    /// An op whose symbol does not read.
+    pub fn insert(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+        self.functions.insert(ctx, op)
     }
 
     /// The declaration of the struct `name`: the module's own, else its
@@ -164,11 +300,228 @@ impl KgenModule {
             return Some(*own);
         }
         let package = self.package.as_ref()?;
-        let found = package.structs.get(name).copied();
+        let found = package.ops.structs.get(name).copied();
         if found.is_none() {
             package.view.structure(name);
         }
         found
+    }
+
+    /// The declaration of the trait `name`, found as
+    /// [`Self::lookup_function`] finds a function.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_function`].
+    pub fn lookup_trait(&self, name: &str) -> Result<Option<TraitDeclOp>> {
+        if let Some(own) = self.traits.get(name) {
+            return Ok(Some(*own));
+        }
+        let Some(package) = &self.package else {
+            return Ok(None);
+        };
+        match package.ops.traits.get(name) {
+            None if package.view.trait_declaration(name).is_some() => {
+                input_err_noloc!("the linked package's trait `{name}` has no op")
+            }
+            found => Ok(found.copied()),
+        }
+    }
+
+    /// The op of the function `name`: the module's own, else its package's.
+    ///
+    /// A package function whose record does not decode is a miss, noted in
+    /// the view the package was read through.
+    ///
+    /// # Errors
+    ///
+    /// A function the package's view declares and no op stands for: a clone
+    /// the context was not told of ([`declare_package_function`]). A miss
+    /// would read as a function that takes nothing by address and consumes
+    /// nothing.
+    pub fn lookup_function(&self, name: &str) -> Result<Option<Ptr<Operation>>> {
+        Ok(self
+            .table_of(name)?
+            .and_then(|functions| functions.op(name)))
+    }
+
+    /// The function `name`, found as [`Self::lookup_function`] finds its op;
+    /// `None` too for one that carries no declaration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_function`], or a declaration that does not export.
+    pub fn callee(&self, ctx: &Context, name: &str) -> Result<Option<&Callee>> {
+        self.table_of(name)?
+            .map_or(Ok(None), |functions| functions.callee(ctx, name))
+    }
+
+    /// The declaration of the function `name` ([`Self::callee`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::callee`].
+    pub fn declaration(&self, ctx: &Context, name: &str) -> Result<Option<&FunctionDeclaration>> {
+        Ok(self.callee(ctx, name)?.map(|callee| &callee.declaration))
+    }
+
+    /// The `!kgen.generator` a call of `name` types its callee by
+    /// ([`Self::callee`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::callee`].
+    pub fn function_type(&self, ctx: &Context, name: &str) -> Result<Option<TypeHandle>> {
+        Ok(self.callee(ctx, name)?.map(|callee| callee.signature))
+    }
+
+    /// The signature of the body `name`, read from its declaration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::callee`].
+    pub fn signature(&self, ctx: &Context, name: &str) -> Result<DeclaredSignature<'_>> {
+        Ok(DeclaredSignature::of(self.declaration(ctx, name)?))
+    }
+
+    /// The member a call through a bound runs on a `receiver`.
+    ///
+    /// It is the one the receiver's struct (a reference's referent's, an
+    /// instance's template's, a `SIMD` application's among them) records in
+    /// its conformances for the requirement whose dispatch symbol is
+    /// `requirement`; `None` for any other type, or a struct that records
+    /// none.
+    pub fn witness(&self, ctx: &Context, receiver: &Ty, requirement: &str) -> Option<String> {
+        match receiver.kind() {
+            TyKind::Ref(reference) => self.witness(ctx, &reference.referent, requirement),
+            TyKind::Struct(name, _) => self
+                .lookup_struct(struct_template(name))?
+                .witness(ctx, requirement),
+            _ => None,
+        }
+    }
+
+    /// The `__call__` a call through a `def(...)` bound runs on a
+    /// `receiver`: the member the receiver's struct (a reference's
+    /// referent's, an instance's template's) records for its `def(...)`
+    /// conformance ([`StructDeclOp::callable_witness`]). `None` for any
+    /// other type, or a struct declaring none.
+    pub fn callable_witness(&self, ctx: &Context, receiver: &Ty) -> Option<String> {
+        match receiver.kind() {
+            TyKind::Ref(reference) => self.callable_witness(ctx, &reference.referent),
+            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => self
+                .lookup_struct(struct_template(name))?
+                .callable_witness(ctx),
+            _ => None,
+        }
+    }
+
+    /// The signature of the requirement `witness` names, as upstream's
+    /// `#kgen.get_witness` names an entry of its trait's table; `None` when
+    /// the trait declares no such requirement.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_trait`], or a requirement whose signature does not
+    /// read.
+    pub fn witness_signature(
+        &self,
+        ctx: &Context,
+        witness: &GetWitness,
+    ) -> Result<Option<TypeHandle>> {
+        self.bound_requirement(
+            ctx,
+            std::slice::from_ref(&witness.trait_name),
+            &witness.requirement,
+        )
+    }
+
+    /// The signature of the requirement a method or subscript call of the
+    /// trait-dispatch symbol `target` binds over a receiver of type
+    /// `receiver`: the one the bound it was selected through declares
+    /// (`refined_bound`), else the one the receiver type parameter's own
+    /// bounds declare, through any reference to it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::witness_signature`].
+    pub fn call_requirement(
+        &self,
+        ctx: &Context,
+        target: &str,
+        receiver: Option<&Ty>,
+        refined_bound: Option<&[String]>,
+    ) -> Result<Option<TypeHandle>> {
+        if !is_trait_dispatch_symbol(target) {
+            return Ok(None);
+        }
+        let bounds = refined_bound.or_else(|| {
+            match receiver.map(|receiver| receiver_value_ty(receiver).kind()) {
+                Some(TyKind::Param { bounds, .. }) => Some(bounds.as_slice()),
+                _ => None,
+            }
+        });
+        bounds.map_or(Ok(None), |bounds| {
+            self.bound_requirement(ctx, bounds, target)
+        })
+    }
+
+    /// The table that answers the function `name`: the module's own, else
+    /// its package's ([`Self::lookup_function`]).
+    fn table_of(&self, name: &str) -> Result<Option<&FunctionTable>> {
+        if self.functions.op(name).is_some() {
+            return Ok(Some(&self.functions));
+        }
+        let Some(package) = &self.package else {
+            return Ok(None);
+        };
+        if package.ops.functions.op(name).is_some() {
+            return Ok(Some(&package.ops.functions));
+        }
+        if package.view.function(name).is_some() {
+            return input_err_noloc!("the linked package's function `{name}` has no op");
+        }
+        Ok(None)
+    }
+
+    /// The signature of the requirement a call through `bounds` selects by
+    /// its `dispatch` symbol: one a bound trait declares, or a parent it
+    /// refines, nearest first. A compiler-known lifecycle trait no
+    /// declaration answers is read by its upstream declaration
+    /// (`TraitDeclaration::lifecycle`).
+    fn bound_requirement(
+        &self,
+        ctx: &Context,
+        bounds: &[String],
+        dispatch: &str,
+    ) -> Result<Option<TypeHandle>> {
+        let mut visited = HashSet::new();
+        let mut pending: VecDeque<String> = bounds.iter().cloned().collect();
+        while let Some(name) = pending.pop_front() {
+            if visited.contains(&name) {
+                continue;
+            }
+            if let Some(declaration) = self.lookup_trait(&name)? {
+                if let Some(requirement) = declaration.requirement(ctx, dispatch) {
+                    let signature = Signature::of(ctx, requirement.get_operation())?;
+                    return Ok(Some(signature.func_type_generator));
+                }
+                pending.extend(declaration.parents(ctx).unwrap_or_default());
+            } else if let Some(declaration) = TraitDeclaration::lifecycle(&name) {
+                if let Some(requirement) = declaration
+                    .requirements
+                    .iter()
+                    .find(|requirement| requirement.dispatch == dispatch)
+                {
+                    let (signature, _) =
+                        import_declaration(ctx, &requirement_declaration(requirement))?;
+                    return Ok(Some(signature.func_type_generator));
+                }
+                pending.extend(declaration.refines.iter().cloned());
+            }
+            visited.insert(name);
+        }
+        Ok(None)
     }
 }
 
@@ -188,6 +541,46 @@ pub fn struct_decls(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Stru
             None => input_err!(structure.loc(ctx), "a `lit.struct_decl` carries its symbol"),
         })
         .collect()
+}
+
+/// The traits `module` declares, in its order, each with its symbol.
+///
+/// # Errors
+///
+/// A `lit.trait_decl` without its symbol.
+pub fn trait_decls(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, TraitDeclOp)>> {
+    module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<TraitDeclOp>(op, ctx))
+        .map(|declaration| match declaration.symbol(ctx) {
+            Some(name) => Ok((name, declaration)),
+            None => input_err!(
+                declaration.loc(ctx),
+                "a `lit.trait_decl` carries its symbol"
+            ),
+        })
+        .collect()
+}
+
+/// The detached `kgen.extern_generator` named `symbol` that declares a
+/// function of `signature`, carrying `extra`.
+///
+/// # Errors
+///
+/// A signature that is no function's.
+pub(crate) fn declare_function(
+    ctx: &mut Context,
+    symbol: Identifier,
+    signature: &Signature,
+    extra: FnDeclAttr,
+) -> Result<Ptr<Operation>> {
+    let op = ExternGeneratorOp::new(ctx, symbol, signature)?.get_operation();
+    op.deref_mut(ctx)
+        .attributes
+        .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+    Ok(op)
 }
 
 /// Whether `module`'s link dependencies name a package.
@@ -281,19 +674,33 @@ fn packages(ctx: &Context) -> Option<&HashMap<String, LoadedPackage>> {
     Some(loaded)
 }
 
-/// Each struct `package` declares as a `lit.struct_decl`, in package order in
-/// a new module named `name`, by its symbol. A record that does not decode is
-/// left out.
+/// The package `name`, as the context has loaded it.
+fn resolved(ctx: &Context, name: &str) -> Result<LoadedPackage> {
+    packages(ctx)
+        .and_then(|loaded| loaded.get(name))
+        .map_or_else(
+            || input_err_noloc!("package `{name}` does not resolve"),
+            |package| Ok(package.clone()),
+        )
+}
+
+/// Each struct, trait, and function `package` declares as an op in a new
+/// module named `name`, each kind in package order. A record that does not
+/// decode is left out.
+///
+/// The records are read from the package itself: a view would note each
+/// that does not decode against whatever loads the package.
 ///
 /// # Errors
 ///
-/// A struct declaration that does not import.
-fn import_structs(
+/// A declaration that does not import.
+fn import_package(
     ctx: &mut Context,
     name: &str,
     package: &PackageDeclarations,
-) -> Result<HashMap<String, StructDeclOp>> {
-    let block = ModuleOp::new(ctx, Identifier::try_from(name)?).get_body(ctx, 0);
+) -> Result<PackageOps> {
+    let module = ModuleOp::new(ctx, Identifier::try_from(name)?);
+    let block = module.get_body(ctx, 0);
     let mut legalizer = Legaliser::default();
     let mut structs = HashMap::new();
     for declaration in package
@@ -304,7 +711,63 @@ fn import_structs(
         structure.get_operation().insert_at_back(block, ctx);
         structs.insert(declaration.name.clone(), structure);
     }
-    Ok(structs)
+    let mut traits = HashMap::new();
+    for declaration in package
+        .traits()
+        .filter_map(|name| package.trait_declaration(name))
+    {
+        let op = import_trait(ctx, &mut legalizer, declaration)?;
+        op.get_operation().insert_at_back(block, ctx);
+        traits.insert(declaration.name.clone(), op);
+    }
+    let ops = PackageOps {
+        module,
+        legalizer: Mutex::new(legalizer),
+        structs,
+        traits,
+        functions: FunctionTable::default(),
+    };
+    for declaration in (0..package.body_count()).filter_map(|at| package.function_at(at)) {
+        ops.declare(ctx, declaration)?;
+    }
+    Ok(ops)
+}
+
+/// A function op, and what a call of it reads once something asks.
+struct DeclaredFunction {
+    op: Ptr<Operation>,
+    callee: OnceLock<Option<Callee>>,
+}
+
+impl DeclaredFunction {
+    const fn new(op: Ptr<Operation>) -> Self {
+        Self {
+            op,
+            callee: OnceLock::new(),
+        }
+    }
+
+    /// The function as a call of it reads it, a `kgen.func` by its source
+    /// declaration.
+    fn callee(&self, ctx: &Context) -> Result<Option<&Callee>> {
+        if let Some(callee) = self.callee.get() {
+            return Ok(callee.as_ref());
+        }
+        let carried = Signature::of(ctx, self.op)?;
+        let signature = match Operation::get_op::<FuncOp>(self.op, ctx) {
+            Some(func) => func.declared(ctx),
+            None => Some(carried.func_type_generator),
+        };
+        let params = ExportContext::default();
+        let declaration = export_function_declaration(ctx, &params, self.op, &carried)?;
+        let read = signature
+            .zip(declaration)
+            .map(|(signature, declaration)| Callee {
+                signature,
+                declaration,
+            });
+        Ok(self.callee.get_or_init(|| read).as_ref())
+    }
 }
 
 /// The packages a context has loaded, by name.
@@ -317,6 +780,34 @@ struct LoadedPackage {
     /// The view its declarations are read through, which notes each record
     /// reached that does not decode.
     view: ImportedDeclarations,
-    /// Each struct it declares, by its symbol.
-    structs: Arc<HashMap<String, StructDeclOp>>,
+    ops: Arc<PackageOps>,
+}
+
+/// What a package declares, each as an op of its one module, by symbol.
+struct PackageOps {
+    module: ModuleOp,
+    /// What names the ops apart, for one declared after the load.
+    legalizer: Mutex<Legaliser>,
+    structs: HashMap<String, StructDeclOp>,
+    traits: HashMap<String, TraitDeclOp>,
+    functions: FunctionTable,
+}
+
+impl PackageOps {
+    /// Declare the function `declaration` at the module's end, unless it is
+    /// declared.
+    fn declare(&self, ctx: &mut Context, declaration: &FunctionDeclaration) -> Result<()> {
+        if self.functions.op(&declaration.lowered_name).is_some() {
+            return Ok(());
+        }
+        let (signature, extra) = import_declaration(ctx, declaration)?;
+        let symbol = self
+            .legalizer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .legalise(&declaration.lowered_name);
+        let op = declare_function(ctx, symbol, &signature, extra)?;
+        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
+        self.functions.insert(ctx, op)
+    }
 }

@@ -40,6 +40,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
@@ -62,6 +63,7 @@ use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp};
 use crate::mojito::slot::{PayloadUseMode, RefMakeOp, VarDeclareOp, VarStoreAttr, VarUseAttr};
 use crate::place::UseMode;
 use crate::rewriter::{nested_ops, region_blocks};
+use crate::transforms::callees::deinit_receiver;
 
 /// The edits copy elision makes to one body, in the order it decided
 /// them.
@@ -526,31 +528,31 @@ impl Reading<'_> {
     fn call_places(&self, op: Ptr<Operation>) -> Result<(Option<VarId>, Vec<VarId>)> {
         let ctx = self.ctx;
         let body = self.body;
-        let declarations = self.declarations;
-        let consumed = match crate::transforms::callees::deinit_receiver(ctx, op, declarations) {
+        let module = body.reader.types.module();
+        let consumed = match deinit_receiver(ctx, op, module)? {
             Some(receiver) => body.addressed(receiver)?.map(|place| place.root),
             None => None,
         };
-        let read_receiver = |resolved: &str| {
-            declarations.function(resolved).is_some_and(|declaration| {
-                matches!(
-                    declaration.receiver_convention,
-                    None | Some(ArgConvention::Imm)
-                )
-            })
+        let read_receiver = |declaration: &FunctionDeclaration| {
+            matches!(
+                declaration.receiver_convention,
+                None | Some(ArgConvention::Imm)
+            )
+        };
+        let declaration = |symbol: Option<String>| {
+            symbol
+                .map(|symbol| module.declaration(ctx, &symbol))
+                .transpose()
+                .map(Option::flatten)
         };
         let addressed: Vec<Value> = if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let arguments = call.arguments(ctx);
-            let skip = call.callee(ctx).is_some_and(|callee| {
-                declarations
-                    .function(&callee.symbol)
-                    .is_some_and(passes_receiver)
-                    && !read_receiver(&callee.symbol)
-            });
+            let skip = declaration(call.callee(ctx).map(|callee| callee.symbol))?
+                .is_some_and(|callee| passes_receiver(callee) && !read_receiver(callee));
             arguments.into_iter().skip(usize::from(skip)).collect()
         } else if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
             let resolved = call.gap(ctx).and_then(|gap| name_of(&gap.resolved));
-            if resolved.is_some_and(|resolved| read_receiver(&resolved)) {
+            if declaration(resolved)?.is_some_and(read_receiver) {
                 op.deref(ctx).operands().next().into_iter().collect()
             } else {
                 Vec::new()

@@ -559,7 +559,7 @@ impl OpReader<'_> {
             accesses.push((place, access, span.clone()));
         }
         loans.accesses = accesses;
-        if let Some(receiver) = deinit_receiver(ctx, op, self.body.reader.types.declarations())
+        if let Some(receiver) = deinit_receiver(ctx, op, self.body.reader.types.module())?
             && let Some(place) = self.body.addressed(receiver)?
             && place.path.is_empty()
         {

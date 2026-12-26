@@ -4,10 +4,15 @@
 
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::Ty;
+
 use super::*;
 use crate::kgen::call::tests::first;
+use crate::kgen::module::KgenModule;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
+use crate::value::GetWitness;
 
 /// Each declaration crosses back into the op it was read from: a parent,
 /// overloads sharing a name, a default value, an optional parameter whose
@@ -47,4 +52,43 @@ fn a_requirement_is_a_method_named_by_its_dispatch_symbol() {
         3,
         "the receiver and two parameters"
     );
+}
+
+/// A witness's signature is that of the requirement its trait lists, of one
+/// a parent lists, or of a compiler-known lifecycle trait's that no op
+/// declares; a requirement none of them lists has none.
+#[test]
+fn a_witness_finds_its_requirement_through_the_parents() {
+    let (mut ctx, module) = verifier_case("lit/trait_decl");
+    let get = first::<FnOp>(&ctx, module.get_operation()).unwrap();
+    let get = Signature::of(&ctx, get).unwrap();
+    let child = TraitDeclaration {
+        name: "V".to_string(),
+        param_decls: vec![TraitDeclaration::self_binder("V")],
+        refines: vec!["U".to_string(), "T".to_string()],
+        requirements: Vec::new(),
+    };
+    let op = import_trait(&mut ctx, &mut Legaliser::default(), &child).unwrap();
+    assert!(op.requirement(&ctx, &get.symbol).is_none());
+    op.get_operation()
+        .insert_at_back(module.get_body(&ctx, 0), &ctx);
+
+    let symbols = KgenModule::of(&ctx, module).unwrap();
+    let signature = |trait_name: &str, requirement: &str| {
+        let witness = GetWitness {
+            ty: Ty::bool(),
+            trait_name: trait_name.to_string(),
+            requirement: SymbolRef::new(requirement),
+        };
+        symbols.witness_signature(&ctx, &witness).unwrap()
+    };
+    for trait_name in ["T", "V"] {
+        assert_eq!(
+            signature(trait_name, &get.symbol),
+            Some(get.func_type_generator)
+        );
+    }
+    let copy = TraitDeclaration::lifecycle("Copyable").unwrap();
+    assert!(signature("V", &copy.requirements[0].dispatch).is_some());
+    assert_eq!(signature("U", &get.symbol), None);
 }

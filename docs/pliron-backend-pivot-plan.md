@@ -1242,7 +1242,7 @@ package's checked syntax.
 | W6.1 | R3538 (landed 2026-12-26) | A pass reads a Pliron type by building a whole `Ty` from it. Landed as `types::{dyn_cast, isa}`, upstream's `dyn_cast<T>` and `isa<T>`, which borrow the type and replace `read`, which copied it, and every downcast of a borrowed type in `mojito-dialect` and `mojito-native`. `passed_by_address` and `passes_address_at` answer from the operand's handle. Contrary to the entry: `callees.rs` exported a type at one place, through `TrivialTypes::export`, and its two other exports read declarations (R3541); a parameter or an origin needs no view, since its key's `get` borrows it already; and `types.rs` keeps `export_pair`, which asks for four verifiers rules that still take a `Ty` (R3553). | The bundled library's package is unchanged but for its build hash. The counts are below. | none |
 | W6.2 | R3539 (landed 2026-12-26) | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. Landed as a move with no rule changed. `mojito-emit` took `origin_loans`, `call_shape`, `call_defaults`, and `collectors`, the last as `collector_rules`, since the emitter has a `collectors` that builds the ops. `mojito-dialect` took the rest under their own names, but for `fold`, now `fold::rules`, and `effects` and `location`, which joined the modules of those names. `VarId` and `SHADOW_SLOT_TAG` are in `mojito_common::slot`, so the dialects no longer reach `mojito-hir`. Contrary to the entry: `list_displays.rs` reads five functions of `collectors`, not four, and they are `mojito_dialect::variadic_list`. `replace_abstract_self` is in `instantiation`. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
 | W6.3 | R3540 (landed 2026-12-26) | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. Landed as `kgen::module::KgenModule`, upstream's `KGENModule`, whose `lookup_struct` finds a struct's op in the program's module or in that of the package it links: `load_package` imports the package's structs as ops into a module of their own. A lifecycle member and a struct's parameters are read from the op (`StructDeclOp::{member, param_decls}`), and the passes that need a whole declaration export that one op. Contrary to the entry: the table's main source was `export_declarations`, not `export_type_declarations`; 51 files named it, not 34; and no pass looks an alias up by name. The rules that classify a type stay on the table, in methods of `Declarations` no entry named, which is W6.8a. | No file under `transforms/` looks a struct or a field up in `Declarations` itself. What was measured is below. | W6.1, W6.2 |
-| W6.4 | R3541 | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. | No file under `transforms/` looks one up in `Declarations` itself. | W6.3 |
+| W6.4 | R3541 (landed 2026-12-26) | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. Landed as more lookups of `KgenModule`: `lookup_trait` and `lookup_function` find the op, `callee` reads a function's declaration once, and `witness` and `witness_signature` read a conformance table and a trait's requirement. `load_package` imports a package's traits and functions as ops beside its structs. Contrary to the entry: a program's function is a `kgen.generator` or a `kgen.extern_generator`, and a `lit.fn` is a trait's requirement alone; and the `symbol_table` module looks nothing up. | No file under `transforms/` looks one up in `Declarations` itself. What was measured is below. | W6.3 |
 | W6.5 | R3542 | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. | Each operator folds alike in both forms over the operators the corpus's modules hold, and no pass folds through an export. | W6.1 |
 | W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5 |
 | W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2, W6.5 |
@@ -1414,6 +1414,27 @@ package's checked syntax.
     byte-identical, as is the output of 779 fixtures of `assets/ok`,
     `ownership_ok`, and `ownership_error`. The bundled library's package
     differs only in its build hash.
+- What R3541 (W6.4) found, on 2026-12-26:
+  - The bundled package declares 40 traits and 2,260 functions, and all of
+    them are imported when a context loads it, for the reason R3540 gives. A
+    function's declaration is exported from its op once, when something first
+    asks for it.
+  - `assets/ok/hello_world.mojo` in a release build, warm, takes 270 ms and
+    81 MB, where it took 260 ms and 63 MB. Reading each declaration on first
+    lookup is R3622 (W10.6).
+  - A `_REMOVED_ARG` clone of a package's function is no record of the
+    package, since a finish makes it later. It is declared where a body
+    calling it enters a context: a clone of a finished body, a materialized
+    callee, and the text `mojito opt` reads. A lookup of one the context was
+    not told of is an error naming it, and no fixture reaches that error.
+  - A rule that still takes `Declarations` keeps its own lookup until its
+    entry in `waist-w6b`, so `remove-unused-params` still adds each clone it
+    makes to the table for them. The emitter reads a requirement from the
+    table too, since a package unit is emitted with no module.
+  - The run output of 2,369 fixtures (`assets/ok`, `ownership_ok`,
+    `ownership_error`, and `runtime_error`) is byte-identical, as is the
+    emitted module of 170 of `assets/ok`, 60 of them in a debug build. The
+    bundled library's package differs only in its build hash.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

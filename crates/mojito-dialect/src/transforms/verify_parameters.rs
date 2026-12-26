@@ -53,7 +53,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use mojito_checked::declaration::{
     AssociatedParameter, FunctionDeclaration, StructDeclaration, TraitDeclaration,
 };
-use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::is_inflated_function_name;
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
@@ -69,10 +68,11 @@ use crate::export::{body_removals, export_declarations, export_function_declarat
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::verify_symbol_uses;
-use crate::kgen::module::struct_decls;
+use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::{export_meta, export_param};
 use crate::lit::structs::export_struct;
+use crate::lit::traits::export_trait;
 use crate::lit::var::VarDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::parameter_rules::method_owner_params;
@@ -136,10 +136,11 @@ pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
             declaration(&name, verify_struct(ctx, &structure, types))?;
         }
     }
-    for declared in &types.declarations().traits {
-        declaration(&declared.name, verify_trait(ctx, declared, types))?;
+    for (name, declared) in trait_decls(ctx, module)? {
+        let declared = export_trait(ctx, types.params(), declared)?;
+        declaration(&name, verify_trait(ctx, &declared, types))?;
     }
-    let callees = &Callees::of_module(ctx, module)?;
+    let callees = &Callees::of(types.module());
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if !Operation::is_op::<GeneratorOp>(op, ctx) {
             continue;
@@ -172,9 +173,9 @@ type Scope = HashMap<ParamId, MetaTy>;
 /// The parameters each use in the function `name` may name: its own and
 /// its regions', each declaration's it is nested in, and those of the
 /// struct whose method the outermost one is.
-fn function_scope(name: &str, declarations: &Declarations) -> Scope {
+fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Scope> {
     let mut scope = Scope::new();
-    let mut link = declarations.function(name);
+    let mut link = types.module().declaration(ctx, name)?;
     while let Some(declaration) = link {
         scope.extend(binders(
             declaration
@@ -185,10 +186,12 @@ fn function_scope(name: &str, declarations: &Declarations) -> Scope {
         link = declaration
             .enclosing
             .as_deref()
-            .and_then(|enclosing| declarations.function(enclosing));
+            .map(|enclosing| types.module().declaration(ctx, enclosing))
+            .transpose()?
+            .flatten();
     }
-    scope.extend(binders(method_owner_params(name, declarations)));
-    scope
+    scope.extend(binders(method_owner_params(name, types.declarations())));
+    Ok(scope)
 }
 
 /// Each of `decls` by its identity, with the type it is declared with.
@@ -364,7 +367,7 @@ impl GeneratorVerifier<'_> {
         op: Ptr<Operation>,
         declaration: Option<&FunctionDeclaration>,
     ) -> Result<()> {
-        let scope = function_scope(self.symbol, self.types.declarations());
+        let scope = function_scope(self.ctx, self.symbol, self.types)?;
         if let Some(declaration) = declaration {
             self.held(op, self.uses(&scope).function_signature(declaration))?;
         }
@@ -413,7 +416,7 @@ impl GeneratorVerifier<'_> {
         }
         let Some(looped) = Operation::get_op::<ComptimeForOp>(op, ctx) else {
             for part in attribute_parts(ctx, params, op)? {
-                self.held(op, self.part(op, &part, scope))?;
+                self.attribute(op, &part, scope)?;
             }
             return self.regions(op, scope, seen);
         };
@@ -422,7 +425,7 @@ impl GeneratorVerifier<'_> {
         let mut inner = scope.clone();
         inner.extend([loop_binder(ctx, params, looped)?]);
         for part in attribute_parts(ctx, params, op)? {
-            self.held(op, self.part(op, &part, &inner))?;
+            self.attribute(op, &part, &inner)?;
         }
         self.regions(op, &inner, &mut HashSet::new())
     }
@@ -442,12 +445,24 @@ impl GeneratorVerifier<'_> {
         self.held(op, self.uses(scope).ty(&ty))
     }
 
-    /// The uses in `part`, one of the attributes of `op`.
+    /// Verify `part`, one of the attributes of `op`.
     ///
     /// A call's contract restates its callee's parameters as the callee
     /// declares them, so their types name the callee's and its struct's,
     /// which the call's own arguments bind.
-    fn part(&self, op: Ptr<Operation>, part: &AttrPart, scope: &Scope) -> Held {
+    fn attribute(&self, op: Ptr<Operation>, part: &AttrPart, scope: &Scope) -> Result<()> {
+        let callee = if matches!(part, AttrPart::ParamDecls(_)) {
+            call_target(self.ctx, op)
+                .map(|callee| function_scope(self.ctx, &callee, self.types))
+                .transpose()?
+        } else {
+            None
+        };
+        self.held(op, self.part(part, callee.as_ref().unwrap_or(scope)))
+    }
+
+    /// The uses in `part`, an attribute under `scope`.
+    fn part(&self, part: &AttrPart, scope: &Scope) -> Held {
         let mut uses = self.uses(scope);
         match part {
             AttrPart::Symbol(_) => Ok(()),
@@ -472,12 +487,7 @@ impl GeneratorVerifier<'_> {
                 .iter()
                 .filter_map(|argument| argument.expr.as_ref())
                 .try_for_each(|value| uses.expression(value)),
-            AttrPart::ParamDecls(decls) => {
-                let callee = call_target(self.ctx, op)
-                    .map(|callee| function_scope(&callee, self.types.declarations()));
-                self.uses(callee.as_ref().unwrap_or(scope))
-                    .param_decls(decls, |_| Ok(()))
-            }
+            AttrPart::ParamDecls(decls) => uses.param_decls(decls, |_| Ok(())),
             AttrPart::Witness(witness) => uses.ty(&witness.ty),
         }
     }

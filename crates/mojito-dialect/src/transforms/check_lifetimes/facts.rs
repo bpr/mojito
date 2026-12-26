@@ -667,7 +667,7 @@ impl<'a> Body<'a> {
             let (root, path) = self.place_keys(reference)?;
             return Ok(path.is_empty().then_some(root).into_iter().collect());
         }
-        if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations())
+        if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.module())?
             && let Some(place) = self.addressed(receiver)?
             && place.path.is_empty()
         {
@@ -690,7 +690,7 @@ impl<'a> Body<'a> {
         if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
             return Ok(mark.place(ctx).map(|place| (reference(), place)));
         }
-        let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations()) else {
+        let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.module())? else {
             return Ok(None);
         };
         if self.addressed(receiver)?.is_none() {
@@ -945,7 +945,7 @@ impl<'a> Body<'a> {
             if destroy.place(ctx).is_some() || self.checks {
                 self.destroyed(destroy.get_operand(ctx), &mut facts)?;
             }
-        } else if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations())
+        } else if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.module())?
             && let Some(make) = receiver
                 .defining_op()
                 .and_then(|make| Operation::get_op::<RefMakeOp>(make, ctx))

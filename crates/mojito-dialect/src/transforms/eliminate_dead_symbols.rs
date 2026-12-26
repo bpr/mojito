@@ -28,7 +28,6 @@ use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
-use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
 
 use super::callees::function_ops;
@@ -58,7 +57,6 @@ pub const PASS_NAME: &str = "eliminate-dead-symbols";
 #[derive(Debug, Default, Clone)]
 pub struct EliminateDeadSymbolsPass {
     exports: Vec<String>,
-    imported: Option<ImportedDeclarations>,
 }
 
 impl EliminateDeadSymbolsPass {
@@ -66,17 +64,6 @@ impl EliminateDeadSymbolsPass {
     pub fn new(exports: &[String]) -> Self {
         Self {
             exports: exports.to_vec(),
-            imported: None,
-        }
-    }
-
-    /// The pass over a module of `kgen.generator`s exporting `exports`, the
-    /// package it links declared by `imported`. A program importing bodies
-    /// the walk cannot see keeps every live struct's lifecycle members.
-    pub fn linking(exports: &[String], imported: ImportedDeclarations) -> Self {
-        Self {
-            exports: exports.to_vec(),
-            imported: Some(imported),
         }
     }
 }
@@ -99,8 +86,7 @@ impl Pass for EliminateDeadSymbolsPass {
             );
         };
         if has_generators(ctx, module) {
-            let erased =
-                eliminate_dead_generators(ctx, module, &self.exports, self.imported.as_ref())?;
+            let erased = eliminate_dead_generators(ctx, module, &self.exports)?;
             let mut result = PassResult::default();
             result.ir_changed = IRStatus::from(erased);
             return Ok(result);
@@ -192,9 +178,8 @@ fn eliminate_dead_generators(
     ctx: &mut Context,
     module: ModuleOp,
     exports: &[String],
-    imported: Option<&ImportedDeclarations>,
 ) -> Result<bool> {
-    let live = live_symbols(ctx, module, exports, imported)?;
+    let live = live_symbols(ctx, module, exports)?;
     let mut dead = HashSet::new();
     let mut erased = Vec::new();
     for (name, op) in function_ops(ctx, module)? {

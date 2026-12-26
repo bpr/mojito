@@ -155,7 +155,7 @@ pub(crate) fn name_constructors(
             .and_then(|ty| types.struct_member(ctx, &ty, "__moveinit__"));
         match named {
             Some(symbol) => {
-                let moved_by = lifecycle_member(ctx, types.declarations(), &symbol, &[])?;
+                let moved_by = lifecycle_member(ctx, types.module(), &symbol, &[])?;
                 set_constructor(ctx, op, Some(moved_by));
             }
             None => clear_constructor(ctx, op),
@@ -208,7 +208,7 @@ fn lower_drops(
         let Some(destructor) = named else {
             continue;
         };
-        let callee = lifecycle_member(ctx, types.declarations(), &destructor, &[])?;
+        let callee = lifecycle_member(ctx, types.module(), &destructor, &[])?;
         lower_drop(ctx, rewriter, drop, callee)?;
     }
     Ok(())
@@ -262,7 +262,7 @@ fn lower_destroys(
         };
         let destroy = match (reading, destructor) {
             (Some(reading), Some(destructor)) => Destroy::Call {
-                destructor: lifecycle_member(ctx, declarations, destructor, &[])?,
+                destructor: lifecycle_member(ctx, types.module(), destructor, &[])?,
                 reading,
             },
             _ => Destroy::Nothing,
@@ -298,7 +298,6 @@ fn lower_copies_and_moves(
     types: &TrivialTypes,
     naming: Naming,
 ) -> Result<bool> {
-    let declarations = types.declarations();
     let mut named = Vec::new();
     for op in ordered_ops(ctx, function) {
         let name = if Operation::is_op::<ValueCopyOp>(op, ctx) {
@@ -319,14 +318,11 @@ fn lower_copies_and_moves(
         let Some(constructor) = constructor else {
             continue;
         };
-        let arguments = rewriter.adaptor.ty(ctx, value).and_then(|ty| {
-            constructor_call_arguments(
-                &constructor,
-                &|symbol| declarations.function(symbol),
-                &ty,
-                true,
-            )
-        });
+        let declaration = types.module().declaration(ctx, &constructor)?;
+        let arguments = rewriter
+            .adaptor
+            .ty(ctx, value)
+            .and_then(|ty| constructor_call_arguments(&constructor, &|_| declaration, &ty, true));
         let Some(arguments) = arguments else {
             if naming == Naming::Carried {
                 continue;
@@ -337,7 +333,7 @@ fn lower_copies_and_moves(
                 Operation::get_opid(op, ctx)
             );
         };
-        let callee = lifecycle_member(ctx, declarations, &constructor, &arguments)?;
+        let callee = lifecycle_member(ctx, types.module(), &constructor, &arguments)?;
         let site = match Operation::get_op::<ValueCopyOp>(op, ctx) {
             Some(copy) => Named::Copy(copy, copy_source(ctx, rewriter, copy)),
             None => match Operation::get_op::<ValueMoveOp>(op, ctx) {

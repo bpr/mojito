@@ -1670,3 +1670,99 @@ fn a_package_loaded_twice_keeps_its_struct_ops() {
         .insert_at_back(module.get_body(&ctx, 0), &ctx);
     assert_eq!(lookup(&ctx).unwrap().get_operation(), own.get_operation());
 }
+
+/// A linked function and trait are found as ops: a module's own hides the
+/// package's of the same name, and loading the package again keeps the ops.
+#[test]
+fn a_linked_function_and_trait_are_found_as_ops() {
+    use mojito::dialect::kgen::decl::import_declaration;
+    use mojito::dialect::kgen::module::{KgenModule, load_package};
+    use mojito::dialect::kgen::ops::{ExternGeneratorOp, GeneratorOp};
+    use mojito::dialect::lit::traits::import_trait;
+    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+    use mojito::dialect::pliron::identifier::Legaliser;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::Operation;
+
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .expect("hello_world compiles");
+    let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
+    let symbols = |ctx: &_| KgenModule::of(ctx, module).unwrap();
+    let main = symbols(&ctx).lookup_function("main").unwrap().unwrap();
+    assert!(Operation::is_op::<GeneratorOp>(main, &ctx));
+
+    let imported = compiled.declarations().imported.clone().unwrap();
+    let package = imported.package();
+    let function = package.function_at(0).unwrap();
+    let declaration = package
+        .trait_declaration(package.traits().next().unwrap())
+        .unwrap();
+    let found = |ctx: &_| {
+        let symbols = symbols(ctx);
+        let function = symbols.lookup_function(&function.lowered_name).unwrap();
+        let declared = symbols.lookup_trait(&declaration.name).unwrap();
+        (function.unwrap(), declared.unwrap().get_operation())
+    };
+    let first = found(&ctx);
+    assert!(Operation::is_op::<ExternGeneratorOp>(first.0, &ctx));
+    assert_eq!(
+        symbols(&ctx)
+            .declaration(&ctx, &function.lowered_name)
+            .unwrap()
+            .unwrap()
+            .param_names,
+        function.param_names
+    );
+    let again = mojito::declarations::Declarations::of_package(package.clone());
+    load_package(&mut ctx, STD_PACKAGE, again.imported.unwrap()).unwrap();
+    assert_eq!(found(&ctx), first);
+    assert_eq!(symbols(&ctx).lookup_function("no_such").unwrap(), None);
+    assert!(symbols(&ctx).lookup_trait("NoSuch").unwrap().is_none());
+
+    let legalizer = &mut Legaliser::default();
+    let own = import_trait(&mut ctx, legalizer, declaration).unwrap();
+    let (signature, _) = import_declaration(&mut ctx, function).unwrap();
+    let symbol = legalizer.legalise(&function.lowered_name);
+    let hiding = ExternGeneratorOp::new(&mut ctx, symbol, &signature).unwrap();
+    let own = (hiding.get_operation(), own.get_operation());
+    for op in [own.0, own.1] {
+        op.insert_at_back(module.get_body(&ctx, 0), &ctx);
+    }
+    assert_eq!(found(&ctx), own);
+}
+
+/// A clone a body's finish registers with its package is found once the
+/// context declares it, by a table built before too; until then a lookup is
+/// an error naming it, not a miss.
+#[test]
+fn a_package_clone_is_found_once_it_is_declared() {
+    use mojito::dialect::kgen::module::{KgenModule, declare_package_function};
+    use mojito::dialect::pliron::printable::Printable;
+
+    const CLONE: &str = "registered_by_a_test_REMOVED_ARG";
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .expect("hello_world compiles");
+    let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
+    let symbols = KgenModule::of(&ctx, module).unwrap();
+    assert_eq!(symbols.lookup_function(CLONE).unwrap(), None);
+
+    let imported = compiled.declarations().imported.clone().unwrap();
+    let mut clone = imported.package().function_at(0).unwrap().clone();
+    clone.lowered_name = CLONE.to_string();
+    imported.package().register_clone(clone.clone());
+    let message = symbols
+        .lookup_function(CLONE)
+        .expect_err("no op stands for the clone")
+        .disp(&ctx)
+        .to_string();
+    assert!(message.contains(CLONE), "{message}");
+
+    declare_package_function(&mut ctx, STD_PACKAGE, &clone).unwrap();
+    let found = symbols.lookup_function(CLONE).unwrap();
+    assert!(found.is_some());
+    declare_package_function(&mut ctx, STD_PACKAGE, &clone).unwrap();
+    let again = KgenModule::of(&ctx, module).unwrap();
+    assert_eq!(again.lookup_function(CLONE).unwrap(), found);
+}

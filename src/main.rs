@@ -1065,6 +1065,10 @@ fn load_linked_package(
         load_package(ctx, mojito::dialect::import::STD_PACKAGE, imported)
             .map_err(|e| e.disp(ctx).to_string())?;
     }
+    package
+        .bodies
+        .declare_called_clones(ctx, module.get_operation())
+        .map_err(|e| e.disp(ctx).to_string())?;
     Ok(Some(package))
 }
 

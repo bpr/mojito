@@ -111,6 +111,23 @@ impl TraitDeclOp {
             .map(|attr| attr.0.clone())
     }
 
+    /// The requirement the declaration itself lists under the dispatch
+    /// symbol `dispatch`, not one a parent does.
+    pub fn requirement(&self, ctx: &Context, dispatch: &str) -> Option<FnOp> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<FnOp>(op, ctx))
+            .find(|requirement| {
+                requirement
+                    .get_operation()
+                    .deref(ctx)
+                    .attributes
+                    .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
+                    .is_some_and(|symbol| symbol.as_str() == dispatch)
+            })
+    }
+
     /// The `!kgen.generator` over `kgen.none` of its parameters.
     fn params(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
         self.get_operation()
@@ -353,7 +370,7 @@ pub fn export_trait(
 /// The function declaration whose signature stands for `requirement`: a
 /// method, its dispatch symbol its name, with none of the facts a
 /// requirement does not keep.
-pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclaration {
+pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclaration {
     let mut declaration = FunctionDeclaration {
         lowered_name: requirement.dispatch.clone(),
         param_names: requirement.param_names.clone(),

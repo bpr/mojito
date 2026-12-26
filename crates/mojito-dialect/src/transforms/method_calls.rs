@@ -55,6 +55,7 @@ use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
     CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr, RaiseEdgeInterface,
 };
+use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::OptionalName;
 use crate::mojito::call::{
@@ -65,7 +66,6 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, operands, ops_after, replace_results, results};
-use crate::transforms::callees::witness_signature;
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
 use crate::types::{ExportContext, export_type, import_type};
 use crate::value::GetWitness;
@@ -235,13 +235,11 @@ pub fn call_witness(
     ctx: &mut Context,
     call: CallMethodOp,
     witness: &GetWitness,
-    declarations: &Declarations,
+    symbols: &KgenModule,
 ) -> Result<()> {
     let op = call.get_operation();
-    let (Some(gap), Some(signature)) = (
-        call.gap(ctx),
-        witness_signature(ctx, declarations, witness)?,
-    ) else {
+    let (Some(gap), Some(signature)) = (call.gap(ctx), symbols.witness_signature(ctx, witness)?)
+    else {
         return input_err_noloc!(
             "`{}` declares no `{}` for a call through it",
             witness.trait_name,
@@ -271,7 +269,7 @@ pub fn call_witness(
     Ok(())
 }
 
-/// The declaration of the method the `mojito.call_method` `call` names,
+/// The method the `mojito.call_method` `call` names,
 /// when it names a declared method taking its receiver and is not a
 /// `def(...)` bound's `__call__`: a call [`call_resolved_method`] makes
 /// direct.
@@ -283,8 +281,8 @@ pub fn directly_called_method<'d>(
     ctx: &Context,
     params: &ExportContext,
     call: CallMethodOp,
-    declarations: &'d Declarations,
-) -> Result<Option<&'d FunctionDeclaration>> {
+    symbols: &'d KgenModule,
+) -> Result<Option<&'d Callee>> {
     let Some(gap) = call.gap(ctx) else {
         return Ok(None);
     };
@@ -301,9 +299,9 @@ pub fn directly_called_method<'d>(
     {
         return Ok(None);
     }
-    Ok(declarations
-        .function(callee)
-        .filter(|declaration| passes_receiver(declaration)))
+    Ok(symbols
+        .callee(ctx, callee)?
+        .filter(|callee| passes_receiver(&callee.declaration)))
 }
 
 /// Put `made`, a call standing for the call `op`, in its place: its results

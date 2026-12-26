@@ -90,6 +90,7 @@ use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
+use mojito_dialect::lit::traits::requirement_declaration;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
@@ -106,7 +107,6 @@ use mojito_dialect::place::{
 };
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
-use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_dialect::value::{Const, GetWitness};
 use mojito_hir::hir::HirExpr;
@@ -831,11 +831,16 @@ impl Emitter<'_> {
         witness: &GetWitness,
         gap: CallParamAttr,
     ) -> Result<CallTarget, EmitError> {
-        let Some(signature) = witness_signature(ctx, self.declarations, witness)
-            .map_err(|error| self.failed(&error))?
+        let Some(requirement) = self
+            .declarations
+            .witness_requirement(&witness.trait_name, &witness.requirement)
         else {
             return self.refuse("method.witness");
         };
+        let signature = import_declaration(ctx, &requirement_declaration(requirement))
+            .map_err(|error| self.failed(&error))?
+            .0
+            .func_type_generator;
         let witness = GetWitnessAttr {
             type_value: import_type(ctx, &witness.ty).map_err(|error| self.failed(&error))?,
             trait_symbol: witness.trait_name.clone(),

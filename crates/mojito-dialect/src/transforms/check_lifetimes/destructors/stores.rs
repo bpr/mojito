@@ -175,7 +175,7 @@ impl Stores<'_> {
         let ctx = self.ctx;
         let body = self.body;
         let slots = body.slots;
-        let signature = body.reader.types.declarations().signature(&slots.symbol);
+        let signature = body.reader.types.module().signature(ctx, &slots.symbol)?;
         let mut candidates = HashMap::new();
         for op in ordered_ops(ctx, function) {
             if !Operation::is_op::<RefStoreOp>(op, ctx) {

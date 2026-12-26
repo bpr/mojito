@@ -62,7 +62,6 @@ use crate::pack_deaths::{PackDeath, pack_deaths};
 use crate::place::{Place, UseMode, consumed_place_handle};
 use crate::rewriter::{PatternRewriter, named_values, operands};
 use crate::slots::owned_pack_slot;
-use crate::transforms::callees::declared_signature;
 use crate::transforms::lifecycle_calls::{lower_destroy_death, lower_drop};
 use crate::transforms::lower_lit_ops::erase_dead_steps;
 use crate::transforms::trivial_types::TrivialTypes;
@@ -129,12 +128,11 @@ fn name_destructor(
     op: Ptr<Operation>,
     ty: Option<&Ty>,
 ) -> Result<Option<FuncSymbolAttr>> {
-    let declarations = types.declarations();
     let Some(symbol) = ty.and_then(|ty| types.struct_member(ctx, ty, "__deinit__")) else {
         clear_destructor(ctx, op);
         return Ok(None);
     };
-    let Some(signature) = declared_signature(ctx, declarations, &symbol)? else {
+    let Some(signature) = types.module().function_type(ctx, &symbol)? else {
         return input_err_noloc!("a death names `{symbol}`, which no declaration declares");
     };
     let member = FuncSymbolAttr {
@@ -152,9 +150,9 @@ fn name_destructor(
 fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialTypes) -> Result<()> {
     let declarations = types.declarations();
     let slots = Slots::of(ctx, function)?;
-    let owned_pack = declarations
-        .signature(&slots.symbol)
-        .declaration()
+    let owned_pack = types
+        .module()
+        .declaration(ctx, &slots.symbol)?
         .and_then(owned_pack_slot);
     let runs_no_code = |ty: &Ty| declarations.drop_runs_no_code(ty);
     let mut refined = Vec::new();

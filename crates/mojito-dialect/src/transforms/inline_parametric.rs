@@ -116,7 +116,6 @@ use crate::rewriter::{
 use crate::splice::scoped_declaration;
 use crate::transforms::callees::{
     Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
-    declared_signature,
 };
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
@@ -131,7 +130,6 @@ use crate::transforms::method_calls::{
 };
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
-use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, export_ty_args, export_type};
 use crate::value::Reg;
 
@@ -279,7 +277,6 @@ struct Walk<'a> {
     module: ModuleOp,
     graph: ProgramGraph,
     params: ExportContext,
-    types: TrivialTypes,
     callees: Callees,
     /// The count of each rewritten function's registers, by row: every
     /// register its splices made, even one they dropped.
@@ -303,13 +300,11 @@ impl<'a> Walk<'a> {
     ) -> Result<Self> {
         let params = ExportContext::default();
         let graph = ProgramGraph::build(ctx, module, &params, read, follows)?;
-        let types = TrivialTypes::of_module(ctx, module, graph.declarations.clone())?;
-        let callees = Callees::of_module(ctx, module)?;
+        let callees = Callees::of(graph.types.module());
         Ok(Self {
             module,
             graph,
             params,
-            types,
             callees,
             registers: HashMap::new(),
             fresh: HashMap::new(),
@@ -372,7 +367,7 @@ impl<'a> Walk<'a> {
             .collect();
         self.fresh_registers.insert(row, registers);
         self.fresh.insert(row, std::mem::take(&mut caller.records));
-        let Some(declaration) = self.graph.declarations.function(&name) else {
+        let Some(declaration) = self.graph.types.module().declaration(ctx, &name)? else {
             return input_err!(
                 function.deref(ctx).loc(),
                 "`{PASS_NAME}` splices into `{name}`, which no declaration declares"
@@ -384,7 +379,7 @@ impl<'a> Walk<'a> {
         let before: HashSet<Ptr<Operation>> = before.into_iter().collect();
         let mut destroy_indexes = HashSet::new();
         for op in nested_ops(ctx, function) {
-            if !before.contains(&op) && is_destroy_index(ctx, self.types.params(), op)? {
+            if !before.contains(&op) && is_destroy_index(ctx, self.graph.types.params(), op)? {
                 destroy_indexes.insert(op);
             }
         }
@@ -392,7 +387,7 @@ impl<'a> Walk<'a> {
             ctx,
             (&name, function),
             declaration,
-            (&self.callees, &self.types),
+            (&self.callees, &self.graph.types),
             &destroy_indexes,
         )?;
         // The record reads the program's own callees alone at the program
@@ -402,7 +397,7 @@ impl<'a> Walk<'a> {
         if matches!(self.package.caller(), SeamCaller::PackageBody { .. }) {
             callees.retain(|symbol| !self.graph.rows.contains_key(symbol));
             for symbol in &callees {
-                self.package.prepare(ctx, &self.graph.declarations, symbol);
+                self.package.prepare(ctx, &self.graph.types, symbol)?;
             }
         }
         record_lowered_callees(ctx, function, callees, &|symbol| {
@@ -417,7 +412,7 @@ impl<'a> Walk<'a> {
             })
         })?;
         self.call_resolved_methods(ctx, function, &mut next)?;
-        name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;
+        name_spliced_lifecycles(ctx, function, (&self.graph.types, &self.callees), &mut next)?;
         fold_inlined_scopes(ctx, function);
         if let Some(next) = next {
             self.registers.insert(row, next);
@@ -507,8 +502,9 @@ impl<'a> Walk<'a> {
         };
         let takes_receiver = self
             .graph
-            .declarations
-            .function(&symbol)
+            .types
+            .module()
+            .declaration(ctx, &symbol)?
             .is_some_and(passes_receiver);
         if !takes_receiver || self.readable(ctx, &symbol)?.is_none() {
             return Ok(None);
@@ -555,7 +551,7 @@ impl<'a> Walk<'a> {
         };
         let callee = self.callee_op(read);
         let callee_registers = self.callee_registers(ctx, read);
-        let declarations = &self.graph.declarations;
+        let declarations = self.graph.types.declarations();
         let Some(declaration) =
             scoped_declaration(declarations, caller.name, &caller.binders, &symbol)
         else {
@@ -573,7 +569,7 @@ impl<'a> Walk<'a> {
                         if inline_cost(
                             ctx,
                             callee,
-                            &self.types,
+                            &self.graph.types,
                             &self.callees,
                             self.records(read),
                         )? >= INLINE_SIZE_BOUND =>
@@ -615,7 +611,7 @@ impl<'a> Walk<'a> {
             (call, callee),
             (splicing, None),
             (caller.next, &mut None),
-            (&self.types, &self.callees),
+            (&self.graph.types, &self.callees),
         )?;
         Ok(scope.map(|scope| caller.spliced(scope)))
     }
@@ -641,7 +637,7 @@ impl<'a> Walk<'a> {
         ),
     ) -> Result<Option<Ptr<Operation>>> {
         let callee = self.callee_op(read);
-        let declarations = &self.graph.declarations;
+        let declarations = self.graph.types.declarations();
         let Some(instantiation) = Instantiation::new(
             declaration,
             owner,
@@ -656,7 +652,7 @@ impl<'a> Walk<'a> {
             ctx,
             (callee, template_registers),
             (&instantiation, declaration),
-            declarations,
+            &self.graph.types,
         )? {
             Instanced::Bound {
                 op,
@@ -690,7 +686,7 @@ impl<'a> Walk<'a> {
                 }),
             ),
             (caller.next, &mut None),
-            (&self.types, &self.callees),
+            (&self.graph.types, &self.callees),
         );
         Operation::erase(op, ctx);
         Ok(scope?.map(|scope| caller.spliced(scope)))
@@ -733,8 +729,8 @@ impl<'a> Walk<'a> {
         (op, callee): (Ptr<Operation>, Ptr<Operation>),
         symbol: &str,
     ) -> Result<CallBinding<'_>> {
-        let declarations = &self.graph.declarations;
-        let Some(declaration) = declarations.function(symbol) else {
+        let declarations = self.graph.types.declarations();
+        let Some(declaration) = self.graph.types.module().declaration(ctx, symbol)? else {
             return Ok(CallBinding::Kept);
         };
         let Some((applied, gap, operands, value)) =
@@ -754,7 +750,8 @@ impl<'a> Walk<'a> {
             OptionalType::Some(ty) => Some(export_type(ctx, &self.params, ty)?),
             OptionalType::Absent => None,
         };
-        let export = |value: pliron::value::Value| self.types.export(ctx, value.get_type(ctx));
+        let export =
+            |value: pliron::value::Value| self.graph.types.export(ctx, value.get_type(ctx));
         let receiver_operand = match operands.arguments.first() {
             Some(&first) if passes_receiver(declaration) => Some(export(first)?),
             _ => None,
@@ -814,11 +811,12 @@ impl<'a> Walk<'a> {
         }
         let Some(at) = self
             .package
-            .body(ctx, self.module, &self.graph.declarations, symbol)?
+            .body(ctx, self.module, &self.graph.types, symbol)?
         else {
             return Ok(None);
         };
-        self.callees.insert(ctx, self.package.callee(at).op)?;
+        let imported = self.package.callee(at).op;
+        self.graph.types.module().insert(ctx, imported)?;
         Ok(Some(Readable::Package(at)))
     }
 
@@ -855,10 +853,10 @@ impl<'a> Walk<'a> {
         function: Ptr<Operation>,
         next: &mut Option<u32>,
     ) -> Result<()> {
-        let declarations = &self.graph.declarations;
+        let symbols = self.graph.types.module();
         let constants = |_: &Context, _: Value| None;
         let mut rewriter = PatternRewriter::numbered_from(
-            FoldAdaptor::new(&self.types, &self.callees, &constants),
+            FoldAdaptor::new(&self.graph.types, &self.callees, &constants),
             *next,
         );
         let calls: Vec<CallMethodOp> = ordered_ops(ctx, function)
@@ -866,28 +864,21 @@ impl<'a> Walk<'a> {
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();
         for call in calls {
-            if let Some(witness) = method_call_witness(ctx, &self.params, call, declarations)? {
-                call_witness(ctx, call, &witness, declarations)?;
+            if let Some(witness) =
+                method_call_witness(ctx, &self.params, call, self.graph.types.declarations())?
+            {
+                call_witness(ctx, call, &witness, symbols)?;
                 continue;
             }
-            let Some((declaration, callee)) =
-                directly_called_method(ctx, &self.params, call, declarations)?
-                    .zip(call.gap(ctx).and_then(|gap| name_of(&gap.resolved)))
-            else {
+            let Some(callee) = directly_called_method(ctx, &self.params, call, symbols)? else {
                 continue;
-            };
-            let Some(signature) = declared_signature(ctx, declarations, &callee)? else {
-                return input_err!(
-                    call.get_operation().deref(ctx).loc(),
-                    "`{PASS_NAME}` calls `{callee}`, which no declaration types"
-                );
             };
             call_resolved_method(
                 ctx,
                 &mut rewriter,
                 &self.params,
-                (call, signature),
-                declaration,
+                (call, callee.signature),
+                &callee.declaration,
             )?;
         }
         *next = rewriter.next_register();

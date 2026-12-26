@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A pass finds a trait, a conformance's witness, and a function through
+  `KgenModule` too, as the ops that declare them (R3541). A loaded package's
+  traits and functions are ops in the context beside its structs, and a
+  `_REMOVED_ARG` clone made later joins them through
+  `kgen::module::declare_package_function`. `Callees::of_module` is
+  `Callees::of`, over a `KgenModule`, and `callees::{declared_signature,
+  witness_signature}` are methods of `KgenModule`. No behavior changes.
+
 - A pass finds a struct's `lit.struct_decl` op through `KgenModule`, upstream's
   `KGENModule`, where it searched a table of declarations rebuilt from the
   module (R3540). A loaded package's structs are ops in the context as well, so

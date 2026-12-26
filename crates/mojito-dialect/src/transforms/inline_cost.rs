@@ -679,7 +679,7 @@ impl<'a> Pricing<'a> {
                 }
                 // A package callee, which a generator's module holds no op
                 // for, is declared beside the program's own.
-                None => match self.types.declarations().function(&callee.symbol) {
+                None => match self.types.module().declaration(ctx, &callee.symbol)? {
                     Some(declaration) => {
                         owned_operand_positions(declaration, arguments.len(), spread)
                     }

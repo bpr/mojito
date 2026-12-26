@@ -9,19 +9,19 @@
 //! package's generator on its first use.
 
 use mojito_symbol::symbol::removed_argument_generator;
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::linked_list::ContainsLinkedList;
-use pliron::op::{Op, op_cast};
+use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed};
+use pliron::r#type::Typed;
 use pliron::value::Value;
 use pliron::{input_err, input_err_noloc};
 
@@ -31,89 +31,41 @@ use mojito_checked::declarations::Declarations;
 
 use crate::call_bindings::passes_receiver;
 use crate::call_order::{BottomUp, bottom_up};
-use crate::export::{export_declarations, export_function_declaration};
+use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::inline_cost::FreshSplice;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
-use crate::kgen::decl::import_declaration;
+use crate::kgen::module::{Callee, FunctionTable, KgenModule};
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
-use crate::lit::traits::requirement_declaration;
 use crate::mojito::call::{CallMethodOp, OptionalConvention};
 use crate::mojito::memory::passes_address_at;
 use crate::package::Removals;
 use crate::transforms::callee_reads::followed_callees;
+use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
-use crate::value::GetWitness;
 
-/// The analysis of a `builtin.module`, which reads a function's declaration
-/// when a pass first asks for it.
+/// The functions of a `builtin.module`, as a fold reads the callee of a
+/// call.
 ///
-/// A function of the module's imported package, which only a generator's
-/// module has, is not among them, nor is an undeclared one. The default names
-/// no function.
+/// They are the module's own, shared with its [`KgenModule`]: a function of
+/// the module's imported package, which only a generator's module has, is not
+/// among them, nor is an undeclared one. The default names no function.
 #[derive(Default)]
-pub struct Callees {
-    functions: HashMap<String, (Ptr<Operation>, OnceCell<Option<Callee>>)>,
-    params: ExportContext,
-}
-
-/// A function a call may name.
-pub struct Callee {
-    /// The `!kgen.generator` a call of it types its callee by.
-    pub signature: TypeHandle,
-    pub declaration: FunctionDeclaration,
-}
+pub struct Callees(Arc<FunctionTable>);
 
 impl Callees {
+    /// The functions `module` itself holds.
+    pub fn of(module: &KgenModule) -> Self {
+        Self(Arc::clone(module.functions()))
+    }
+
     /// The function `symbol` names.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not export.
     pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&Callee>> {
-        let Some((op, callee)) = self.functions.get(symbol) else {
-            return Ok(None);
-        };
-        if let Some(callee) = callee.get() {
-            return Ok(callee.as_ref());
-        }
-        let read = self.read(ctx, *op)?;
-        Ok(callee.get_or_init(|| read).as_ref())
-    }
-
-    /// Answer the function op `op` too, by the symbol it carries, unless a
-    /// function op already answers it: a package callee a pass added to the
-    /// module ([`PackageCallees::body`]).
-    ///
-    /// # Errors
-    ///
-    /// An op whose symbol does not read.
-    pub fn insert(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
-        let symbol = Signature::of(ctx, op)?.symbol;
-        self.functions
-            .entry(symbol)
-            .or_insert_with(|| (op, OnceCell::new()));
-        Ok(())
-    }
-
-    /// The analysis of `module`, each callee read on first use.
-    ///
-    /// # Errors
-    ///
-    /// A function op whose symbol does not read.
-    pub fn of_module(ctx: &Context, module: ModuleOp) -> Result<Self> {
-        Self::compute(module.get_operation(), ctx, &mut AnalysisManager::default())
-    }
-
-    fn read(&self, ctx: &Context, op: Ptr<Operation>) -> Result<Option<Callee>> {
-        let carried = Signature::of(ctx, op)?;
-        let signature = match Operation::get_op::<FuncOp>(op, ctx) {
-            Some(func) => func.declared(ctx),
-            None => Some(carried.func_type_generator),
-        };
-        let declaration = export_function_declaration(ctx, &self.params, op, &carried)?;
-        Ok(signature
-            .zip(declaration)
-            .map(|(signature, declaration)| Callee {
-                signature,
-                declaration,
-            }))
+        self.0.callee(ctx, symbol)
     }
 }
 
@@ -130,8 +82,8 @@ pub struct ProgramGraph {
     /// The rows of the functions the pass follows.
     pub followed: HashSet<usize>,
     pub walk: BottomUp,
-    /// The declarations read, or the module's own.
-    pub declarations: Declarations,
+    /// The module's symbols, and the declarations read, or its own.
+    pub types: TrivialTypes,
 }
 
 impl ProgramGraph {
@@ -159,18 +111,23 @@ impl ProgramGraph {
             Some(declarations) => declarations,
             None => export_declarations(ctx, params, module, &|_| None)?,
         };
-        let followed: HashSet<usize> = declarations
-            .functions
-            .iter()
-            .filter(|declaration| follows(declaration, &declarations))
-            .filter_map(|declaration| rows.get(&declaration.lowered_name).copied())
-            .collect();
+        let types = TrivialTypes::of_module(ctx, module, declarations)?;
+        let mut followed = HashSet::new();
+        for (row, (name, _)) in functions.iter().enumerate() {
+            let declaration = types.module().declaration(ctx, name)?;
+            if declaration.is_some_and(|declaration| follows(declaration, types.declarations())) {
+                followed.insert(row);
+            }
+        }
         let mut edges = Vec::with_capacity(functions.len());
         for (name, function) in &functions {
-            let callees =
-                followed_callees(ctx, params, (name, *function), &declarations, |callee| {
-                    rows.get(callee).is_some_and(|row| followed.contains(row))
-                })?;
+            let callees = followed_callees(
+                ctx,
+                params,
+                (name, *function),
+                (types.module(), types.declarations()),
+                |callee| Ok(rows.get(callee).is_some_and(|row| followed.contains(row))),
+            )?;
             edges.push(callees.iter().map(|callee| rows[callee]).collect());
         }
         let walk = bottom_up(&edges, &followed);
@@ -179,7 +136,7 @@ impl ProgramGraph {
             rows,
             followed,
             walk,
-            declarations,
+            types,
         })
     }
 }
@@ -203,38 +160,59 @@ pub trait PackageGenerators {
     fn on_cycle_through_another(&self, ctx: &mut Context, name: &str) -> bool;
 
     /// Whether `name` lies on a cycle or reaches one through the callees
-    /// `follows` accepts, those of the pass `pass`.
+    /// `follows` accepts, those of the pass `pass`, asked in `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// `follows`'.
     fn reaches_cycle(
         &self,
         ctx: &mut Context,
         name: &str,
         pass: &'static str,
-        follows: &dyn Fn(&str) -> bool,
-    ) -> bool;
+        follows: &Follows<'_>,
+    ) -> Result<bool>;
 
     /// The arguments and compile-time parameters `name` removed; `None`
     /// when its unit is not emitted.
     fn removals(&self, ctx: &mut Context, name: &str) -> Option<Removals>;
 
-    /// Add the generator of `name`, so `declarations` declare it, at the
-    /// end of `module`; `None` when the package holds no lowered body for
-    /// it.
+    /// Add the generator of `name`, so `symbols`, those of `module`, declare
+    /// it, at the end of `module`; `None` when the package holds no lowered
+    /// body for it.
     ///
     /// # Errors
     ///
-    /// A staged body that does not clone, or that `declarations` do not
-    /// declare.
+    /// A staged body that does not clone, or that `symbols` do not declare.
     fn materialize(
         &self,
         ctx: &mut Context,
         module: ModuleOp,
-        declarations: &Declarations,
+        symbols: &KgenModule,
         name: &str,
     ) -> Result<Option<PackageCallee>>;
 
-    /// Declare the `_REMOVED_ARG` clone a body's finish made.
-    fn declare_clone(&self, declaration: FunctionDeclaration);
+    /// Declare the `_REMOVED_ARG` clone a body's finish made, in the package
+    /// and in `ctx`, the context the finish runs in.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()>;
+
+    /// Declare in `ctx` the `_REMOVED_ARG` clone `name` the package holds
+    /// ([`Self::declare_clone`]), which the pass names; nothing when it
+    /// holds none.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()>;
 }
+
+/// Whether a pass follows the callee of a name, by its declaration in the
+/// context it is asked in.
+pub type Follows<'f> = dyn Fn(&Context, &str) -> Result<bool> + 'f;
 
 /// The package seam a pre-elaboration call-graph pass reads a callee the
 /// module does not define across.
@@ -283,37 +261,32 @@ pub struct PackageCallee {
     pub fresh: Vec<FreshSplice<Value>>,
 }
 
-/// The `!kgen.generator` a call of `symbol` types its callee by, as the
-/// import types one.
-///
-/// It is the signature `declarations` declares it with, the program's own
-/// function or its package's; `None` when nothing declares it.
-///
-/// # Errors
-///
-/// A declaration whose signature does not import.
-pub fn declared_signature(
-    ctx: &Context,
-    declarations: &Declarations,
-    symbol: &str,
-) -> Result<Option<TypeHandle>> {
-    declarations
-        .function(symbol)
-        .map(|declaration| {
-            import_declaration(ctx, declaration).map(|(signature, _)| signature.func_type_generator)
-        })
-        .transpose()
-}
-
 /// The `deinit` receiver `op` passes, upstream's `DeinitMem` operand: a
 /// `mojito.call_method`'s or `kgen.call_param`'s receiver when its
 /// callee's receiver convention is `deinit`, or the first argument of a
-/// `kgen.call` of a function `declarations` says takes a `deinit`
-/// receiver.
+/// `kgen.call` of a function `symbols` say takes a `deinit` receiver.
+///
+/// # Errors
+///
+/// As [`KgenModule::declaration`].
 pub(crate) fn deinit_receiver(
     ctx: &Context,
     op: Ptr<Operation>,
-    declarations: &Declarations,
+    symbols: &KgenModule,
+) -> Result<Option<Value>> {
+    let declaration = match called_function(ctx, op) {
+        Some(symbol) => symbols.declaration(ctx, &symbol)?,
+        None => None,
+    };
+    Ok(passed_deinit_receiver(ctx, op, declaration))
+}
+
+/// [`deinit_receiver`] of `op`, `declaration` that of the function a
+/// `kgen.call` names ([`called_function`]).
+pub(crate) fn passed_deinit_receiver(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    declaration: Option<&FunctionDeclaration>,
 ) -> Option<Value> {
     let deinit = |convention: &OptionalConvention| {
         matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
@@ -332,10 +305,17 @@ pub(crate) fn deinit_receiver(
             .and_then(|_| receiver());
     }
     let call = Operation::get_op::<CallOp>(op, ctx)?;
-    let declaration = declarations.function(&call.callee(ctx)?.symbol)?;
+    let declaration = declaration?;
     (passes_receiver(declaration) && declaration.receiver_convention == Some(ArgConvention::Deinit))
         .then(|| call.arguments(ctx).first().copied())
         .flatten()
+}
+
+/// The function `op` names when it is a `kgen.call`.
+pub(crate) fn called_function(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
+    Operation::get_op::<CallOp>(op, ctx)?
+        .callee(ctx)
+        .map(|callee| callee.symbol)
 }
 
 /// Whether the calls reading `value` pass it by address: some call reads it,
@@ -358,54 +338,22 @@ pub(crate) fn passed_by_address(ctx: &Context, value: Value, adaptor: &FoldAdapt
     called
 }
 
-/// The signature of the requirement `witness` names, its trait's
-/// declaration's as `declarations` give it; `None` when the trait declares
-/// no such requirement.
-///
-/// # Errors
-///
-/// A requirement whose declaration does not import.
-pub fn witness_signature(
-    ctx: &Context,
-    declarations: &Declarations,
-    witness: &GetWitness,
-) -> Result<Option<TypeHandle>> {
-    declarations
-        .witness_requirement(&witness.trait_name, &witness.requirement)
-        .map(|requirement| {
-            import_declaration(ctx, &requirement_declaration(requirement))
-                .map(|(signature, _)| signature.func_type_generator)
-        })
-        .transpose()
-}
-
 impl Analysis for Callees {
     fn name(&self) -> &'static str {
         "callees"
     }
 
-    fn compute(op: Ptr<Operation>, ctx: &Context, _analyses: &mut AnalysisManager) -> Result<Self> {
-        let Some(module) = Operation::get_op::<ModuleOp>(op, ctx) else {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "the callees are a `builtin.module`'s functions"
-            );
-        };
-        let functions = module
-            .get_body(ctx, 0)
-            .deref(ctx)
-            .iter(ctx)
-            .filter(|op| {
-                Operation::is_op::<FuncOp>(*op, ctx)
-                    || Operation::is_op::<GeneratorOp>(*op, ctx)
-                    || Operation::is_op::<ExternGeneratorOp>(*op, ctx)
-            })
-            .map(|op| Ok((Signature::of(ctx, op)?.symbol, (op, OnceCell::new()))))
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            functions,
-            params: ExportContext::default(),
-        })
+    fn compute(op: Ptr<Operation>, ctx: &Context, analyses: &mut AnalysisManager) -> Result<Self> {
+        analyses.compute_analysis::<TrivialTypes>(op, ctx)?;
+        analyses.try_get_analysis::<TrivialTypes>(op).map_or_else(
+            || {
+                input_err!(
+                    op.deref(ctx).loc(),
+                    "the callees are read through a module's `trivial-types`"
+                )
+            },
+            |types| Ok(Self::of(types.module())),
+        )
     }
 }
 
@@ -462,19 +410,19 @@ impl<'a> PackageCallees<'a> {
     ///
     /// # Errors
     ///
-    /// As [`PackageGenerators::materialize`].
+    /// As [`PackageGenerators::materialize`] and [`KgenModule::declaration`].
     pub(crate) fn body(
         &mut self,
         ctx: &mut Context,
         module: ModuleOp,
-        declarations: &Declarations,
+        types: &TrivialTypes,
         name: &str,
     ) -> Result<Option<usize>> {
         if let Some(&read) = self.read.get(name) {
             return Ok(read);
         }
-        let callee = match self.readable(ctx, declarations, name) {
-            Some(generators) => generators.materialize(ctx, module, declarations, name)?,
+        let callee = match self.readable(ctx, types, name)? {
+            Some(generators) => generators.materialize(ctx, module, types.module(), name)?,
             None => None,
         };
         let read = callee.map(|callee| {
@@ -503,31 +451,44 @@ impl<'a> PackageCallees<'a> {
     /// Ask for the removals [`Self::staged_removals`] answers of the package
     /// callee `name`, which the module does not define: a reader holding its
     /// context shared cannot finish a body to answer.
-    pub(crate) fn prepare(&mut self, ctx: &mut Context, declarations: &Declarations, name: &str) {
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::declaration`].
+    pub(crate) fn prepare(
+        &mut self,
+        ctx: &mut Context,
+        types: &TrivialTypes,
+        name: &str,
+    ) -> Result<()> {
         if self.staged.contains_key(name) {
-            return;
+            return Ok(());
         }
         let removals = self
-            .readable(ctx, declarations, name)
+            .readable(ctx, types, name)?
             .and_then(|package| package.removals(ctx, name));
         self.staged.insert(name.to_string(), removals);
+        Ok(())
     }
 
     /// Ask for what [`Self::calls_clone`] answers of the package callee
     /// `name` in `caller`, the one function of the module.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::declaration`].
     pub(crate) fn prepare_clone(
         &mut self,
         ctx: &mut Context,
-        declarations: &Declarations,
+        types: &TrivialTypes,
         (caller, name): (&str, &str),
-    ) {
+    ) -> Result<()> {
         if self.cloned.contains_key(name) {
-            return;
+            return Ok(());
         }
-        let cloned = self
-            .clone_removals(ctx, declarations, caller, name)
-            .is_some();
+        let cloned = self.clone_removals(ctx, types, caller, name)?.is_some();
         self.cloned.insert(name.to_string(), cloned);
+        Ok(())
     }
 
     /// Whether [`Self::prepare`] was asked for the package callee `name`.
@@ -577,27 +538,31 @@ impl<'a> PackageCallees<'a> {
     /// `None` for one of `caller`'s own clone family, one being finished,
     /// one the package does not hold, one the pass does not
     /// follow, and one on a cycle through another body.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::declaration`].
     pub(crate) fn clone_removals(
         &self,
         ctx: &mut Context,
-        declarations: &Declarations,
+        types: &TrivialTypes,
         caller: &str,
         name: &str,
-    ) -> Option<Vec<u32>> {
-        let package = self.generators()?;
+    ) -> Result<Option<Vec<u32>>> {
+        let Some(package) = self.generators() else {
+            return Ok(None);
+        };
         if removed_argument_generator(name) == removed_argument_generator(caller)
             || !package.holds(ctx, name)
-            || !declarations
-                .function(name)
-                .is_some_and(|declaration| (self.follows)(declaration, declarations))
+            || !self.follows(ctx, types, name)?
             || package.on_cycle_through_another(ctx, name)
         {
-            return None;
+            return Ok(None);
         }
-        package
+        Ok(package
             .removals(ctx, name)
             .map(|(args, _)| args)
-            .filter(|args| !args.is_empty())
+            .filter(|args| !args.is_empty()))
     }
 
     /// Erase every package callee the run imported.
@@ -613,23 +578,32 @@ impl<'a> PackageCallees<'a> {
     fn readable(
         &self,
         ctx: &mut Context,
-        declarations: &Declarations,
+        types: &TrivialTypes,
         name: &str,
-    ) -> Option<&'a dyn PackageGenerators> {
-        let package = self.generators()?;
-        let follows = |callee: &str| {
-            declarations
-                .function(callee)
-                .is_some_and(|declaration| (self.follows)(declaration, declarations))
+    ) -> Result<Option<&'a dyn PackageGenerators>> {
+        let Some(package) = self.generators() else {
+            return Ok(None);
         };
-        if !package.holds(ctx, name) || !follows(name) {
-            return None;
+        if !package.holds(ctx, name) || !self.follows(ctx, types, name)? {
+            return Ok(None);
         }
         let refused = match self.cycles {
-            PackageCycles::Reached => package.reaches_cycle(ctx, name, self.pass, &follows),
+            PackageCycles::Reached => {
+                package.reaches_cycle(ctx, name, self.pass, &|ctx, callee| {
+                    self.follows(ctx, types, callee)
+                })?
+            }
             PackageCycles::Refused => package.on_cycle(ctx, name),
         };
-        (!refused).then_some(package)
+        Ok((!refused).then_some(package))
+    }
+
+    /// Whether the pass follows the function `name`, by its declaration.
+    fn follows(&self, ctx: &Context, types: &TrivialTypes, name: &str) -> Result<bool> {
+        Ok(types
+            .module()
+            .declaration(ctx, name)?
+            .is_some_and(|declaration| (self.follows)(declaration, types.declarations())))
     }
 }
 
@@ -638,15 +612,15 @@ impl<'a> PackageCallees<'a> {
 ///
 /// # Errors
 ///
-/// When `declarations`, through which the module's program reads the
+/// When `symbols`, those of the module, through which its program reads the
 /// package, declare no `name`.
 pub(crate) fn define_callee(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &Declarations,
+    symbols: &KgenModule,
     (name, op): (&str, Ptr<Operation>),
 ) -> Result<()> {
-    if declarations.function(name).is_none() {
+    if symbols.lookup_function(name)?.is_none() {
         return input_err_noloc!("the linked package declares no `{name}`");
     }
     let symbol = unique_identifier(ctx, module, name);

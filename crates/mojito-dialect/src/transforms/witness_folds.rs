@@ -26,7 +26,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_checked::declarations::receiver_value_ty;
 use mojito_symbol::symbol::{
     inflated_callee, is_callable_contract_dispatch, is_trait_dispatch_symbol, requirement_method,
 };
@@ -38,6 +38,7 @@ use crate::export::{binary_operator, ordered_ops};
 use crate::instantiation::witness_instantiation;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
 use crate::kgen::func::{export_generator, import_generator};
+use crate::kgen::module::Callee;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType};
 use crate::mojito::OptionalName;
@@ -48,8 +49,8 @@ use crate::mojito::call::{
 };
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallAttr, OperatorCallOp};
 use crate::rewriter::{nested_ops, operands};
-use crate::transforms::callees::declared_signature;
 use crate::transforms::method_calls::{replace_call, result_types};
+use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_ty_args};
 use crate::value::{RefinedBound, witness_arguments};
 
@@ -63,20 +64,22 @@ use crate::value::{RefinedBound, witness_arguments};
 ///
 /// # Errors
 ///
-/// A receiver whose type does not export.
+/// A receiver whose type does not export, or a bound that does not read
+/// ([`KgenModule::call_requirement`](crate::kgen::module::KgenModule::call_requirement)).
 pub fn record_selecting_bounds(
     ctx: &Context,
     instance: Ptr<Operation>,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     for op in nested_ops(ctx, instance) {
         let Some((target, OptionalBound::Absent)) = selection(ctx, op) else {
             continue;
         };
         let receiver = operand_ty(ctx, params, op, 0)?;
-        if declarations
-            .call_requirement(&target, Some(&receiver), None)
+        if types
+            .module()
+            .call_requirement(ctx, &target, Some(&receiver), None)?
             .is_some()
             && let TyKind::Param { bounds, .. } = receiver_value_ty(&receiver).kind()
         {
@@ -113,15 +116,15 @@ pub fn fold_witnesses(
     ctx: &mut Context,
     instance: Ptr<Operation>,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     for op in ordered_ops(ctx, instance) {
         if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-            fold_method_call(ctx, call, params, declarations)?;
+            fold_method_call(ctx, call, params, types)?;
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
-            fold_witness_call(ctx, call, params, declarations)?;
+            fold_witness_call(ctx, call, params, types)?;
         } else if let Some(call) = Operation::get_op::<OperatorCallOp>(op, ctx) {
-            fold_operator_call(ctx, call, params, declarations)?;
+            fold_operator_call(ctx, call, params, types)?;
         }
     }
     Ok(())
@@ -149,13 +152,14 @@ pub fn settle_contracts(
     ctx: &Context,
     instance: Ptr<Operation>,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     for op in nested_ops(ctx, instance) {
         if let Some((target, OptionalBound::Some(_))) = selection(ctx, op) {
             let forgotten = !is_trait_dispatch_symbol(&target)
-                || declarations
-                    .call_requirement(&target, Some(&operand_ty(ctx, params, op, 0)?), None)
+                || types
+                    .module()
+                    .call_requirement(ctx, &target, Some(&operand_ty(ctx, params, op, 0)?), None)?
                     .is_some();
             if forgotten {
                 set_refined_bound(ctx, op, &OptionalBound::Absent);
@@ -246,10 +250,12 @@ fn renamed_arguments(
 
 /// Whether `receiver` is an inflated function type whose callee is a nested
 /// body, whose call keeps the dispatch.
-fn calls_nested_body(receiver: &Ty, declarations: &Declarations) -> bool {
-    inflated_callee(receiver)
-        .and_then(|callee| declarations.function(&callee.symbol))
-        .is_some_and(|declaration| declaration.enclosing.is_some())
+fn calls_nested_body(ctx: &Context, receiver: &Ty, types: &TrivialTypes) -> Result<bool> {
+    let Some(callee) = inflated_callee(receiver) else {
+        return Ok(false);
+    };
+    let declaration = types.module().declaration(ctx, &callee.symbol)?;
+    Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
 }
 
 /// The member `receiver`'s witness table records for the dispatch symbol
@@ -259,19 +265,25 @@ fn calls_nested_body(receiver: &Ty, declarations: &Declarations) -> bool {
 /// requirement under a signature the struct's table never spells: its
 /// conformance answers it.
 fn witness_member<'d>(
+    ctx: &Context,
     receiver: &Ty,
     requirement: &str,
-    declarations: &'d Declarations,
-) -> Option<(&'d str, &'d FunctionDeclaration)> {
+    types: &'d TrivialTypes,
+) -> Result<Option<(String, &'d FunctionDeclaration)>> {
     if !is_trait_dispatch_symbol(requirement) {
-        return None;
+        return Ok(None);
     }
-    let member = declarations.witness(receiver, requirement).or_else(|| {
+    let symbols = types.module();
+    let member = symbols.witness(ctx, receiver, requirement).or_else(|| {
         is_callable_contract_dispatch(requirement)
-            .then(|| declarations.callable_witness(receiver))
+            .then(|| symbols.callable_witness(ctx, receiver))
             .flatten()
-    })?;
-    Some((member, declarations.function(member)?))
+    });
+    let Some(member) = member else {
+        return Ok(None);
+    };
+    let declaration = symbols.declaration(ctx, &member)?;
+    Ok(declaration.map(|declaration| (member, declaration)))
 }
 
 /// The gap of a call of `member`, so `declaration`, in place of the call
@@ -284,7 +296,7 @@ fn member_call(
     ctx: &Context,
     params: &ExportContext,
     gap: &MethodCallAttr,
-    (member, declaration): (&str, &FunctionDeclaration),
+    (member, declaration): (String, &FunctionDeclaration),
 ) -> Result<Option<MethodCallAttr>> {
     let adapted = matches!(
         gap.result_adapter,
@@ -307,7 +319,7 @@ fn member_call(
         return Ok(None);
     };
     let mut call = MethodCallAttr {
-        resolved: OptionalName::Some(member.to_string()),
+        resolved: OptionalName::Some(member),
         param_decls: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
         instantiated_args: import_ty_args(ctx, &arguments)?,
         param_args: renamed_arguments(
@@ -335,7 +347,7 @@ fn fold_method_call(
     ctx: &mut Context,
     call: CallMethodOp,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     let op = call.get_operation();
     let Some(gap) = call.gap(ctx) else {
@@ -348,7 +360,7 @@ fn fold_method_call(
         return Ok(());
     }
     let receiver = operand_ty(ctx, params, op, 0)?;
-    if calls_nested_body(&receiver, declarations) {
+    if calls_nested_body(ctx, &receiver, types)? {
         return Ok(());
     }
     if gap.method == "__call__"
@@ -360,10 +372,10 @@ fn fold_method_call(
             call,
             &gap,
             (&callee.symbol, &callee.arguments),
-            (params, declarations),
+            (params, types),
         );
     }
-    if let Some(member) = witness_member(receiver_value_ty(&receiver), target, declarations)
+    if let Some(member) = witness_member(ctx, receiver_value_ty(&receiver), target, types)?
         && let Some(folded) = member_call(ctx, params, &gap, member)?
     {
         op.deref_mut(ctx)
@@ -384,13 +396,14 @@ fn call_inflated(
     call: CallMethodOp,
     gap: &MethodCallAttr,
     (symbol, applied): (&str, &[TyArg]),
-    (params, declarations): (&ExportContext, &Declarations),
+    (params, types): (&ExportContext, &TrivialTypes),
 ) -> Result<()> {
     let op = call.get_operation();
-    let (Some(declaration), Some(signature)) = (
-        declarations.function(symbol),
-        declared_signature(ctx, declarations, symbol)?,
-    ) else {
+    let Some(Callee {
+        signature,
+        declaration,
+    }) = types.module().callee(ctx, symbol)?
+    else {
         return input_err_noloc!(
             "an inflated function type's callee `{symbol}` is declared by nothing"
         );
@@ -401,7 +414,7 @@ fn call_inflated(
     let callee = FuncSymbolAttr {
         symbol: symbol.to_string(),
         arguments,
-        signature,
+        signature: *signature,
     };
     let direct = CallAttr {
         receiver: OptionalType::Absent,
@@ -426,7 +439,7 @@ fn fold_witness_call(
     ctx: &mut Context,
     call: CallParamOp,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     let op = call.get_operation();
     let (Some(callee), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
@@ -434,12 +447,12 @@ fn fold_witness_call(
     };
     if !gap.receiver
         || is_destroy_requirement(&callee.witness_name)
-        || calls_nested_body(&operand_ty(ctx, params, op, 0)?, declarations)
+        || calls_nested_body(ctx, &operand_ty(ctx, params, op, 0)?, types)?
     {
         return Ok(());
     }
     let ty = export_type(ctx, params, callee.type_value)?;
-    let Some(member) = witness_member(&ty, &callee.witness_name, declarations) else {
+    let Some(member) = witness_member(ctx, &ty, &callee.witness_name, types)? else {
         return Ok(());
     };
     let requirement = MethodCallAttr {
@@ -470,7 +483,7 @@ fn fold_operator_call(
     ctx: &mut Context,
     call: OperatorCallOp,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     let op = call.get_operation();
     let Some(gap) = call.gap(ctx) else {
@@ -481,7 +494,7 @@ fn fold_operator_call(
     }
     let receiver = operand_ty(ctx, params, op, 0)?;
     let Some((member, declaration)) =
-        witness_member(receiver_value_ty(&receiver), &gap.resolved, declarations)
+        witness_member(ctx, receiver_value_ty(&receiver), &gap.resolved, types)?
             .filter(|(_, declaration)| declaration.argument_binders().next().is_none())
     else {
         return Ok(());
@@ -489,13 +502,13 @@ fn fold_operator_call(
     let Some(method) = binary_operator(ctx, op).and_then(mojito_ast::ast::InfixOp::operator_method)
     else {
         edit::<OperatorCallAttr>(ctx, op, &ATTR_KEY_MOJITO_OPERATOR_CALL, |call| {
-            call.resolved = member.to_string();
+            call.resolved = member;
         });
         return Ok(());
     };
     let dunder = MethodCallAttr {
         method: method.to_string(),
-        resolved: OptionalName::Some(member.to_string()),
+        resolved: OptionalName::Some(member),
         refresult: false,
         result_adapter: PayloadResultAdapter::Absent,
         recv_writes: false,

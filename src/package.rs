@@ -685,7 +685,7 @@ mod tests {
     use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
     use crate::dialect::kgen::constant::SourceLocOp;
-    use crate::dialect::kgen::module::{entry_roots, load_package};
+    use crate::dialect::kgen::module::{KgenModule, entry_roots, load_package};
     use crate::dialect::mojito::aggregate::FieldGetOp;
     use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
     use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
@@ -1172,9 +1172,12 @@ mod tests {
             .expect("the pipeline runs `inline-parametric`");
         let module = ModuleOp::new(ctx, "caller".try_into().expect("an identifier"));
         let declarations = Declarations::of_package(Arc::clone(&bodies.package().declarations));
+        let imported = declarations.imported.expect("a package's declarations");
+        load_package(ctx, STD_PACKAGE, imported).expect("the package loads");
+        let symbols = KgenModule::of_package(ctx, STD_PACKAGE).expect("the package is loaded");
         bodies
             .generators_at(stage)
-            .materialize(ctx, module, &declarations, name)
+            .materialize(ctx, module, &symbols, name)
             .unwrap_or_else(|error| panic!("`{name}` clones: {}", error.disp(ctx)))
             .expect("the body finishes")
     }

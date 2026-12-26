@@ -297,7 +297,7 @@ impl OpReader<'_> {
         let Some(dest) = op.deref(ctx).results().last() else {
             return body.shape();
         };
-        let receiver = deinit_receiver(ctx, op, body.reader.types.declarations())
+        let receiver = deinit_receiver(ctx, op, body.reader.types.module())?
             .map(|receiver| Ok::<_, pliron::result::Error>((receiver, body.addressed(receiver)?)))
             .transpose()?;
         if method

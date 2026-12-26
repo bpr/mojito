@@ -83,7 +83,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{dyn_cast, export_type};
 use crate::value::CallParamArg;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
 
@@ -189,10 +189,9 @@ impl<'b> ReducedBody<'b> {
         let ctx = self.body.ctx;
         let params = self.body.types.params();
         let declarations = self.body.types.declarations();
-        let nested = |name: &str| {
-            declarations
-                .function(name)
-                .is_some_and(|declaration| declaration.enclosing.is_some())
+        let nested = |name: &str| -> Result<bool> {
+            let declaration = self.body.types.module().declaration(ctx, name)?;
+            Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
         };
         let ops = &self.viewed.ops;
         let mut named = NamedBodies {
@@ -209,15 +208,18 @@ impl<'b> ReducedBody<'b> {
         }
         for &op in ops {
             let target = call_target(ctx, op);
-            if Operation::is_op::<CallOp>(op, ctx) {
-                named
-                    .called
-                    .extend(target.clone().filter(|name| nested(name)));
+            if Operation::is_op::<CallOp>(op, ctx)
+                && let Some(name) = &target
+                && nested(name)?
+            {
+                named.called.insert(name.clone());
             }
             named.targets.extend(target);
-            named
-                .valued
-                .extend(function_value(ctx, params, op)?.filter(|name| nested(name)));
+            if let Some(name) = function_value(ctx, params, op)?
+                && nested(&name)?
+            {
+                named.valued.insert(name);
+            }
             for part in self.viewed.parts(self.body, op)? {
                 lifted.value(&part);
             }
@@ -282,7 +284,6 @@ impl<'b> ReducedBody<'b> {
     /// passes as themselves ([`RecursiveCall`]); none when it never calls
     /// itself.
     fn self_forwarded_parameters(&self, values: &mut ValueTypes<'_>) -> Result<Vec<ParamId>> {
-        let declarations = self.body.types.declarations();
         let symbol = self.body.symbol;
         let mut forwarded: Option<Vec<ParamId>> = None;
         for op in &self.viewed.ops {
@@ -294,7 +295,7 @@ impl<'b> ReducedBody<'b> {
             else {
                 continue;
             };
-            let Some(itself) = call.forwarded_parameters(symbol, declarations, values)? else {
+            let Some(itself) = call.forwarded_parameters(symbol, values)? else {
                 continue;
             };
             match &mut forwarded {
@@ -313,13 +314,13 @@ impl<'b> ReducedBody<'b> {
         removed: &Removals<'_>,
     ) -> Result<(ViewedBody, BTreeSet<String>)> {
         let ctx = self.body.ctx;
-        let declarations = self.body.types.declarations();
+        let types = self.body.types;
         let mut view = self.viewed.view.clone();
         let mut calls = self.viewed.calls.clone();
         let mut forwarded = BTreeSet::new();
         for op in &self.viewed.ops {
             if let Some(call) = calls.get_mut(op) {
-                forwarded.extend(call.drop_removed_parameters(declarations, removed));
+                forwarded.extend(call.drop_removed_parameters((ctx, types), removed)?);
             }
         }
         let erased = !forwarded.is_empty();
@@ -382,7 +383,6 @@ impl<'b> ReducedBody<'b> {
         };
         let mut census = Census {
             body: self.body,
-            declarations,
             slot_binders: reads.slot_binders(),
             reads,
             viewed,
@@ -544,11 +544,9 @@ impl DirectCall {
             if method {
                 call.dropped = Some(ty);
             } else if call.receiver.is_none()
-                && call
-                    .callee
-                    .as_deref()
-                    .and_then(|callee| body.types.declarations().function(callee))
-                    .is_some_and(passes_receiver)
+                && let Some(callee) = call.callee.as_deref()
+                && let Some(declaration) = body.types.module().declaration(ctx, callee)?
+                && passes_receiver(declaration)
             {
                 call.receiver = Some(receiver_value_ty(&ty).clone());
             }
@@ -567,14 +565,14 @@ impl DirectCall {
     }
 
     /// The compile-time parameters of the function `symbol` this call of it
-    /// passes as themselves; `None` when `declarations` do not declare it.
+    /// passes as themselves; `None` when nothing declares it.
     fn forwarded_parameters(
         &self,
         symbol: &str,
-        declarations: &Declarations,
         values: &mut ValueTypes<'_>,
     ) -> Result<Option<Vec<ParamId>>> {
-        let callee = declarations.function(symbol);
+        let types = values.types;
+        let callee = types.module().declaration(values.ctx, symbol)?;
         let decls = match (self.method, callee) {
             (true, _) => &self.param_decls,
             (false, Some(callee)) => &callee.param_decls,
@@ -591,7 +589,7 @@ impl DirectCall {
         Ok(Some(call.forwarded_parameters(
             symbol,
             receiver.as_ref(),
-            declarations,
+            types.declarations(),
         )))
     }
 
@@ -601,28 +599,40 @@ impl DirectCall {
     /// The rewritten method call's contract declares no removed parameter
     /// either: a self-recursive call's own declarations name the caller's
     /// binders. An operator call passes none.
+    ///
+    /// # Errors
+    ///
+    /// A callee whose declaration does not read.
     fn drop_removed_parameters(
         &mut self,
-        declarations: &Declarations,
+        (ctx, types): (&Context, &TrivialTypes),
         removed: &Removals<'_>,
-    ) -> Option<String> {
-        let callee = self.callee.clone()?;
+    ) -> Result<Option<String>> {
+        let Some(callee) = self.callee.clone() else {
+            return Ok(None);
+        };
+        let Some(ids) = removed(&callee) else {
+            return Ok(None);
+        };
         if self.method {
-            let dropped = drop_arguments(
+            let Some(dropped) = drop_arguments(
                 &callee,
                 &self.param_decls,
-                removed(&callee)?,
+                ids,
                 &mut self.param_args,
                 &mut self.instantiated_args,
-            )?;
+            ) else {
+                return Ok(None);
+            };
             for index in dropped.into_iter().rev() {
                 self.param_decls.remove(index);
             }
-            return Some(callee);
+            return Ok(Some(callee));
         }
-        let declaration = declarations.function(&callee)?;
-        let ids = removed(&callee)?;
-        let receiver = drop_receiver_arguments(&mut self.receiver, declarations, ids);
+        let Some(declaration) = types.module().declaration(ctx, &callee)? else {
+            return Ok(None);
+        };
+        let receiver = drop_receiver_arguments(&mut self.receiver, types.declarations(), ids);
         let arguments = drop_arguments(
             &callee,
             &declaration.param_decls,
@@ -630,7 +640,7 @@ impl DirectCall {
             &mut self.param_args,
             &mut self.instantiated_args,
         );
-        (receiver || arguments.is_some()).then_some(callee)
+        Ok((receiver || arguments.is_some()).then_some(callee))
     }
 }
 
@@ -658,7 +668,6 @@ impl ValueTypes<'_> {
 /// One census in progress over a function op's body.
 struct Census<'c, 'd, 'a, 'v, 't> {
     body: &'c Body<'c>,
-    declarations: &'d Declarations,
     reads: ParameterReads<'d, 'a>,
     /// The candidates whose read takes a slot, by name.
     slot_binders: HashSet<&'d str>,
@@ -816,7 +825,7 @@ impl Census<'_, '_, '_, '_, '_> {
         {
             return Ok(true);
         }
-        let Some(declaration) = self.declarations.function(callee) else {
+        let Some(declaration) = self.body.types.module().declaration(ctx, callee)? else {
             return Ok(false);
         };
         let passes = passes_receiver(declaration);

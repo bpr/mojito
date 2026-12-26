@@ -41,7 +41,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, is_symbolic, lit_lowered_type};
 
@@ -51,6 +50,7 @@ use crate::effects::op_effects;
 use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::module::KgenModule;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::NoneType;
 use crate::lit::types::RefType;
@@ -62,7 +62,6 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::transforms::callees::declared_signature;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type, isa};
 use crate::value::Const;
 
@@ -513,11 +512,11 @@ pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
 /// When no declaration declares `symbol`, or an argument does not import.
 pub(crate) fn lifecycle_member(
     ctx: &Context,
-    declarations: &Declarations,
+    symbols: &KgenModule,
     symbol: &str,
     arguments: &[TyArg],
 ) -> Result<FuncSymbolAttr> {
-    let Some(signature) = declared_signature(ctx, declarations, symbol)? else {
+    let Some(signature) = symbols.function_type(ctx, symbol)? else {
         return pliron::input_err_noloc!(
             "a lifecycle site names `{symbol}`, which no declaration declares"
         );

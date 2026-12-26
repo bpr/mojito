@@ -135,7 +135,6 @@ fn name(
     slots: &Slots,
     rewriter: &PatternRewriter<'_>,
 ) -> Result<()> {
-    let declarations = types.declarations();
     for op in ordered_ops(ctx, function) {
         if let Some((slot, _, mut attr)) = slot_use(ctx, slots, op) {
             let member = use_constructor_member(attr.mode.export());
@@ -161,7 +160,7 @@ fn name(
             .and_then(|ty| types.struct_member(ctx, &ty, member));
         match named {
             Some(symbol) => {
-                let member = lifecycle_member(ctx, declarations, &symbol, &[])?;
+                let member = lifecycle_member(ctx, types.module(), &symbol, &[])?;
                 set_constructor(ctx, op, Some(member));
             }
             None => clear_constructor(ctx, op),
@@ -537,8 +536,7 @@ impl Planner<'_> {
         loaded: &HashMap<Value, Loaded>,
     ) -> Result<()> {
         let ctx = self.ctx;
-        let declarations = self.types.declarations();
-        let functions = |symbol: &str| declarations.function(symbol);
+        let module = self.types.module();
         if let Some((slot, var, attr)) = slot_use(ctx, self.slots, op) {
             let mode = attr.mode.export();
             let Some(constructor) = name_of(&attr.constructor) else {
@@ -550,11 +548,13 @@ impl Planner<'_> {
                 return Ok(());
             }
             let ty = slot_ty(ctx, self.types, slot)?;
-            let Some(arguments) = constructor_call_arguments(&constructor, &functions, &ty, true)
+            let declaration = module.declaration(ctx, &constructor)?;
+            let Some(arguments) =
+                constructor_call_arguments(&constructor, &|_| declaration, &ty, true)
             else {
                 return Ok(());
             };
-            let callee = lifecycle_member(ctx, declarations, &constructor, &arguments)?;
+            let callee = lifecycle_member(ctx, module, &constructor, &arguments)?;
             if mode == UseMode::Move {
                 self.sites.push(Site::UseMove { op, var, callee });
                 return Ok(());
@@ -585,12 +585,13 @@ impl Planner<'_> {
         };
         let value = op.deref(ctx).get_operand(0);
         let ty = self.types.export(ctx, value.get_type(ctx))?;
+        let declaration = module.declaration(ctx, &constructor.symbol)?;
         let Some(arguments) =
-            constructor_call_arguments(&constructor.symbol, &functions, &ty, true)
+            constructor_call_arguments(&constructor.symbol, &|_| declaration, &ty, true)
         else {
             return Ok(());
         };
-        let callee = lifecycle_member(ctx, declarations, &constructor.symbol, &arguments)?;
+        let callee = lifecycle_member(ctx, module, &constructor.symbol, &arguments)?;
         let Some(copy) = copy else {
             if let Some(op) = moved {
                 self.sites.push(Site::Move { op, callee });

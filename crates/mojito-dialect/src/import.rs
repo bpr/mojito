@@ -37,7 +37,8 @@
 //! ordering, a closed ordering upstream's `#pop.atomic_ordering` and a
 //! template's its expression.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
@@ -72,8 +73,10 @@ use crate::index::{
 };
 use crate::kgen::decl::import_declaration;
 use crate::kgen::memory::GepIndex;
-use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
-use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+use crate::kgen::module::{
+    ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, declare_function, load_package,
+};
+use crate::kgen::ops::GeneratorOp;
 use crate::kgen::param::import_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
@@ -85,7 +88,7 @@ use crate::mojito::call::OptionalBound;
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp, slot_type};
-use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
+use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
 use crate::parameter_rules::declaration_without_arguments;
 use crate::place::{Place, Proj};
@@ -126,9 +129,9 @@ pub struct GeneratorModule<'a> {
     module: ModuleOp,
     declarations: &'a Declarations,
     legalizer: Legaliser,
-    /// The function op each symbol names: a body's generator, or a
+    /// What each symbol names: a function's is its body's generator, or a
     /// bodiless declaration's `kgen.extern_generator`.
-    symbols: HashMap<String, Ptr<Operation>>,
+    symbols: Rc<KgenModule>,
     /// Where each generator is placed as the module takes it
     /// ([`Self::of_module`]); `None` keeps the emitter's form.
     placement: Option<Placement<'a>>,
@@ -159,20 +162,24 @@ impl<'a> GeneratorModule<'a> {
             module,
             declarations,
             legalizer,
-            symbols: HashMap::new(),
+            symbols: Rc::new(KgenModule::of(ctx, module)?),
             placement: None,
         })
     }
 
     /// Define the function `name` as the detached generator `op`, at the
     /// module's end, its symbol legalized apart from the module's others.
-    pub fn define(&mut self, ctx: &mut Context, name: &str, op: Ptr<Operation>) {
+    ///
+    /// # Errors
+    ///
+    /// An op that names no symbol.
+    pub fn define(&mut self, ctx: &mut Context, name: &str, op: Ptr<Operation>) -> Result<()> {
         let symbol = self.legalizer.legalise(name);
         if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
             generator.set_symbol_name(ctx, symbol);
         }
         op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-        self.symbols.insert(name.to_string(), op);
+        self.symbols.insert(ctx, op)
     }
 
     /// Declare each function of the program's the module defines no body
@@ -183,17 +190,14 @@ impl<'a> GeneratorModule<'a> {
     /// A declaration that does not import.
     pub fn declare_bodiless(&mut self, ctx: &mut Context) -> Result<()> {
         for declaration in &self.declarations.functions {
-            if self.symbols.contains_key(&declaration.lowered_name) {
+            if self.function(&declaration.lowered_name).is_some() {
                 continue;
             }
             let (signature, extra) = import_declaration(ctx, declaration)?;
             let name = self.legalizer.legalise(&declaration.lowered_name);
-            let op = ExternGeneratorOp::new(ctx, name, &signature)?.get_operation();
-            op.deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+            let op = declare_function(ctx, name, &signature, extra)?;
             op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-            self.symbols.insert(declaration.lowered_name.clone(), op);
+            self.symbols.insert(ctx, op)?;
         }
         Ok(())
     }
@@ -226,6 +230,7 @@ impl<'a> GeneratorModule<'a> {
                 op.get_operation().insert_at_back(block, ctx);
             }
         }
+        self.symbols = Rc::new(KgenModule::of(ctx, self.module)?);
         Ok(())
     }
 
@@ -245,7 +250,8 @@ impl<'a> GeneratorModule<'a> {
     ///
     /// # Errors
     ///
-    /// An op that names no symbol, and a refusal of the placement.
+    /// An op that names no symbol, a package the context has not loaded, and
+    /// a refusal of the placement.
     pub fn of_module(
         ctx: &Context,
         module: ModuleOp,
@@ -256,7 +262,7 @@ impl<'a> GeneratorModule<'a> {
             module,
             declarations,
             legalizer: Legaliser::default(),
-            symbols: HashMap::new(),
+            symbols: Rc::new(KgenModule::of(ctx, module)?),
             placement,
         };
         for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
@@ -265,11 +271,7 @@ impl<'a> GeneratorModule<'a> {
             for symbol in declared_symbols(ctx, op) {
                 built.legalizer.legalise(&symbol);
             }
-            let function = Operation::is_op::<GeneratorOp>(op, ctx);
-            if function || Operation::is_op::<ExternGeneratorOp>(op, ctx) {
-                built.symbols.insert(Signature::of(ctx, op)?.symbol, op);
-            }
-            if function {
+            if Operation::is_op::<GeneratorOp>(op, ctx) {
                 built.place(ctx, op)?;
             }
         }
@@ -279,6 +281,11 @@ impl<'a> GeneratorModule<'a> {
     /// The module itself.
     pub const fn module(&self) -> ModuleOp {
         self.module
+    }
+
+    /// What the module's symbols name, its package's behind them.
+    pub const fn symbols(&self) -> &Rc<KgenModule> {
+        &self.symbols
     }
 
     /// The declarations of the program the module stands for, its
@@ -295,9 +302,11 @@ impl<'a> GeneratorModule<'a> {
     pub fn headers(&self, ctx: &Context) -> Result<BTreeMap<String, GeneratorHeader>> {
         let params = ExportContext::default();
         let mut headers = BTreeMap::new();
-        for (name, &op) in &self.symbols {
-            if let Some(header) = GeneratorHeader::of(ctx, &params, op)? {
-                headers.insert(name.clone(), header);
+        for name in self.symbols.functions().symbols() {
+            if let Some(op) = self.function(&name)
+                && let Some(header) = GeneratorHeader::of(ctx, &params, op)?
+            {
+                headers.insert(name, header);
             }
         }
         Ok(headers)
@@ -337,13 +346,14 @@ impl<'a> GeneratorModule<'a> {
             let op = import_struct(ctx, &mut self.legalizer, declaration)?;
             op.get_operation().insert_at_back(block, ctx);
         }
+        self.symbols = Rc::new(KgenModule::of(ctx, self.module)?);
         Ok(())
     }
 
     /// The function op the module holds for `name`, if any: its
     /// `kgen.generator`, or its `kgen.extern_generator`.
     pub fn function(&self, name: &str) -> Option<Ptr<Operation>> {
-        self.symbols.get(name).copied()
+        self.symbols.functions().op(name)
     }
 
     /// The function op standing for `name`: the module's own, or, the
@@ -379,7 +389,7 @@ impl<'a> GeneratorModule<'a> {
         if self.declarations.function(name).is_none() {
             return input_err_noloc!("the linked package declares no `{name}`");
         }
-        self.define(ctx, name, op);
+        self.define(ctx, name, op)?;
         self.place(ctx, op)?;
         Ok(Some(op))
     }
@@ -417,7 +427,7 @@ impl<'a> GeneratorModule<'a> {
         if let Some(generator) = Operation::get_op::<GeneratorOp>(made, ctx) {
             generator.set_symbol_name(ctx, symbol);
         }
-        self.symbols.insert(clone, made);
+        self.symbols.insert(ctx, made)?;
         Ok((made, declaration))
     }
 

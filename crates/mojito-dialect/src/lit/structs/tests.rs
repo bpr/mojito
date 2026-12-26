@@ -94,6 +94,51 @@ fn a_member_and_the_parameters_read_from_the_op() {
     assert_eq!(format!("{read:?}"), format!("{:?}", whole.param_decls));
 }
 
+/// A witness read from the op alone is the one its whole declaration
+/// records, and a requirement no table records has none.
+#[test]
+fn a_witness_read_from_the_op() {
+    let (ctx, _module, structs) = declared();
+    let whole = export_struct(&ctx, &ExportContext::default(), structs[0]).unwrap();
+    let recorded: Vec<_> = whole
+        .witness_tables
+        .iter()
+        .flat_map(|table| &table.witnesses)
+        .collect();
+    assert!(!recorded.is_empty());
+    for witness in recorded {
+        assert_eq!(
+            structs[0].witness(&ctx, &witness.requirement).as_deref(),
+            Some(witness.member.as_str())
+        );
+    }
+    assert_eq!(structs[0].witness(&ctx, "Writable.copy"), None);
+}
+
+/// A struct's `__call__` witness is the one its `def(...)` conformance
+/// records, whatever its signature spells; a struct declaring none has none.
+#[test]
+fn a_callable_witness_read_from_the_op() {
+    let (mut ctx, _module, structs) = declared();
+    assert_eq!(structs[0].callable_witness(&ctx), None);
+    let mut declaration = export_struct(&ctx, &ExportContext::default(), structs[0]).unwrap();
+    declaration.witness_tables.push(WitnessTable {
+        trait_name: "def(Int) -> Int".to_string(),
+        witnesses: vec![Witness {
+            requirement: "__trait_dispatch.__call__$ov$Int".to_string(),
+            member: "S.__call__$ov$Int".to_string(),
+        }],
+    });
+    declaration
+        .witness_tables
+        .sort_by(|a, b| a.trait_name.cmp(&b.trait_name));
+    let made = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
+    assert_eq!(
+        made.callable_witness(&ctx).as_deref(),
+        Some("S.__call__$ov$Int")
+    );
+}
+
 #[test]
 fn unsorted_tables_are_refused() {
     let message = refusal(|declaration| declaration.witness_tables.reverse());

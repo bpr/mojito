@@ -60,9 +60,10 @@ use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::import::{GeneratorModule, STD_PACKAGE};
 use crate::inline_cost::FreshSplice;
-use crate::kgen::module::{load_package, view_package};
+use crate::kgen::module::{KgenModule, declare_package_function, load_package, view_package};
+use crate::link::called_clones;
 use crate::rewriter::named_register_bound;
-use crate::transforms::callees::{PackageCallee, PackageGenerators, define_callee};
+use crate::transforms::callees::{Follows, PackageCallee, PackageGenerators, define_callee};
 use crate::transforms::pre_elaboration::{generator, lower_lit_pipeline, package_successors};
 use crate::types::ExportContext;
 
@@ -196,12 +197,35 @@ impl PackageBodies {
     ///
     /// A type, an attribute, or a location that does not clone.
     pub fn clone_into(&self, ctx: &mut Context, name: &str) -> Result<Option<Ptr<Operation>>> {
-        self.locked(|held, bodies| {
+        let copied = self.locked(|held, bodies| {
             bodies
                 .finished_generator(held, name)
                 .map(|op| copy_into(held, op, ctx, &mut IrMapping::new()))
                 .transpose()
-        })
+        })?;
+        if let Some(op) = copied {
+            import_clone(ctx, &self.package, name)?;
+            self.declare_called_clones(ctx, op)?;
+        }
+        Ok(copied)
+    }
+
+    /// Declare in `ctx` each `_REMOVED_ARG` clone of the package's the ops
+    /// nested in `root` call, where `ctx` has the package loaded: a body
+    /// that comes from elsewhere names clones no load declares.
+    ///
+    /// A clone no finish has made yet has its generator finished first.
+    ///
+    /// # Errors
+    ///
+    /// A clone's declaration that does not import.
+    pub fn declare_called_clones(&self, ctx: &mut Context, root: Ptr<Operation>) -> Result<()> {
+        for clone in called_clones(ctx, root) {
+            if self.package.declarations.function(&clone).is_some() || self.contains(&clone) {
+                import_clone(ctx, &self.package, &clone)?;
+            }
+        }
+        Ok(())
     }
 
     /// The header of the finished generator of `name`, finishing it on first
@@ -424,19 +448,23 @@ impl<'a> HeldBodies<'a> {
     ///
     /// Upstream's `InlineParametric` reads no body that still calls into
     /// a cycle, whether it lies on it or not.
+    ///
+    /// # Errors
+    ///
+    /// `followed`'s.
     fn reaches_cycle(
         self,
         ctx: &mut Context,
         name: &str,
         pass: &'static str,
-        followed: &dyn Fn(&str) -> bool,
-    ) -> bool {
+        followed: &Follows<'_>,
+    ) -> Result<bool> {
         let name = removed_argument_generator(name);
         let Some(row) = self.row(name) else {
-            return false;
+            return Ok(false);
         };
         if let Some(&reaches) = self.table.borrow().reaching.get(&(row, pass)) {
-            return reaches;
+            return Ok(reaches);
         }
         let mut seen = HashSet::from([name.to_string()]);
         let mut pending = vec![name.to_string()];
@@ -447,7 +475,10 @@ impl<'a> HeldBodies<'a> {
                 break;
             }
             for callee in self.callees(ctx, &next).iter() {
-                if self.contains(ctx, callee) && followed(callee) && seen.insert(callee.clone()) {
+                if self.contains(ctx, callee)
+                    && followed(ctx, callee)?
+                    && seen.insert(callee.clone())
+                {
                     pending.push(callee.clone());
                 }
             }
@@ -456,7 +487,7 @@ impl<'a> HeldBodies<'a> {
             .borrow_mut()
             .reaching
             .insert((row, pass), reaches);
-        reaches
+        Ok(reaches)
     }
 
     /// Whether `name`, by its generator, lies on a cycle, memoized by row;
@@ -783,8 +814,11 @@ impl<'a> HeldBodies<'a> {
         let edges = if finding.is_none() && self.unit_reached(row).is_empty() {
             let walk = self.package.view();
             viewed(ctx, &walk, |ctx| {
-                package_successors(ctx, (name, op), &walk.declarations)
+                KgenModule::of_package(ctx, STD_PACKAGE).map(|symbols| {
+                    package_successors(ctx, (name, op), (&symbols, &walk.declarations))
+                })
             })
+            .map_err(|error| error.disp(ctx).to_string())?
         } else {
             Vec::new()
         };
@@ -1012,8 +1046,8 @@ impl PackageGenerators for StagedGenerators<'_> {
         ctx: &mut Context,
         name: &str,
         pass: &'static str,
-        follows: &dyn Fn(&str) -> bool,
-    ) -> bool {
+        follows: &Follows<'_>,
+    ) -> Result<bool> {
         self.bodies.reaches_cycle(ctx, name, pass, follows)
     }
 
@@ -1025,7 +1059,7 @@ impl PackageGenerators for StagedGenerators<'_> {
         &self,
         ctx: &mut Context,
         module: ModuleOp,
-        declarations: &Declarations,
+        symbols: &KgenModule,
         name: &str,
     ) -> Result<Option<PackageCallee>> {
         let callee = self.bodies.staged(ctx, name, self.stage, |ctx, staged| {
@@ -1034,13 +1068,19 @@ impl PackageGenerators for StagedGenerators<'_> {
             staged.copied(op, &map)
         });
         if let Some(callee) = &callee {
-            define_callee(ctx, module, declarations, (name, callee.op))?;
+            define_callee(ctx, module, symbols, (name, callee.op))?;
         }
         Ok(callee)
     }
 
-    fn declare_clone(&self, declaration: FunctionDeclaration) {
+    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()> {
+        declare_package_function(ctx, STD_PACKAGE, &declaration)?;
         self.bodies.package.declarations.register_clone(declaration);
+        Ok(())
+    }
+
+    fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()> {
+        import_clone(ctx, self.bodies.package, name)
     }
 }
 
@@ -1082,12 +1122,14 @@ impl PackageGenerators for ProgramGenerators<'_> {
 
     fn reaches_cycle(
         &self,
-        _: &mut Context,
+        ctx: &mut Context,
         name: &str,
         pass: &'static str,
-        follows: &dyn Fn(&str) -> bool,
-    ) -> bool {
-        self.ask(|held, generators| generators.reaches_cycle(held, name, pass, follows))
+        follows: &Follows<'_>,
+    ) -> Result<bool> {
+        self.ask(|held, generators| {
+            generators.reaches_cycle(held, name, pass, &|_, callee| follows(ctx, callee))
+        })
     }
 
     fn removals(&self, _: &mut Context, name: &str) -> Option<Removals> {
@@ -1098,7 +1140,7 @@ impl PackageGenerators for ProgramGenerators<'_> {
         &self,
         ctx: &mut Context,
         module: ModuleOp,
-        declarations: &Declarations,
+        symbols: &KgenModule,
         name: &str,
     ) -> Result<Option<PackageCallee>> {
         let callee = self.bodies.locked(|held, bodies| {
@@ -1110,14 +1152,36 @@ impl PackageGenerators for ProgramGenerators<'_> {
                 .transpose()
         })?;
         if let Some(callee) = &callee {
-            define_callee(ctx, module, declarations, (name, callee.op))?;
+            import_clone(ctx, &self.bodies.package, name)?;
+            self.bodies.declare_called_clones(ctx, callee.op)?;
+            define_callee(ctx, module, symbols, (name, callee.op))?;
         }
         Ok(callee)
     }
 
-    fn declare_clone(&self, declaration: FunctionDeclaration) {
+    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()> {
+        declare_package_function(ctx, STD_PACKAGE, &declaration)?;
         self.bodies.package.declarations.register_clone(declaration);
+        Ok(())
     }
+
+    fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()> {
+        import_clone(ctx, &self.bodies.package, name)
+    }
+}
+
+/// Declare in `ctx` the function `name` when it is a clone `package` holds
+/// ([`declare_package_function`]).
+fn import_clone(ctx: &mut Context, package: &Package, name: &str) -> Result<()> {
+    if removed_argument_generator(name) == name {
+        return Ok(());
+    }
+    package
+        .declarations
+        .function(name)
+        .map_or(Ok(()), |declaration| {
+            declare_package_function(ctx, STD_PACKAGE, declaration)
+        })
 }
 
 /// The generator `name` is a `_REMOVED_ARG` clone of, and how many clones
@@ -1150,7 +1214,7 @@ fn lone_module(
     declarations: &Declarations,
 ) -> Result<ModuleOp> {
     let mut module = GeneratorModule::declaring(ctx, declarations)?;
-    module.define(ctx, name, op);
+    module.define(ctx, name, op)?;
     Ok(module.module())
 }
 

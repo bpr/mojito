@@ -9883,10 +9883,17 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`dialect::transforms::pre_elaboration::run_pipeline`, the `pre_elaboration`
   `--timings` span), as upstream runs it right after `LowerLIT`, then hands it
   to the elaborator (`elaborate_module`), nothing exported or imported between;
-  each pass looks a struct up in its module (`dialect::kgen::module::KgenModule`)
-  and finds the linked package's as `lit.struct_decl` ops too, in a module of
+  each pass looks a struct, a trait, a conformance's witness, or a function up
+  in its module (`dialect::kgen::module::KgenModule`)
+  and finds the linked package's as `lit.struct_decl`, `lit.trait_decl`, and
+  `kgen.extern_generator` ops too, in a module of
   the package's own that the context has held since it loaded the package
-  (`load_package`). An imported package's
+  (`load_package`). A `_REMOVED_ARG` clone of a package's function is no
+  record of the package, so it is declared in that module where a body calling
+  it enters the context (`PackageBodies::declare_called_clones`) or where the
+  pass makes it (`PackageGenerators::declare_clone`); looking up one the
+  context was not told of is an error naming it, since a miss would read as a
+  function that consumes nothing. An imported package's
   bodies are ops too, held by `dialect::package::PackageBodies` from their
   emission on: a unit's generators are emitted into the package's context when
   one of its functions is first reached, each is lowered as the one generator

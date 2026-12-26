@@ -1020,12 +1020,6 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The program's own declarations and its package's, which the
-    /// construction the elaborator writes names its callees by.
-    pub(in crate::native) const fn source_declarations(&self) -> &'a Declarations {
-        self.source
-    }
-
     /// What the call of the initializer `witness` in `template`'s instance,
     /// passing `operands` operands, constructs once `bindings` close its
     /// type ([`mojito_dialect::construction::initializer_construction`]): a

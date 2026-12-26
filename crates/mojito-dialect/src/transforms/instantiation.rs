@@ -61,7 +61,6 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
 use mojito_types::types::is_symbolic;
 
 use crate::attr_type_replacer::replace_regions;
@@ -111,6 +110,7 @@ pub enum Instanced {
 /// ([the module docs](self)).
 ///
 /// `callee` has `registers` registers counted, and is declared `declaration`.
+/// `types` are those of the module the instance is spliced into.
 ///
 /// # Errors
 ///
@@ -120,7 +120,7 @@ pub fn instance(
     ctx: &mut Context,
     (callee, registers): (Ptr<Operation>, u32),
     (instantiation, declaration): (&Instantiation<'_>, &FunctionDeclaration),
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<Instanced> {
     let Some(instance_declaration) = instantiation.declaration(declaration) else {
         return Ok(Instanced::Kept);
@@ -132,7 +132,7 @@ pub fn instance(
         &mut IRRewriter::<DummyListener>::default(),
         &mut mapping,
     );
-    match bind(ctx, (op, registers), instantiation, declarations) {
+    match bind(ctx, (op, registers), instantiation, types) {
         Ok(Some(registers)) => Ok(Instanced::Bound {
             op,
             declaration: Box::new(instance_declaration),
@@ -157,10 +157,10 @@ fn bind(
     ctx: &mut Context,
     (op, registers): (Ptr<Operation>, u32),
     instantiation: &Instantiation<'_>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<Option<u32>> {
     let params = ExportContext::default();
-    record_selecting_bounds(ctx, op, &params, declarations)?;
+    record_selecting_bounds(ctx, op, &params, types)?;
     if replace_regions(ctx, op, &params, instantiation)?.is_some() {
         return Ok(None);
     }
@@ -174,15 +174,15 @@ fn bind(
         repick_pointer_conversion(ctx, conversion);
     }
     let mut next = registers;
-    if !construct_initializers(ctx, op, &params, declarations, &mut next)? {
+    if !construct_initializers(ctx, op, &params, types, &mut next)? {
         return Ok(None);
     }
     fold_destroy_witnesses(ctx, op, &params, &mut next)?;
     for block in region_blocks(ctx, op) {
         fold_parameter_constants(ctx, block, &params)?;
     }
-    fold_witnesses(ctx, op, &params, declarations)?;
-    settle_contracts(ctx, op, &params, declarations)?;
+    fold_witnesses(ctx, op, &params, types)?;
+    settle_contracts(ctx, op, &params, types)?;
     Ok(Some(next))
 }
 

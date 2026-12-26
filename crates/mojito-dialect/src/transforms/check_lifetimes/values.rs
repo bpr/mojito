@@ -156,7 +156,7 @@ impl DropValues {
         let slots = body.slots;
         let types = body.reader.types;
         let declarations = types.declarations();
-        let signature = declarations.signature(&slots.symbol);
+        let signature = types.module().signature(ctx, &slots.symbol)?;
         let rules = RootRules::new(&slots.symbol, slots.params, &slots.names, declarations);
         let mut slot_types: Vec<Option<Ty>> = vec![None; slots.names.len()];
         for (value, slot) in &slots.values {

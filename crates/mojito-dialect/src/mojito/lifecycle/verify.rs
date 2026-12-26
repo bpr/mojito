@@ -31,7 +31,7 @@ use crate::lifecycle_rules::use_constructor_member;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
-use crate::transforms::callees::deinit_receiver;
+use crate::transforms::callees::{called_function, passed_deinit_receiver};
 use crate::type_facts::{reference_record, types_compatible};
 use crate::types::{ExportContext, dyn_cast, export_type};
 
@@ -146,7 +146,9 @@ fn verify_deinit_receiver(
     declarations: &Declarations,
     op: Ptr<Operation>,
 ) -> Result<()> {
-    let Some(receiver) = deinit_receiver(ctx, op, declarations) else {
+    let callee = called_function(ctx, op);
+    let declaration = callee.and_then(|symbol| declarations.function(&symbol));
+    let Some(receiver) = passed_deinit_receiver(ctx, op, declaration) else {
         return Ok(());
     };
     let ty = export_type(ctx, params, receiver.get_type(ctx))?;

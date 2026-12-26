@@ -69,9 +69,10 @@ use crate::call_bindings::{
     addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
 };
 use crate::export::{binary_operator, body_removals, export_function_declaration};
-use crate::import::param_id as record_param;
+use crate::import::{STD_PACKAGE, param_id as record_param};
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
+use crate::kgen::module::declare_package_function;
 use crate::kgen::ops::{GeneratorOp, Signature, function_type};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::{CallAttr, CallMethodOp, name_of, optional_name};
@@ -228,9 +229,8 @@ struct Walk<'a> {
     order: Vec<usize>,
     /// The rows that call each callee directly when the walk began.
     callers: HashMap<String, Vec<usize>>,
-    /// The program's function, struct, and trait declarations, each
-    /// clone's included as it is added.
-    declarations: Declarations,
+    /// The program's symbols and declarations, each clone's included as it
+    /// is added.
     types: TrivialTypes,
     callees: Callees,
     /// The package callees whose removals a direct call's rewrite reads.
@@ -250,11 +250,10 @@ impl<'a> Walk<'a> {
             rows,
             followed,
             walk,
-            declarations,
+            types,
         } = ProgramGraph::build(ctx, module, &params, read, has_parameters)?;
         let callers = direct_callers(ctx, functions.iter().map(|(_, function)| *function));
-        let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
-        let callees = Callees::of_module(ctx, module)?;
+        let callees = Callees::of(types.module());
         Ok(Self {
             module,
             functions,
@@ -263,7 +262,6 @@ impl<'a> Walk<'a> {
             cyclic: walk.cyclic,
             order: walk.order,
             callers,
-            declarations,
             types,
             callees,
             package: PackageCallees::new(
@@ -295,33 +293,38 @@ impl<'a> Walk<'a> {
             }
             let Some(slots) = self
                 .package
-                .clone_removals(ctx, &self.declarations, &caller, name)
+                .clone_removals(ctx, &self.types, &caller, name)?
             else {
                 continue;
             };
-            let Some(declaration) = self.declarations.function(name).cloned() else {
+            let symbols = self.types.module();
+            let Some(declaration) = symbols.declaration(ctx, name)? else {
                 continue;
             };
             let clone = removed_argument_symbol(name);
             // The package registers each clone its finish makes; one it has
             // not is declared as the clone step declares a program's.
-            let cloned = self
-                .declarations
-                .function(&clone)
-                .cloned()
-                .unwrap_or_else(|| {
-                    let mut cloned = declaration_without_arguments(&declaration, &slots);
-                    cloned.lowered_name.clone_from(&clone);
-                    cloned
-                });
-            let (signature, _) = import_declaration(ctx, &cloned)?;
+            if let Some(package) = self.package.generators() {
+                package.import_clone(ctx, &clone)?;
+            }
+            if symbols.lookup_function(&clone)?.is_none() {
+                let mut cloned = declaration_without_arguments(declaration, &slots);
+                cloned.lowered_name.clone_from(&clone);
+                declare_package_function(ctx, STD_PACKAGE, &cloned)?;
+            }
+            let Some(cloned) = symbols.callee(ctx, &clone)? else {
+                return input_err!(
+                    function.deref(ctx).loc(),
+                    "`{PASS_NAME}` rewrites a call of `{name}`, whose clone nothing declares"
+                );
+            };
             let target = Retarget {
                 name,
                 clone: &clone,
                 slots: &slots,
-                declaration: &declaration,
-                cloned: &cloned,
-                signature: signature.func_type_generator,
+                declaration,
+                cloned: &cloned.declaration,
+                signature: cloned.signature,
             };
             if retarget_calls(
                 ctx,
@@ -346,7 +349,7 @@ impl<'a> Walk<'a> {
             return Ok(false);
         }
         let forwarded = call_targets(ctx, op);
-        self.prepare(ctx, &name, &forwarded);
+        self.prepare(ctx, &name, &forwarded)?;
         // A call of a callee the module holds the clone of names it, so it
         // passes every argument the callee declares.
         let mut argument_removals: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
@@ -372,7 +375,7 @@ impl<'a> Walk<'a> {
         let census = loop {
             match self.census(ctx, (&name, op), &removed_args, &arguments)? {
                 Ok(census) => break census,
-                Err(unprepared) => self.prepare(ctx, &name, &unprepared),
+                Err(unprepared) => self.prepare(ctx, &name, &unprepared)?,
             }
         };
         let mut record = op
@@ -445,7 +448,7 @@ impl<'a> Walk<'a> {
             destroy_indexes: &HashSet::new(),
         };
         let reduced = ReducedBody::of(&body, entry, removed_args, arguments)?;
-        let reads = reduced.named_bodies(self.declarations.function(name))?;
+        let reads = reduced.named_bodies(self.types.module().declaration(ctx, name)?)?;
         let read: BTreeSet<&String> = reads
             .targets
             .iter()
@@ -550,7 +553,7 @@ impl<'a> Walk<'a> {
         if slots.is_empty() || name == MODULE_INITIALIZER {
             return Ok(false);
         }
-        let Some(declaration) = self.declarations.function(&name).cloned() else {
+        let Some(declaration) = self.types.module().declaration(ctx, &name)?.cloned() else {
             return Ok(false);
         };
         let clone = removed_argument_symbol(&name);
@@ -558,9 +561,6 @@ impl<'a> Walk<'a> {
         let mut cloned = declaration_without_arguments(&declaration, &slots);
         cloned.lowered_name.clone_from(&clone);
         let (signature, extra) = import_declaration(ctx, &cloned)?;
-        if added {
-            self.declarations.functions.push(cloned.clone());
-        }
         let target = Retarget {
             name: &name,
             clone: &clone,
@@ -595,14 +595,22 @@ impl<'a> Walk<'a> {
             let at = self.functions.len();
             self.functions.push((clone.clone(), made));
             self.rows.insert(clone, at);
-            if has_parameters(&cloned, &self.declarations) {
+            // The rules a census asks read the clone from the table.
+            let mut declarations = self.types.declarations().clone();
+            declarations.functions.push(cloned);
+            self.types = TrivialTypes::of_module(ctx, self.module, declarations)?;
+            self.callees = Callees::of(self.types.module());
+            if self
+                .types
+                .module()
+                .declaration(ctx, &self.functions[at].0)?
+                .is_some_and(|clone| has_parameters(clone, self.types.declarations()))
+            {
                 self.followed.insert(at);
             }
             if self.cyclic.contains(&row) {
                 self.cyclic.insert(at);
             }
-            self.types = TrivialTypes::of_module(ctx, self.module, self.declarations.clone())?;
-            self.callees = Callees::of_module(ctx, self.module)?;
             changed = true;
         }
         Ok(changed)
@@ -622,14 +630,14 @@ impl<'a> Walk<'a> {
         if slots.is_empty() || name == MODULE_INITIALIZER {
             return Ok(None);
         }
-        let Some(declaration) = self.declarations.function(&name).cloned() else {
+        let Some(declaration) = self.types.module().declaration(ctx, &name)?.cloned() else {
             return Ok(None);
         };
         let clone = removed_argument_symbol(&name);
         let mut cloned = declaration_without_arguments(&declaration, &slots);
         cloned.lowered_name.clone_from(&clone);
         let (signature, extra) = import_declaration(ctx, &cloned)?;
-        package.declare_clone(cloned.clone());
+        package.declare_clone(ctx, cloned.clone())?;
         let target = Retarget {
             name: &name,
             clone: &clone,
@@ -649,15 +657,16 @@ impl<'a> Walk<'a> {
     /// Finish each of `names` that is a package callee of the package body
     /// `caller`, so [`Self::cloned`] and [`Self::unit_removals`] answer for
     /// it from a shared context. A program's seam asks neither across it.
-    fn prepare(&mut self, ctx: &mut Context, caller: &str, names: &BTreeSet<String>) {
+    fn prepare(&mut self, ctx: &mut Context, caller: &str, names: &BTreeSet<String>) -> Result<()> {
         for name in names {
             if self.prepared(name) {
                 continue;
             }
-            self.package.prepare(ctx, &self.declarations, name);
+            self.package.prepare(ctx, &self.types, name)?;
             self.package
-                .prepare_clone(ctx, &self.declarations, (caller, name));
+                .prepare_clone(ctx, &self.types, (caller, name))?;
         }
+        Ok(())
     }
 
     /// Whether [`Self::unit_removals`] answers for `name`: any but a package
@@ -787,8 +796,8 @@ fn retarget_calls(
         }
     }
     let declaration = types
-        .declarations()
-        .function(caller)
+        .module()
+        .declaration(ctx, caller)?
         .unwrap_or(target.declaration);
     let body = Body {
         ctx,

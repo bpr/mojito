@@ -193,6 +193,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
@@ -1860,10 +1861,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
         self.prime_registers(constant.get_operation());
-        let declarations = self.specializer.source_declarations();
-        let program = (self.shared.generators.module(), declarations);
+        let symbols = Rc::clone(self.shared.generators.symbols());
         let made = self.rewriting(|ctx, rewriter| {
-            construct_display(ctx, rewriter, constant, &display.view(), program)
+            construct_display(ctx, rewriter, constant, &display.view(), &symbols)
         });
         match made {
             Ok(ops) => {

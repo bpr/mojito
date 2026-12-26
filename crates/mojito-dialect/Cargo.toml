@@ -25,6 +25,9 @@ mojito-common = { path = "../mojito-common" }
 mojito-ir = { path = "../mojito-ir" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
+# A package's functions, which gain the clones its bodies' finishes make
+# while a pass reads the table (`kgen::module`).
+elsa = "1.11.2"
 pliron = "0.20.0"
 # The legality check's error, as Pliron's own (`dialect_legality`).
 serde.workspace = true

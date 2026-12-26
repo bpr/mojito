@@ -59,6 +59,7 @@ use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{CallOp, CallParamOp, GetWitnessAttr};
 use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
 use crate::kgen::func::import_generator;
+use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::types::NoneType;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
@@ -77,7 +78,7 @@ use crate::mojito::slot::is_place_step;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
 use crate::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
-use crate::transforms::callees::{Callees, witness_signature};
+use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_type;
@@ -354,7 +355,7 @@ pub(crate) fn lower_consumes(
                 else {
                     continue;
                 };
-                destroy_witness_call(ctx, declarations, reference, &element, result)?
+                destroy_witness_call(ctx, types.module(), reference, &element, result)?
             }
             _ => continue,
         };
@@ -511,13 +512,13 @@ fn is_zero_index(ctx: &Context, types: &TrivialTypes, index: Value) -> Result<bo
 /// through the bound.
 fn destroy_witness_call(
     ctx: &mut Context,
-    declarations: &Declarations,
+    symbols: &KgenModule,
     reference: Value,
     element: &Ty,
     result: Value,
 ) -> Result<Ptr<Operation>> {
     let witness = destroy_witness(element.clone());
-    let Some(signature) = witness_signature(ctx, declarations, &witness)? else {
+    let Some(signature) = symbols.witness_signature(ctx, &witness)? else {
         return pliron::input_err_noloc!(
             "a destroy calls `{}` through `{}`, which declares no such requirement",
             witness.requirement,

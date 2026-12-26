@@ -30,6 +30,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_common::error::OwnershipError;
 use mojito_types::types::{Ty, TyKind};
@@ -195,7 +196,11 @@ impl DropFacts {
         loans: &LoanFacts,
     ) -> Result<Self> {
         let declarations = body.reader.types.declarations();
-        let signature = declarations.signature(&body.slots.symbol);
+        let signature = body
+            .reader
+            .types
+            .module()
+            .signature(ctx, &body.slots.symbol)?;
         let set = values.set();
         let exits: Vec<VarId> = (0..body.slots.params)
             .filter(|&slot| set.is_split(slot as VarId) && signature.is_deinit(slot))
@@ -413,7 +418,9 @@ impl StepReader<'_> {
         } else if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let method = call
                 .callee(ctx)
-                .and_then(|callee| declarations.function(&callee.symbol))
+                .map(|callee| self.declaration(&callee.symbol))
+                .transpose()?
+                .flatten()
                 .is_some_and(|declaration| {
                     passes_receiver(declaration)
                         && (declaration.returns_reference || tracked_pointer(dest_ty))
@@ -606,7 +613,7 @@ impl StepReader<'_> {
             else {
                 return Ok(loaded);
             };
-            let Some(declaration) = declarations.function(&callee.symbol) else {
+            let Some(declaration) = self.declaration(&callee.symbol)? else {
                 return Ok(loaded);
             };
             let spread = spread_position(&gap.spread);
@@ -707,8 +714,8 @@ impl StepReader<'_> {
             if let Some(TyKind::Func(function)) = contract.as_ref().map(Ty::kind) {
                 let contract = function.as_ref().into();
                 self.arguments(&split.arguments, spread, &contract, 0, &mut loaded)?;
-            } else if let Some(declaration) =
-                name_of(&gap.resolved).and_then(|name| declarations.function(&name))
+            } else if let Some(name) = name_of(&gap.resolved)
+                && let Some(declaration) = self.declaration(&name)?
             {
                 self.arguments(
                     &split.arguments,
@@ -727,6 +734,15 @@ impl StepReader<'_> {
             );
         }
         Ok(loaded)
+    }
+
+    /// The declaration of the function `symbol`.
+    fn declaration(&self, symbol: &str) -> Result<Option<&FunctionDeclaration>> {
+        self.body
+            .reader
+            .types
+            .module()
+            .declaration(self.ctx, symbol)
     }
 
     /// Push `receiver`, of type `ty`, at rank zero when `callee` takes it

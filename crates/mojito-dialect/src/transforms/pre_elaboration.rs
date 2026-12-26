@@ -56,7 +56,7 @@ use crate::inline_cost::FreshSplice;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::export_const;
-use crate::kgen::module::linked_package;
+use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
 use crate::parameter_rules::has_parameters;
@@ -138,7 +138,8 @@ pub struct PipelineInputs<'a> {
 }
 
 /// The callees a package cycle walk follows of the package body `caller`,
-/// whose generator `function` [`lower_lit_pipeline`] left.
+/// whose generator `function` [`lower_lit_pipeline`] left, `symbols` naming
+/// its callees.
 ///
 /// Upstream's call graph is read on the module `LowerLIT` left too: a
 /// destructor a death calls is an edge, and a lifecycle member `lower-lit`
@@ -151,17 +152,18 @@ pub struct PipelineInputs<'a> {
 pub fn package_successors(
     ctx: &Context,
     (caller, function): (&str, Ptr<Operation>),
-    declarations: &Declarations,
+    (symbols, declarations): (&KgenModule, &Declarations),
 ) -> Vec<String> {
     let followed = |callee: &str| {
-        declarations.function(callee).is_some_and(|declaration| {
+        let declaration = symbols.declaration(ctx, callee)?;
+        Ok(declaration.is_some_and(|declaration| {
             has_parameters(declaration, declarations)
                 || inline_parametric::follows(declaration, declarations)
-        })
+        }))
     };
     let params = ExportContext::default();
-    followed_callees(ctx, &params, (caller, function), declarations, followed)
-        .map_or_else(|_| Vec::new(), |callees| callees.into_iter().collect())
+    let symbols = (symbols, declarations);
+    followed_callees(ctx, &params, (caller, function), symbols, followed).unwrap_or_default()
 }
 
 /// Run [`PIPELINE`] over the package body `name`, the one generator of
@@ -610,15 +612,9 @@ fn run_pass(
         PreElaborationPass::InlineParametric => {
             inline_parametric(ctx, module, None, seam).map(|_| ())
         }
-        PreElaborationPass::EliminateDeadSymbols => {
-            let mut symbols = match linked_package(ctx, module, &|_| None)? {
-                Some(imported) => EliminateDeadSymbolsPass::linking(inputs.exports, imported),
-                None => EliminateDeadSymbolsPass::new(inputs.exports),
-            };
-            symbols
-                .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-                .map(|_| ())
-        }
+        PreElaborationPass::EliminateDeadSymbols => EliminateDeadSymbolsPass::new(inputs.exports)
+            .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+            .map(|_| ()),
         PreElaborationPass::Body(name) => {
             let Some(registered) = pass_named(name) else {
                 return input_err_noloc!("the dialects hold no pass `{name}`");
@@ -646,7 +642,8 @@ mod tests {
         assert!(findings.is_empty(), "{findings:?}");
         let successors = |name: &str| {
             let op = generator(ctx, module, name).expect("the case holds the function");
-            package_successors(ctx, (name, op), declarations)
+            let symbols = KgenModule::of(ctx, module).expect("the module's symbols read");
+            package_successors(ctx, (name, op), (&symbols, declarations))
         };
         let deinit = "S.__deinit__".to_string();
         // `touch`'s body names no destructor: its drop of `s` does.

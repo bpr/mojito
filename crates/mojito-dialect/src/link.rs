@@ -72,7 +72,7 @@ pub fn link_package(
         return input_err_noloc!("{failure}");
     }
     linked.functions.extend(
-        called_clones(ctx, module)
+        called_clones(ctx, module.get_operation())
             .iter()
             .filter_map(|name| own.imported.as_ref()?.function(name).cloned()),
     );
@@ -89,10 +89,12 @@ pub fn link_package(
     Ok(())
 }
 
-/// The `_REMOVED_ARG` clones the ops of `module` name: a package body's
-/// finish made each, so the package's records hold none of them.
-fn called_clones(ctx: &Context, module: ModuleOp) -> BTreeSet<String> {
-    nested_ops(ctx, module.get_operation())
+/// The `_REMOVED_ARG` clones the ops nested in `root` name.
+///
+/// A package body's finish made each one of a package's function, so the
+/// package's records hold none of them.
+pub(crate) fn called_clones(ctx: &Context, root: Ptr<Operation>) -> BTreeSet<String> {
+    nested_ops(ctx, root)
         .into_iter()
         .flat_map(|op| {
             let held = callee_symbol(ctx, op).map(|callee| callee.symbol);

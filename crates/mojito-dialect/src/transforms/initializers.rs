@@ -20,7 +20,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::call_bindings::addressed_operand;
@@ -30,10 +29,11 @@ use crate::export::{ordered_ops, value_register};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::kgen::module::KgenModule;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::PatternRewriter;
-use crate::transforms::callees::{Callees, declared_signature};
+use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::plain_gap;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type};
@@ -126,24 +126,26 @@ pub fn construct_initializers(
     ctx: &mut Context,
     instance: Ptr<Operation>,
     params: &ExportContext,
-    declarations: &Declarations,
+    types: &TrivialTypes,
     next: &mut u32,
 ) -> Result<bool> {
     let calls: Vec<CallParamOp> = ordered_ops(ctx, instance)
         .into_iter()
         .filter_map(|op| initializer_witness(ctx, op))
         .collect();
-    let (types, callees) = (TrivialTypes::default(), Callees::default());
+    let (unread, callees) = (TrivialTypes::default(), Callees::default());
     let constants = |_: &Context, _: Value| None;
-    let mut rewriter =
-        PatternRewriter::numbered_from(FoldAdaptor::new(&types, &callees, &constants), Some(*next));
+    let mut rewriter = PatternRewriter::numbered_from(
+        FoldAdaptor::new(&unread, &callees, &constants),
+        Some(*next),
+    );
     for call in calls {
         let site = fold_site(ctx, params, call)?;
         let Ok(construction) = initializer_construction(
             &site.witness.ty,
             &site.witness.requirement,
             site.args.len(),
-            declarations,
+            types.declarations(),
         ) else {
             return Ok(false);
         };
@@ -153,7 +155,7 @@ pub fn construct_initializers(
                 &mut rewriter,
                 (call, &site),
                 construction,
-                declarations,
+                types.module(),
             )?;
         }
     }
@@ -169,14 +171,14 @@ pub fn construct_initializers(
 ///
 /// # Errors
 ///
-/// When the member is declared by nothing, a copy has no source, or a type
-/// or constant does not import.
+/// When `symbols` name no such member, a copy has no source, or a type or
+/// constant does not import.
 pub fn construct(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     (call, site): (CallParamOp, &FoldSite),
     construction: InitializerConstruction<'_>,
-    declarations: &Declarations,
+    symbols: &KgenModule,
 ) -> Result<Ptr<Operation>> {
     let op = call.get_operation();
     let ty = site.result.get_type(ctx);
@@ -190,7 +192,7 @@ pub fn construct(
             initializer,
             arguments,
         } => {
-            let Some(signature) = declared_signature(ctx, declarations, initializer)? else {
+            let Some(signature) = symbols.function_type(ctx, initializer)? else {
                 return input_err_noloc!(
                     "an initializer witness's member `{initializer}` is declared by nothing"
                 );

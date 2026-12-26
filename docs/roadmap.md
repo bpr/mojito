@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3705**.
+Next free ID: **R3706**.
 
 ## Ordered Work
 
@@ -1322,23 +1322,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3541 A pass reads a trait, a conformance, or a function from a Rust
-  table rebuilt from the module**
-
-  Slice W6.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Read `lit.trait_decl`, `kgen.conformance`, `kgen.witness`, and `lit.fn`
-    from the module, as a struct is read (R3540 (W6.3)): add traits and
-    functions to `kgen::module::KgenModule`, and a loaded package's to the
-    module `load_package` makes of its structs.
-  - A package's traits take 0.2 ms to import. Its functions number in the
-    thousands, so measure before importing them all when it is loaded.
-  - Sites: `callees.rs` (16 mentions of the table), `witness_folds.rs` (10),
-    and the `symbol_table` module.
-  - Done when no file under `transforms/` looks one up in `Declarations`
-    itself.
-  - Depends on R3540 (W6.3).
-  - Model: Opus, Planned.
-
 - [ ] **R3542 A parameter attribute is folded by exporting it to a
   `ParamExpr`, folding that, and importing the result**
 
@@ -1521,6 +1504,9 @@ holds the stage's rules.
   - Sites: `mojito/slot/verify.rs` (12 exports), `mojito/lifecycle/verify.rs`
     (4), `pop/call.rs` (5), the other files of `lit/`, `mojito/`, and `pop/`
     that export, and `hlcf/ops.rs` and `hlcf/interfaces.rs`.
+  - `mojito/lifecycle/verify.rs` finds a call's callee in the `Declarations`
+    it is given (`verify_deinit_receiver`), since `verify_symbol_uses` may run
+    before the context has loaded the package. It takes `KgenModule`.
   - Delete `export_pair` (`types.rs`), which the two `hlcf` files and
     `pop/memory.rs` ask at four sites.
   - Done when no verifier in the crate exports.
@@ -1690,6 +1676,11 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     `package.rs`, `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table once R3541 (W6.4) and R3555
     (W6.18) land: 12 files of `transforms/` call one of the three today.
+  - Three readers still look a function or a requirement up in the table:
+    `fold::FoldAdaptor::callee_declaration`, the emitter's
+    `witness_call_target` (`mojito-emit/src/calls.rs`), which has no module
+    to ask while a package unit is emitted, and the rules
+    `remove_unused_params.rs` adds each clone to the table for.
   - Read each declaration through the lookups of R3540 (W6.3) and R3541
     (W6.4).
   - Done when `export_declarations`, `export_type_declarations`, and
@@ -2428,7 +2419,9 @@ declaration, and the emitter writes the ops from them later.
   - `interface.rs` (2,251 lines) and `mojito-checked`'s `package.rs` decode
     rows. Read the declaration from the `lit.package` on first lookup, as
     upstream's importer does. `kgen::module::load_package` imports every
-    struct of the package at once, which this replaces.
+    struct, trait, and function of the package at once, which this replaces.
+  - A `_REMOVED_ARG` clone is no package record, so it is declared apart
+    (`kgen::module::declare_package_function`).
   - Done when both files are deleted.
   - Depends on R3621 (W10.5).
   - Model: Opus, Planned.
@@ -17302,6 +17295,22 @@ follow-ups the landed producer stages filed come last.
     keyed by `mojito.loans_establish` markers and stale them at
     `mojito.interiors_invalidate`.
   - Depends on R3373 (the end-of-value branch goes first).
+  - Model: Opus, Planned.
+
+- [ ] **R3705 `Copyable`, `Movable`, `ImplicitlyCopyable`, and `Deinitable`
+  are known to the compiler, where the pin declares them in `std.traits`**
+
+  The pin's are ordinary traits (`std/traits/copyable.mojo`, `movable.mojo`,
+  `deinitable.mojo`), so a pass finds each as a `lit.trait_decl` like any
+  other. The bundled library declares none of them.
+  - `TraitDeclaration::lifecycle` (`mojito-checked/src/declaration.rs`) and
+    `conformance::compiler_trait_parents` stand in for the declarations.
+  - `KgenModule::bound_requirement` (`kgen/module.rs`) and
+    `Declarations::bound_requirement` fall back to them.
+  - `conformance::struct_trait_rule` still decides who conforms.
+  - Done when the library declares the four and neither function is left.
+  - Found while landing R3541 (2026-12-26).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*

@@ -13,23 +13,24 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 
 use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
-use mojito_checked::declarations::{Declarations, ImportedDeclarations};
 use mojito_symbol::symbol::{MODULE_INITIALIZER, OV_SEP, split_method_symbol};
 use mojito_types::types::Ty;
 
 use super::callee_reads::LifecycleRuns;
 use super::callees::function_ops;
 use super::symbol_uses::SymbolUses;
-use crate::export::export_declarations;
-use crate::kgen::module::struct_decls;
+use crate::export::export_function_declaration;
+use crate::kgen::module::{links_package, struct_decls, trait_decls};
+use crate::kgen::ops::Signature;
 use crate::lifecycle_rules::{close_over_fields, relocated_types};
 use crate::lit::structs::DeclaredStruct;
+use crate::lit::traits::export_trait;
 use crate::rewriter::nested_ops;
 use crate::struct_reads::LIFECYCLE_MEMBERS;
 use crate::types::ExportContext;
 
 /// The functions and structs of `module` that its entry roots and
-/// `exports` reach, the package it links declared by `imported`.
+/// `exports` reach.
 ///
 /// A live function makes live every symbol its ops or declaration name,
 /// every member of its overload family, every function nested in it and
@@ -41,21 +42,26 @@ use crate::types::ExportContext;
 /// # Errors
 ///
 /// A declaration, type, or attribute that does not export.
-pub fn live_symbols(
-    ctx: &Context,
-    module: ModuleOp,
-    exports: &[String],
-    imported: Option<&ImportedDeclarations>,
-) -> Result<LiveSymbols> {
+pub fn live_symbols(ctx: &Context, module: ModuleOp, exports: &[String]) -> Result<LiveSymbols> {
     let params = ExportContext::default();
     let functions = function_ops(ctx, module)?;
-    let declarations = export_declarations(ctx, &params, module, &|_| imported.cloned())?;
+    let mut declarations = HashMap::new();
+    for (name, op) in &functions {
+        let signature = Signature::of(ctx, *op)?;
+        if let Some(declaration) = export_function_declaration(ctx, &params, *op, &signature)? {
+            declarations.insert(name.as_str(), declaration);
+        }
+    }
+    let traits = trait_decls(ctx, module)?
+        .into_iter()
+        .map(|(_, declared)| export_trait(ctx, &params, declared))
+        .collect::<Result<Vec<_>>>()?;
     let owned = |names: HashSet<&str>| names.into_iter().map(str::to_string).collect();
     let structs: Vec<(String, DeclaredStruct)> = struct_decls(ctx, module)?
         .into_iter()
         .map(|(name, structure)| (name, DeclaredStruct::new(structure)))
         .collect();
-    let symbols = Symbols::of(ctx, &functions, &structs, &declarations);
+    let symbols = Symbols::of(ctx, module, &functions, &structs, (&declarations, &traits));
     let (functions, structs) = symbols.live(ctx, exports)?;
     Ok(LiveSymbols {
         functions: owned(functions),
@@ -72,7 +78,7 @@ pub struct LiveSymbols {
 /// A module's own symbols, indexed for the liveness walk.
 struct Symbols<'p> {
     functions: HashMap<&'p str, Ptr<Operation>>,
-    declarations: HashMap<&'p str, &'p FunctionDeclaration>,
+    declarations: &'p HashMap<&'p str, FunctionDeclaration>,
     structs: HashMap<&'p str, &'p DeclaredStruct>,
     traits: &'p [TraitDeclaration],
     /// Whether the module links a package, whose bodies the walk does not
@@ -91,18 +97,19 @@ struct Symbols<'p> {
 }
 
 impl<'p> Symbols<'p> {
+    /// The symbols of `module`: its functions `ops`, its `structs`, and what
+    /// its function and trait ops declare.
     fn of(
         ctx: &Context,
+        module: ModuleOp,
         ops: &'p [(String, Ptr<Operation>)],
         structs: &'p [(String, DeclaredStruct)],
-        declared: &'p Declarations,
+        (declarations, traits): (
+            &'p HashMap<&'p str, FunctionDeclaration>,
+            &'p [TraitDeclaration],
+        ),
     ) -> Self {
         let functions: HashMap<_, _> = ops.iter().map(|(name, op)| (name.as_str(), *op)).collect();
-        let declarations: HashMap<_, _> = declared
-            .functions
-            .iter()
-            .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-            .collect();
         let structs: HashMap<_, _> = structs
             .iter()
             .map(|(name, structure)| (name.as_str(), structure))
@@ -141,8 +148,8 @@ impl<'p> Symbols<'p> {
             functions,
             declarations,
             structs,
-            traits: &declared.traits,
-            linked: declared.imported.is_some(),
+            traits,
+            linked: links_package(ctx, module),
             methods,
             lifecycle,
             families,
@@ -181,7 +188,7 @@ impl<'p> Symbols<'p> {
             if let Some(&op) = self.functions.get(name)
                 && live.insert(name)
             {
-                let declaration = self.declarations.get(name).copied();
+                let declaration = self.declarations.get(name);
                 uses.generator(op, declaration)?;
                 let runs = LifecycleRuns::of(ctx, &uses.params, nested_ops(ctx, op))?;
                 let run = self.run_members(ctx, &uses.params, runs);

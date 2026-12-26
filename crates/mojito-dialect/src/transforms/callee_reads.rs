@@ -23,6 +23,7 @@ use crate::attr_type_walker::attribute_parts;
 use crate::export::binary_operator;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::module::KgenModule;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lifecycle_rules::destroyed_by;
 use crate::mojito::aggregate::ClosureMakeOp;
@@ -48,18 +49,19 @@ use crate::value::Const;
 ///
 /// # Errors
 ///
-/// A type or an attribute part that does not export.
+/// A type or an attribute part that does not export, `followed`'s, or
+/// [`KgenModule::declaration`]'s.
 pub fn followed_callees(
     ctx: &Context,
     params: &ExportContext,
     (name, function): (&str, Ptr<Operation>),
-    declarations: &Declarations,
-    followed: impl Fn(&str) -> bool,
+    (symbols, declarations): (&KgenModule, &Declarations),
+    followed: impl Fn(&str) -> Result<bool>,
 ) -> Result<Vec<String>> {
     let ops = nested_ops(ctx, function);
     let mut callees = Vec::new();
     let mut lifted = LiftedBodies::new();
-    if let Some(declaration) = declarations.function(name) {
+    if let Some(declaration) = symbols.declaration(ctx, name)? {
         lifted.signature(declaration);
     }
     let mut types: HashSet<TypeHandle> = region_blocks(ctx, function)
@@ -84,8 +86,13 @@ pub fn followed_callees(
     callees.extend(LifecycleRuns::of(ctx, params, ops)?.callees(declarations));
     callees.extend(lifted.finish());
     let mut seen = HashSet::new();
-    callees.retain(|callee| followed(callee) && seen.insert(callee.clone()));
-    Ok(callees)
+    let mut edges = Vec::new();
+    for callee in callees {
+        if followed(&callee)? && seen.insert(callee.clone()) {
+            edges.push(callee);
+        }
+    }
+    Ok(edges)
 }
 
 /// The rows of `functions` that call each callee directly

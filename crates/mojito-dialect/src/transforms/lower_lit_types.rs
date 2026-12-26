@@ -109,7 +109,7 @@ use crate::pop::memory::{
 use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, nested_ops, operands, remove_arguments,
 };
-use crate::transforms::callees::{Callees, declared_signature, deinit_receiver, passed_by_address};
+use crate::transforms::callees::{Callees, deinit_receiver, passed_by_address};
 use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
@@ -224,7 +224,7 @@ pub fn function_bindings(
                 })
             })
             .collect::<Result<Vec<Option<Ty>>>>()?;
-        let signature = declarations.signature(&symbol);
+        let signature = types.module().signature(ctx, &symbol)?;
         let params: Vec<Option<Ty>> = (0..entry_tys.len())
             .map(|slot| signature.param_ty_with(slot, |slot| entry_tys[slot].clone()))
             .collect();
@@ -370,7 +370,7 @@ fn lower_memory(
     };
     let own = bindings.get(&symbol).cloned().unwrap_or_default();
     let mut slots = collect_slots(ctx, function, block, types)?;
-    let signature = declarations.signature(&symbol);
+    let signature = types.module().signature(ctx, &symbol)?;
     for (var, slot) in slots.iter_mut().enumerate().filter(|(_, slot)| slot.param) {
         let storage = slot.storage.0.clone();
         if slot.holds == Holds::Value
@@ -967,7 +967,7 @@ impl Walk<'_, '_> {
     ) -> Result<HashMap<Ptr<Operation>, usize>> {
         let mut ends = HashMap::new();
         for op in nested_ops(ctx, function) {
-            let Some(receiver) = deinit_receiver(ctx, op, self.declarations) else {
+            let Some(receiver) = deinit_receiver(ctx, op, self.types.module())? else {
                 continue;
             };
             let Some(make) = receiver
@@ -1369,7 +1369,7 @@ impl Walk<'_, '_> {
 
     /// The constructor `symbol` a use names, typed by its declaration.
     fn member(&self, ctx: &Context, symbol: &str) -> Result<FuncSymbolAttr> {
-        let Some(signature) = declared_signature(ctx, self.declarations, symbol)? else {
+        let Some(signature) = self.types.module().function_type(ctx, symbol)? else {
             return input_err_noloc!("a use names `{symbol}`, which no declaration declares");
         };
         Ok(FuncSymbolAttr {

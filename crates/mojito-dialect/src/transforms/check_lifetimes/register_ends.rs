@@ -398,7 +398,12 @@ impl Ends<'_> {
             else {
                 return Ok(());
             };
-            let Some(declaration) = declarations.function(&callee.symbol) else {
+            let Some(declaration) = self
+                .reader
+                .types
+                .module()
+                .declaration(ctx, &callee.symbol)?
+            else {
                 return Ok(());
             };
             let mut arguments = (0, split.arguments.as_slice());

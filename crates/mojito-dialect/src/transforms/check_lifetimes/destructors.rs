@@ -151,7 +151,7 @@ fn deaths(
 ) -> Result<(splice::Edits, Vec<Hole>)> {
     let slots = body.slots;
     let declarations = body.reader.types.declarations();
-    let signature = declarations.signature(&slots.symbol);
+    let signature = body.reader.types.module().signature(ctx, &slots.symbol)?;
     let receiver = slots.receiver(declarations);
     let set = values.set();
     let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {

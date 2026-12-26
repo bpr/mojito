@@ -59,6 +59,7 @@ use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::{
     AssociatedParameter, ExplicitDestroyObligation, ParameterizedAssociatedType,
     ParameterizedAssociatedValue, StructDeclaration, StructMember, Witness, WitnessTable,
+    spells_function_type,
 };
 use mojito_types::origin::OriginParamId;
 use mojito_types::types::ParamDecl;
@@ -157,6 +158,42 @@ impl StructDeclOp {
             .map(|entry| entry.symbol.clone())
     }
 
+    /// The member witnessing the requirement whose dispatch symbol is
+    /// `requirement` (`__trait_dispatch.__len__$ov$SelfRead`).
+    ///
+    /// `None` when no conformance's table records it. Every table that
+    /// records the requirement names the same member, the dispatch symbol
+    /// spelling its signature.
+    pub fn witness(&self, ctx: &Context, requirement: &str) -> Option<String> {
+        self.conformances(ctx).into_iter().find_map(|conformance| {
+            conformance
+                .witnesses(ctx)
+                .into_iter()
+                .filter_map(|witness| witness.entry(ctx))
+                .find_map(|(recorded, member)| (recorded == requirement).then_some(member))
+        })
+    }
+
+    /// The `__call__` witnessing the struct's `def(...)` conformance, the
+    /// one requirement of that function-type trait; `None` for a struct
+    /// declaring none.
+    ///
+    /// A call through a `def(...)` bound names the requirement under the
+    /// bound's own spelling of its signature, which a generic struct's
+    /// conformance spells over its parameters, so the conformance is found
+    /// by its trait, of which a struct declares at most one.
+    pub fn callable_witness(&self, ctx: &Context) -> Option<String> {
+        self.conformances(ctx)
+            .into_iter()
+            .filter(|conformance| {
+                conformance
+                    .trait_name(ctx)
+                    .is_some_and(|name| spells_function_type(&name))
+            })
+            .find_map(|conformance| conformance.witnesses(ctx).first()?.entry(ctx))
+            .map(|(_, member)| member)
+    }
+
     /// The compile-time parameters the struct declares, their expressions
     /// into `params`.
     ///
@@ -174,6 +211,15 @@ impl StructDeclOp {
             );
         };
         export_generator(ctx, params, &generator)
+    }
+
+    /// The struct's conformance tables, in order.
+    fn conformances(self, ctx: &Context) -> Vec<ConformanceOp> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<ConformanceOp>(op, ctx))
+            .collect()
     }
 }
 

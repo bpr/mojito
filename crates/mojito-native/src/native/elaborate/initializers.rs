@@ -17,6 +17,8 @@
 //! (`Elaborator.cpp:913`), making it the `kgen.call` of the witness's member
 //! (`KGENOps.cpp:769`), a scalar's `__init__` among them (R3324).
 
+use std::rc::Rc;
+
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -123,9 +125,9 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(None);
             }
         };
-        let declarations = self.specializer.source_declarations();
+        let symbols = Rc::clone(self.shared.generators.symbols());
         let made = self.rewriting(|ctx, rewriter| {
-            construct(ctx, rewriter, (call, &site), construction, declarations)
+            construct(ctx, rewriter, (call, &site), construction, &symbols)
         });
         match made {
             Ok(made) => Ok(Some(made)),

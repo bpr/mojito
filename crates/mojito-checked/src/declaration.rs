@@ -477,13 +477,19 @@ pub struct WitnessTable {
 }
 
 impl WitnessTable {
-    /// Whether the conformance is to a function type (`def(Int) -> Int`),
-    /// which no trait name spells, rather than to a declared trait.
+    /// Whether the conformance is to a function type
+    /// ([`spells_function_type`]) rather than to a declared trait.
     pub fn is_function_type(&self) -> bool {
-        self.trait_name
-            .strip_prefix("def")
-            .is_some_and(|rest| rest.starts_with(['(', '[']))
+        spells_function_type(&self.trait_name)
     }
+}
+
+/// Whether the `trait_name` of a conformance spells a function type
+/// (`def(Int) -> Int`), which no declared trait's name does.
+pub fn spells_function_type(trait_name: &str) -> bool {
+    trait_name
+        .strip_prefix("def")
+        .is_some_and(|rest| rest.starts_with(['(', '[']))
 }
 
 /// One requirement of a [`WitnessTable`] and the member satisfying it.
