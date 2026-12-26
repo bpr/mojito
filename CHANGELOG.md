@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Argument exclusivity is one rule over origins, where a second rule compared
+  binding names. A `ref` binding passed beside the place it borrows is an
+  aliasing error, as at the pin (R2941), and every such rejection has the
+  pin's words: `TypeError::AliasingViolation` is gone.
+
+- A `ref` parameter whose mutability the call infers is an immutable access:
+  it may alias a read argument, and passing a place to it keeps references
+  into the place valid (R2942). `ref[origin_of(a)] b` accepts `a` itself and
+  rejects a place outside it (R3173). Two subscripts with value getters may be
+  passed `mut` at once (R3468).
+
 - The `mojito-mir` crate and the facade's `mojito::mir` are deleted (R3510).
   The values an op holds are in `mojito-ir` without MIR's prefix: `MirPlace`
   is `Place`, `MirLoc` is `OpLoc`, and so on. Each op declares its own

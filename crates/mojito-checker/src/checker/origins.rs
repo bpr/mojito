@@ -40,7 +40,7 @@ pub(in crate::checker) use construct::{
     uninferred_origin_parameter,
 };
 pub(in crate::checker) use exclusivity::{
-    CollectedArguments, ExclusivityCallee, ExclusivityReceiver, NestedOrigins,
+    CollectedArguments, ExclusivityCallee, ExclusivityReceiver, NestedOrigins, RefContracts,
 };
 pub(in crate::checker) use interior::validate_origin_signature;
 pub(in crate::checker) use sig::*;

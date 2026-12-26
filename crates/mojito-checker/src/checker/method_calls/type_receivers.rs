@@ -595,6 +595,7 @@ impl Checker {
                         None
                     },
                     self_ref: None,
+                    declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
                     param_types: params,

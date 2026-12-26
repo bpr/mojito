@@ -347,28 +347,6 @@ impl Checker {
                     &resolved.parameter_names,
                 )
             })?;
-        let copied_reads = resolved
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let convention = effective_conventions.get(index).copied().flatten();
-                let ty = self.infer_with_expected(
-                    expression,
-                    resolved
-                        .param_types
-                        .get(index)
-                        .expect("selected method slot has a parameter type"),
-                    true,
-                )?;
-                Ok(self.argument_is_independent_copy(convention, expression, &ty))
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
         crate::checker::places::reject_transfer_into_mutable(
             method,
             &resolved.slots,
@@ -380,21 +358,6 @@ impl Checker {
             method,
             &resolved.slots,
             &effective_conventions,
-            args,
-            kwargs,
-        )?;
-        self.check_call_aliasing(
-            &resolved.slots,
-            &effective_conventions,
-            &copied_reads,
-            args,
-            kwargs,
-        )?;
-        self.check_receiver_aliasing(
-            object,
-            resolved.self_convention,
-            &resolved.slots,
-            &copied_reads,
             args,
             kwargs,
         )?;
@@ -432,6 +395,7 @@ impl Checker {
                 parameter_names: &resolved.parameter_names,
                 declared: &declared,
                 bound: &resolved.param_types,
+                references: RefContracts::of_method(resolved),
                 nested_origins: resolved.nested_origins,
                 collected: Some(&collected),
                 initializer: false,
@@ -459,7 +423,7 @@ impl Checker {
         }
         self.record_argument_borrows(
             &resolved.slots,
-            &effective_conventions,
+            (&effective_conventions, RefContracts::of_method(resolved)),
             resolved.gathered_arguments(),
             args,
             kwargs,

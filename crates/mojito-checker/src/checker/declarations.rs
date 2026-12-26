@@ -2935,36 +2935,18 @@ impl Checker {
             kwargs,
         )?;
         let exclusivity = &binding.exclusivity;
-        let copied_reads = binding
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let argument = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let Some(parameter) = exclusivity.bound.get(index) else {
-                    return Ok(false);
-                };
-                let ty = self.infer_with_expected(argument, parameter, true)?;
-                let convention = effective.get(index).copied().flatten();
-                Ok(self.argument_is_independent_copy(convention, argument, &ty))
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
         self.check_free_call_aliasing(
             &ExclusivityCallee {
                 name: &exclusivity.callee,
                 parameter_names: exclusivity.parameter_names,
                 declared: &exclusivity.declared,
                 bound: &exclusivity.bound,
+                references: RefContracts::of_parameters(binding.ref_params),
                 nested_origins: exclusivity.nested_origins,
                 collected: Some(&exclusivity.gathered),
                 initializer: true,
             },
             &effective,
-            &copied_reads,
             binding.slots,
             args,
             kwargs,
@@ -2982,7 +2964,7 @@ impl Checker {
         );
         self.record_argument_borrows(
             binding.slots,
-            &effective,
+            (&effective, RefContracts::of_parameters(binding.ref_params)),
             binding.collected,
             args,
             kwargs,
@@ -4110,6 +4092,7 @@ impl Checker {
                                 self.self_instance_ty(name).as_ref(),
                             )),
                             self_ref: None,
+                            declared_self_ref: None,
                             ref_params: sig.ref_params.clone(),
                             ref_return: None,
                             param_types: params,

@@ -735,6 +735,16 @@ pub struct Checker {
     /// decides it, never the binding's `TyKind::Ref` type
     /// ([`Self::lookup_ref_binding`]).
     ref_bindings: HashSet<mojito_types::origin::OwnerId>,
+    /// While an in-place operator over an element is selected
+    /// (`xs[1] += xs[0]`), the temporary standing for the element and the
+    /// storage the element is, which exclusivity judges the call against
+    /// ([`Self::designated_places`]).
+    inplace_element: RefCell<
+        Option<(
+            mojito_types::origin::OwnerId,
+            Vec<mojito_types::origin::OriginPlace>,
+        )>,
+    >,
     /// Each function's positional collector's parameter name, by function
     /// name, for the argument exclusivity rule's diagnostics. A name whose
     /// overloads disagree is absent.
@@ -1223,6 +1233,7 @@ impl Checker {
             reference_binders: HashSet::new(),
             owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
+            inplace_element: RefCell::new(None),
             collector_names: declaration_table::DeclarationTable::default(),
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
@@ -4542,6 +4553,9 @@ struct MethodCallResolution {
     /// See [`MethodSig::self_ref`], with the binders the call bound
     /// substituted.
     self_ref: Option<mojito_types::origin::RefSig>,
+    /// See [`MethodSig::self_ref`], as declared
+    /// ([`origins::exclusivity::RefContracts`]).
+    declared_self_ref: Option<mojito_types::origin::RefSig>,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,
     ref_return: Option<mojito_types::origin::RefSig>,
     param_types: Vec<Ty>,

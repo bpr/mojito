@@ -1,7 +1,7 @@
 # A place a method call keeps for a `mut` parameter must not alias the
 # receiver the same call mutates. The conflict is judged on the two places, so
 # the checked template reports it once and no instance is derived around it.
-# expect: a mutable borrow must be exclusive
+# expect: aliasing values passed mutably to 'self' argument and passed mutably to 'n' argument in 'grow' call
 struct Shelf[T: ImplicitlyCopyable & Deinitable]:
     var count: Int
 

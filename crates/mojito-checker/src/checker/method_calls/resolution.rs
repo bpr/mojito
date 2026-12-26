@@ -467,6 +467,7 @@ impl Checker {
                     } else {
                         None
                     },
+                    declared_self_ref: sig.self_ref.clone(),
                     self_ref: self_ref.map(|signature| {
                         super::super::call_inference::close_ref_space(signature, &close_space)
                     }),
@@ -692,6 +693,7 @@ impl Checker {
                 // already spells `Self`; the runtime retargets the receiver
                 // prefix once the concrete type is known.
                 lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
+                declared_self_ref: sig.self_ref.clone(),
                 self_ref: self_ref.map(|signature| {
                     super::super::call_inference::close_ref_space(signature, &close_space)
                 }),
@@ -859,6 +861,7 @@ fn intrinsic_resolution(
         consumes_receiver: false,
         lowered_name: None,
         self_ref: None,
+        declared_self_ref: None,
         ref_params: vec![],
         ref_return: None,
         param_types,

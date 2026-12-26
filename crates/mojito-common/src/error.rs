@@ -175,12 +175,6 @@ pub enum TypeError {
         transferable: bool,
         copyable: bool,
     },
-    /// Aliasing violation: a variable is borrowed mutably (`mut`/`ref`) and also
-    /// borrowed (mutably or shared) at the same call — Mojo's borrow rule is
-    /// mutable-XOR-shared. E.g. `f(mut a, mut a)` or `f(mut a, a)`.
-    AliasingViolation {
-        var: String,
-    },
     ExplicitDestroy {
         var: String,
         message: String,
@@ -892,11 +886,6 @@ impl fmt::Display for TypeError {
                 }
                 Ok(())
             }
-            Self::AliasingViolation { var } => write!(
-                f,
-                "'{var}' is borrowed mutably and also used at the same call \
-                 (a mutable borrow must be exclusive)"
-            ),
             Self::ExplicitDestroy {
                 var,
                 message,

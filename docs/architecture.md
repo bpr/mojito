@@ -4691,11 +4691,16 @@ operation is local to one call expression.
 For each argument, the checker classifies the operation:
 
 - ordinary read/shared borrow
-- `mut` or `ref` exclusive borrow
-- consuming move via `^`
+- `mut` exclusive borrow
+- `ref` borrow, exclusive only where the declaration makes its origin mutable
+  (`RefContracts`), as `ref[o] b` over `o: MutOrigin` does
+- consuming move via `^`, exclusive unless the value is passed by value
 
-It then applies the mutable-XOR-shared rule by root/place. The checker is
-place-sensitive enough to allow disjoint field borrows such as:
+It then applies the mutable-XOR-shared rule by the storage each argument's
+origin names (`Checker::check_argument_origin_exclusivity`), its own place and
+the origins its type carries judged alike. A `ref` binding names its referent
+(`Checker::designated_places`), so `f(r, x)` under `ref r = x` conflicts. The
+checker is place-sensitive enough to allow disjoint field borrows such as:
 
 ```mojo
 f(mut p.a, mut p.b)
@@ -4711,13 +4716,12 @@ f(mut p, p^)
 A subscript whose checked accessor returns a reference at an element of its
 object's own origin (`Tuple.__getitem_param__`'s
 `ref[origin_of(self)._get_element[idx]]`, upstream's `#lit.origin.element`) is
-that element's place (`Checker::argument_place`), so `f(mut t[0], mut t[1])` is
+that element's place (`Checker::subscript_element`), so `f(mut t[0], mut t[1])` is
 allowed and `f(mut t[0], mut t[0])` rejected. Element indices compare
 structurally, as the pin compares them: two distinct binders, or a binder and a
 closed index, are distinct elements, and a `comptime` alias folds to its
 constant first. Any other subscript stays a dynamic index that overlaps every
-element. The same element place feeds the carried-origin rule
-(`Checker::origin_place`). An element is part of its base value, so
+element. An element is part of its base value, so
 `Origin::union` absorbs an element beside its base, a declared origin covers
 the fields and elements of it a body returns, stopping at an interior
 (`origin_is_declared` over the shared `Origin::is_specialized_within`,

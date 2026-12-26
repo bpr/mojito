@@ -1,4 +1,4 @@
-# expect: 's' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
 # A generic struct's initializer call alias-checks its arguments, as at the
 # pin, which names the call 'G[Int]'.
 struct S(Copyable, Movable):

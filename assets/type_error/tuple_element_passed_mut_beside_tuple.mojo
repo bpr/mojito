@@ -1,4 +1,4 @@
-# expect: 't' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call
 # A tuple element passed `mut` aliases the whole tuple passed beside it,
 # since an element is part of its tuple's value, as at the pin.
 def take(mut a: Int, b: Tuple[Int, Int]):

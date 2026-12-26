@@ -1527,9 +1527,7 @@ impl RefArgumentScope<'_> {
             SigOrigin::Static => Origin::Static,
             SigOrigin::Untracked { mutable } => Origin::Untracked { mutable: *mutable },
             SigOrigin::UnsafeAny { mutable } => Origin::UnsafeAny { mutable: *mutable },
-            SigOrigin::Projected(base, path) => {
-                Origin::Projected(Box::new(self.origin(base, depth)?), path.clone())
-            }
+            SigOrigin::Projected(base, path) => project_origin(self.origin(base, depth)?, path),
             SigOrigin::Union(members) => Origin::union(
                 members
                     .iter()

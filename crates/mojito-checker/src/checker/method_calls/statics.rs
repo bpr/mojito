@@ -478,6 +478,7 @@ impl Checker {
                         None
                     },
                     self_ref: None,
+                    declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
                     param_types: params,
@@ -660,41 +661,27 @@ impl Checker {
         if let Some(reference) = reference_result.clone() {
             self.record_at(span.clone()).reference_result = Some(reference);
         }
-        let copied_reads = selected
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let Some(parameter) = selected.param_types.get(index) else {
-                    return Ok(false);
-                };
-                let convention = effective_conventions.get(index).copied().flatten();
-                let ty = self.infer_with_expected(expression, parameter, true)?;
-                if let Some(ArgConvention::Var | ArgConvention::Deinit) =
-                    selected.conventions.get(index).copied().flatten()
-                {
-                    self.check_consuming_as(
-                        expression,
-                        &ty,
-                        &format!("argument {} to method '{}'", index + 1, method),
-                        crate::checker::traits::ConsumeKind::Forward,
-                    )?;
-                }
-                Ok(self.argument_is_independent_copy(convention, expression, &ty))
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
-        self.check_call_aliasing(
-            &selected.slots,
-            &effective_conventions,
-            &copied_reads,
-            args,
-            kwargs,
-        )?;
+        for (index, slot) in selected.slots.iter().enumerate() {
+            let expression = match slot {
+                ArgSlot::Positional(position) => &args[*position],
+                ArgSlot::Keyword(position) => &kwargs[*position].value,
+                ArgSlot::Default => continue,
+            };
+            let Some(parameter) = selected.param_types.get(index) else {
+                continue;
+            };
+            let ty = self.infer_with_expected(expression, parameter, true)?;
+            if let Some(ArgConvention::Var | ArgConvention::Deinit) =
+                selected.conventions.get(index).copied().flatten()
+            {
+                self.check_consuming_as(
+                    expression,
+                    &ty,
+                    &format!("argument {} to method '{}'", index + 1, method),
+                    crate::checker::traits::ConsumeKind::Forward,
+                )?;
+            }
+        }
         let collected = self.method_collected_arguments(&selected, args);
         self.check_argument_origin_exclusivity(
             &ExclusivityCallee {
@@ -702,6 +689,7 @@ impl Checker {
                 parameter_names: &selected.parameter_names,
                 declared: &declared,
                 bound: &selected.param_types,
+                references: RefContracts::of_method(&selected),
                 nested_origins: selected.nested_origins,
                 collected: Some(&collected),
                 initializer: false,
@@ -725,7 +713,7 @@ impl Checker {
         );
         self.record_argument_borrows(
             &selected.slots,
-            &effective_conventions,
+            (&effective_conventions, RefContracts::of_method(&selected)),
             selected.gathered_arguments(),
             args,
             kwargs,

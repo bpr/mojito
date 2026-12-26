@@ -12,23 +12,24 @@
 //! its argument types carry immutably, so two such paths do not conflict,
 //! and one decorated `@__unsafe_nested_origins_read_none` (`rebind_var`)
 //! reaches none of them: only its arguments' own places are judged.
-//! Two arguments' *own* places are the syntactic place rule's business
-//! (`check_call_aliasing`); this rule judges every pair with a carried origin
-//! on at least one side, and a read receiver's own place against every
-//! argument's: the pin rejects `self.bump(self.sizes[0])` over `def
-//! bump(self, mut hits: Int)`, as it rejects `f(items, items[0])`. Each argument a positional collector (`*args`)
+//! An argument's own place is the storage its origin names, whatever it is
+//! spelled through: the pin rejects `swap_add(r, x)` under `ref r = x`, as it
+//! rejects `f(items, items[0])` and `self.bump(self.sizes[0])` over `def
+//! bump(self, mut hits: Int)`. Places are field-sensitive: `f(p.a, p.b)`
+//! reaches disjoint storage. Each argument a positional collector (`*args`)
 //! gathers is an argument of its own under the collector's name, and a
 //! tuple literal is its `Tuple` initializer's call over `var *args`: the pin
 //! rejects `show(Span(xs), Span(xs))` and `(Span(xs), Span(xs))` over a
 //! `var xs`. A gathered argument read by borrow is held by reference even
 //! when its type is trivial, so its own place conflicts with a mutable path
 //! to the same storage: the pin rejects `r(x, x)` over `r[*Ts](ref b: Int,
-//! *rest: *Ts)`, and `both(k, k)` over `both(mut a: Int, *b: Int)`, which
-//! the syntactic place rule never sees since it judges fixed slots only.
+//! *rest: *Ts)`, and `both(k, k)` over `both(mut a: Int, *b: Int)`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::origin::{Mutability, Origin, OriginPlace, places_overlap};
+use mojito_types::origin::{
+    Mutability, Origin, OriginPlace, RefSig, SigMutability, places_overlap,
+};
 use mojito_types::types::TyKind;
 
 /// How a callee reaches the origins its argument types carry.
@@ -37,7 +38,7 @@ pub(in crate::checker) enum NestedOrigins {
     /// As each origin allows: a mutable origin is reached mutably.
     AsDeclared,
     /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
-    /// argument's own place.
+    /// argument's own place whatever its clause.
     ReadOnly,
     /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
     /// own place is still reached immutably.
@@ -64,6 +65,53 @@ impl NestedOrigins {
     }
 }
 
+/// The declared `ref` contracts of a call's callee, which decide the `ref`
+/// arguments it reaches mutably: only an origin the declaration itself makes
+/// mutable (`ref[o] b` over `o: MutOrigin`) grants that. A `ref` whose
+/// mutability the call infers is an immutable access whatever it is passed,
+/// as at the pin, which runs `f(s, s)` over `f(ref b: String, c: String)`.
+#[derive(Clone, Copy)]
+pub(in crate::checker) struct RefContracts<'a> {
+    parameters: &'a [Option<RefSig>],
+    receiver: Option<&'a RefSig>,
+}
+
+impl<'a> RefContracts<'a> {
+    /// The contracts of a callee that takes no receiver.
+    pub(in crate::checker) const fn of_parameters(parameters: &'a [Option<RefSig>]) -> Self {
+        Self {
+            parameters,
+            receiver: None,
+        }
+    }
+
+    pub(in crate::checker) fn of_method(resolved: &'a MethodCallResolution) -> Self {
+        Self {
+            parameters: &resolved.ref_params,
+            receiver: resolved.declared_self_ref.as_ref(),
+        }
+    }
+
+    /// Whether the callee reaches parameter `index`, passed by
+    /// `convention`, mutably.
+    pub(in crate::checker) fn writes_parameter(
+        self,
+        index: usize,
+        convention: Option<ArgConvention>,
+    ) -> bool {
+        writes(
+            convention,
+            self.parameters.get(index).and_then(Option::as_ref),
+        )
+    }
+
+    /// Whether the callee reaches its receiver, passed by `convention`,
+    /// mutably.
+    pub(in crate::checker) fn writes_receiver(self, convention: Option<ArgConvention>) -> bool {
+        writes(convention, self.receiver)
+    }
+}
+
 /// What a call's exclusivity is judged against besides its arguments: the
 /// callee's name, its parameter names and types, and how it reaches the
 /// origins its argument types carry.
@@ -75,6 +123,7 @@ pub(in crate::checker) struct ExclusivityCallee<'a> {
     pub(in crate::checker) declared: &'a [Ty],
     /// The parameter types this call binds, type parameters substituted.
     pub(in crate::checker) bound: &'a [Ty],
+    pub(in crate::checker) references: RefContracts<'a>,
     pub(in crate::checker) nested_origins: NestedOrigins,
     /// The arguments the callee's positional collector gathers.
     pub(in crate::checker) collected: Option<&'a CollectedArguments<'a>>,
@@ -114,16 +163,11 @@ pub(in crate::checker) struct ExclusivityReceiver<'a> {
 }
 
 /// One argument's access to caller storage: its own place when passed by
-/// reference or read by borrow, each it may designate when it is a
-/// reference to one of several, and the places its type carries.
+/// reference, read by borrow, or moved from, each it may designate when it
+/// is a reference to one of several, and the places its type carries.
 struct ArgumentAccess {
     name: String,
     own: Vec<(OriginPlace, bool)>,
-    /// Its own place is judged here rather than by the syntactic place
-    /// rule: a positional collector gathers the argument, or it is a
-    /// reference-returning call or a conditional over two places, whose
-    /// place no place path names.
-    own_judged: bool,
     carried: Vec<(OriginPlace, bool)>,
     /// The callee only reads the places the argument's type carries.
     carried_read_only: bool,
@@ -138,7 +182,6 @@ impl ArgumentAccess {
         Self {
             name,
             own: Vec::new(),
-            own_judged: false,
             carried: Vec::new(),
             carried_read_only,
             holds_sets: false,
@@ -154,48 +197,29 @@ impl ArgumentAccess {
         }
     }
 
-    /// Whether a mutable path of `self` overlaps any path of `other`,
-    /// other than the two arguments' own places unless one is judged here.
+    /// Whether a mutable path of `self` overlaps any path of `other`.
     fn mutably_overlaps(&self, other: &Self) -> bool {
-        let judges_own = self.own_judged || other.own_judged;
-        let own_mutable = self
-            .own
-            .iter()
-            .filter(|(_, mutable)| *mutable)
-            .any(|(place, _)| {
-                other
-                    .own
-                    .iter()
-                    .filter(|_| judges_own)
-                    .chain(other.carried.iter())
+        self.paths().any(|(place, mutable)| {
+            *mutable
+                && other
+                    .paths()
                     .any(|(theirs, _)| places_overlap(place, theirs))
-            });
-        let carried_mutable =
-            self.carried
-                .iter()
-                .filter(|(_, mutable)| *mutable)
-                .any(|(place, _)| {
-                    other
-                        .own
-                        .iter()
-                        .map(|(theirs, _)| theirs)
-                        .chain(other.carried.iter().map(|(theirs, _)| theirs))
-                        .any(|theirs| places_overlap(place, theirs))
-                });
-        own_mutable || carried_mutable
+        })
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &(OriginPlace, bool)> {
+        self.own.iter().chain(&self.carried)
     }
 }
 
 impl Checker {
     /// The within-call aliasing rules of a free call in order: a transferred
     /// value cannot bind a `mut`/`ref` slot (`reject_transfer_into_mutable`),
-    /// then the syntactic place rule (`check_call_aliasing`), then this
-    /// module's carried-origin rule.
+    /// then this module's exclusivity rule.
     pub(in crate::checker) fn check_free_call_aliasing(
         &self,
         callee: &ExclusivityCallee<'_>,
         conventions: &[Option<ArgConvention>],
-        copied_reads: &[bool],
         slots: &[ArgSlot],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
@@ -208,7 +232,6 @@ impl Checker {
             kwargs,
         )?;
         self.bind_mutable_subscript_arguments(callee.name, slots, conventions, args, kwargs)?;
-        self.check_call_aliasing(slots, conventions, copied_reads, args, kwargs)?;
         self.check_argument_origin_exclusivity(callee, None, conventions, slots, args, kwargs)
     }
 
@@ -291,8 +314,8 @@ impl Checker {
         &self,
         name: &'a str,
         parameter_names: &'a [String],
-        declared: &'a [Ty],
-        bound: &'a [Ty],
+        (declared, bound): (&'a [Ty], &'a [Ty]),
+        references: &'a [Option<RefSig>],
         collected: Option<&'a CollectedArguments<'a>>,
     ) -> ExclusivityCallee<'a> {
         ExclusivityCallee {
@@ -300,6 +323,7 @@ impl Checker {
             parameter_names,
             declared,
             bound,
+            references: RefContracts::of_parameters(references),
             nested_origins: if self.nested_origins_read_none_functions.contains(name) {
                 NestedOrigins::ReadNone
             } else if self.nested_origins_read_only_functions.contains(name) {
@@ -337,15 +361,9 @@ impl Checker {
             access.own = self.own_places(
                 receiver.object,
                 receiver.convention,
-                callee.nested_origins.read_only(),
-                false,
+                callee.references.writes_receiver(receiver.convention),
+                (callee.nested_origins, Some(receiver.declared)),
             );
-            // A read receiver's own place is judged here: the syntactic
-            // receiver rule (`check_receiver_aliasing`) judges only an
-            // exclusive one, and the pin rejects `self.bump(self.n)` over
-            // `def bump(self, mut hits: Int)`.
-            access.own_judged = matches!(receiver.convention, None | Some(ArgConvention::Imm))
-                || self.is_unnamed_reference(receiver.object);
             if carried {
                 self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
                 self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
@@ -367,13 +385,13 @@ impl Checker {
                     .unwrap_or_else(|| format!("arg{index}")),
                 callee.nested_origins.read_only(),
             );
+            let convention = conventions.get(index).copied().flatten();
             access.own = self.own_places(
                 argument,
-                conventions.get(index).copied().flatten(),
-                callee.nested_origins.read_only(),
-                false,
+                convention,
+                callee.references.writes_parameter(index, convention),
+                (callee.nested_origins, callee.declared.get(index)),
             );
-            access.own_judged = self.is_unnamed_reference(argument);
             if carried {
                 for parameter in [callee.declared.get(index), callee.bound.get(index)]
                     .into_iter()
@@ -391,12 +409,11 @@ impl Checker {
                     collected.name.to_string(),
                     callee.nested_origins.read_only(),
                 );
-                access.own_judged = true;
                 access.own = self.own_places(
                     argument,
                     collected.convention,
-                    callee.nested_origins.read_only(),
-                    true,
+                    collected.convention == Some(ArgConvention::Mut),
+                    (callee.nested_origins, None),
                 );
                 if carried {
                     for ty in types {
@@ -427,65 +444,89 @@ impl Checker {
         Ok(())
     }
 
-    /// An argument passed by reference (`mut`/`ref`) reaches its own place
-    /// mutably, a `ref` one immutably when the callee only reads
-    /// (`ref_read_only`), and a reference to one of several places each of
-    /// them; a place argument read by borrow reaches it
-    /// immutably; a transferred, consumed, or non-place argument reaches no
-    /// place of its own, nor does a read of a fixed slot that takes an
-    /// independent copy. A `gathered` read is held by reference whatever its
-    /// type.
-    fn own_places(
-        &self,
-        argument: &Expr,
-        convention: Option<ArgConvention>,
-        ref_read_only: bool,
-        gathered: bool,
-    ) -> Vec<(OriginPlace, bool)> {
-        if matches!(argument.kind, ExprKind::Transfer(_)) {
+    /// The caller storage `argument` names: the place its origin designates,
+    /// read through a `ref` binding to its referent, each of several for a
+    /// reference to one of them (`ref r = x if c else y`, `r.a`), and a
+    /// reference-returning call's result. Empty for a value, a value getter's
+    /// result among them, which a `mut` argument writes back once the call
+    /// returns, and for a reference of an untracked origin.
+    pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<OriginPlace> {
+        if self.is_owned_subscript(argument) {
             return Vec::new();
         }
-        let places = match self.origin_place(argument) {
-            Ok(place) => vec![place],
-            Err(_) => self
+        let Ok(place) = self.origin_place(argument) else {
+            return self
                 .fact(&argument.source_span(), |facts| {
                     facts.reference_result.as_ref()
                 })
                 .map_or_else(Vec::new, |reference| {
                     reference.origin.places().cloned().collect()
-                }),
+                });
         };
-        if places.is_empty() {
-            return Vec::new();
+        if let Some((element, referents)) = &*self.inplace_element.borrow()
+            && *element == place.root
+        {
+            return project_places(referents, &place);
         }
-        let mutable = match convention {
-            Some(ArgConvention::Mut) => true,
-            Some(ArgConvention::Ref) => !ref_read_only,
+        let Some(reference) = crate::checker::places::place_path(argument)
+            .filter(|(root, _)| self.lookup_owner(root) == Some(place.root))
+            .and_then(|(root, _)| self.lookup_ref_binding(root))
+        else {
+            return vec![place];
+        };
+        let referents: Vec<OriginPlace> = reference.origin.places().cloned().collect();
+        match reference.origin.uncast() {
+            // An untracked reference names no storage the caller tracks.
+            Origin::Untracked { .. } | Origin::UnsafeAny { .. } => Vec::new(),
+            _ if referents.is_empty() => vec![place],
+            _ => project_places(&referents, &place),
+        }
+    }
+
+    /// An argument passed by reference (`mut`/`ref`) reaches its own place,
+    /// mutably where the callee `writes` it ([`RefContracts`]) and, for a
+    /// `ref` one, does not only read (`nested`), and a reference to one of
+    /// several places each of them; one read by borrow reaches it
+    /// immutably, a `^` lent to a read parameter included; one moved from
+    /// (`^` into a consuming parameter) mutably. A non-place argument
+    /// reaches no place of its own, nor does one copied into a consuming
+    /// parameter, or passed by value: an independent copy at a parameter
+    /// whose `declared` type is not passed by address. A gathered read
+    /// (no `declared` type) is held by reference whatever its type.
+    fn own_places(
+        &self,
+        argument: &Expr,
+        convention: Option<ArgConvention>,
+        writes: bool,
+        (nested, declared): (NestedOrigins, Option<&Ty>),
+    ) -> Vec<(OriginPlace, bool)> {
+        let (designator, transferred) = match &argument.kind {
+            ExprKind::Transfer(inner) => (inner.as_ref(), true),
+            _ => (argument, false),
+        };
+        let (mutable, by_reference) = match convention {
+            Some(ArgConvention::Mut) => (writes, true),
+            Some(ArgConvention::Ref) => (writes && !nested.read_only(), true),
+            Some(ArgConvention::Var | ArgConvention::Deinit) if transferred => (true, false),
             Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => {
                 return Vec::new();
             }
-            Some(ArgConvention::Imm) | None => {
-                let copied = !gathered
-                    && self
-                        .infer(argument)
-                        .is_ok_and(|ty| self.call_read_is_independent_copy(&ty));
-                if copied {
-                    return Vec::new();
-                }
-                false
-            }
+            Some(ArgConvention::Imm) | None => (false, declared.is_none()),
         };
+        let places = self.designated_places(designator);
+        if places.is_empty()
+            || !by_reference
+                && declared.is_none_or(|declared| !self.memory_only(declared))
+                && self
+                    .infer(designator)
+                    .is_ok_and(|ty| self.call_read_is_independent_copy(&ty))
+        {
+            return Vec::new();
+        }
         places
             .into_iter()
             .map(|place| (place.without_subtree(), mutable))
             .collect()
-    }
-
-    /// Whether `argument` yields a reference no place path names: a
-    /// reference-returning call's, or a conditional's over two places.
-    fn is_unnamed_reference(&self, argument: &Expr) -> bool {
-        crate::checker::places::place_path(argument).is_none()
-            && self.infer_reference_value(argument).is_some()
     }
 
     /// The places the sets of `argument`'s own type hold, when a parameter
@@ -663,6 +704,29 @@ enum CarriedSlots {
     Declared,
     /// An argument's own type's `OriginSet` slots alone.
     Sets,
+}
+
+/// Whether a callee reaches an argument passed by `convention`, declared by
+/// `contract` when it is a `ref` one, mutably ([`RefContracts`]).
+fn writes(convention: Option<ArgConvention>, contract: Option<&RefSig>) -> bool {
+    match convention {
+        Some(ArgConvention::Mut) => true,
+        Some(ArgConvention::Ref) => {
+            contract.is_some_and(|contract| contract.mutability == SigMutability::Mutable)
+        }
+        _ => false,
+    }
+}
+
+/// `place`'s projections, rooted at each of `referents` instead.
+fn project_places(referents: &[OriginPlace], place: &OriginPlace) -> Vec<OriginPlace> {
+    referents
+        .iter()
+        .map(|referent| OriginPlace {
+            root: referent.root,
+            path: referent.path.iter().chain(&place.path).cloned().collect(),
+        })
+        .collect()
 }
 
 /// Whether a collector's declared element is a type pack's (`*Ts`), each

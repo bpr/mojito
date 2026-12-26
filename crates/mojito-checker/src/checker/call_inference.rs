@@ -1792,17 +1792,16 @@ impl Checker {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
-        let copied_reads = self.free_call_copied_reads(
-            (&slots, &effective_conventions, &params),
-            args,
-            kwargs,
-            &|ty: &Ty| Ok(ty.clone()),
-        )?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
         self.check_free_call_aliasing(
-            &self.free_callee(name, &names, &declared, &params, Some(&collected)),
+            &self.free_callee(
+                name,
+                &names,
+                (&declared, &params),
+                &ref_params,
+                Some(&collected),
+            ),
             &effective_conventions,
-            &copied_reads,
             &slots,
             args,
             kwargs,
@@ -1816,7 +1815,10 @@ impl Checker {
         );
         self.record_argument_borrows(
             &slots,
-            &effective_conventions,
+            (
+                &effective_conventions,
+                RefContracts::of_parameters(&ref_params),
+            ),
             Gathered::of_convention(variadic_convention, &overflow),
             args,
             kwargs,
@@ -2119,12 +2121,6 @@ impl Checker {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
-        let copied_reads = self.free_call_copied_reads(
-            (&slots, &effective_conventions, params),
-            args,
-            kwargs,
-            &resolve,
-        )?;
         let bound: Vec<Ty> = params
             .iter()
             .map(|parameter| resolve(parameter).unwrap_or_else(|_| parameter.clone()))
@@ -2133,9 +2129,8 @@ impl Checker {
         let collected =
             self.generic_collected_arguments(collector, elements, &overflow, args, resolve);
         self.check_free_call_aliasing(
-            &self.free_callee(name, names, params, &bound, Some(&collected)),
+            &self.free_callee(name, names, (params, &bound), &ref_params, Some(&collected)),
             &effective_conventions,
-            &copied_reads,
             &slots,
             args,
             kwargs,
@@ -2143,7 +2138,11 @@ impl Checker {
         let facts = self.declared_slots(conventions, params, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
-        self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
+        let bound_by = (
+            &effective_conventions[..],
+            RefContracts::of_parameters(&ref_params),
+        );
+        self.record_argument_borrows(&slots, bound_by, gathered, args, kwargs, None);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
         let mut referent = resolve(&ret)?;
         if !forwards.is_empty() {
@@ -2194,36 +2193,6 @@ impl Checker {
             attributes,
             generic.clone(),
         ))
-    }
-
-    /// Whether each argument slot of a free call passes an independent copy
-    /// under its effective convention, the argument typed against its
-    /// parameter as `resolve` closes it. Contextual, as the argument was just
-    /// checked: a bare inference would re-record a display as an `Array`.
-    fn free_call_copied_reads(
-        &self,
-        (slots, conventions, params): (&[ArgSlot], &[Option<ArgConvention>], &[Ty]),
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-        resolve: &dyn Fn(&Ty) -> Result<Ty, TypeError>,
-    ) -> Result<Vec<bool>, TypeError> {
-        slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let convention = conventions.get(index).copied().flatten();
-                let ty = match resolve(&params[index]) {
-                    Ok(expected) => self.infer_with_expected(expression, &expected, true)?,
-                    Err(_) => self.infer(expression)?,
-                };
-                Ok(self.argument_is_independent_copy(convention, expression, &ty))
-            })
-            .collect()
     }
 
     /// `ret` with each associated-application origin argument its callee's

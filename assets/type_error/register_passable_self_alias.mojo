@@ -1,4 +1,4 @@
-# expect: 'x' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'self' argument and passed immutably to 'rhs' argument in '__imul__' call
 # A `RegisterPassable` value that is not `TrivialRegisterPassable` keeps its
 # read argument overlapping a `mut` borrow of the same value, as at the pin.
 struct P(ImplicitlyCopyable, RegisterPassable):

@@ -6565,7 +6565,7 @@ fn borrow_check_rejects_mutable_aliasing() {
     let two_mut = "def f(mut a: Int, mut b: Int):\n    a = b\n\ndef main():\n    var x: Int = 5\n    f(x, x)\n";
     assert!(matches!(
         check_with_std(two_mut),
-        Err(TypeError::AliasingViolation { .. })
+        Err(TypeError::AliasingArguments { .. })
     ));
 
     let mut_and_shared = "def f(mut a: Int, b: Int):\n    a = a + b\n\ndef main():\n    var x: Int = 5\n    f(x, x)\n";
@@ -6574,7 +6574,7 @@ fn borrow_check_rejects_mutable_aliasing() {
     let noncopyable = "@fieldwise_init\nstruct Box:\n    var x: Int\n\ndef f(mut a: Box, b: Box):\n    pass\n\ndef main():\n    var x = Box(5)\n    f(x, x)\n";
     assert!(matches!(
         check_with_std(noncopyable),
-        Err(TypeError::AliasingViolation { .. })
+        Err(TypeError::AliasingArguments { .. })
     ));
 
     // Distinct variables, or two shared borrows, are fine.
@@ -6597,7 +6597,7 @@ fn constructor_arguments_alias_check_as_its_initializer_call() {
         err_std(&format!(
             "{prelude}def main():\n    var s = S(1)\n    print(P(s, s).a)\n"
         )),
-        TypeError::AliasingViolation { .. }
+        TypeError::AliasingArguments { .. }
     ));
 }
 
@@ -6620,7 +6620,7 @@ fn consuming_slot_copies_its_place_before_a_mutable_borrow() {
         err_std(
             "def bump(mut a: String, b: String):\n    a = b\n\ndef main():\n    var s = String(\"x\")\n    bump(s, s)\n    print(s)\n"
         ),
-        TypeError::AliasingViolation { .. }
+        TypeError::AliasingArguments { .. }
     ));
 }
 
@@ -6634,7 +6634,7 @@ fn borrow_check_rejects_move_while_borrowed() {
     );
     assert!(matches!(
         check_source(&mut_and_move),
-        Err(TypeError::AliasingViolation { .. })
+        Err(TypeError::AliasingArguments { .. })
     ));
 }
 
@@ -6988,7 +6988,7 @@ fn subscript_contract_rejects_overlapping_mutable_receiver_and_argument() {
         check_with_std(include_str!(
             "../conformance/fixtures/subscript_mutable_aliasing.mojo"
         )),
-        Err(TypeError::AliasingViolation { .. })
+        Err(TypeError::AliasingArguments { .. })
     ));
 }
 
@@ -8392,6 +8392,59 @@ fn argument_exclusivity_judges_carried_origins() {
     ok(&format!(
         "{boxed}def main():\n    var local = List[Int]()\n    ref view = local\n    var sink = List[RefBox[origin_of(view)]]()\n    sink.append(RefBox(Pointer(to=view)))\n    print(len(sink))\n"
     ));
+}
+
+#[test]
+fn ref_binding_argument_is_judged_as_the_place_it_borrows() {
+    // Each call reaches one place twice through a `ref` binding, and rejects
+    // in the pin's words, naming the pair in argument order.
+    let prelude = "@fieldwise_init\nstruct P(Movable):\n    var a: Int\n    var s: String\n\n    def m(mut self, mut x: Int):\n        x += 1\n\n    def eat(var self, b: String):\n        print(b)\n\ndef add(mut a: Int, mut b: Int):\n    a += b\n\ndef put(mut a: String, b: String):\n    a = b.copy()\n\ndef keep(var a: String, b: String):\n    print(a, b)\n\ndef main():\n    var x = 1\n    var y = 2\n    var s = String(\"s\")\n    var xs: List[String] = [\"a\", \"b\"]\n    var p = P(1, \"s\")\n";
+    for (body, first, first_mutable, second, second_mutable) in [
+        ("ref r = x\n    add(r, x)", "a", true, "b", true),
+        (
+            "ref r = x\n    ref q = r\n    add(r, q)",
+            "a",
+            true,
+            "b",
+            true,
+        ),
+        ("ref r = x\n    add(b=x, a=r)", "a", true, "b", true),
+        ("ref r = s\n    put(r, s)", "a", true, "b", false),
+        ("ref r = s\n    put(s, r)", "a", true, "b", false),
+        ("ref r = s\n    keep(s^, r)", "a", true, "b", false),
+        ("ref r = p\n    add(r.a, p.a)", "a", true, "b", true),
+        ("ref r = p\n    p.m(r.a)", "self", true, "x", true),
+        ("ref r = p\n    r.m(p.a)", "self", true, "x", true),
+        ("p^.eat(p.s)", "self", true, "b", false),
+        (
+            "ref r = x if y > 1 else y\n    add(r, y)",
+            "a",
+            true,
+            "b",
+            true,
+        ),
+        (
+            "ref r = xs[0]\n    xs[1] += r",
+            "self",
+            true,
+            "other",
+            false,
+        ),
+        (
+            "for ref e in xs:\n        put(e, xs[0])",
+            "a",
+            true,
+            "b",
+            false,
+        ),
+    ] {
+        let error = err_std(&format!("{prelude}    {body}\n"));
+        assert!(
+            matches!(&error, TypeError::AliasingArguments { first: left, first_mutable: left_mutable, second: right, second_mutable: right_mutable, .. }
+                if left == first && *left_mutable == first_mutable && right == second && *right_mutable == second_mutable),
+            "{body}: got {error:?}"
+        );
+    }
 }
 
 #[test]

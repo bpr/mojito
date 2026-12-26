@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3676**.
+Next free ID: **R3678**.
 
 ## Ordered Work
 
@@ -2742,6 +2742,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `assets/type_error/register_passable_self_alias.mojo` (`v *= v`)
     and `tuple_element_passed_mut_beside_tuple.mojo` run at the pin. Both are
     `divergence` rows.
+  - Probe: `bump(r, x)` under `ref r = x`, over `bump(mut a: P, b: P)` and a
+    `RegisterPassable` `P` whose copy is trivial, runs at the pin.
+  - Site: `Checker::call_read_is_independent_copy` (`checker/traits.rs`),
+    which admits only a `TrivialRegisterPassable` struct.
   - Found at the 2026-12-25 re-pin.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -2807,26 +2811,34 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2941 A `ref` binding passed beside the place it borrows is not
-  an aliasing error**
+- [ ] **R3676 Two arguments at one origin parameter are not judged to alias**
 
-  The syntactic exclusivity rule (`Checker::check_call_aliasing`,
-  `checker/places.rs`) compares binding names, so a `ref` binding and the
-  place it names count as different roots. The pin judges a `ref`
-  binding's argument as the place its origin names and rejects the call
-  with "aliasing values passed mutably to 'a' argument and passed mutably
-  to 'b' argument in 'swap_add' call".
-  - Probe: `ref r0 = t[0]; swap_add(r0, t[0])` over `var t = (1, 2)` and
-    `def swap_add(mut a: Int, mut b: Int)` runs in Mojito. `swap_add(r0,
-    t[1])` stays accepted, as at the pin.
-  - Probe: `var l = [1, 2]; ref r = l[0]; swap_add(r, l[1])` runs in
-    Mojito.
-  - `Checker::origin_place` (`origins/actuals.rs`) already resolves a
-    `ref` binding through `lookup_ref_binding`. `Checker::argument_place`
-    should resolve it the same way, and `own_judged` in
-    `origins/exclusivity.rs` judges only arguments with no syntactic
-    place.
-  - Found while landing R2903 (2026-12-06).
+  In `def f[o: MutOrigin](ref[o] a: Int, ref[o] b: Int)`, the body's
+  `swap_add(a, b)` over two `mut` parameters is accepted. The pin rejects it
+  with "aliasing values passed mutably to 'a' argument and passed mutably to
+  'b' argument in 'swap_add' call", since both places are at `o`.
+  - Cause: `ArgumentAccess` (`origins/exclusivity.rs`) holds places of
+    owners alone. `Checker::record_origin_places` drops `Origin::Param`, and
+    `Checker::designated_places` gives a `ref[o]` parameter a root of its own.
+  - Probe: `ref r = p[]` and `ref k = q[]` over two `Pointer[Int, o]`
+    parameters, then `swap_add(r, k)`.
+  - Found while landing R2941 (2026-12-25).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3677 A closure's captures are not judged beside the arguments of its
+  own call**
+
+  `f(x)` over `def f(mut k: Int) {mut x}` is accepted. The pin rejects it with
+  "aliasing values passed mutably to '' argument and passed mutably to 'k'
+  argument in '__call__' call", since the closure is the call's receiver.
+  - Probe: `{imm x}` beside `mut k: Int`, and `{mut x}` beside `k: String`,
+    are rejected at the pin too. `{mut x}` beside `k: Int` runs.
+  - Probe: `f(r)` under `ref r = x` is the same error.
+  - Cause: the call is judged as a free call, with no receiver, so the
+    origins the closure's storage type carries are never recorded
+    (`Checker::check_argument_origin_exclusivity`).
+  - Found while landing R2941 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2852,24 +2864,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3173 A `ref` argument whose clause names another's origin
-  rejects the aliasing that clause declares**
-
-  `def total(ref a: List[Int], ref [origin_of(a)] b: List[Int])` called
-  as `total(xs, xs)` over a `var xs` prints 4 at the pin. Mojito rejects
-  it with "'xs' is borrowed mutably and also used at the same call (a
-  mutable borrow must be exclusive)": the syntactic rule
-  (`Checker::check_call_aliasing`) does not see that `b`'s declared
-  origin is `a`'s, so the two may alias.
-  - Probe: `target/probes/r3069/p11.mojo`; `total(xs, ys)` over distinct
-    lists already runs (`p13.mojo`).
-  - The declaration now types `b` as `!lit.ref` over `a`'s binder
-    (`ref_argument_types`, `checker/origins/sig.rs`), the fact the rule
-    should read.
-  - Found while landing R3069 (2026-12-14); the baseline rejects it too.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3038 A display of origin-carrying elements at a parametric
   field's type is rejected**
 
@@ -2887,37 +2881,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     rejected the same way, where the pin converts the mutable slice and
     prints `2 hello` and `1 hello`.
   - Found while planning R3029 (2026-12-10).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2942 A plain `ref` argument is judged a mutable access where the
-  pin judges it immutable**
-
-  Since the 1.3.0.dev2026120405 pin, a `ref` parameter whose origin's
-  mutability is inferred is an immutable access at the call, so it may
-  alias a read argument. The previous pin, and Mojito, judge it mutable
-  and reject `a1(s, s)`.
-  - Probe: `a1(s, s)` over `def a1(ref b: String, c: String) -> Int` and
-    `f3(s, s)` over `def f3(ref b: String, ref c: String) -> Int` print
-    `4 4` at the pin. Mojito rejects both with "'s' is borrowed mutably
-    and also used at the same call".
-  - Probe: `f1(s, s)` over `def f1(ref b: String, mut c: String)` stays
-    rejected, in the pin's words "aliasing values passed immutably to 'b'
-    argument and passed mutably to 'c' argument in 'f1' call".
-  - Probe: `f2(s, s)` over `def f2[o: MutOrigin](ref[o] b: String, c:
-    String)` stays a mutable access, as at the pin.
-  - Probe: `s.bumpr(s.n)` over `def bumpr(self, ref hits: Int)` runs at
-    the pin. Mojito rejects it: a read receiver is judged beside a `ref`
-    argument's own place, which `own_place` makes mutable (R2923).
-  - The pin also runs `assets/type_error/ref_argument_aliases_pack_element.mojo`
-    for this reason (a `divergence` row in
-    `conformance/assets-mojo-errors.tsv`). Move it to `assets/ok` when
-    this lands.
-  - Sites: `ArgConvention::Ref` in `Checker::check_call_aliasing`,
-    `Checker::borrowable_read_arguments` (`checker/places.rs`), and
-    `own_place` (`origins/exclusivity.rs`).
-  - The likely upstream change is `8f78a59e0c` ("Honor access refinements
-    in exclusivity checking", 2026-11-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2986,6 +2949,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   origin below `p`, not at `rows["element"].a`, so mutating `rows` leaves
   it live. The pin rejects the later use with "use of invalidated interior
   reference 'rows["element"]'".
+  - Probe (accepted, the pin rejects): `swap_add(p[], t)` over
+    `var p = Pointer(to=t)`, and `swap_add(r, s.a)` under `ref r = p[].a`
+    over `var p = Pointer(to=s)`, are aliasing errors at the pin.
+  - Probe (rejected, the pin accepts): `swap_add(p[], p[])` over a
+    `Pointer[Int, MutUntrackedOrigin]`.
   - Cause: `Checker::origin_place` (`origins/actuals.rs`) reads the
     dereference `p[]` as a dynamic index of `p`, where upstream's place is
     the origin the pointer's type names. The element alone (`p[][0]`)
@@ -4831,23 +4799,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Cause: `Emitter::setup_reference` (`mojito-emit/src/calls.rs`) awaits a
     written-back subscript, which only a `mut` argument is.
   - Probe: `/home/bpr/claude/probes/r3458/x/refarg.mojo`.
-  - Found while landing R3458 (2026-12-22).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3468 Two written-back subscripts of one receiver are rejected as
-  aliasing**
-
-  Problem: `bump2(1, s[0], s[1])` over two `mut` parameters, `s` with a value
-  getter and a setter, is rejected with "'s' is borrowed mutably and also
-  used at the same call (a mutable borrow must be exclusive)", where the pin
-  runs it.
-  - Each argument is a temporary the getter loads, so neither call borrows
-    `s` while the other's element lives.
-  - Cause: `check_call_aliasing` (`checker/places.rs`) takes such an argument
-    for a place rooted at `s`. An owned subscript (`is_owned_subscript`) is a
-    temporary of its own.
-  - Probe: `/home/bpr/claude/probes/r3458/z/two_args.mojo`.
   - Found while landing R3458 (2026-12-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -6878,6 +6829,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The parametric form is `__getitem_param__`, as `Tuple` has.
   - The bundled `Array` also lacks `ptr()` (`88802b63eb9`), and the bundled
     library has no `swap`.
+  - Probe: `swap_add(l[0], l[1])` over `var l = [1, 2]`, and
+    `swap_add(r, l[1])` under `ref r = l[0]`, print at the pin. Mojito
+    rejects both as aliasing.
+  - Probe: the same over nested arrays, `swap_add(r[0], l[1][0])` under
+    `ref r = l[0]`.
   - Found at the 2026-12-25 re-pin.
   - Depends on nothing.
   - Model: Opus, Not Planned.

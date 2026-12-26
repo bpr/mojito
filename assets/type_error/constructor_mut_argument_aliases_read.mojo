@@ -1,4 +1,4 @@
-# expect: 's' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'P' initializer call
 # A construction is its `__init__`'s call: a `mut` argument may not alias a
 # read argument of the same initializer call, as at the pin.
 struct S(Copyable, Movable):

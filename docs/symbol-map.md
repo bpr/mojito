@@ -1020,13 +1020,16 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `Checker::{nested_origins_read_only_functions,
   nested_origins_read_none_functions}` for a free function, each exported as
   its own `InterfaceTable`), an `ExclusivityReceiver` the receiver; reporting
-  upstream's `AliasingArguments`; the syntactic place rule beside it,
-  `Checker::{check_call_aliasing, check_receiver_aliasing,
-  borrowable_read_arguments}` in `checker/places.rs`, compares each argument's
-  `Checker::argument_place`, whose subscript is the element its checked
-  accessor returns (`Checker::subscript_element`, `PlaceSeg::Element`) when
-  that is an element of its object's own origin, as `Checker::origin_place`'s
-  is), the return-origin check (`origins/solve.rs`: `reconcile_return_origins`
+  upstream's `AliasingArguments`; an argument's own places are
+  `Checker::designated_places`, which reads a `ref` binding through to its
+  referent, or to each of several, names nothing for a value getter's result,
+  and reads an in-place operator's element temporary as the element
+  (`Checker::inplace_element`); `RefContracts` says which `ref` arguments the
+  callee reaches mutably, those whose declared origin is mutable, for this
+  rule, for `Checker::borrowable_read_arguments` in `checker/places.rs`, and
+  for the interiors a call invalidates; a subscript is the element its checked
+  accessor returns (`Checker::subscript_element`) when that is an element of
+  its object's own origin), the return-origin check (`origins/solve.rs`: `reconcile_return_origins`
   judges a returned struct's origin arguments against the body's
   `return_annotations` entry resolved over the body's own places, so
   `origin_of(self.items)` stays a field, which fits a bound naming its holder

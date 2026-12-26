@@ -423,11 +423,12 @@ impl Checker {
                 }
             }
         }
-        // A mutable or parametrically-mutable argument may redefine every
-        // interior origin below the passed place. This is an explicit checked
-        // call effect; lowering must not infer it from a generic `Call` place.
+        // An argument the callee reaches mutably may redefine every interior
+        // origin below the passed place. This is an explicit checked call
+        // effect; lowering must not infer it from a generic `Call` place.
+        let contracts = RefContracts::of_parameters(signatures);
         for (index, convention) in effective.iter().enumerate() {
-            if !matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref)) {
+            if !contracts.writes_parameter(index, *convention) {
                 continue;
             }
             let Some(slot) = slots.get(index) else {
@@ -480,6 +481,30 @@ impl Checker {
                         .and_then(spelled_origin)
                         .unwrap_or_else(|| actual.to_string()),
                 });
+            }
+            // A clause naming another argument (`ref [origin_of(a)] b`) binds
+            // only storage within that argument's, as at the pin. A method's
+            // `SigOrigin::Param` indexes its struct's binders instead.
+            if carrier_slots
+                && let Some(signature) = signature
+                && (0..slots.len()).any(|other| sig_origin_mentions_param(&signature.origin, other))
+                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
+            {
+                let allowed = substitute_sig_origin(&signature.origin, &origins);
+                if !origin_converts_to(actual, &allowed) {
+                    let expression = match slots.get(index) {
+                        Some(ArgSlot::Positional(position)) => &args[*position],
+                        Some(ArgSlot::Keyword(position)) => &kwargs[*position].value,
+                        _ => continue,
+                    };
+                    return Err(TypeError::RefOriginMismatch {
+                        slot: index,
+                        ty: self.infer(expression)?.to_string(),
+                        expected: self.display_origin_with_names(&allowed),
+                        actual: spelled_origin(expression)
+                            .unwrap_or_else(|| self.display_origin_with_names(actual)),
+                    });
+                }
             }
             if let Some(signature) = signature
                 && sig_origin_has_bound(&signature.origin)

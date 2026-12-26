@@ -1378,6 +1378,7 @@ assets/ok/receiver_origin_iterator_argument.mojo	main	exe-differential	sanitized
 assets/ok/receiver_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/recursive_argument_instances.mojo	main	exe-differential	sanitized
 assets/ok/ref_address_space_clause.mojo	main	exe-differential	sanitized
+assets/ok/ref_binding_arguments_disjoint.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_operand_passes_stored_handle.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_owned_subscript_base_moved.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_owned_subscript_result.mojo	main	exe-differential	sanitized
@@ -1392,6 +1393,7 @@ assets/ok/ref_clause_self_origin_in_signature.mojo	main	exe-differential	sanitiz
 assets/ok/ref_field_of_interior_reference.mojo	main	exe-differential	sanitized
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	main	exe-differential	sanitized
 assets/ok/ref_param.mojo	main	exe-differential	sanitized
+assets/ok/ref_parameter_immutable_access.mojo	main	exe-differential	sanitized
 assets/ok/ref_parameter_implicit_binders.mojo	main	exe-differential	sanitized
 assets/ok/ref_receiver_address_space.mojo	main	exe-differential	sanitized
 assets/ok/ref_receiver_address_space_pointer.mojo	main	exe-differential	sanitized
@@ -2064,6 +2066,7 @@ assets/ok/value_parameter_method_aggregate.mojo	main	exe-differential	sanitized
 assets/ok/value_parameter_string_aggregate.mojo	main	exe-differential	sanitized
 assets/ok/value_params.mojo	main	exe-differential	sanitized
 assets/ok/value_struct_generic_constructor_overload.mojo	main	exe-differential	sanitized
+assets/ok/value_subscripts_passed_mut.mojo	main	exe-differential	sanitized
 assets/ok/value_traits_library.mojo	main	exe-differential	sanitized
 assets/ok/variable_scoping.mojo	main	exe-differential	sanitized
 assets/ok/variadic_args.mojo	main	exe-differential	sanitized

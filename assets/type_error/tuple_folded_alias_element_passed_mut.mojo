@@ -1,4 +1,4 @@
-# expect: 't' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 # A `comptime` alias index folds to its constant before elements compare,
 # so `t[I]` with `I = 0` is `t[0]` and the call aliases, as at the pin.
 def swap_add(mut a: Int, mut b: Int):

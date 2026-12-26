@@ -1,4 +1,4 @@
-# expect: 's' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'P' initializer call
 # Keyword arguments to an initializer alias-check by the slots they bind, as
 # at the pin.
 @fieldwise_init

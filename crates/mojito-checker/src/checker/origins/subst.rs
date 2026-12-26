@@ -390,7 +390,6 @@ pub(in crate::checker) fn project_sig_origin(
             .map(|segment| match segment {
                 PlaceSeg::Field(name) => mojito_types::origin::OriginSeg::Field(name.clone()),
                 PlaceSeg::Index => mojito_types::origin::OriginSeg::AnyIndex,
-                PlaceSeg::Element(index) => mojito_types::origin::OriginSeg::Element(index.clone()),
             })
             .collect(),
     )

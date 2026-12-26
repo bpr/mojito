@@ -1,4 +1,4 @@
-# expect: 's' is borrowed mutably and also used at the same call
+# expect: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
 # A generic struct's initializer call binding keyword arguments alias-checks
 # them by slot, as at the pin.
 @fieldwise_init
