@@ -157,6 +157,14 @@ fn reference_read_owner_outlives_an_addressed_consumer() {
 }
 
 #[test]
+fn register_borrow_owners_die_in_argument_order() {
+    // The call uses each register borrow's source once it returns, in
+    // argument order, so the owners die in that order, as at the pin.
+    let src = "@fieldwise_init\nstruct Value(RegisterPassable):\n    var id: Int\n\nstruct Owner:\n    var value: Value\n\n    def __init__(out self, id: Int):\n        self.value = Value(id)\n\n    def __deinit__(deinit self):\n        print(\"del\", self.value.id)\n\ndef sum(a: Value, b: Value) -> Int:\n    print(\"sum\")\n    return a.id + b.id\n\ndef main():\n    var a = Owner(1)\n    var b = Owner(2)\n    print(sum(a.value, b.value))\n    var c = Owner(3)\n    var d = Owner(4)\n    print(sum(d.value, c.value))\n";
+    assert_eq!(vm(src), "sum\ndel 1\ndel 2\n3\nsum\ndel 4\ndel 3\n7\n");
+}
+
+#[test]
 fn trait_bound_call_loads_by_value_argument_before_the_call() {
     // `s.sh(b.t)` through the bound passes `b.t` by the requirement's `read`
     // `Int` parameter, so `b` dies at call setup, as the pin orders it; the
@@ -1098,7 +1106,10 @@ fn read_argument_overlapping_a_mut_argument_is_rejected() {
             "{declaration}def bump(mut x: Foo, y: Foo):\n    x.s = \"changed\"\n    print(y.s)\n\ndef main():\n    var a = Foo(\"Hello\")\n    bump(a, a)\n    print(a.s)\n"
         );
         let error = compile_error(&src);
-        assert!(error.contains("borrowed mutably"), "got {error}");
+        assert!(
+            error.contains("aliasing values passed mutably to 'x' argument"),
+            "got {error}"
+        );
     }
 }
 

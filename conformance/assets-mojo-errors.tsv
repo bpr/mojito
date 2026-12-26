@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1556
+# swept-count	1558
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -292,6 +292,7 @@ assets/ownership_error/reference_argument_read_after_invalidation.mojo	compile-r
 assets/ownership_error/reference_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'tup'
 assets/ownership_error/reference_loop_element_held_across_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]["element"]'
+assets/ownership_error/register_borrow_of_transferred_argument.mojo	compile-reject	agree	error: use of uninitialized value 'x'
 assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.name["bytes"]'
 assets/ownership_error/string_c_string_span_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_codepoints_iter_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
@@ -770,6 +771,7 @@ assets/type_error/generic_constructor_argument_alias.mojo	compile-reject	agree	e
 assets/type_error/generic_constructor_keyword_argument_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
 assets/type_error/generic_def_callable_bound_binder_mismatch.mojo	compile-reject	agree	error: invalid call to 'apply': value passed to 'f' cannot be converted from 'def body[w: Bool]() thin -> Int' to 'F'
 assets/type_error/generic_display_argument_element_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/generic_read_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'bump' call
 assets/type_error/generic_result_origin_mut_span_tail.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with a MutOrigin instead
 assets/type_error/generic_result_origin_optional_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with a MutOrigin instead
 assets/type_error/generic_result_origin_read_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead
@@ -1260,7 +1262,7 @@ assets/type_error/reflection_mlir_field_type_has_no_fields.mojo	compile-reject	l
 assets/type_error/reflection_runtime_query_unknown_field.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/reflection_template_unknown_field.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/reflection_type_name_runtime_flag.mojo	compile-reject	agree	error: invalid call to 'name': cannot use a dynamic value in a parameter list
-assets/type_error/register_passable_self_alias.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed mutably to 'self' argument and passed immutably to 'rhs' argument in '__imul__' call (R3644)
+assets/type_error/register_passable_self_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed immutably to 'rhs' argument in '__imul__' call
 assets/type_error/repr_not_writable.mojo	compile-reject	agree	error: no matching function in call to 'repr'
 assets/type_error/reserved_word_function_name.mojo	compile-reject	agree	error: 'del' cannot be used as a function name in this context
 assets/type_error/result_origin_bare_generic_read.mojo	compile-reject	agree	error: cannot return 'x's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead
@@ -1477,7 +1479,7 @@ assets/type_error/tuple_display_argument_deduces_before_conversion.mojo	compile-
 assets/type_error/tuple_display_materializes_before_implicit_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'Tuple[Int, Int]' value to 'Optional[Tuple[Int8, Int8]]'
 assets/type_error/tuple_display_non_movable_element.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/tuple_display_storage_non_movable_element.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/tuple_element_passed_mut_beside_tuple.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call (R3644)
+assets/type_error/tuple_element_passed_mut_beside_tuple.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call
 assets/type_error/tuple_folded_alias_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_literal_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'Tuple[Span[Int, origin_of(xs["element"])], Span[Int, origin_of(xs["element"])]]' initializer call
 assets/type_error/tuple_reverse_explicit_parameter.mojo	compile-reject	agree	error: invalid call to 'reverse': unexpected parameter

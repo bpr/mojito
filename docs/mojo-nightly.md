@@ -63,8 +63,8 @@ The other language changes:
 - A `var` pattern binding moves out of nested tuples, struct fields, and
   union payloads (R3642), and a guard may not mutate the subject (R3645).
 - A call's result may be assigned over the place its argument views, as in
-  Mojito since R3643, a trivially copyable `read` argument aliases nothing
-  (R3644), and tuple elements at two parametric indices may alias (R3646).
+  Mojito since R3643, a register-passable `read` argument whose destructor is
+  trivial aliases nothing, as in Mojito since R3644, and tuple elements at two parametric indices may alias (R3646).
 - A lambda may leave out its parentheses and types (R3647), and its result
   type and `raises` are inferred (R3648).
 - A reference-returning assignment target is evaluated before the right side

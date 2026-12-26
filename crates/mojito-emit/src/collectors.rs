@@ -94,12 +94,21 @@ pub struct Gathered {
     pub unpacked: bool,
 }
 
-/// What keeps a collector's referents live through its call, built right after
-/// the call op ([`Emitter::postlude`]): each slot a whole root kept alive
+/// What keeps a collector's referents, or the source of an operand borrowed in
+/// a register, live through its call, built right after the call op
+/// ([`Emitter::postlude`]): each slot a whole root kept alive
 /// (`None`), and each part of one referenced again (`Some`), in order
 /// ([`mojito_ir::collectors::kept_order`]).
 #[derive(Default)]
 pub struct Postlude(Vec<(VarId, Option<Place>)>);
+
+impl Postlude {
+    /// What keeps `place` live.
+    pub fn keeping(place: Place) -> Self {
+        let whole = place.proj.is_empty() && place.through.is_none();
+        Self(vec![(place.root, (!whole).then_some(place))])
+    }
+}
 
 impl Emitter<'_> {
     /// The collector of `shape`'s `*args` over the collected operands

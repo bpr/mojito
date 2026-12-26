@@ -19,9 +19,9 @@ and the decisions that are not derivable from the code.
   hand-written `__init__(out self, *, copy: Self)`: **accepts** — the explicit
   copy initializer is the conformance (`struct_implicitly_copyable_conformance_ok`).
 - `bump(mut x: String, y: String)` called as `bump(s, s)`: **rejects**
-  although `String` is `ImplicitlyCopyable`. A nominal memory value read by
-  borrow never disarms within-call exclusivity by copying
-  (`call_read_is_independent_copy`).
+  although `String` is `ImplicitlyCopyable`. Only a parameter that borrows its
+  argument in a register escapes within-call exclusivity
+  (`borrowed_in_register`).
 
 ## Pinned verdicts (2026-09-25 probes)
 

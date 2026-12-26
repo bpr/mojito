@@ -2965,7 +2965,7 @@ impl Checker {
         );
         self.record_argument_borrows(
             binding.slots,
-            (&effective, RefContracts::of_parameters(binding.ref_params)),
+            &effective,
             binding.collected,
             args,
             kwargs,

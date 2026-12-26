@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3679**.
+Next free ID: **R3680**.
 
 ## Ordered Work
 
@@ -2710,23 +2710,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3644 A trivially copyable `read` argument is judged to alias a `mut`
-  one**
-
-  The pin passes a register-passable argument whose implicit copy is trivial
-  by value, so it cannot alias a `mut` argument of the same place
-  (`99493881a5f`). Mojito reports the aliasing error.
-  - Probe: `assets/type_error/register_passable_self_alias.mojo` (`v *= v`)
-    and `tuple_element_passed_mut_beside_tuple.mojo` run at the pin. Both are
-    `divergence` rows.
-  - Probe: `bump(r, x)` under `ref r = x`, over `bump(mut a: P, b: P)` and a
-    `RegisterPassable` `P` whose copy is trivial, runs at the pin.
-  - Site: `Checker::call_read_is_independent_copy` (`checker/traits.rs`),
-    which admits only a `TrivialRegisterPassable` struct.
-  - Found at the 2026-12-25 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3645 A case guard may mutate the match subject**
 
   Since upstream `a2833135ea0` a guard runs in a read-only access scope of the
@@ -2785,6 +2768,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Lever: the emission of `p[]` where the `String` converts to the
     `StringSpan` that `__iadd__` takes.
   - Found while fixing the gate (2026-12-24), and failing before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3679 An implicitly converted argument is judged to alias its source**
+
+  `f(s, s)` over `f(mut a: String, b: Optional[String])` runs at the pin and
+  is an aliasing error here. The conversion builds a temporary, which is what
+  the call borrows, and the source is read before the call.
+  - Cause: `Checker::own_places` (`checker/origins/exclusivity.rs`) takes the
+    argument's own place whatever its conversion.
+  - Only a parameter borrowed in storage shows it. One borrowed in a register
+    (`b: Float64` from an `Int`) already aliases nothing.
+  - `record_argument_borrows` already treats a converted place as a temporary.
+    A free call records its conversions before the rule runs, a method call
+    after it (`record_selected_method_conversions`).
+  - Origins the converted value carries (`StringSpan` from a `String`) must
+    still be judged.
+  - Found while landing R3644 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15572,8 +15573,9 @@ follow-ups the landed producer stages filed come last.
   - Probe: an unspelled convention crosses `kgen.func` as
     `PayloadConvention::Unspelled`
     (`crates/mojito-dialect/src/kgen/func.rs`). Upstream's signature
-    resolves a `read` argument to `imm` for a `RegisterPassableTrivial`
-    type and to `imm_mem` otherwise (`Signatures.cpp:2346-2364`).
+    resolves a `read` argument to `imm` for a register-passable type whose
+    destructor is trivial and to `imm_mem` otherwise (`Signatures.cpp`,
+    `kConventionImm`, since `41855e6ffa5`).
   - Probe: a function type's collectors carry no convention (`import_func`
     writes `Unspelled`). Upstream's collector passes its list `imm_mem`,
     `owned_in_mem` for `var`, with a `mut *args` list's element convention
@@ -15591,21 +15593,21 @@ follow-ups the landed producer stages filed come last.
     resolved convention.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-- [ ] **R3175 A non-trivial register-passable `read` argument passes by
+- [ ] **R3175 A register-passable `read` argument with a destructor passes by
   value before elaboration, where upstream passes it `imm_mem`**
 
   `by_address` (`crates/mojito-ir/src/call_bindings.rs`) passes a
   `read` argument by value for any register-passable type. Upstream
-  passes it `imm_mem` unless the type is `RegisterPassableTrivial`, and
+  passes it `imm_mem` unless the declared type's destructor is trivial
+  (`41855e6ffa5`; `Checker::borrowed_in_register` holds the rule), and
   `LowerArgConventions` moves it to a register only after elaboration, for
   a register-passable type up to `mem-to-reg-size-limit`
   (`LowerArgConventions.cpp:72-115`, `:255-300`).
-  - Probe: `read t: Tuple[Int, Int]` and `read o: Optional[Int]`
-    (conditionally `RegisterPassable`, never `TrivialRegisterPassable`)
-    pass by value in a template body.
+  - Probe: a `RegisterPassable` struct with a `__deinit__` passes by value
+    in a template body.
   - Probe: `read x: T` over `T: RegisterPassable` passes by value in the
-    template, where `getRegisterPassability` answers `RegisterPassable`,
-    not trivial, so upstream's is `imm_mem`.
+    template, where nothing proves `T`'s destructor trivial, so upstream's
+    is `imm_mem`.
   - Probe: a register-passable type over `MEM_TO_REG_SIZE_LIMIT` passes
     by value after elaboration, where `LowerArgConventions` keeps it in
     memory, as `owned_in_memory` already models for an owned argument.
@@ -17337,6 +17339,9 @@ residue found inside a task moves to the task that owns its fix.
     (`MOJITO_RT_DBG_POINTERS` counts them natively).
   - Probe: a literal bound to a `Slice` parameter, and every `Slice(...)`
     or `slice(...)`, allocates three `Optional[Int]` cells.
+  - Probe: `f(x, x)` over `f(mut a: Optional[Int], b: Optional[Int])` runs at
+    the pin, whose `Optional[Int]` has a trivial destructor and so is borrowed
+    in a register. Mojito's frees its slot, so the call is an aliasing error.
   - The lever: hold the payload in the bundled `Variant` storage, as
     upstream's `_type` does.
   - Depends on nothing.

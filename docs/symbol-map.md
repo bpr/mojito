@@ -1026,8 +1026,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   and reads an in-place operator's element temporary as the element
   (`Checker::inplace_element`); `RefContracts` says which `ref` arguments the
   callee reaches mutably, those whose declared origin is mutable, for this
-  rule, for `Checker::borrowable_read_arguments` in `checker/places.rs`, and
-  for the interiors a call invalidates; a subscript is the element its checked
+  rule and for the interiors a call invalidates; `Checker::borrowed_in_register`
+  (`checker/traits.rs`) says which `read` parameters borrow in a register,
+  upstream's `ArgConvention::ImmReg`, whose arguments reach no place; a subscript is the element its checked
   accessor returns (`Checker::subscript_element`) when that is an element of
   its object's own origin), the return-origin check (`origins/solve.rs`: `reconcile_return_origins`
   judges a returned struct's origin arguments against the body's

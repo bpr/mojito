@@ -534,9 +534,9 @@ impl Checker {
     /// immutably, a `^` lent to a read parameter included; one moved from
     /// (`^` into a consuming parameter) mutably. A non-place argument
     /// reaches no place of its own, nor does one copied into a consuming
-    /// parameter, or passed by value: an independent copy at a parameter
-    /// whose `declared` type is not passed by address. A gathered read
-    /// (no `declared` type) is held by reference whatever its type.
+    /// parameter, or one a parameter of its `declared` type borrows in a
+    /// register ([`Checker::borrowed_in_register`]). A gathered read (no
+    /// `declared` type) is held by reference whatever its type.
     fn own_places(
         &self,
         argument: &Expr,
@@ -548,26 +548,21 @@ impl Checker {
             ExprKind::Transfer(inner) => (inner.as_ref(), true),
             _ => (argument, false),
         };
-        let (mutable, by_reference) = match convention {
-            Some(ArgConvention::Mut) => (writes, true),
-            Some(ArgConvention::Ref) => (writes && !nested.read_only(), true),
-            Some(ArgConvention::Var | ArgConvention::Deinit) if transferred => (true, false),
+        let mutable = match convention {
+            Some(ArgConvention::Mut) => writes,
+            Some(ArgConvention::Ref) => writes && !nested.read_only(),
+            Some(ArgConvention::Var | ArgConvention::Deinit) if transferred => true,
             Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => {
                 return Vec::new();
             }
-            Some(ArgConvention::Imm) | None => (false, declared.is_none()),
+            Some(ArgConvention::Imm) | None
+                if declared.is_some_and(|declared| self.borrowed_in_register(declared)) =>
+            {
+                return Vec::new();
+            }
+            Some(ArgConvention::Imm) | None => false,
         };
-        let places = self.designated_places(designator);
-        if places.is_empty()
-            || !by_reference
-                && declared.is_none_or(|declared| !self.memory_only(declared))
-                && self
-                    .infer(designator)
-                    .is_ok_and(|ty| self.call_read_is_independent_copy(&ty))
-        {
-            return Vec::new();
-        }
-        places
+        self.designated_places(designator)
             .into_iter()
             .map(|place| (place.without_subtree(), mutable))
             .collect()

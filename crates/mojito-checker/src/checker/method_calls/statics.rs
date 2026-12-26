@@ -714,7 +714,7 @@ impl Checker {
         );
         self.record_argument_borrows(
             &selected.slots,
-            (&effective_conventions, RefContracts::of_method(&selected)),
+            &effective_conventions,
             selected.gathered_arguments(),
             args,
             kwargs,

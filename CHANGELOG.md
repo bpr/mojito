@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A `read` argument borrowed in a register aliases no `mut` one, as at the pin
+  (R3644): `v *= v` and `take(t[0], t)` over a `Tuple[Int, Int]` run. The rule
+  is the parameter's declared type's: register-passable with a trivial
+  destructor, however it copies, where only `TrivialRegisterPassable` counted.
+  The call uses the source once more after it returns, as upstream's does, so
+  `total(x, x^)` is a use of an uninitialized value, and the owners of two such
+  arguments die in argument order.
+
 - A call's result may be assigned over the place its argument borrows, as at
   the pin: `head = takes(head[byte=1:4])` builds the result in a temporary
   (R3643). Only a result whose type is not `Movable` is constructed in the

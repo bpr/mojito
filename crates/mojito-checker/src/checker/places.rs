@@ -39,7 +39,7 @@ impl Checker {
     pub(super) fn record_argument_borrows(
         &self,
         slots: &[ArgSlot],
-        (conventions, references): (&[Option<ArgConvention>], RefContracts<'_>),
+        conventions: &[Option<ArgConvention>],
         gathered: Gathered<'_>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
@@ -74,14 +74,7 @@ impl Checker {
             self.borrowed_reference_receivers.borrow_mut().insert(span);
         }
         for span in self
-            .borrowable_read_arguments(
-                slots,
-                (conventions, references),
-                collected,
-                args,
-                kwargs,
-                receiver,
-            )
+            .borrowable_read_arguments(slots, conventions, collected, args, kwargs)
             .into_iter()
             .filter(occurs)
         {
@@ -771,20 +764,17 @@ impl Checker {
 
     /// Read-convention place arguments a call may bind by borrow instead of the
     /// implicit `__copyinit__` read. An argument qualifies when its effective
-    /// convention is a shared read and it names a place, unless it is passed as an
-    /// independent copy and an exclusive access (a slot or receiver the callee
-    /// writes, [`RefContracts`], or a `^` transfer) overlaps that place in the same
-    /// call — that case must keep the implicit copy that lets
-    /// `check_argument_origin_exclusivity` accept it, never a shallow alias of
-    /// storage the callee mutates.
+    /// convention is a shared read and it names a place. An exclusive access of
+    /// the same call may overlap that place only where the parameter borrows it
+    /// in a register ([`Self::borrowed_in_register`]), which loads it before the
+    /// callee writes; `check_argument_origin_exclusivity` rejects any other.
     pub(super) fn borrowable_read_arguments(
         &self,
         slots: &[ArgSlot],
-        (conventions, references): (&[Option<ArgConvention>], RefContracts<'_>),
+        conventions: &[Option<ArgConvention>],
         collected: &[usize],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-        receiver: Option<(&Expr, Option<ArgConvention>)>,
     ) -> Vec<SourceSpan> {
         let argument = |slot: &ArgSlot| match slot {
             ArgSlot::Positional(position) => Some(&args[*position]),
@@ -797,26 +787,6 @@ impl Checker {
                 Some(None | Some(ArgConvention::Imm))
             )
         };
-        let mut exclusive: Vec<mojito_types::origin::OriginPlace> = Vec::new();
-        for (index, slot) in slots.iter().enumerate() {
-            let Some(arg) = argument(slot) else { continue };
-            match &arg.kind {
-                // A `^` into a read slot lends its place rather than moving it.
-                ExprKind::Transfer(_) if read_slot(index) => {}
-                ExprKind::Transfer(inner) => exclusive.extend(self.designated_places(inner)),
-                _ if references
-                    .writes_parameter(index, conventions.get(index).copied().flatten()) =>
-                {
-                    exclusive.extend(self.designated_places(arg));
-                }
-                _ => {}
-            }
-        }
-        if let Some((object, convention)) = receiver
-            && references.writes_receiver(convention)
-        {
-            exclusive.extend(self.designated_places(object));
-        }
         let mut borrowable = Vec::new();
         let reads = slots
             .iter()
@@ -835,40 +805,15 @@ impl Checker {
                 }
                 _ => arg,
             };
-            let kind = if self.infer_reference_value(arg).is_some() {
-                ReadPlace::ReferenceResult
-            } else if self.designates_place(arg) {
-                ReadPlace::Place
-            } else {
-                ReadPlace::Value
-            };
-            if kind == ReadPlace::Value {
-                continue;
-            }
             // A reference-returning call (`o.value()`), or an accessor's
             // reference result over a temporary key (`d[String("k")]`), names
             // no place path, yet the parameter reads its referent through the
-            // handle rather than copying it out; the origin exclusivity rule
-            // judges its overlap with a `mut` argument.
-            if place_path(arg).is_none() {
-                if kind == ReadPlace::ReferenceResult {
-                    borrowable.push(arg.source_span());
-                }
-                continue;
-            }
-            let overlaps = self.designated_places(arg).iter().any(|place| {
-                exclusive
-                    .iter()
-                    .any(|other| mojito_types::origin::places_overlap(other, place))
-            });
-            if overlaps
-                && self
-                    .infer(arg)
-                    .is_ok_and(|ty| self.call_read_is_independent_copy(&ty))
+            // handle rather than copying it out.
+            if self.infer_reference_value(arg).is_some()
+                || self.designates_place(arg) && place_path(arg).is_some()
             {
-                continue;
+                borrowable.push(arg.source_span());
             }
-            borrowable.push(arg.source_span());
         }
         borrowable
     }
@@ -945,19 +890,6 @@ pub(super) fn argument_conventions(
                 }),
         )
         .collect()
-}
-
-/// How a read argument names storage ([`Checker::borrowable_read_arguments`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReadPlace {
-    /// A value: a temporary, a literal, an operator result.
-    Value,
-    /// A place: a binding, or a field or subscript chain rooted at one.
-    Place,
-    /// A place a reference result names: an accessor's, or a
-    /// reference-returning call's (`o.value()`), which the parameter binds
-    /// as upstream binds a `read` argument to the returned reference.
-    ReferenceResult,
 }
 
 /// A `^` transfer produces a value, not a place, so it binds no `mut` or

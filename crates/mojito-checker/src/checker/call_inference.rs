@@ -1787,10 +1787,7 @@ impl Checker {
         );
         self.record_argument_borrows(
             &slots,
-            (
-                &effective_conventions,
-                RefContracts::of_parameters(&ref_params),
-            ),
+            &effective_conventions,
             Gathered::of_convention(variadic_convention, &overflow),
             args,
             kwargs,
@@ -2106,11 +2103,7 @@ impl Checker {
         let facts = self.declared_slots(conventions, params, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
-        let bound_by = (
-            &effective_conventions[..],
-            RefContracts::of_parameters(&ref_params),
-        );
-        self.record_argument_borrows(&slots, bound_by, gathered, args, kwargs, None);
+        self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
         let mut referent = resolve(&ret)?;
         if !forwards.is_empty() {

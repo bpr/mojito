@@ -8287,7 +8287,11 @@ current Mojo:
   `close_setup` emits after every read, immediately before the call.
   So `two(x^, look(x))` and `owe(k.v, k^)` read the value before it moves,
   and a raise in a later operand finds every earlier owned operand still in
-  its slot, where the `try` cleanup destroys it. A display is its
+  its slot, where the `try` cleanup destroys it. The source of a register
+  borrow, a register-passable place loaded for a call and not of a type whose
+  copy is the identity, is used once more right after the call op
+  (`Emitter::register_borrows`), as upstream's `emitRegisterBorrowUses` does,
+  so `total(x, x^)` over such an `x` is a use of the moved `x`. A display is its
   constructor's call, so its elements are that call's operands, read in
   its frame before the collection is built: `(u.t, bump(u))` reads `u.t`
   after `bump` writes it, and a dictionary display, spelled

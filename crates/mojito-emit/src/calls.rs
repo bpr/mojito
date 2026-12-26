@@ -872,6 +872,7 @@ impl Emitter<'_> {
         } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
         let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let borrows = self.register_borrows(ctx, &operands);
         let mut values = operands;
         let mut types = Vec::new();
         let mut results = Vec::new();
@@ -918,12 +919,18 @@ impl Emitter<'_> {
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
-        if let Some(collector) = collector {
-            let placed = (&collector.span, collector.location);
-            let kept = self.postlude(ctx, collector.postlude, placed)?;
-            if let Some(last) = kept.last() {
-                self.postludes.insert(op, *last);
+        let mut kept = match collector {
+            Some(collector) => {
+                let placed = (&collector.span, collector.location);
+                self.postlude(ctx, collector.postlude, placed)?
             }
+            None => Vec::new(),
+        };
+        for (span, borrow) in borrows {
+            kept.extend(self.postlude(ctx, borrow, (&span, None))?);
+        }
+        if let Some(last) = kept.last() {
+            self.postludes.insert(op, *last);
         }
         if let Some((node, roots)) = transfers {
             self.install_call_transfers(ctx, node, roots)?;
@@ -1637,6 +1644,25 @@ impl Emitter<'_> {
             setup.rank(contract);
         }
         setup.close(self, ctx);
+    }
+
+    /// What keeps the source of each of a call's `operands` borrowed in a
+    /// register live past the call, with the span the operand was read at, as
+    /// upstream's `emitRegisterBorrowUses` uses each source once the call
+    /// returns: a register-passable place loaded where it lies. A type whose
+    /// copy is the identity needs none, since nothing moves out of its place.
+    fn register_borrows(&self, ctx: &Context, operands: &[Value]) -> Vec<(SourceSpan, Postlude)> {
+        operands
+            .iter()
+            .filter(|value| defined_by::<RefLoadOp>(ctx, **value))
+            .filter_map(|value| {
+                let place = self.value_places.get(value)?;
+                let ty = self.value_tys.get(value)?;
+                let (span, _) = self.value_spans.get(value)?;
+                (self.declarations.register_passable(ty) && !self.declarations.copy_is_identity(ty))
+                    .then(|| (span.clone(), Postlude::keeping(place.clone())))
+            })
+            .collect()
     }
 
     /// Whether `argument` unpacks a pack (`*args`, `*args^`).
