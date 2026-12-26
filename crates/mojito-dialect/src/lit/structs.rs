@@ -70,6 +70,7 @@ use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param, import_param};
+use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{export_constraint, import_constraint};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
@@ -224,15 +225,20 @@ impl StructDeclOp {
     /// binds (a pack, a function, a deferred value, an omitted default). An
     /// origin's `mut=` parameter an application leaves open stays its own
     /// reference in what reads it.
+    ///
+    /// What the declaration names is evaluated in `context`, as upstream's
+    /// `withEvaluator` sets the context that asked.
     pub fn associated_type(
         &self,
         ctx: &Context,
         arguments: &[PayloadTyArg],
         name: &str,
         args: &[PayloadTyArg],
+        context: Evaluation<'_>,
     ) -> Option<TypeHandle> {
         let generator = self.generator(ctx)?;
         let mut evaluator = DeclaredParams::new(ctx, &generator).instance(ctx, arguments)?;
+        evaluator.set_evaluation_context(context);
         let alias = args
             .is_empty()
             .then(|| self.alias_type(ctx, name))
@@ -819,7 +825,7 @@ fn bind_member(
     ctx: &Context,
     param: &PayloadAssociatedParameter,
     argument: &PayloadTyArg,
-    evaluator: &mut ParameterEvaluator,
+    evaluator: &mut ParameterEvaluator<'_>,
 ) -> Option<()> {
     use PayloadAssociatedParameter as Parameter;
     match (param, argument) {

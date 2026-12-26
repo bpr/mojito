@@ -1155,6 +1155,7 @@ assets/ok/param_expr_normal_form.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_overflow.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_where.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_where_assumption.mojo	main	exe-differential	sanitized
+assets/ok/parameter_cond_taken_arm.mojo	main	exe-differential	sanitized
 assets/ok/parameter_default_application_comptime_owner.mojo	main	exe-differential	sanitized
 assets/ok/parameter_default_application_removed_receiver.mojo	main	exe-differential	sanitized
 assets/ok/parameter_default_application_struct_instance.mojo	main	exe-differential	sanitized

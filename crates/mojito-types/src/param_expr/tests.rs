@@ -2374,6 +2374,45 @@ fn bool_storage_extract_and_create_are_inverse() {
     assert_eq!(create(&truth), context.boolean(true));
 }
 
+/// Only the arm a conditional takes is replaced: the other may read past the
+/// end of its list. An open condition replaces both.
+#[test]
+fn only_the_taken_arm_of_a_conditional_is_replaced() {
+    let context = ParamContext::new();
+    let n = int_param(&context, "f", 0, "n");
+    let ParamKind::DeclRef(id) = n.kind() else {
+        unreachable!("a parameter reference")
+    };
+    let flags = context.value_list(&[context.boolean(true), context.boolean(false)]);
+    let [_, b, m] = bool_params(&context);
+    let element = context.list_get(&flags, &n).expect("an element");
+    let within = infix(&context, InfixOp::Lt, &n, &literal(&context, 2));
+    let past = context.not(&within).expect("not");
+    let either = |and, left| context.short_circuit(and, left, &element).expect("a chain");
+    let conditional = context
+        .op(ParamOp::Cond, &[within.clone(), element.clone(), m])
+        .expect("a conditional");
+    let at = |value, expr: &ParamExpr| {
+        let mut bindings = ParamBindings::new();
+        bindings.bind(id.id.clone(), literal(&context, value));
+        context.replace(expr, &bindings)
+    };
+    assert!(at(5, &element).is_err(), "the element is past the list");
+    assert_eq!(at(1, &either(true, &within)), Ok(context.boolean(false)));
+    assert_eq!(at(5, &either(true, &within)), Ok(context.boolean(false)));
+    assert_eq!(at(0, &either(false, &past)), Ok(context.boolean(true)));
+    assert_eq!(at(5, &either(false, &past)), Ok(context.boolean(true)));
+    assert_eq!(at(0, &conditional), Ok(context.boolean(true)));
+    assert!(at(5, &conditional).is_ok());
+
+    let open = context
+        .op(ParamOp::Cond, &[b, n.clone(), n.clone()])
+        .and_then(|open| at(5, &open))
+        .expect("both arms");
+    let arms: Vec<_> = open.operands().iter().map(|arm| arm.as_i64()).collect();
+    assert_eq!(arms, [None, Some(5), Some(5)]);
+}
+
 #[test]
 fn answer_propositions_folds_the_operators_above_an_answered_proposition() {
     let context = ParamContext::new();

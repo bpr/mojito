@@ -2500,8 +2500,18 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `set_origin_binding`, `rebound_type`, `rebound_param`, `rebound_signature`),
   and `raised` is upstream's `IndexDepthAdjuster`. The folds of a parameter
   read them, and so do the passes (`attr_type_replacer::Replacement`).
-  `parameter_references` is upstream's `collectParameterReferences`. A query is
-  answered over a `ParamExpr` until R3718 (W6.8c).
+  `parameter_references` is upstream's `collectParameterReferences`.
+  An evaluator asks its `kgen::parameter_evaluation_context::
+  ParameterEvaluationContext` (upstream's; `set_evaluation_context`) of each
+  parameter and type whose parts it replaced (`evaluate_expression`,
+  `evaluate_type`). A `KgenModule` is the symbol table's context, which closes
+  an associated type; `CallEvaluation` gives an unfolded call its value
+  (`ParameterEvaluator::evaluated_param`); and `QueryEvaluationContext` answers
+  reflections, propositions, type members, and applications, as
+  `ParamContext::answer_queries` and the functions over it do for the check.
+  `kgen::parameter_evaluator::folded` is the form of `ParamContext::fold`.
+  Both forms replace only the arm of a `cond` that is taken (`narrowed_cond`,
+  upstream's `narrowCondOp`).
   `kgen::declared_params::{DeclaredParams, DeclaredParam}` pairs a generator's
   declared parameters with an application's arguments (`aligned`, `instance`,
   `origins`) and says what each is (`is_origin`, `is_mutability`,

@@ -15,11 +15,11 @@ use mojito_types::param_expr::ParamError;
 use mojito_types::types::GENERATOR_BINDER_OWNER;
 
 use super::domain::{is_type, spelled, value_type};
-use super::operator::get;
 use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, PayloadSlot};
-use crate::kgen::parameter_evaluator::ParameterEvaluator;
+use crate::kgen::parameter_evaluation_context::Evaluation;
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PogList};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
@@ -35,10 +35,13 @@ use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 /// - A binding of a partial binding binds the first's open slots.
 /// - Any other generator is still a parameter and stays a node, typed as the
 ///   application's result or as the generator over the open slots.
+///
+/// What the arguments replace is evaluated in `context`.
 pub fn bind_params(
     ctx: &Context,
     generator: ParamKey,
     args: &[PayloadSlot],
+    context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
     let payload = generator.get(ctx);
     let mismatch = |expected: String, found: String| ParamError::TypeMismatch {
@@ -66,7 +69,7 @@ pub fn bind_params(
         .iter()
         .filter_map(slot_value)
         .all(|arg| is_closed(ctx, arg));
-    let bindings = bindings(ctx, &ty.decls, args);
+    let bindings = bindings(ctx, &ty.decls, args, context);
     match (&payload.node, &complete) {
         (PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }), Some(complete))
             if function && arguments.is_empty() && closed =>
@@ -88,7 +91,7 @@ pub fn bind_params(
             let Some(own) = signature_of(ctx, *own) else {
                 return Err(mismatch("a generator".to_string(), spelled(ctx, *own)));
             };
-            let bindings = self::bindings(ctx, &own.decls, args);
+            let bindings = self::bindings(ctx, &own.decls, args, context);
             let applied = || folded(ctx, bindings.rebound_param(ctx, *body)?);
             if complete.is_some() {
                 return applied();
@@ -132,7 +135,7 @@ pub fn bind_params(
                 })
                 .collect();
             let fresh = signature_of(ctx, inner.get(ctx).ty)
-                .map_or_default(|inner| self::bindings(ctx, &inner.decls, &filled));
+                .map_or_default(|inner| self::bindings(ctx, &inner.decls, &filled, context));
             let merged = bound
                 .iter()
                 .zip(filled)
@@ -143,7 +146,7 @@ pub fn bind_params(
                     PayloadSlot::Unbound => Ok(filled),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            return bind_params(ctx, *inner, &merged);
+            return bind_params(ctx, *inner, &merged, context);
         }
         _ => {}
     }
@@ -212,8 +215,14 @@ pub fn signature_of(ctx: &Context, ty: TypeHandle) -> Option<GeneratorType> {
 }
 
 /// The declarations of `decls` bound to `args`, an unbound one left open.
-fn bindings(ctx: &Context, decls: &[DeclExtra], args: &[PayloadSlot]) -> ParameterEvaluator {
+fn bindings<'c>(
+    ctx: &Context,
+    decls: &[DeclExtra],
+    args: &[PayloadSlot],
+    context: Evaluation<'c>,
+) -> ParameterEvaluator<'c> {
     let mut bindings = ParameterEvaluator::new();
+    bindings.set_evaluation_context(context);
     for (decl, value) in decls.iter().zip(args) {
         let Some(value) = slot_value(value) else {
             continue;
@@ -276,12 +285,6 @@ fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
     }
 }
 
-/// `key` rebuilt through the folding constructors, so an operator left
-/// unfolded over parameters that are now bound takes its value.
-fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
-    Replacing::new(ctx, &Folding).param(key)
-}
-
 /// Whether no parameter, index, or hole occurs in `key`.
 fn is_closed(ctx: &Context, key: ParamKey) -> bool {
     let node = &key.get(ctx).node;
@@ -309,36 +312,6 @@ const fn declared(decl: &DeclExtra) -> (&str, u64) {
     | DeclExtra::Value { owner, slot }
     | DeclExtra::Origin { owner, slot, .. }) = decl;
     (owner.as_str(), *slot)
-}
-
-/// Folds each operator, those kept as written among them. A type is left as it
-/// is.
-struct Folding;
-
-impl ParameterReplacer for Folding {
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        let ctx = walk.context();
-        let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
-            return Ok(None);
-        };
-        let operands = operands
-            .iter()
-            .map(|operand| walk.param(*operand))
-            .collect::<Result<Vec<_>, _>>()?;
-        get(ctx, op.0, &operands).map(Some)
-    }
-
-    fn try_replace_type(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
-        Ok(Some(ty))
-    }
 }
 
 /// Renames the parameters of a generator type to its own, each to the one at

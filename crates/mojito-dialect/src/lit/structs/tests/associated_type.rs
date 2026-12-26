@@ -22,7 +22,7 @@ fn associated_type(
     let op = import_struct(&mut ctx, &mut Legaliser::default(), declaration).expect("imports");
     let arguments = import_ty_args(&ctx, arguments).expect("imports");
     let args = import_ty_args(&ctx, args).expect("imports");
-    let ty = op.associated_type(&ctx, &arguments, name, &args)?;
+    let ty = op.associated_type(&ctx, &arguments, name, &args, None)?;
     Some(export_type(&ctx, &ExportContext::default(), ty).expect("exports"))
 }
 

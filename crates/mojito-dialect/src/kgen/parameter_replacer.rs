@@ -42,6 +42,7 @@ use super::param::{
     ParamAttr, ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery,
     PayloadSlot, generator, operator, order, proposition, struct_value,
 };
+use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintPayload, DeclExtra,
     OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogList, PogMetadata,
@@ -109,6 +110,12 @@ pub trait ParameterReplacer {
         _binder: &PayloadBinder,
     ) -> Replaced<ParamKey> {
         Ok(None)
+    }
+
+    /// The context a fold that binds a generator's parameters or a
+    /// tabulation's index evaluates in, upstream's `getEvaluationContext`.
+    fn evaluation_context(&self) -> Evaluation<'_> {
+        None
     }
 
     /// Whether a declaration of `binder` hides a binding from the signature
@@ -422,7 +429,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// A parameter whose replacer answers nothing, rebuilt over its replaced
     /// parts.
-    fn param_parts(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+    pub(super) fn param_parts(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
         let ctx = self.ctx;
         let payload = key.get(ctx);
         Ok(match &payload.node {
@@ -484,7 +491,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 if replaced == (*list, *index) && ty == payload.ty {
                     key
                 } else {
-                    list::list_get(ctx, replaced.0, replaced.1, Some(ty))?
+                    list::list_get(
+                        ctx,
+                        replaced.0,
+                        replaced.1,
+                        Some(ty),
+                        self.replacer.evaluation_context(),
+                    )?
                 }
             }
             PayloadNode::Field { base, name } => {
@@ -525,7 +538,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 } else if asked == PayloadPackQuery::Length {
                     list::length(ctx, replaced)?
                 } else {
-                    list::pack_query(ctx, replaced, asked)
+                    list::pack_query(ctx, replaced, asked, self.replacer.evaluation_context())
                 }
             }
             PayloadNode::Apply { function, args } => {
@@ -541,7 +554,12 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 if replaced == (*count, *element) {
                     key
                 } else {
-                    list::tabulate(ctx, replaced.0, replaced.1)?
+                    list::tabulate(
+                        ctx,
+                        replaced.0,
+                        replaced.1,
+                        self.replacer.evaluation_context(),
+                    )?
                 }
             }
             PayloadNode::ListConcat { lists } => {
@@ -571,7 +589,12 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 if replaced == *generator && bound == *args {
                     key
                 } else {
-                    generator::bind_params(ctx, replaced, &bound)?
+                    generator::bind_params(
+                        ctx,
+                        replaced,
+                        &bound,
+                        self.replacer.evaluation_context(),
+                    )?
                 }
             }
             PayloadNode::StructValue { fields, spelling } => {
@@ -613,7 +636,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 
     /// A type whose replacer answers nothing, rebuilt over its replaced parts.
-    fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+    pub(super) fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
         let ctx = self.ctx;
         if is_dataless(ctx, ty) || isa::<IntegerType>(ctx, ty) || isa::<TraitType>(ctx, ty) {
             return Ok(ty);
@@ -1266,12 +1289,14 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         if replaced == list {
             return Ok(None);
         }
-        Ok(list::elements(ctx, replaced)?.map(|elements| {
-            elements
-                .into_iter()
-                .map(|element| resolve(ctx, element))
-                .collect()
-        }))
+        Ok(
+            list::elements(ctx, replaced, self.replacer.evaluation_context())?.map(|elements| {
+                elements
+                    .into_iter()
+                    .map(|element| resolve(ctx, element))
+                    .collect()
+            }),
+        )
     }
 
     fn values(&mut self, values: &[PayloadValue]) -> Result<Vec<PayloadValue>, ParamError> {

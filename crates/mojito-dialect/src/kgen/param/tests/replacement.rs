@@ -32,7 +32,7 @@ fn every_type(params: &ParamContext) -> Vec<Ty> {
 /// Parameters bound in both forms.
 struct Bound {
     checked: ParamBindings,
-    built: ParameterEvaluator,
+    built: ParameterEvaluator<'static>,
 }
 
 impl Bound {
@@ -161,7 +161,7 @@ fn a_walk_that_replaces_nothing_gives_back_each_handle() {
 
 /// Every parameter the crate's tests build, in the form the check's
 /// constructors give it, with every type among them as its shape.
-fn every_canonical(params: &ParamContext) -> Vec<ParamExpr> {
+pub(super) fn every_canonical(params: &ParamContext) -> Vec<ParamExpr> {
     let mut exprs = every_operand(params);
     exprs.extend(lists(params));
     exprs.extend(
@@ -359,7 +359,7 @@ fn lists_are_tabulated_reversed_and_mapped_as_the_checks_are() {
             assert_one(
                 &ctx,
                 params.list_tabulate(count, &element),
-                list::tabulate(&ctx, *count_key, element_key),
+                list::tabulate(&ctx, *count_key, element_key, None),
                 || format!("{count:?} of {element:?}"),
             );
         }
@@ -519,12 +519,58 @@ fn generators_are_bound_as_the_checks_are() {
             assert_one(
                 &ctx,
                 checked,
-                generator::bind_params(&ctx, key, &keys),
+                generator::bind_params(&ctx, key, &keys, None),
                 || format!("{generator} at {args:?}"),
             );
         }
     }
     assert!(constants > 10 && nodes > 40, "{constants} and {nodes}");
+}
+
+/// Only the arm a conditional takes is replaced, and so of a chain of
+/// propositions the operands up to the one that decides it: the other may read
+/// past the end of its list.
+#[test]
+fn a_taken_arm_is_replaced_as_the_checks_is() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let constant = |value| params.constant(value).expect("constant");
+    let n = value_binder(&params, 66, "n", Ty::int());
+    let ParamKind::DeclRef(binder) = n.kind() else {
+        unreachable!("a parameter reference")
+    };
+    let b = value_binder(&params, 67, "b", Ty::bool());
+    let flags = params.value_list(&[true, false].map(|flag| constant(CtValue::Bool(flag))));
+    let element = params.list_get(&flags, &n).expect("an element");
+    let two = constant(CtValue::Int(2));
+    let within = params.infix(InfixOp::Lt, &n, &two).expect("a comparison");
+    let past = params.infix(InfixOp::Ge, &n, &two).expect("a comparison");
+    let cond = |operands: [&ParamExpr; 3]| {
+        params
+            .op(ParamOp::Cond, &operands.map(Clone::clone))
+            .expect("a conditional")
+    };
+    let chain = |and, left| params.short_circuit(and, left, &element).expect("a chain");
+    let lazy = [
+        cond([&within, &element, &b]),
+        cond([&past, &b, &element]),
+        chain(true, &within),
+        chain(false, &past),
+    ];
+    let open = cond([&b, &element, &within]);
+    for value in [0, 1, 5] {
+        let mut bound = Bound::new();
+        bound.bind(&ctx, &binder.id, &constant(CtValue::Int(value)));
+        for (expr, key) in keyed(&ctx, lazy.to_vec()) {
+            assert!(bound.agrees(&params, &ctx, &expr, key), "{expr} at {value}");
+        }
+        let key = import_key(&ctx, &open).expect("imports");
+        assert_eq!(
+            bound.agrees(&params, &ctx, &open, key),
+            value < 2,
+            "{value}"
+        );
+    }
 }
 
 /// An origin's binder is bound in a type, in an origin attribute and its type,

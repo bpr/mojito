@@ -31,6 +31,7 @@ use super::value::{PayloadValue, constant, constant_of, type_of};
 use super::{
     ParamAttr, ParamKey, ParamPayload, PayloadNode, PayloadPackQuery, order, spelled_param,
 };
+use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
@@ -156,9 +157,10 @@ pub fn list_get(
     list: ParamKey,
     index: ParamKey,
     declared: Option<TypeHandle>,
+    context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
     if is_simd_length(ctx, index.get(ctx).ty) {
-        return list_get(ctx, list, lane_count(ctx, index)?, declared);
+        return list_get(ctx, list, lane_count(ctx, index)?, declared, context);
     }
     let payload = list.get(ctx);
     let own = dyn_cast::<ParamListType>(ctx, payload.ty).map(|list| list.0);
@@ -187,7 +189,7 @@ pub fn list_get(
         });
     }
     if let Some(rebound) = rebound(ctx, list) {
-        return list_get(ctx, rebound, index, declared);
+        return list_get(ctx, rebound, index, declared, context);
     }
     match &payload.node {
         PayloadNode::ListLiteral { elements } if let Some(position) = &position => {
@@ -201,7 +203,7 @@ pub fn list_get(
             {
                 return Err(outside(position, &count));
             }
-            let element = tabulated(ctx, *element, index)?;
+            let element = tabulated(ctx, *element, index, context)?;
             return Ok(typed_element(ctx, element, declared));
         }
         // A constant index is an element of the list it falls in, while
@@ -215,7 +217,7 @@ pub fn list_get(
                 };
                 if position < length {
                     let index = constant_of(ctx, PayloadValue::Int(position))?;
-                    return list_get(ctx, *part, index, declared);
+                    return list_get(ctx, *part, index, declared, context);
                 }
                 offset = Some(position - length);
             }
@@ -271,7 +273,12 @@ pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey 
 ///
 /// `tabulate(length(L), L[i])` is `L`, and a constant count of constants the
 /// constant list.
-pub fn tabulate(ctx: &Context, count: ParamKey, element: ParamKey) -> Result<ParamKey, ParamError> {
+pub fn tabulate(
+    ctx: &Context,
+    count: ParamKey,
+    element: ParamKey,
+    context: Evaluation<'_>,
+) -> Result<ParamKey, ParamError> {
     if !is_index(ctx, count) {
         return Err(ParamError::TypeMismatch {
             operation: "parameter list tabulation".to_string(),
@@ -287,7 +294,7 @@ pub fn tabulate(ctx: &Context, count: ParamKey, element: ParamKey) -> Result<Par
         return Ok(*list);
     }
     let list = tabulation(ctx, count, element);
-    let constants = elements(ctx, list)?.and_then(|elements| {
+    let constants = elements(ctx, list, context)?.and_then(|elements| {
         elements
             .iter()
             .map(|element| element.get(ctx).node.as_constant().cloned())
@@ -306,8 +313,8 @@ pub fn reverse(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
     let backward = get(ctx, ParamOp::Mul, &[tabulate_index(ctx), minus_one])?;
     let last = raised(ctx, length, 1)?;
     let index = get(ctx, ParamOp::Add, &[last, minus_one, backward])?;
-    let element = list_get(ctx, raised(ctx, list, 1)?, index, None)?;
-    tabulate(ctx, length, element)
+    let element = list_get(ctx, raised(ctx, list, 1)?, index, None, None)?;
+    tabulate(ctx, length, element, None)
 }
 
 /// KGEN's `variadic_ptr_map` at `address_space`: the list of `!kgen.pointer`s
@@ -318,10 +325,10 @@ pub fn pointer_map(
     address_space: PayloadAddressSpace,
 ) -> Result<ParamKey, ParamError> {
     let length = length(ctx, list)?;
-    let element = list_get(ctx, raised(ctx, list, 1)?, tabulate_index(ctx), None)?;
+    let element = list_get(ctx, raised(ctx, list, 1)?, tabulate_index(ctx), None, None)?;
     let pointer = PointerType::get(ctx, resolve(ctx, element), address_space).into();
     let pointer = type_shape(ctx, pointer, TypeType::get(ctx).into());
-    tabulate(ctx, length, pointer)
+    tabulate(ctx, length, pointer, None)
 }
 
 /// KGEN's `variadic_ptrremove_map`: the pointees of a list of
@@ -335,9 +342,9 @@ pub fn pointer_remove(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamEr
     };
     if let PayloadNode::ListTabulate { count, element } = &list.get(ctx).node {
         let pointee = pointee(ctx, *element).ok_or_else(not_pointers)?;
-        return tabulate(ctx, *count, type_expr(ctx, pointee));
+        return tabulate(ctx, *count, type_expr(ctx, pointee), None);
     }
-    let pointees = elements(ctx, list)?
+    let pointees = elements(ctx, list, None)?
         .and_then(|elements| {
             elements
                 .into_iter()
@@ -405,9 +412,13 @@ pub fn concat(ctx: &Context, lists: &[ParamKey]) -> Result<ParamKey, ParamError>
 }
 
 /// The elements of `list` in order: those of a constant, of a list literal,
-/// of a tabulation of a constant count, or of a concatenation of such lists.
-/// `None` while a length is open.
-pub fn elements(ctx: &Context, list: ParamKey) -> Result<Option<Vec<ParamKey>>, ParamError> {
+/// of a tabulation of a constant count, each evaluated in `context`, or of a
+/// concatenation of such lists. `None` while a length is open.
+pub fn elements(
+    ctx: &Context,
+    list: ParamKey,
+    context: Evaluation<'_>,
+) -> Result<Option<Vec<ParamKey>>, ParamError> {
     match &list.get(ctx).node {
         PayloadNode::Constant(value) if let Some(values) = value.iteration_elements() => values
             .into_iter()
@@ -422,7 +433,10 @@ pub fn elements(ctx: &Context, list: ParamKey) -> Result<Option<Vec<ParamKey>>, 
                 ParamError::Arithmetic(format!("parameter list length {count} is negative"))
             })?;
             (0..count)
-                .map(|index| tabulated(ctx, *element, constant_of(ctx, PayloadValue::Int(index))?))
+                .map(|index| {
+                    let index = constant_of(ctx, PayloadValue::Int(index))?;
+                    tabulated(ctx, *element, index, context)
+                })
                 .collect::<Result<_, _>>()
                 .map(Some)
         }
@@ -430,14 +444,14 @@ pub fn elements(ctx: &Context, list: ParamKey) -> Result<Option<Vec<ParamKey>>, 
         PayloadNode::ListConcat { lists } => {
             let mut joined = Vec::new();
             for list in lists {
-                let Some(part) = elements(ctx, *list)? else {
+                let Some(part) = elements(ctx, *list, context)? else {
                     return Ok(None);
                 };
                 joined.extend(part);
             }
             Ok(Some(joined))
         }
-        _ => rebound(ctx, list).map_or(Ok(None), |rebound| elements(ctx, rebound)),
+        _ => rebound(ctx, list).map_or(Ok(None), |rebound| elements(ctx, rebound, context)),
     }
 }
 
@@ -490,9 +504,14 @@ pub fn value_list(ctx: &Context, elements: Vec<ParamKey>) -> Result<ParamKey, Pa
 /// `query` over the list `pack`, which the elaborator answers. A conformance
 /// test of a list of known types is the `and` of one test per type, as
 /// upstream's `TypeConformsToTraitAttr::get` splits a type list.
-pub fn pack_query(ctx: &Context, pack: ParamKey, query: PayloadPackQuery) -> ParamKey {
+pub fn pack_query(
+    ctx: &Context,
+    pack: ParamKey,
+    query: PayloadPackQuery,
+    context: Evaluation<'_>,
+) -> ParamKey {
     if let PayloadPackQuery::Conforms(trait_name) = &query
-        && let Some(types) = known_types(ctx, pack)
+        && let Some(types) = known_types(ctx, pack, context)
         && let Ok(split) = conforms_each(ctx, &types, trait_name)
     {
         return split;
@@ -591,9 +610,15 @@ fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
         .collect()
 }
 
-/// The element `element` of a tabulation at `index`.
-fn tabulated(ctx: &Context, element: ParamKey, index: ParamKey) -> Result<ParamKey, ParamError> {
+/// The element `element` of a tabulation at `index`, evaluated in `context`.
+fn tabulated(
+    ctx: &Context,
+    element: ParamKey,
+    index: ParamKey,
+    context: Evaluation<'_>,
+) -> Result<ParamKey, ParamError> {
     let mut bindings = ParameterEvaluator::new();
+    bindings.set_evaluation_context(context);
     bindings.append_index_binding(vec![Some(index)]);
     bindings.rebound_param(ctx, element)
 }
@@ -680,7 +705,7 @@ fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 }
 
 /// The types of the list `list`, when each is known.
-fn known_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
+fn known_types(ctx: &Context, list: ParamKey, context: Evaluation<'_>) -> Option<Vec<TypeHandle>> {
     let payload = list.get(ctx);
     if let Some(value) = payload.node.as_constant() {
         return held_types(value);
@@ -688,7 +713,7 @@ fn known_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
     if !is_type_list(ctx, payload.ty) {
         return None;
     }
-    elements(ctx, list)
+    elements(ctx, list, context)
         .ok()??
         .into_iter()
         .map(|element| is_type(ctx, element.get(ctx).ty).then(|| resolve(ctx, element)))

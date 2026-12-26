@@ -9,9 +9,13 @@
 //! type parameter is bound to the parameter that is its type, and a pack to
 //! its list.
 //!
-//! `mojito_types::param_expr::ParamContext::{bound_value, shift}` and
-//! `mojito_types::param_expr::ParamBindings` are the check's copies, and a
-//! change to one goes in both.
+//! What answers the queries among the parameters it rebuilds is its
+//! [`parameter_evaluation_context`](super::parameter_evaluation_context), and
+//! it replaces only the arm of a conditional that is taken.
+//!
+//! `mojito_types::param_expr::ParamContext::{bound_value, shift, fold,
+//! evaluate}` and `mojito_types::param_expr::ParamBindings` are the check's
+//! copies, and a change to one goes in both.
 
 use std::cell::RefCell;
 
@@ -20,9 +24,10 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::ParamError;
+use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::generator_converts;
 
+use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
 use super::param::domain::{
     LiteralKind, holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot,
@@ -32,6 +37,7 @@ use super::param::list::{elements, list_at};
 use super::param::type_value::{resolve, type_shape};
 use super::param::value::PayloadValue;
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order, spelled_param};
+use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
@@ -40,18 +46,24 @@ use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, export_pair, isa};
 
 /// The values bound to parameters, which a type's or a parameter's references
-/// to them are replaced by.
+/// to them are replaced by, and the context that answers what is left.
 #[derive(Default)]
-pub struct ParameterEvaluator {
+pub struct ParameterEvaluator<'c> {
     decls: HMap<(String, u64), ParamKey>,
     origins: HMap<u32, OriginKey>,
     /// One frame per signature, the outermost first.
     frames: Vec<Vec<Option<ParamKey>>>,
+    context: Evaluation<'c>,
 }
 
-impl ParameterEvaluator {
+impl<'c> ParameterEvaluator<'c> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Ask `context` of each parameter and each type whose parts are replaced.
+    pub fn set_evaluation_context(&mut self, context: Evaluation<'c>) {
+        self.context = context;
     }
 
     /// Bind the parameter `owner` declares at `slot` to `value`.
@@ -82,6 +94,16 @@ impl ParameterEvaluator {
     /// The parameter `key` at the bound values.
     pub fn rebound_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
         Replacing::new(ctx, self).param(key)
+    }
+
+    /// The parameter `key` at the bound values where its value is needed: each
+    /// operator over constants takes its value, and so does the length of a
+    /// constant list. [`Self::rebound_param`] keeps a call (`4 // 2`), which a
+    /// type argument and a `where` clause are read with.
+    pub fn evaluated_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        let mut calls = ParameterEvaluator::new();
+        calls.set_evaluation_context(Some(&CallEvaluation));
+        calls.rebound_param(ctx, folded(ctx, self.rebound_param(ctx, key)?)?)
     }
 
     /// The compile-time value `value` at the bound values.
@@ -128,31 +150,24 @@ impl ParameterEvaluator {
         let frame = innermost.checked_sub(usize::try_from(outer).ok()?)?;
         *self.frames[frame].get(usize::try_from(index).ok()?)?
     }
-}
 
-impl ParameterReplacer for ParameterEvaluator {
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
+    /// The parameter bound to the reference `key`, and the taken arm of a
+    /// conditional; `None` for any other parameter.
+    fn bound_param(&self, walk: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
         let value = match &key.get(walk.context()).node {
             PayloadNode::DeclRef(binder) => self.declared(walk, binder),
             PayloadNode::IndexRef { depth, index } => depth
                 .checked_sub(walk.depth())
                 .and_then(|outer| self.indexed(outer, *index)),
-            _ => None,
+            _ => return narrowed_cond(walk, key),
         };
         value.map(|value| bound(walk, key, value)).transpose()
     }
 
-    /// A type binder's reference is the type it is bound to, and a pack's the
-    /// types of its list, held together until the spread naming them.
-    fn try_replace_type(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
+    /// The type bound to the binder `ty` reads. A type binder's reference is
+    /// the type it is bound to, and a pack's the types of its list, held
+    /// together until the spread naming them.
+    fn bound_type(&self, walk: &Replacing<'_, Self>, ty: TypeHandle) -> Replaced<TypeHandle> {
         let ctx = walk.context();
         let value = match dyn_cast::<ParamType>(ctx, ty).as_deref() {
             Some(ParamType(ParamTypeBody::Binder { binder, .. })) => self.declared(walk, binder),
@@ -166,13 +181,45 @@ impl ParameterReplacer for ParameterEvaluator {
         if holds_value(ctx, held) || is_type(ctx, held) {
             return Ok(Some(resolve(ctx, value)));
         }
-        Ok(Some(if let Some(types) = elements(ctx, value)? {
-            let types = types.into_iter().map(|ty| resolve(ctx, ty)).collect();
-            RuntimePackType::get(ctx, types).into()
-        } else {
-            let body = spread(ctx, value).unwrap_or(ParamTypeBody::Expr(value));
-            ParamType::get(ctx, body).into()
-        }))
+        Ok(Some(
+            if let Some(types) = elements(ctx, value, self.context)? {
+                let types = types.into_iter().map(|ty| resolve(ctx, ty)).collect();
+                RuntimePackType::get(ctx, types).into()
+            } else {
+                let body = spread(ctx, value).unwrap_or(ParamTypeBody::Expr(value));
+                ParamType::get(ctx, body).into()
+            },
+        ))
+    }
+}
+
+impl ParameterReplacer for ParameterEvaluator<'_> {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let bound = self.bound_param(walk, key)?;
+        let Some(context) = self.context else {
+            return Ok(bound);
+        };
+        let replaced = bound.map_or_else(|| walk.param_parts(key), Ok)?;
+        let answer = context.evaluate_expression(walk.context(), replaced)?;
+        Ok(Some(answer.unwrap_or(replaced)))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let bound = self.bound_type(walk, ty)?;
+        let Some(context) = self.context else {
+            return Ok(bound);
+        };
+        let replaced = bound.map_or_else(|| walk.type_parts(ty), Ok)?;
+        let answer = context.evaluate_type(walk.context(), replaced);
+        Ok(Some(answer.unwrap_or(replaced)))
     }
 
     fn try_replace_origin(
@@ -216,6 +263,10 @@ impl ParameterReplacer for ParameterEvaluator {
             ScopedBinder::Origin(id) => self.origins.contains_key(id),
         }
     }
+
+    fn evaluation_context(&self) -> Evaluation<'_> {
+        self.context
+    }
 }
 
 /// Each declared parameter the type or expression `part` names that no
@@ -239,6 +290,13 @@ pub fn raised(ctx: &Context, key: ParamKey, by: u32) -> Result<ParamKey, ParamEr
     raised_by(by).map_or(Ok(key), |adjuster| {
         Replacing::new(ctx, &adjuster).param(key)
     })
+}
+
+/// `key` rebuilt through the folding constructors, so an operator left
+/// unfolded over parameters that are now bound takes its value. A type `key`
+/// holds is left as it is.
+pub fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+    Replacing::new(ctx, &Folding).param(key)
 }
 
 /// A replacer that replaces nothing and keeps each parameter it is asked of.
@@ -322,6 +380,60 @@ impl ParameterReplacer for IndexDepthAdjuster {
     }
 }
 
+/// Folds each operator, those kept as written among them, and leaves a type as
+/// it is.
+struct Folding;
+
+impl ParameterReplacer for Folding {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let rebuilt = narrowed_cond(walk, key)?.map_or_else(|| walk.param_parts(key), Ok)?;
+        let folded = refolded(walk.context(), rebuilt)?;
+        Ok(Some(folded.unwrap_or(rebuilt)))
+    }
+
+    fn try_replace_type(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        Ok(Some(ty))
+    }
+}
+
+/// The conditional `key` with its parts replaced, `None` for any other
+/// parameter, upstream's `ParameterEvaluator::narrowCondOp`.
+///
+/// Once the condition is constant only the arm it takes is replaced. The other
+/// is left unevaluated, as it may have no value (`Ts[n]` for an `n` past the
+/// list).
+fn narrowed_cond<R: ParameterReplacer>(
+    walk: &mut Replacing<'_, R>,
+    key: ParamKey,
+) -> Replaced<ParamKey> {
+    let ctx = walk.context();
+    let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
+        return Ok(None);
+    };
+    let (ParamOp::Cond, [condition, then_value, else_value]) = (op.0, operands.as_slice()) else {
+        return Ok(None);
+    };
+    let replaced = walk.param(*condition)?;
+    if let Some(taken) = truth(ctx, replaced) {
+        return walk
+            .param(if taken { *then_value } else { *else_value })
+            .map(Some);
+    }
+    let replaced = [replaced, walk.param(*then_value)?, walk.param(*else_value)?];
+    if replaced == [*condition, *then_value, *else_value] {
+        return Ok(Some(key));
+    }
+    cond(ctx, replaced).map(Some)
+}
+
 /// The adjuster raising by `by` scopes, `None` for none.
 fn raised_by(by: u32) -> Option<IndexDepthAdjuster> {
     (by > 0).then_some(IndexDepthAdjuster { by })
@@ -366,7 +478,7 @@ fn spread(ctx: &Context, list: ParamKey) -> Option<ParamTypeBody> {
 /// that one's value. One a type binder still types takes the value as it is
 /// typed, since its declaration's application solved the type from it.
 fn bound(
-    walk: &mut Replacing<'_, ParameterEvaluator>,
+    walk: &mut Replacing<'_, ParameterEvaluator<'_>>,
     key: ParamKey,
     value: ParamKey,
 ) -> Result<ParamKey, ParamError> {

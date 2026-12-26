@@ -20,9 +20,9 @@
 //! type and what reads one, and [`target`] what reads the compilation.
 //! [`conversion`] types a constant by its declaration, and [`order`] compares
 //! two keys. A parameter is replaced by
-//! [`parameter_evaluator`](crate::kgen::parameter_evaluator), and the queries
-//! the elaborator answers stay with
-//! [`ParamContext`](mojito_types::param_expr::ParamContext).
+//! [`parameter_evaluator`](crate::kgen::parameter_evaluator), which asks a
+//! [`parameter_evaluation_context`](crate::kgen::parameter_evaluation_context)
+//! the queries the elaborator answers.
 //! Import saves the node as it is; export rebuilds it raw
 //! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
 //! and folds nothing.

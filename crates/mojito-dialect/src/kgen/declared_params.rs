@@ -97,11 +97,11 @@ impl<'g> DeclaredParams<'g> {
     /// `None` when the arguments name no instance, or one of them is only the
     /// elaborator's to bind: a pack, a function, an open value. An origin's
     /// `mut=` parameter left open is bound to nothing.
-    pub fn instance(
+    pub fn instance<'c>(
         &self,
         ctx: &Context,
         arguments: &[PayloadTyArg],
-    ) -> Option<ParameterEvaluator> {
+    ) -> Option<ParameterEvaluator<'c>> {
         let mut evaluator = ParameterEvaluator::new();
         for (id, origin) in self.origins(arguments) {
             evaluator.set_origin_binding(id, origin);
@@ -214,7 +214,7 @@ impl DeclaredParam<'_> {
         &self,
         ctx: &Context,
         argument: &PayloadTyArg,
-        evaluator: &mut ParameterEvaluator,
+        evaluator: &mut ParameterEvaluator<'_>,
     ) -> bool {
         let (owner, slot) = self.id();
         match (self.decl, argument) {

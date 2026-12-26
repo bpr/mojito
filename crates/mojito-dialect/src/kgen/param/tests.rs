@@ -1906,7 +1906,7 @@ fn elements_are_read_as_the_checks_are() {
             for (meta, kind) in declared.chain([(None, None)]) {
                 let checked = params.list_get_as(&list, index, meta);
                 read += usize::from(checked.is_ok());
-                let built = list::list_get(&ctx, key, *index_key, kind);
+                let built = list::list_get(&ctx, key, *index_key, kind, None);
                 assert_one(&ctx, checked, built, || {
                     format!("{list:?} at {index:?}: {meta:?}")
                 });
@@ -1941,7 +1941,7 @@ fn lists_are_built_as_the_checks_are() {
         PackQuery::IndexOf(element.0),
     ];
     for (list, key) in &lists {
-        match (params.list_elements(list), list::elements(&ctx, *key)) {
+        match (params.list_elements(list), list::elements(&ctx, *key, None)) {
             (Ok(Some(checked)), Ok(Some(built))) => {
                 assert_eq!(checked.len(), built.len(), "{list:?}");
                 for (checked, built) in checked.into_iter().zip(built) {
@@ -1967,7 +1967,7 @@ fn lists_are_built_as_the_checks_are() {
             assert_one(
                 &ctx,
                 Ok(params.pack_query(list, query.clone())),
-                Ok(list::pack_query(&ctx, *key, imported)),
+                Ok(list::pack_query(&ctx, *key, imported, None)),
                 || format!("{query:?} of {list:?}"),
             );
         }
@@ -2207,4 +2207,5 @@ fn integer_operators_are_canonical_on_the_attribute() {
     );
 }
 
+mod queries;
 mod replacement;

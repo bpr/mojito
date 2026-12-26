@@ -36,7 +36,7 @@ use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamError, ParamExpr};
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, TyRewrite, default_literal, nominal_parts, pack_spread,
-    rewrite_ty, struct_template,
+    rewrite_ty,
 };
 
 use crate::attr_type_replacer::Replacement;
@@ -343,13 +343,13 @@ pub enum Bound {
 /// replacement of a cloned generator's types and attributes
 /// ([`crate::attr_type_replacer`]).
 pub struct Instantiation<'d> {
-    /// The structs whose declarations close an associated projection the
-    /// substitution made concrete.
+    /// The structs the call's program declares.
     module: &'d KgenModule,
     /// The callee's parameters, its owner's among them, and the origin each of
     /// the owner's origin binders takes from the call's type (a member's
-    /// `Self.o`).
-    evaluator: ParameterEvaluator,
+    /// `Self.o`). Evaluated in the module's context, which closes an associated
+    /// projection the substitution makes concrete.
+    evaluator: ParameterEvaluator<'d>,
     /// The callee's type binders, which a site may name only to rename: each
     /// beside the binder it is bound to, if it is bound to one.
     types: Vec<(PayloadBinder, Option<PayloadBinder>)>,
@@ -402,9 +402,11 @@ impl<'d> Instantiation<'d> {
         } else {
             return None;
         };
+        let mut evaluator = ParameterEvaluator::new();
+        evaluator.set_evaluation_context(Some(module));
         let mut instantiation = Self {
             module,
-            evaluator: ParameterEvaluator::new(),
+            evaluator,
             types: Vec::new(),
             open_mutabilities: Vec::new(),
         };
@@ -609,7 +611,6 @@ impl Replacement for Instantiation<'_> {
         if !self.open_mutabilities.is_empty() {
             ty = Replacing::new(ctx, &DeferredMutabilities(self)).ty(ty)?;
         }
-        let ty = Replacing::new(ctx, &ClosedProjections(self.module)).ty(ty)?;
         let named = parameter_references(ctx, &PayloadTyArg::Ty(ty))?;
         if let Some(binder) = named.iter().find(|binder| self.binds_type(binder)) {
             return Err(ParamError::Unsupported(format!(
@@ -659,14 +660,11 @@ impl Replacement for Instantiation<'_> {
             .and_then(|(_, renamed)| renamed.clone())
     }
 
-    /// A value argument's binders are replaced, and the projections its
-    /// declared type then holds closed, as [`Self::ty`] closes a type's.
     fn ty_arg(&self, ctx: &Context, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
         if let PayloadTyArg::Ty(ty) = argument {
             return self.ty(ctx, *ty).map(PayloadTyArg::Ty);
         }
-        let argument = self.evaluator.rebound_argument(ctx, argument)?;
-        Replacing::new(ctx, &ClosedProjections(self.module)).ty_arg(&argument)
+        self.evaluator.rebound_argument(ctx, argument)
     }
 }
 
@@ -801,56 +799,6 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
     /// A read within an expression is the expression's own.
     fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
         Ok(Some(key))
-    }
-}
-
-/// The closing of an associated projection the substitution made concrete
-/// (`T.IteratorType[o]` at `T = List[Int]`) to the type its struct declares
-/// for it, inside out, as upstream's substitution resolves the alias from
-/// the conformance's witness: one the struct does not declare closed keeps
-/// its replaced base, for the elaborator to solve.
-struct ClosedProjections<'d>(&'d KgenModule);
-
-impl ParameterReplacer for ClosedProjections<'_> {
-    fn try_replace_type(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
-        let ctx = walk.context();
-        let held = dyn_cast::<ParamType>(ctx, ty);
-        let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = held.as_deref() else {
-            return Ok(None);
-        };
-        let base = walk.ty(*base)?;
-        let args = args
-            .iter()
-            .map(|argument| match argument {
-                PayloadTyArg::Ty(ty) => walk.ty(*ty).map(PayloadTyArg::Ty),
-                argument => Ok(argument.clone()),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let declared = dyn_cast::<StructType>(ctx, base)
-            .filter(|base| base.symbol != LangItem::Simd.linked())
-            .and_then(|base| {
-                self.0
-                    .lookup_struct(struct_template(&base.symbol))?
-                    .associated_type(ctx, &base.args, name, &args)
-            });
-        Ok(Some(declared.unwrap_or_else(|| {
-            let name = name.clone();
-            ParamType::get(ctx, ParamTypeBody::Assoc { base, name, args }).into()
-        })))
-    }
-
-    /// An expression is left for the elaborator but where it is a type, or a
-    /// list of them.
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        Ok((!holds_types(walk.context(), key)).then_some(key))
     }
 }
 

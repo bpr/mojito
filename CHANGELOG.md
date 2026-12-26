@@ -14,6 +14,20 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Only the arm a conditional parameter takes is evaluated, as at the pin
+  (R3718): `Flag[n < 2 and conforms_to(Ts[n], Copyable)]` was refused for an `n`
+  past the pack, and a `comptime` binding whose untaken arm called a function
+  that never returns did not compile.
+
+- A query in a parameter has a form over the dialects' own handles, as
+  upstream's `ParameterEvaluationContext` answers one (R3718):
+  `kgen::parameter_evaluation_context`, `ParameterEvaluator::{evaluated_param,
+  set_evaluation_context}`, and `kgen::parameter_evaluator::folded`. An inlined
+  call's evaluator closes an associated type through it. The elaborator and the
+  check still answer over a `ParamExpr`. The check's
+  `ParamContext::answer_queries` now also answers a query within a parameter's
+  own type.
+
 - An `@always_inline` generic whose body passes a function at its own
   parameters (`app(ident[T], x)`) compiles (R3717). The inlined body kept
   naming the callee's `T`, and the elaborator refused it.

@@ -1256,7 +1256,7 @@ package's checked syntax.
 | W6.8 | R3545 (landed 2026-12-26) | A parameter is replaced in a type by exporting the type. Landed as `kgen::parameter_replacer`, upstream's `ParameterReplacer`, `kgen::parameter_evaluator`, its `ParameterEvaluator` and `IndexDepthAdjuster`, and `kgen::param::generator::bind_params`, its `BindParamsAttr::get`, with the folds of a list that map its elements. Contrary to the entry: it held three slices, and what the passes do and the queries are W6.8b and W6.8c; and `bind_shape_origins` and `bind_value_origins` have no handle form, since the evaluator binds an origin as it binds any parameter. | Each replacement agrees in both forms over the corpus, and `kgen/param/list.rs` exports nothing. What was measured is below. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
 | W6.8b | R3717 (landed 2026-12-26) | An inlined call's parameters are replaced by exporting each type. Landed as the trait `Replacement` over handles, `Instantiation` over a `ParameterEvaluator`, `kgen::declared_params::DeclaredParams`, which pairs a generator's parameters with an application's arguments, `StructDeclOp::associated_type`, and `StorageBinders::replacement`. Contrary to the entry: `SelectedShapes` has no handle form, since the evaluator folds a type's shape as it replaces one; and `bind_origin_params` is no later step, since an origin is bound with the other parameters at once, which changes what the splice of some calls prints. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function of `instantiation` takes a `Ty`; those of `callable_contract` are W6.11's. What was measured is below. | W6.8 |
-| W6.8c | R3718 | A query in a parameter is answered over a `ParamExpr`. | Each query has a handle form that agrees with the check's over the corpus. | W6.8 |
+| W6.8c | R3718 (landed 2026-12-26) | A query in a parameter is answered over a `ParamExpr`. Landed as `kgen::parameter_evaluation_context`: the trait `ParameterEvaluationContext`, upstream's, which the `ParameterEvaluator` asks once a parameter's or a type's parts are replaced, with `KgenModule` as the symbol table's context, `CallEvaluation`, and `QueryEvaluationContext`. `ParameterEvaluator::evaluated_param` and `parameter_evaluator::folded` are the forms of `evaluate` and `fold`. `ClosedProjections` is the module's answer for a type. Both copies replace only the taken arm of a `cond`. Contrary to the entry: a chain of propositions needs no rule of its own, since Mojito builds `and` and `or` as a `cond`; and the check's `answer_queries` had to change to agree. | Each query agrees with the check's over the corpus. What was measured is below. | W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
@@ -1594,6 +1594,36 @@ package's checked syntax.
     run.
   - Six fixtures take 0.99 of the time in a release build, warm, 0.42 to 3.3 s,
     and a compile that checks the bundled library first still takes 9.1 s.
+- What R3718 (W6.8c) found, on 2026-12-26:
+  - A program can see that upstream replaces only the taken arm:
+    `Flag[n < 2 and conforms_to(Ts[n], Copyable)]` was refused for an `n` past
+    the pack, and a binding whose untaken arm called a function that never
+    returns ran out of the interpreter's fuel
+    (`assets/ok/parameter_cond_taken_arm.mojo`).
+  - A `comptime` binding of such an `and` that a function returns is still
+    refused, because the emitter stores its right operand as a constant of its
+    own (R788).
+  - The check's `answer_queries` skipped a query in a node's own type (the
+    `S[reflect[P].field_count()]` a call returns or a constant is typed at),
+    where upstream replaces an attribute's type with its value. A `String`
+    member was answered at its value's `StringLiteral`, not at the type it
+    declares. Both copies now do as upstream does.
+  - The queries of the 2,198 fixtures were replayed over handles: 2.0 million,
+    each distinct in its fixture, of which 133,000 change. All agree but 4, in
+    `tuple_static_len_open_pack.mojo`. There the check builds a `Tuple` over an
+    open list with the pack's empty `TypeList` as a second argument, and its
+    rewrite drops that argument although it replaces nothing.
+  - Upstream asks once per node. The elaborator's own answers change as it runs
+    (an application it has not reached yet is left, and answered later), so an
+    expression that repeats a node could take two answers. The replay gave both
+    forms one answer per node. R3558 has to do so too.
+  - The 8.1 million types and arguments an inlined call replaces close as
+    `ClosedProjections` closed them. The evaluator also closes a projection
+    inside an open expression, which no fixture holds.
+  - The run output of all fixtures is byte-identical, and so is the module text
+    of the 460 that were compared.
+  - Six fixtures take 1.005 of the time in a release build, warm, 0.42 to 3.3 s,
+    and a compile that checks the bundled library first takes 9.3 s, from 9.1 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

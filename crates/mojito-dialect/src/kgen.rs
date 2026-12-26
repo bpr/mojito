@@ -5,7 +5,8 @@
 //! `#kgen.param_list`, …), carried as one uniqued attribute over one payload;
 //! a compile-time test's constant is one ([`constant`]). Parameters are
 //! replaced in a type or a parameter by a [`parameter_replacer`], and by their
-//! bound values by the [`parameter_evaluator`]. The types ([`types`])
+//! bound values by the [`parameter_evaluator`], which asks a
+//! [`parameter_evaluation_context`] the queries among them. The types ([`types`])
 //! are `KGENTypes.td`'s; a callable type is a `!kgen.func` or a
 //! `!kgen.generator` ([`func`]), over the argument and parameter lists
 //! ([`pog`]). A function body is a `kgen.generator`, a concrete one a
@@ -34,6 +35,7 @@ pub mod memory;
 pub mod module;
 pub mod ops;
 pub mod param;
+pub mod parameter_evaluation_context;
 pub mod parameter_evaluator;
 pub mod parameter_replacer;
 pub mod pog;

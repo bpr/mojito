@@ -1078,7 +1078,7 @@ fn is_value_or_values(meta: &MetaTy) -> bool {
 /// Tag[n=n]`), as upstream's `StructType::verifySymbolUses` rebinds each.
 struct ArgumentTypes<'g> {
     declared: DeclaredParams<'g>,
-    evaluator: ParameterEvaluator,
+    evaluator: ParameterEvaluator<'g>,
 }
 
 impl<'g> ArgumentTypes<'g> {

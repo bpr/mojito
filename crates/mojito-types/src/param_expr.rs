@@ -1940,6 +1940,12 @@ impl ParamContext {
     /// the type argument `4`
     /// (`assets/type_error/param_expr_unfolded_atom.mojo`). [`Self::evaluate`]
     /// is the replacement a required value uses.
+    ///
+    /// A conditional whose condition closes is the arm it takes, and the other
+    /// arm is not replaced, as upstream's `ParameterEvaluator` leaves it.
+    ///
+    /// The dialects' copies are `kgen::parameter_evaluator`, and of the queries
+    /// below `kgen::parameter_evaluation_context`.
     pub fn replace(
         &self,
         expr: &ParamExpr,
@@ -1972,6 +1978,10 @@ impl ParamContext {
     /// fails stays a node for [`ParamExpr::require_constant`] to report.
     pub fn fold(&self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
         Ok(match expr.kind() {
+            ParamKind::Op {
+                op: ParamOp::Cond,
+                operands,
+            } => self.narrowed_cond(operands, &mut |operand| self.fold(operand))?,
             ParamKind::Op { op, operands } => {
                 let operands: Vec<ParamExpr> = operands
                     .iter()
@@ -2135,15 +2145,15 @@ impl ParamContext {
                 name,
                 args,
             } => oracle(subject, name, args)?
-                .map(|answer| match answer.as_constant() {
-                    Some(value) => self.constant(
-                        node.meta()
-                            .as_value()
-                            .and_then(|ty| value.clone().materialize_as(ty))
-                            .unwrap_or_else(|| value.clone()),
-                    ),
-                    None => Ok(self.intern(&answer)),
-                })
+                .map(
+                    |answer| match (answer.as_constant(), node.meta().as_value()) {
+                        (Some(value), Some(ty)) => self
+                            .constant_as(value.clone(), ty)
+                            .or_else(|_| self.constant(value.clone())),
+                        (Some(value), None) => self.constant(value.clone()),
+                        (None, _) => Ok(self.intern(&answer)),
+                    },
+                )
                 .transpose(),
             _ => Ok(None),
         })
@@ -2270,7 +2280,7 @@ impl ParamContext {
     fn answer_queries(
         &self,
         expr: &ParamExpr,
-        answer: &mut dyn FnMut(&ParamExpr) -> Result<Option<ParamExpr>, ParamError>,
+        answer: &mut QueryAnswer<'_>,
     ) -> Result<ParamExpr, ParamError> {
         let rebuilt = match expr.kind() {
             ParamKind::Reflect { subject, query } => {
@@ -2285,12 +2295,17 @@ impl ParamContext {
                     .iter()
                     .map(|arg| self.answer_queries(arg, answer))
                     .collect::<Result<_, _>>()?;
-                self.type_member(
-                    &self.answer_queries(subject, answer)?,
-                    name,
-                    &args,
-                    expr.meta().clone(),
-                )
+                let subject = self.answer_queries(subject, answer)?;
+                let meta = self.answer_meta(expr.meta(), answer)?;
+                self.type_member(&subject, name, &args, meta)
+            }
+            ParamKind::Op {
+                op: ParamOp::Cond,
+                operands,
+            } => {
+                return self.narrowed_cond(operands, &mut |operand| {
+                    self.answer_queries(operand, answer)
+                });
             }
             ParamKind::Op { op, operands } => {
                 let operands: Vec<ParamExpr> = operands
@@ -2314,25 +2329,24 @@ impl ParamContext {
             }
             ParamKind::PackQuery { .. } => expr.clone(),
             ParamKind::Select { elements, index } => {
-                return self.select_as(
-                    elements.clone(),
-                    &self.answer_queries(index, answer)?,
-                    expr.meta(),
-                );
+                let index = self.answer_queries(index, answer)?;
+                let elements = elements
+                    .iter()
+                    .map(|ty| self.answer_type(ty, answer))
+                    .collect::<Result<_, _>>()?;
+                let meta = self.answer_meta(expr.meta(), answer)?;
+                return self.select_as(elements, &index, &meta);
             }
             ParamKind::ListGet { list, index } => {
-                return self.list_get_as(
-                    &self.answer_queries(list, answer)?,
-                    &self.answer_queries(index, answer)?,
-                    Some(expr.meta()),
-                );
+                let list = self.answer_queries(list, answer)?;
+                let index = self.answer_queries(index, answer)?;
+                let meta = self.answer_meta(expr.meta(), answer)?;
+                return self.list_get_as(&list, &index, Some(&meta));
             }
             ParamKind::Field { base, name } => {
-                return self.field(
-                    &self.answer_queries(base, answer)?,
-                    name,
-                    expr.meta().clone(),
-                );
+                let base = self.answer_queries(base, answer)?;
+                let meta = self.answer_meta(expr.meta(), answer)?;
+                return self.field(&base, name, meta);
             }
             ParamKind::ListTabulate { count, element } => {
                 return self.list_tabulate(
@@ -2360,7 +2374,8 @@ impl ParamContext {
                     .iter()
                     .map(|arg| self.answer_queries(arg, answer))
                     .collect::<Result<_, _>>()?;
-                self.apply(function, &args, expr.meta().clone())
+                let meta = self.answer_meta(expr.meta(), answer)?;
+                self.apply(function, &args, meta)
             }
             ParamKind::BindParams { generator, args } => {
                 let args: Vec<Option<ParamExpr>> = args
@@ -2387,15 +2402,35 @@ impl ParamContext {
             // A parametric type is canonicalized with the parameter
             // expressions it embeds.
             ParamKind::TypeShape(ty) => {
-                let mut answering = Answering {
-                    context: self,
-                    answer,
-                };
-                return Ok(self.type_shape(crate::types::rewrite_ty(ty, &mut answering)?));
+                return Ok(self.type_shape(self.answer_type(ty, answer)?));
+            }
+            ParamKind::Constant(_) | ParamKind::DeclRef(_) | ParamKind::IndexRef { .. }
+                if expr.meta().is_symbolic() =>
+            {
+                return Ok(self.retyped(expr, self.answer_meta(expr.meta(), answer)?));
             }
             _ => return Ok(expr.clone()),
         };
         Ok(answer(&rebuilt)?.unwrap_or(rebuilt))
+    }
+
+    /// `ty` with the queries in the parameters it embeds answered.
+    fn answer_type(&self, ty: &Ty, answer: &mut QueryAnswer<'_>) -> Result<Ty, ParamError> {
+        let mut answering = Answering {
+            context: self,
+            answer,
+        };
+        crate::types::rewrite_ty(ty, &mut answering)
+    }
+
+    /// `meta`, a node's own, with the queries in the types it holds answered,
+    /// as [`Self::replace_meta`] replaces their parameters.
+    fn answer_meta(
+        &self,
+        meta: &MetaTy,
+        answer: &mut QueryAnswer<'_>,
+    ) -> Result<MetaTy, ParamError> {
+        meta.try_map_types(&mut |ty| self.answer_type(ty, answer))
     }
 
     /// The `Bool` `oracle` answers for the `conforms_to` query `node`, as
@@ -3919,6 +3954,26 @@ impl ParamContext {
         })
     }
 
+    /// The conditional over `operands`, `[condition, then, else]`, each
+    /// rewritten by `rewrite`: only the taken arm once the condition is
+    /// constant, as upstream's `ParameterEvaluator::narrowCondOp` leaves the
+    /// other unevaluated (`Ts[n]` in the arm of an `n` past the list).
+    fn narrowed_cond(
+        &self,
+        operands: &[ParamExpr],
+        rewrite: &mut dyn FnMut(&ParamExpr) -> Result<ParamExpr, ParamError>,
+    ) -> Result<ParamExpr, ParamError> {
+        let condition = rewrite(&operands[0])?;
+        match condition.as_bool() {
+            Some(true) => rewrite(&operands[1]),
+            Some(false) => rewrite(&operands[2]),
+            None => {
+                let (then_value, else_value) = (rewrite(&operands[1])?, rewrite(&operands[2])?);
+                self.op(ParamOp::Cond, &[condition, then_value, else_value])
+            }
+        }
+    }
+
     fn count_fold(&self) {
         if let Some(shared) = &self.shared {
             shared.constant_folds.fetch_add(1, AtomicOrdering::Relaxed);
@@ -3953,6 +4008,12 @@ impl ParamContext {
                 Some(value) => self.bound_value(expr, value, bindings, depth)?,
                 None => self.replace_leaf_type(expr, bindings, depth)?,
             },
+            ParamKind::Op {
+                op: ParamOp::Cond,
+                operands,
+            } => self.narrowed_cond(operands, &mut |operand| {
+                self.replace_at(operand, bindings, depth, memo)
+            })?,
             ParamKind::Op { op, operands } => {
                 let operands: Vec<ParamExpr> = operands
                     .iter()
@@ -8137,12 +8198,15 @@ fn write_operands(f: &mut fmt::Formatter<'_>, operands: &[&ParamExpr]) -> fmt::R
 
 /// Answers the queries in each parameter expression a type embeds
 /// (`ParamContext::answer_queries`).
-struct Answering<'a> {
+struct Answering<'a, 'q> {
     context: &'a ParamContext,
-    answer: &'a mut dyn FnMut(&ParamExpr) -> Result<Option<ParamExpr>, ParamError>,
+    answer: &'a mut QueryAnswer<'q>,
 }
 
-impl crate::types::TyRewrite for Answering<'_> {
+/// The answer for one node, `None` to leave it as it is.
+type QueryAnswer<'q> = dyn FnMut(&ParamExpr) -> Result<Option<ParamExpr>, ParamError> + 'q;
+
+impl crate::types::TyRewrite for Answering<'_, '_> {
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
         self.context.answer_queries(expr, self.answer)
     }

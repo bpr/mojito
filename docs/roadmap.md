@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3722**.
+Next free ID: **R3724**.
 
 ## Ordered Work
 
@@ -1323,27 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3718 A query in a parameter is answered over a `ParamExpr`**
-
-  Slice W6.8c of `docs/pliron-backend-pivot-plan.md`.
-  - Give the evaluator of W6.8 upstream's `ParameterEvaluationContext`, asked as
-    `evaluateWithContext` asks it.
-  - It takes the folds of `ParamContext`: `evaluate`, `fold`,
-    `answer_reflections`, `answer_conformances`, `answer_propositions`,
-    `answer_type_conformances`, `answer_type_members`, `expand_type_members`,
-    `answer_builtin_applications`, `answer_applications`, and `answer_queries`.
-  - Upstream replaces only the arm of a `cond` that is taken, and stops a chain
-    of propositions at the first false one. Probe whether a program can see the
-    difference before changing both copies.
-  - The elaborator asks it from R3558 (W6.21), and the checker from R3583
-    (W7.18).
-  - `ClosedProjections` (`instantiation.rs`), which closes an associated type
-    after each replacement, becomes an answer of that context.
-  - Done when each query has a handle form that agrees with the check's over the
-    corpus.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3704 A rule that classifies a struct type reads the struct from
   `Declarations`**
 
@@ -1584,8 +1563,14 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   Slice W6.21 of `docs/pliron-backend-pivot-plan.md`.
   - `mono/substitute.rs` (1,120 lines) becomes calls of the
     `ParameterEvaluator`. `mono/symbolic.rs` and `mono/availability.rs` move with it.
+  - Give the evaluator a context (`kgen::parameter_evaluation_context`) that
+    reads an answer from the ops: `reflection_answer`, `type_member_answer`,
+    `member_body`, and `subject_conforms` answer from `Declarations` today.
+  - Give one node one answer: the elaborator leaves an application it has not
+    reached yet and answers it later, so a parameter that repeats it could take
+    both (found by R3718's replay).
   - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
-  - Depends on R3718 (W6.8c), R3557 (W6.20).
+  - Depends on R3557 (W6.20).
   - Model: Opus, Not Planned.
 
 - [ ] **R3559 An instance is keyed by its parameters as Rust values**
@@ -9850,6 +9835,19 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3722 A compile-time member of a parameter pack's element cannot be read**
+
+  `Ts[i].N` over `*Ts: HasN`, where the trait declares `comptime N: Int`, is
+  refused with "type 'TypeList[HasN, Ts]' cannot be indexed here".
+  - Probe: `def pick[*Ts: HasN, i: Int]() -> Int: return Ts[i].N` prints the
+    element's `N` at the pin.
+  - Probe: the same read bound first, `comptime r = Ts[i].N`, and one through
+    an alias, `comptime T = Ts[i]` then `T.N`, are refused alike.
+  - Done when the three run and print what the pin prints.
+  - Found while landing R3718 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
 Track: `divergences`.
@@ -12600,6 +12598,24 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3723 A result type naming a parameter pack is refused once the pack's
+  parameter is dropped as unused**
+
+  Given `struct Box[T: AnyType]` and `def make[*Ts: Movable](t: Tuple[*Ts]) ->
+  Box[Tuple[*Ts]]: return {}`, a call `make((1, "a"))` whose result is
+  discarded stops at elaboration, where the pin runs it.
+  - The message is "`kgen.call` of `make$REMOVED$ARG$mono` returns a
+    `Box[Tuple[Int, String]]`, but its callee returns
+    `Box[Tuple[_REMOVED_ARG]]`", so the call's result and the callee's were
+    erased differently.
+  - Probe: the result type `Box[Tuple[*Ts.reverse()]]` is refused alike.
+  - Probe: one type in place of the pack (`def make[T: Movable](t: Box[T]) ->
+    Box[Box[T]]`) runs.
+  - Done when both print what the pin prints.
+  - Found while landing R3718 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 
 Track: `mojo-shape`.
@@ -14049,6 +14065,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `comptime m = N + 1`, a folded `comptime n = 5`, `comptime m = f(1) + g(2)`, and an evaluated value (`comptime t = (L[0], L[1])`) each store one slot at the declaration, where Mojo's alias materializes every read.
   - The difference cannot be observed for these types (`Int`, `Bool`, trivially destroyed values), but it can for an initializer list's struct, whose slot each read copies.
   - Probe: `return w[0] + w[1]` over a local `comptime w: W = {n, n * 2}`, with `W` printing its copy initializer, prints one `copy`, where the pin prints none; with no declared copy initializer it prints three `del`s to the pin's two (`assets/ok/comptime_brace_binding_read_once.mojo` holds the part that matches).
+  - Probe: `comptime r = n < 2 and conforms_to(Ts[n], Copyable)` then `return r` in `def at[*Ts: AnyType, n: Int]() -> Bool`, called as `at[Int, String, n=5]()`, prints `False` at the pin, and `True` at `n=1`. Mojito stops with "dependent type index 5 is out of range for 2 element(s)": the emitter stores the right operand as a constant of its own, so it is evaluated though the left one is false. In a type argument or a return type the same condition runs.
   - A binding of an application, or of a field chain of one, already has no slot: `Checker::local_comptime_application` makes each read a `CheckedOp::ParamConstant`, and `CheckedStmtOp::Comptime::denotes` tells MIR.
   - The fix widens that rule to every parameter expression the binding denotes, and gives `bind_evaluated` values a per-read evaluation.
   - A binding inside a lifted thunk (`EnclosingBinders::lifted`) also keeps a dead slot today; drop it in the same change.

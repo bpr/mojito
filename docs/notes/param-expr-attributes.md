@@ -183,6 +183,13 @@ monomorphization evaluate (`replace`, then `fold`).
 `assets/type_error/param_expr_{unfolded_atom,where_unfolded_atom}.mojo` and
 `assets/ok/param_expr_fold_routes.mojo` pin the three behaviors.
 
+A conditional parameter (`a if c else b`, and an `and` or `or`, which are one)
+is narrowed by all of them: its condition is replaced first, and once that is
+constant only the arm it takes is replaced, as upstream's
+`ParameterEvaluator::narrowCondOp` does. The other arm may have no value
+(`n < 2 and conforms_to(Ts[n], Copyable)` for an `n` past the pack), and may
+hold a call that never returns (`assets/ok/parameter_cond_taken_arm.mojo`).
+
 Replacement is simultaneous and capture-avoiding. A nested generic callable's
 own binders mask same-spelled name bindings and sit one signature level
 further in; a replacement value's free signature indices shift past the
@@ -399,7 +406,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | ordering | `kgen::param::order`, the one walk of `param_expr::order` over keys and type handles. A fold asks its `same` whether two keys are one parameter, since a key is finer. |
 | folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and every other node in the constructor of its kind (`kgen::param::{generator, list, proposition, struct_value, target, type_value}`, R3545, R3706, R3708). The check folds `ParamExpr`s until R3583 (W7.18). |
 | replacement | `kgen::parameter_replacer`, the walk, and `kgen::parameter_evaluator`, the bindings (R3545). The passes replace through both (R3717). |
-| query descriptors | Unchanged pure Rust, until R3718 (W6.8c). |
+| queries | `kgen::parameter_evaluation_context`, which the evaluator asks once a parameter's parts are replaced (R3718). The elaborator answers over a `ParamExpr` until R3558 (W6.21), and the check until R3583 (W7.18). |
 | `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary until R3562 (W6.25) returns a compile-time result as an attribute. R3586 (W7.21) deletes `CtValue`. |
 
 A `UniquedKey` is an untagged index, so raw keys from two contexts are never
