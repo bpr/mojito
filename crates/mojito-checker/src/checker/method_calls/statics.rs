@@ -399,6 +399,8 @@ impl Checker {
                 self,
                 &self.substitute_at_instance(&sig.ret, info, &instance),
             );
+            let accesses =
+                instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(&instance));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -502,7 +504,7 @@ impl Checker {
                     view_return: sig.view_return.clone(),
                     declared_return: None,
                     declared_params: sig.params.clone(),
-                    nested_origins: sig.nested_origins,
+                    accesses,
                     bracket_attributes,
                     refined_bound: None,
                 });
@@ -596,6 +598,7 @@ impl Checker {
         ),
     ) -> Result<Ty, TypeError> {
         let mut declared = selected.declared_params.clone();
+        let mut accesses = selected.accesses.clone();
         if let Some((sig, _)) = candidate_sigs
             .iter()
             .find(|(_, params)| *params == selected.param_types)
@@ -629,6 +632,16 @@ impl Checker {
                 .iter()
                 .map(|parameter| bindings.substitute(parameter))
                 .collect();
+            // An own binder is bound already, to an origin whose ids are the
+            // caller's; a refinement whose binder stays open refines nothing.
+            if super::super::origins::declared_origin_binders(&sig.declared)
+                .next()
+                .is_none()
+            {
+                accesses = super::super::origins::bind_access_contract(&accesses, &|id| {
+                    bindings.bound.origins.get(&id).cloned()
+                });
+            }
             self.record_constructor_reference_borrows(&span, &selected.ref_params, &selected.slots);
         }
         self.check_consuming_collected(
@@ -703,7 +716,7 @@ impl Checker {
                 declared: &declared,
                 bound: &selected.param_types,
                 references: RefContracts::of_method(&selected),
-                nested_origins: selected.nested_origins,
+                accesses: std::borrow::Cow::Borrowed(&accesses),
                 collected: Some(&collected),
                 initializer: false,
             },

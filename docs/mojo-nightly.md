@@ -73,7 +73,8 @@ The other language changes:
   keeps an error's type (R3652).
 - A conditional type refines under `and` and `or` (R3653), and `Array`
   elements at constant indices have their own origins (R3654).
-- `__accesses` takes a parametric `nested_origins=` mode (R2959).
+- `__accesses` takes a parametric `nested_origins=` mode, which the pinned
+  library declares no type for (R3690).
 - `__guard` and the `async` forms are gone. Mojito never accepted them.
 
 The library's breaking changes: `ptr[i]` and `ptr + i` are gone (R3660), the
@@ -149,7 +150,7 @@ The window's language work, in the order to land it:
   subject's reassignment (R2905), the library's pointers, spans, and
   iterators carry interior origins (landed with R2922), a call passing a
   value whose type names a mutable origin invalidates that origin's
-  interiors (R2969, after R2959's `__accesses`), and the pin now accepts a
+  interiors unless it declares `__accesses(none o)` (R2969), and the pin now accepts a
   field's origin returned as its holder's (R2928), a reassigned stale view
   (R2930), and a comprehension that transfers a consumed list's elements
   (R2931).
@@ -466,9 +467,8 @@ already covers:
   channel for: a `match` over literals with no catch-all, a closure
   capturing an `UnsafeAnyOrigin` value, `@explicit_destroy` on a trait,
   and an unreachable `except`. The function-conversion error's
-  explanation, `__accesses(...)` and the nested-origin decorators, the
-  `--elaboration-stats` and `--parser-stats` reports, `mojo precompile
-  --namespace`, the GPU and Python changes, and the macOS crash-report
+  explanation, the `--elaboration-stats` and `--parser-stats` reports, `mojo
+  precompile --namespace`, the GPU and Python changes, and the macOS crash-report
   change have no Mojito surface. The library additions (`Dict.keep_if`,
   `Dict.get_or_insert`, `filter()`, `Iterator.count`, `fold`, and
   `reduce`, `SIMD.try_cast`, a three-argument `pow`, a raising `ord()`,

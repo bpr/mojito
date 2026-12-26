@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A signature may end in an `__accesses(...)` clause declaring which origins
+  the function reaches, `none`, `imm`, or `mut`, as at the pin (R2959), and a
+  call's arguments are judged for aliasing by what the callee declares. The
+  bundled `Pointer`, `Span`, list iterator, `StringSpan`, and `VariadicPack`
+  members spell the clauses upstream's do. A program's own function may use
+  the string form, `__accesses("__unsafe_nested_origins_read_none")`. Naming an
+  origin there is refused until bodies are checked against the clause (R3686).
+
+- A nested-origin decorator on a static method of a struct with no parameters
+  now takes effect, and one on a function no longer applies to its undecorated
+  overloads.
+
 - `Span(list)`, `StringSpan(string)`, and list iterators carry the owner's
   interior origin, as at the pin (R3641): a use of one after `l.append(4)`,
   `s += "d"`, or an assignment over the owner is "use of invalidated interior

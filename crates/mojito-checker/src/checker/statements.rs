@@ -264,20 +264,6 @@ impl Checker {
                 }
                 _ => None,
             }));
-        self.nested_origins_read_only_functions
-            .extend(stmts.iter().filter_map(|statement| match &statement.kind {
-                StmtKind::Def {
-                    name, decorators, ..
-                } if mojito_ast::ast::is_nested_origins_read_only(decorators) => Some(name.clone()),
-                _ => None,
-            }));
-        self.nested_origins_read_none_functions
-            .extend(stmts.iter().filter_map(|statement| match &statement.kind {
-                StmtKind::Def {
-                    name, decorators, ..
-                } if mojito_ast::ast::is_nested_origins_read_none(decorators) => Some(name.clone()),
-                _ => None,
-            }));
         // Every syntactic declaration set is filled before the constants fold:
         // a module constant's fold registers the shells, members, fields,
         // and builtin folds it reads, as upstream emits each at its first
@@ -4220,6 +4206,8 @@ impl Checker {
             raises,
             raises_type,
             where_clauses,
+            accesses,
+            decorators,
             ..
         } = &stmt.kind
         else {
@@ -4420,7 +4408,20 @@ impl Checker {
             None,
         );
         super::origins::check_member_view_return(&view_return, &ret_ty, false)?;
+        let accesses = self.access_contract(
+            decorators,
+            accesses.as_ref(),
+            &super::origins::AccessSignature {
+                decls: &decls,
+                struct_params: 0,
+                receiver: None,
+                params,
+                types: &param_tys,
+                result: &ret_ty,
+            },
+        )?;
         let origin_signature = CallableOriginSignature {
+            accesses,
             view_return,
             unavailable: unavailable.clone(),
             default_solves: params

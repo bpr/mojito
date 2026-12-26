@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3686**.
+Next free ID: **R3694**.
 
 ## Ordered Work
 
@@ -2909,31 +2909,165 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2959 A function cannot declare which origins it accesses**
+- [ ] **R3691 An emitted function does not carry the origin accesses it
+  declares**
 
-  The pin's signatures state their accesses in a `__accesses(none
-  Self.origin)` clause after the result. Mojito does not parse it, so the
-  bundled library keeps the older `@__unsafe_nested_origins_read_only`.
-  The whole-signature `@__unsafe_nested_origins_read_none` decorator is
-  admitted (`NestedOrigins::ReadNone`), and `rebind_var` carries it.
-  - Probe: the pin's `VariadicPack.__init__(out self, value:
-    Self._mlir_type) __accesses(none Self.origin)`, where the bundled
-    `stdlib/std/builtin/variadics.mojo` keeps the decorator.
-  - The pin's library spells the clause 51 times, in `none`, `imm`, and
-    multi-origin forms (`__accesses(none Self.origin, none rhs.origin)`),
-    mostly on `Pointer` and `Span` members, whose headers
-    (`stdlib/std/memory/pointer.mojo`, `stdlib/std/span.mojo`) list them.
-  - Probe: the pin's `StringSpan.__eq__` and `__ne__` declare
-    `__accesses(imm Self.origin)` where they carried the decorator, which
-    the bundled `StringSpan` (`stdlib/std/string.mojo`) lacks.
-  - Lever: a signature-level access set the parser reads, honored where
-    `origins/exclusivity.rs` reads `is_nested_origins_read_only`.
-  - The `ef1d1adc4f8` pin adds `__accesses(nested_origins=.read_none)`, whose
-    mode may be a parameter, infers the effect for closures and synthesized
-    members, and checks a body against its clause (`9dcc8983af0`).
-  - Found while landing R2917 (2026-12-07).
+  A signature's `__accesses(...)` clause and nested-origin decorators reach
+  the checker's `AccessContract` and stop there, so no pass can check a body
+  against them.
+  - Upstream keeps the contract on the function type (`FnOriginMetadataAttr`).
+  - Lever: a part of `FnOriginMetadata`
+    (`crates/mojito-dialect/src/lit/signature.rs`) that the emitter's
+    declarations fill from the checked signature. `import_sig` and
+    `export_sig` already carry a `SigOrigin`.
+  - The part must print nothing at its default. About 1,700 files under
+    `tests/` and `assets/` print this metadata inside a function type.
+  - Test: a `tests/emission/` case over a `Pointer` comparison, and a
+    dialect round trip of a `none`, an `imm`, and a projected `mut`.
+  - Found while landing R2959 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3686 A function's body is not checked against the origin accesses it
+  declares**
+
+  A program's own function that names an origin in `__accesses(...)` is
+  refused as unsupported, because Mojito cannot check its body as the pin
+  does.
+  - Upstream: `CheckLifetimes.cpp`'s `FunctionAccessContract`,
+    `checkAccesses`, and `diagnoseAccess`.
+  - Lever: a module of `transforms/check_lifetimes/` that judges every load,
+    store, initialization, move, and inserted destruction by the origin of
+    its reference operand's type. `loans.rs` classifies the ops, but skips an
+    access through a reference register, which this needs.
+  - Refuse a call that reaches a restricted origin as unsupported (R3687).
+  - Then lift the gate in `Checker::access_contract`
+    (`checker/origins/accesses.rs`) and turn the checker test
+    `a_programs_function_may_not_refine_the_origins_it_accesses_yet` around.
+  - Probe (runs, `1`): `def f[o: MutOrigin](p: Pointer[Int, o], mut x: Int)
+    __accesses(none o): x += 1` called as `f(Pointer(to=x), x)`. With
+    `imm o` it is an aliasing error. Both verdicts are right with the gate
+    off.
+  - Probe (runs): `def rd(mut l: String, r: String) __accesses(imm l)`
+    called as `rd(s, s)`.
+  - Probe (aliasing error): `def upd(mut l: P, mut r: P) __accesses(mut l.a,
+    mut r.b)` called as `upd(p, p)`, since both sets land on `l`.
+  - Probe: `v = 1` under `def bad(mut v: Int) __accesses(imm v)` is "function
+    access contract does not permit mutating origin 'v'".
+  - Probe: `return self.p[]` under `def bad(self) -> Int __accesses(none
+    self.origin)` is "... does not permit reading origin 'origin'".
+  - Bundled bodies are checked too. A failure means the body differs from the
+    pin's (`_SpanIter.__len__` reads `len(self.src)` where the pin reads
+    `self.src._len`): fix the body, never exempt it.
+  - Probe, unrun: a set over a type's origin also drops an access whose
+    declared type names another argument's storage (`origin_of(x)`), where
+    upstream's `formalImplicitRoot` test keeps it.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on R3691.
+  - Model: Opus, Planned.
+
+- [ ] **R3687 A call inside a function that declares its origin accesses is
+  refused**
+
+  Once bodies are checked, a call that reaches a restricted origin is judged
+  by its own callee's contract at the pin, and Mojito refuses it.
+  - Upstream: `checkFunctionAccess`, and `checkInsertedAccesses` for the copy
+    and destructor calls the pass inserts.
+  - Lever: specialize the callee's contract from the origin arguments its
+    symbol lists, at `kgen.call`, the indirect and parameter calls, and
+    `mojito.call_method`.
+  - An argument declared `none` is then no use of its place, for loans and
+    uses alike.
+  - Probe: `Int(self.p)` under `__accesses(none Self.origin)` is "does not
+    permit mutating origin" at the pin, since the generic initializer
+    declares nothing.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on R3686.
+  - Model: Opus, Planned.
+
+- [ ] **R3692 A call whose callee declares `imm` or `none` over an argument
+  still invalidates references into it**
+
+  At the pin, `peek(xs)` over `def peek(mut xs: List[Int]) __accesses(imm
+  xs)` keeps a live `ref r = xs[0]` valid. Mojito reports "use of invalidated
+  interior reference 'xs["element"]'", as it does without the clause.
+  - Sites: `origins/solve.rs`, `method_calls/receiver_effects.rs`,
+    `inference.rs`, `intrinsic_receivers.rs`, and `indexing.rs`, which record
+    an invalidation from the argument's convention alone.
+  - Lever: read the callee's bound `AccessContract` there, as
+    `Checker::effective_call_accesses` (`origins/exclusivity.rs`) does.
+  - `check_mutable_receiver_carried_aliases` (`origins/result_alias.rs`)
+    ignores the contract the same way.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on R3686 (no program can declare such a callee before it).
+  - Model: Opus, Planned.
+
+- [ ] **R3688 A function type or a trait method cannot declare the origins it
+  accesses**
+
+  `f: def(mut x: Int) thin __accesses(imm x)` is a parse error and a clause on
+  a trait method is refused, where the pin accepts both and compares them
+  with the function or method that stands for them.
+  - Lever: `FunctionTypeExpr`, `parser/types.rs`, and `FuncTy`, which gets the
+    `AccessContract` beside `transfers`. It stays out of mangled names.
+  - A narrower function stands for a wider one, never the reverse:
+    `coerces`, `callable_bound_accepts`, and `method_satisfies_requirement`,
+    after `ParamMatcher.cpp`'s `areArgumentAccessesSubtype`.
+  - Probe: `app(mk, x)` over that `f` and `def mk(mut x: Int): x += 1` is
+    "function may exceed the permitted accesses for argument 'x'". The
+    decorators' texts are "function may mutate nested origins" and "function
+    may access nested origins".
+  - Probe: a `mut x` witness of `def bump(mut self, mut x: Int)
+    __accesses(imm x)` is a conformance error, and the clause on the witness
+    alone runs.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on R3686 (the accepted probes define functions with bodies).
+  - Model: Opus, Planned.
+
+- [ ] **R3689 Synthesized members and closures do not infer their origin
+  accesses**
+
+  The pin gives a synthesized copy, move, or fieldwise initializer, and a
+  closure's capture initializer, the narrowest contract its fields allow.
+  Mojito leaves each unrestricted.
+  - Upstream: `StructEmitter.cpp`'s `synthesizeMethodInStruct` and
+    `refineSynthesizedLifecycleAccess`, and `ClosureEmitter.cpp`'s
+    `getCaptureInitializerAccess`.
+  - Probe, to be run at the pin first: a fieldwise struct holding a
+    `Pointer[Int, o]`, copied while an interior reference into `o`'s owner is
+    live.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on R3687.
+  - Model: Opus, Planned.
+
+- [ ] **R3690 `__accesses(nested_origins=…)` has no mode to name**
+
+  The pinned compiler parses `nested_origins=.read_none`, but its library
+  declares no `NestedOriginAccess` type, so every use is an error there and
+  here (`assets/type_error/accesses_nested_origins_mode.mojo`).
+  - With the type: the checked modes, a mode that is a parameter, and
+    `len_nested_access` on `Sized`. Upstream has them only in its test
+    package, `Mojo/test/test-packages/std/builtin/stubs.mojo`.
+  - Found while landing R2959 (2026-12-26).
+  - Waits on a pin whose library declares `NestedOriginAccess`.
+  - Depends on R3687.
+  - Model: Opus, Planned.
+
+- [ ] **R3693 A static call does not infer its struct's origin from a
+  pointer argument**
+
+  `S.go(Pointer(to=x))` over `struct S[origin: MutOrigin]` with a static
+  `go(p: Pointer[Int, Self.origin])` prints `3` at the pin and is "no overload
+  matches the supplied arguments" here.
+  - `S[origin_of(x)].go(Pointer(to=x))`, a `ref[Self.origin] x: Int`
+    parameter, and a type parameter (`go(x: Self.T)`) all infer.
+  - Likely cause: `Checker::infer_struct_static_call`
+    (`checker/method_calls/statics.rs`) solves the parent's type and value
+    parameters, but binds its origins in `finish_static_call`, after
+    `score_method_call` compared the pointer against the open binder.
+  - Found while landing R2959 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2969 A call that takes a value whose type names a mutable origin
   does not invalidate that origin's interiors**
@@ -2958,13 +3092,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `p[][1] + a.get()` (`pointer_to_owner_twice.mojo`), as
     `assets/ownership_error` fixtures.
   - Lever: feed the per-argument carried-origin access
-    `checker/origins/exclusivity.rs` already computes (`NestedOrigins`)
-    into `record_aggregate_origin_invalidation` at the call, with R2959's
-    clause as the exemption.
+    `checker/origins/exclusivity.rs` already computes
+    (`Checker::effective_call_accesses`) into
+    `record_aggregate_origin_invalidation` at the call. What the callee's
+    `AccessContract` declares (`__accesses(none Self.origin)` on the bundled
+    `Pointer` and `Span` members) is the exemption.
   - It reaches every call that passes an origin-carrying value: enforce
     it sites-first with `scripts/smoke --suites` and `scripts/focused`.
   - Found while landing R2922 (2026-12-07).
-  - Depends on R2959.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3486 A field of an element reached through a pointer is not
@@ -5552,7 +5688,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `checker/decorators.rs` accepts only the inline levels and the
     documentation decorators at the trait-method site.
   - A requirement would need to carry the contract, and conformance would
-    need to compare it with the implementing method's.
+    need to compare it with the implementing method's, as R3688 does for the
+    `__accesses(...)` clause.
   - `@staticmethod` there is R942, and `@export` R936.
   - Probe: `conformance/probes/trait_method_decorators.mojo`.
   - Found while landing R192 (2026-10-19).

@@ -719,7 +719,7 @@ struct MethodResidue {
         )>,
     >,
     synthesized_default: bool,
-    nested_origins: NestedOrigins,
+    accesses: mojito_types::origin::AccessContract,
     generated: bool,
 }
 
@@ -873,16 +873,6 @@ impl Checker {
             builtin.declared_structs,
             Table::DeclaredStructs
         );
-        export_set!(
-            self.nested_origins_read_only_functions,
-            builtin.nested_origins_read_only_functions,
-            Table::NestedOriginsReadOnlyFunctions
-        );
-        export_set!(
-            self.nested_origins_read_none_functions,
-            builtin.nested_origins_read_none_functions,
-            Table::NestedOriginsReadNoneFunctions
-        );
         export_module_scope!(
             self.comptime_dtypes,
             builtin.comptime_dtypes,
@@ -992,10 +982,6 @@ impl Checker {
             });
         self.declared_structs
             .attach(installed, Table::DeclaredStructs);
-        self.nested_origins_read_only_functions
-            .attach(installed, Table::NestedOriginsReadOnlyFunctions);
-        self.nested_origins_read_none_functions
-            .attach(installed, Table::NestedOriginsReadNoneFunctions);
         self.overload_sets = Arc::new(mojito_checked::package::ProgramOverloads::importing(Some(
             installed.package_scope(),
         )));
@@ -1708,7 +1694,7 @@ impl MethodResidue {
             implicit: sig.implicit,
             origin_binders: sig.origin_binders.clone(),
             synthesized_default: sig.synthesized_default,
-            nested_origins: sig.nested_origins,
+            accesses: sig.accesses.clone(),
             generated: sig.generated,
         }
     }
@@ -1760,7 +1746,7 @@ impl MethodResidue {
             implicit: self.implicit,
             origin_binders: self.origin_binders,
             synthesized_default: self.synthesized_default,
-            nested_origins: self.nested_origins,
+            accesses: self.accesses,
             overload: qualifier.map(str::to_string),
             generated: self.generated,
         }
@@ -2093,7 +2079,7 @@ mod tests {
             implicit: false,
             origin_binders: Vec::new(),
             synthesized_default: false,
-            nested_origins: NestedOrigins::AsDeclared,
+            accesses: mojito_types::origin::AccessContract::default(),
             generated: false,
         }
         .sig(method, qualifier, 0, function)

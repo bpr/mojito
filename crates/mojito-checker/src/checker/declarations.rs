@@ -690,6 +690,34 @@ impl Checker {
                 })
             })
             .collect();
+        let ret = match &ret {
+            Some(referent) if method.ret_reference.is_some() => self.emit_expr_type(referent)?,
+            // `$`-mangled generated methods rebind already-checked
+            // annotations with origins legitimately erased.
+            Some(ret) if method.name.contains('$') => {
+                self.resolve_generated_return_annotation(ret)?
+            }
+            Some(ret) => self.resolve_return_annotation(ret)?,
+            None => match named_result {
+                Some(result) => self.ty_from_anno(&result.ty)?,
+                None => Ty::none(),
+            },
+        };
+        let receiver = self.signature_receiver(method)?;
+        let accesses = self.access_contract(
+            &method.decorators,
+            method.accesses.as_ref(),
+            &super::origins::AccessSignature {
+                decls: &self.enclosing_param_decls,
+                struct_params: self.enclosing_struct_type_params.get(),
+                receiver: receiver
+                    .as_ref()
+                    .map(|ty| (method.self_convention, method.self_origin.as_ref(), ty)),
+                params: &method.params,
+                types: all_types,
+                result: &ret,
+            },
+        )?;
         let sig = MethodSig {
             availability,
             declared: decls,
@@ -721,21 +749,7 @@ impl Checker {
             positional_only: regular_marker_index(&method.params, method.positional_only),
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, p)| p.convention).collect(),
-            ret: match &ret {
-                Some(referent) if method.ret_reference.is_some() => {
-                    self.emit_expr_type(referent)?
-                }
-                // `$`-mangled generated methods rebind already-checked
-                // annotations with origins legitimately erased.
-                Some(ret) if method.name.contains('$') => {
-                    self.resolve_generated_return_annotation(ret)?
-                }
-                Some(ret) => self.resolve_return_annotation(ret)?,
-                None => match named_result {
-                    Some(result) => self.ty_from_anno(&result.ty)?,
-                    None => Ty::none(),
-                },
-            },
+            ret,
             raises: error.as_ref().is_some_and(|ty| *ty != TyKind::Never),
             error,
             self_convention: method.self_convention,
@@ -786,7 +800,7 @@ impl Checker {
                 method.provenance,
                 mojito_ast::ast::MethodProvenance::SynthesizedDefault(_)
             ),
-            nested_origins: NestedOrigins::of(&method.decorators),
+            accesses,
             overload: None,
             generated: false,
             self_ref,
@@ -2990,7 +3004,7 @@ impl Checker {
                 declared: &exclusivity.declared,
                 bound: &exclusivity.bound,
                 references: RefContracts::of_parameters(binding.ref_params),
-                nested_origins: exclusivity.nested_origins,
+                accesses: std::borrow::Cow::Borrowed(&exclusivity.accesses),
                 collected: Some(&exclusivity.gathered),
                 initializer: true,
             },
@@ -4086,7 +4100,9 @@ impl Checker {
                             view_return: Vec::new(),
                             declared_return: None,
                             declared_params: sig.params.clone(),
-                            nested_origins: sig.nested_origins,
+                            accesses: bind_access_contract(&sig.accesses, &|id| {
+                                origin_bindings.bound.origins.get(&id).cloned()
+                            }),
                             bracket_attributes,
                             refined_bound: None,
                         });
@@ -4137,7 +4153,7 @@ impl Checker {
                                 parameter_names: &selected.parameter_names,
                                 declared: selected.declared_params.clone(),
                                 bound: selected.param_types.clone(),
-                                nested_origins: selected.nested_origins,
+                                accesses: selected.accesses.clone(),
                                 gathered: self.method_collected_arguments(&selected, args),
                             },
                         },
@@ -4384,7 +4400,9 @@ impl Checker {
                         .map(|parameter| pointer_origins.substitute(parameter))
                         .collect(),
                     bound,
-                    nested_origins: sig.nested_origins,
+                    accesses: bind_access_contract(&sig.accesses, &|id| {
+                        pointer_origins.bound.origins.get(&id).cloned()
+                    }),
                     gathered: self.signature_collected_arguments(sig, &[], args, |element| {
                         Ok(element.clone())
                     }),
@@ -4995,7 +5013,9 @@ impl Checker {
                         .map(|parameter| pointer_origins.substitute(parameter))
                         .collect(),
                     bound: bound_params,
-                    nested_origins: sig.nested_origins,
+                    accesses: bind_access_contract(&sig.accesses, &|id| {
+                        pointer_origins.bound.origins.get(&id).cloned()
+                    }),
                     gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve),
                 };
                 self.record_constructor_call(
@@ -5208,7 +5228,7 @@ impl Checker {
                 .map(|ty| origin_bindings.substitute(ty))
                 .collect(),
             bound,
-            nested_origins: NestedOrigins::AsDeclared,
+            accesses: mojito_types::origin::AccessContract::default(),
             gathered: CollectedArguments::none(),
         };
         self.record_constructor_call(
@@ -8160,7 +8180,7 @@ struct ConstructorExclusivity<'a> {
     declared: Vec<Ty>,
     /// The parameter type each slot binds, aligned with the slots.
     bound: Vec<Ty>,
-    nested_origins: NestedOrigins,
+    accesses: mojito_types::origin::AccessContract,
     gathered: CollectedArguments<'a>,
 }
 

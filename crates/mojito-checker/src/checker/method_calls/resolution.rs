@@ -341,6 +341,8 @@ impl Checker {
                 .map(|reference| instantiated.bound_self_ref(self, reference));
             let declared_ret = instantiated
                 .bound_result(self, &self.substitute_at_instance(&sig.ret, info, targs));
+            let accesses =
+                instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(targs));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -485,7 +487,7 @@ impl Checker {
                     view_return: sig.view_return.clone(),
                     declared_return: Some(sig.ret.clone()),
                     declared_params: sig.params.clone(),
-                    nested_origins: sig.nested_origins,
+                    accesses,
                     bracket_attributes,
                     refined_bound: None,
                     param_types: params,
@@ -713,7 +715,7 @@ impl Checker {
                 view_return: Vec::new(),
                 declared_return: None,
                 declared_params: Vec::new(),
-                nested_origins: NestedOrigins::AsDeclared,
+                accesses: mojito_types::origin::AccessContract::default(),
                 bracket_attributes,
                 refined_bound: refined_bound.clone(),
             });
@@ -873,7 +875,7 @@ fn intrinsic_resolution(
         view_return: Vec::new(),
         declared_return: None,
         declared_params: Vec::new(),
-        nested_origins: NestedOrigins::AsDeclared,
+        accesses: mojito_types::origin::AccessContract::default(),
         bracket_attributes: DeclaredAttributes::default(),
         refined_bound: None,
     }

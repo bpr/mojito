@@ -1239,6 +1239,7 @@ fn member_method(method: &TraitMethod) -> Option<Method> {
         ret: method.ret.clone(),
         ret_reference: method.ret_reference.clone(),
         where_clauses: method.where_clauses.clone(),
+        accesses: method.accesses.clone(),
         body,
         provenance: MethodProvenance::Source,
     })

@@ -104,25 +104,6 @@ pub fn contextual_root(expression: &Expr) -> Option<&Expr> {
     }
 }
 
-/// Whether a declaration carries `@__unsafe_nested_origins_read_only`: the
-/// callee promises to only read the origins its argument types carry, so a
-/// call's exclusivity check counts them as immutable paths.
-pub fn is_nested_origins_read_only(decorators: &[Decorator]) -> bool {
-    decorators.iter().any(|decorator| {
-        decorator.path.len() == 1 && decorator.path[0] == "__unsafe_nested_origins_read_only"
-    })
-}
-
-/// Whether a declaration carries `@__unsafe_nested_origins_read_none`.
-///
-/// The callee promises not even to read through the origins its argument
-/// types carry, so a call's exclusivity check counts no path through them.
-pub fn is_nested_origins_read_none(decorators: &[Decorator]) -> bool {
-    decorators.iter().any(|decorator| {
-        decorator.path.len() == 1 && decorator.path[0] == "__unsafe_nested_origins_read_none"
-    })
-}
-
 /// Whether a method carries `@__allow_legacy_custom_self_type`.
 ///
 /// Its `self` may be annotated with any application of the enclosing struct
@@ -164,10 +145,9 @@ pub fn trait_entry_names(entries: &[Expr]) -> impl Iterator<Item = &str> {
 /// `@__unsafe_nested_origins_read_none` do not: each states a contract to the
 /// declaration's callers only.
 pub fn has_body_decorator(decorators: &[Decorator]) -> bool {
-    decorators.iter().any(|decorator| {
-        let decorator = std::slice::from_ref(decorator);
-        !is_nested_origins_read_only(decorator) && !is_nested_origins_read_none(decorator)
-    })
+    decorators
+        .iter()
+        .any(|decorator| UncheckedAccess::of_decorators(std::slice::from_ref(decorator)).is_none())
 }
 
 /// The trait names of a trait-position expression: one identifier, or a `&`
@@ -1211,6 +1191,8 @@ pub struct Method {
     /// reference to `ret`'s referent under these origins.
     pub ret_reference: Option<OriginSpec>,
     pub where_clauses: Vec<Expr>,
+    /// The `__accesses(...)` clause after the `where` clauses.
+    pub accesses: Option<AccessesClause>,
     pub body: Vec<Stmt>,
     /// Where the method came from, when not from source. The parser never
     /// sets it.
@@ -1230,6 +1212,97 @@ pub enum MethodProvenance {
     /// trait named here when that conformance is conditional, whose
     /// compiled header condition is its availability.
     SynthesizedDefault(Option<String>),
+}
+
+/// A signature's `__accesses(...)` clause: how the callee reaches the
+/// storage and origins its arguments carry, in place of what their
+/// conventions and types say.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AccessesClause {
+    pub entries: Vec<AccessEntry>,
+    pub span: Span,
+}
+
+impl AccessesClause {
+    /// The expressions the clause's entries spell, in source order.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.entries.iter().filter_map(|entry| match entry {
+            AccessEntry::Origin { origin, .. } => Some(origin),
+            AccessEntry::NestedOrigins { mode, .. } => Some(mode),
+            AccessEntry::Unchecked(_) => None,
+        })
+    }
+
+    /// [`Self::exprs`], mutably.
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.entries.iter_mut().filter_map(|entry| match entry {
+            AccessEntry::Origin { origin, .. } => Some(origin),
+            AccessEntry::NestedOrigins { mode, .. } => Some(mode),
+            AccessEntry::Unchecked(_) => None,
+        })
+    }
+}
+
+/// One specifier of an [`AccessesClause`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum AccessEntry {
+    /// `none ORIGIN`, `imm ORIGIN`, or `mut ORIGIN`.
+    Origin {
+        access: AccessKind,
+        origin: Expr,
+        span: Span,
+    },
+    /// The clause's string form, which spells one of the two nested-origin
+    /// decorators and makes that decorator's unchecked promise.
+    Unchecked(UncheckedAccess),
+    /// `nested_origins=MODE`.
+    NestedOrigins { mode: Expr, span: Span },
+}
+
+/// The access one [`AccessEntry::Origin`] allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AccessKind {
+    None,
+    Imm,
+    Mut,
+}
+
+/// The promise a nested-origin decorator, or the string form of an
+/// [`AccessesClause`], makes of every origin the argument types carry. No
+/// body is checked against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum UncheckedAccess {
+    /// `__unsafe_nested_origins_read_only`.
+    ReadOnly,
+    /// `__unsafe_nested_origins_read_none`.
+    ReadNone,
+}
+
+impl UncheckedAccess {
+    /// The promise `spelling` names, as a decorator or a string form.
+    pub fn of_spelling(spelling: &str) -> Option<Self> {
+        match spelling {
+            "__unsafe_nested_origins_read_only" => Some(Self::ReadOnly),
+            "__unsafe_nested_origins_read_none" => Some(Self::ReadNone),
+            _ => None,
+        }
+    }
+
+    /// The promise a declaration's `decorators` make: the stricter one when
+    /// both appear, as at the pin.
+    pub fn of_decorators(decorators: &[Decorator]) -> Option<Self> {
+        let promises = || {
+            decorators
+                .iter()
+                .filter_map(|decorator| match decorator.path.as_slice() {
+                    [name] => Self::of_spelling(name),
+                    _ => None,
+                })
+        };
+        promises()
+            .find(|promise| *promise == Self::ReadNone)
+            .or_else(|| promises().next())
+    }
 }
 
 /// A method in a `trait`: either a **requirement** (`def …:` with a `...`
@@ -1268,6 +1341,8 @@ pub struct TraitMethod {
     /// reference to `ret`'s referent under these origins.
     pub ret_reference: Option<OriginSpec>,
     pub where_clauses: Vec<Expr>,
+    /// The `__accesses(...)` clause after the `where` clauses.
+    pub accesses: Option<AccessesClause>,
     /// The method body. `None` for a pure requirement (`...`); `Some(body)` for a
     /// **default implementation**, which is the trait's member `Trait.method`,
     /// one function over the trait's `Self`.
@@ -2075,6 +2150,8 @@ pub enum StmtKind {
         /// reference to `ret`'s referent under these origins.
         ret_reference: Option<OriginSpec>,
         where_clauses: Vec<Expr>,
+        /// The `__accesses(...)` clause after the `where` clauses.
+        accesses: Option<AccessesClause>,
         body: Vec<Stmt>,
     },
     /// `[decorators] struct Name[type_params](conforms): <fields, associated
@@ -3777,6 +3854,7 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                     body,
                     decorators,
                     where_clauses,
+                    accesses,
                     ..
                 } => {
                     self.type_params(type_params);
@@ -3793,6 +3871,9 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                     self.decorators(decorators);
                     for condition in where_clauses {
                         self.expr(condition);
+                    }
+                    for access in accesses.iter_mut().flat_map(AccessesClause::exprs_mut) {
+                        self.expr(access);
                     }
                     self.block(body);
                 }
@@ -3860,6 +3941,13 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                         for condition in &mut method.where_clauses {
                             self.expr(condition);
                         }
+                        for access in method
+                            .accesses
+                            .iter_mut()
+                            .flat_map(AccessesClause::exprs_mut)
+                        {
+                            self.expr(access);
+                        }
                         self.block(&mut method.body);
                     }
                 }
@@ -3887,6 +3975,13 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                         self.origins(&mut method.ret_reference);
                         for condition in &mut method.where_clauses {
                             self.expr(condition);
+                        }
+                        for access in method
+                            .accesses
+                            .iter_mut()
+                            .flat_map(AccessesClause::exprs_mut)
+                        {
+                            self.expr(access);
                         }
                         self.decorators(&mut method.decorators);
                         if let Some(body) = &mut method.default_body {

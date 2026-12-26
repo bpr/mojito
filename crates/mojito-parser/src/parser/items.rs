@@ -674,6 +674,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             self.expect(&Token::RBrace, "Expected '}' after method effects")?;
         }
         let where_clauses = self.parse_where_clauses()?;
+        let accesses = self.parse_accesses_clause()?;
         self.expect(&Token::Colon, "Expected ':' before the method body")?;
         // A body of exactly `...` is a pure requirement; anything else is a
         // default implementation (parsed, flagged unsupported by the checker).
@@ -694,6 +695,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             default_body,
         })
     }
@@ -828,6 +830,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             });
 
         let where_clauses = self.parse_where_clauses()?;
+        let accesses = self.parse_accesses_clause()?;
 
         self.expect(&Token::Colon, "Expected ':' before the method body")?;
         let body = self.parse_suite()?;
@@ -849,6 +852,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             body,
             provenance: mojito_ast::ast::MethodProvenance::Source,
         })

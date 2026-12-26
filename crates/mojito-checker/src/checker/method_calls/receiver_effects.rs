@@ -397,7 +397,7 @@ impl Checker {
                 declared: &declared,
                 bound: &resolved.param_types,
                 references: RefContracts::of_method(resolved),
-                nested_origins: resolved.nested_origins,
+                accesses: std::borrow::Cow::Borrowed(&resolved.accesses),
                 collected: Some(&collected),
                 initializer: false,
             },

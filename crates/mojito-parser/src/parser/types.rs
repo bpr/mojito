@@ -279,6 +279,14 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         // declaration-level `where` after a function-type result needs the
         // result parenthesized.
         let where_clauses = self.parse_where_clauses()?;
+        // Until a function type holds its contract (R3688).
+        if self.at_accesses_clause()? {
+            self.next_token()?;
+            return Err(ParseError::Message(
+                "an '__accesses' clause on a function type is not supported yet".to_string(),
+            )
+            .at(self.last_span));
+        }
         Ok(FunctionTypeExpr {
             type_params,
             params,

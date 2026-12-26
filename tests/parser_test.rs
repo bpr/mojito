@@ -1,10 +1,11 @@
 use mojito::ast::{
-    ArgConvention, BindingMode, Capture, CaptureKind, CollectionKind, ComprehensionClause,
-    Condition, Decorator, DestructureTarget, DestructureTargetKind, ExceptClause, ExceptHead, Expr,
-    ExprKind, FnParam, FunctionTypeExpr, FunctionTypeParam, ImportName, ImportNames, InfixOp,
-    KwArg, MatchPattern, MatchPatternKind, Method, Param, ParamArg, ParamKind, PrefixOp,
-    SequencePattern, SequenceTarget, Stmt, StmtKind, StructComptime, SubscriptArg, SumKind,
-    TStringPart, TraitComptime, TraitMethod, TypeParam, WithItem,
+    AccessEntry, AccessKind, ArgConvention, BindingMode, Capture, CaptureKind, CollectionKind,
+    ComprehensionClause, Condition, Decorator, DestructureTarget, DestructureTargetKind,
+    ExceptClause, ExceptHead, Expr, ExprKind, FnParam, FunctionTypeExpr, FunctionTypeParam,
+    ImportName, ImportNames, InfixOp, KwArg, MatchPattern, MatchPatternKind, Method, Param,
+    ParamArg, ParamKind, PrefixOp, SequencePattern, SequenceTarget, Stmt, StmtKind, StructComptime,
+    SubscriptArg, SumKind, TStringPart, TraitComptime, TraitMethod, TypeParam, UncheckedAccess,
+    WithItem,
 };
 use mojito::{FloatLiteral, Lexer, Parser, parse_diagnostics};
 
@@ -291,6 +292,7 @@ fn parses_struct_with_field_and_method() {
             methods: vec![Method {
                 ret_reference: None,
                 where_clauses: Vec::new(),
+                accesses: None,
                 type_params: vec![],
                 name: "get".into(),
                 has_self: true,
@@ -594,6 +596,7 @@ fn parses_def_signature_and_body() {
         Stmt::from(StmtKind::Def {
             ret_reference: None,
             where_clauses: Vec::new(),
+            accesses: None,
             name: "add".into(),
             decorators: vec![],
             type_params: vec![],
@@ -957,6 +960,7 @@ fn parses_generic_def_with_type_param_signature() {
         Stmt::from(StmtKind::Def {
             ret_reference: None,
             where_clauses: Vec::new(),
+            accesses: None,
             name: "id".into(),
             decorators: vec![],
             type_params: vec![TypeParam {
@@ -1037,6 +1041,7 @@ fn parses_trait_with_method_requirements() {
                 TraitMethod {
                     ret_reference: None,
                     where_clauses: Vec::new(),
+                    accesses: None,
                     decorators: Vec::new(),
                     type_params: vec![],
                     name: "quack".into(),
@@ -1054,6 +1059,7 @@ fn parses_trait_with_method_requirements() {
                 TraitMethod {
                     ret_reference: None,
                     where_clauses: Vec::new(),
+                    accesses: None,
                     decorators: Vec::new(),
                     type_params: vec![],
                     name: "volume".into(),
@@ -2278,6 +2284,95 @@ fn parses_with_multiple_items_and_optional_binding() {
 fn rejects_with_missing_name_after_as() {
     let mut parser = Parser::new(Lexer::new("with open(p) as:\n    pass\n"));
     assert!(parser.parse_program().is_err());
+}
+
+#[test]
+fn an_accesses_clause_ends_the_signature_of_every_function_declaration() {
+    let statements = parse(
+        "def f(mut p: P, q: Q) raises __accesses(mut p.a, none q[], imm Self.o,):\n    pass\n\nstruct S:\n    def m(self) -> Int where True __accesses(\"__unsafe_nested_origins_read_none\"):\n        return 0\n\ntrait T:\n    def r(self) __accesses(nested_origins=.read_none): ...\n",
+    );
+    let StmtKind::Def {
+        raises: true,
+        raises_type: None,
+        accesses: Some(clause),
+        ..
+    } = &statements[0].kind
+    else {
+        panic!("expected a raising def with an accesses clause");
+    };
+    let access = |entry: &AccessEntry| match entry {
+        AccessEntry::Origin { access, .. } => Some(*access),
+        AccessEntry::Unchecked(_) | AccessEntry::NestedOrigins { .. } => None,
+    };
+    assert_eq!(
+        clause.entries.iter().map(access).collect::<Vec<_>>(),
+        [
+            Some(AccessKind::Mut),
+            Some(AccessKind::None),
+            Some(AccessKind::Imm)
+        ]
+    );
+    let StmtKind::Struct { methods, .. } = &statements[1].kind else {
+        panic!("expected a struct");
+    };
+    assert_eq!(methods[0].where_clauses.len(), 1);
+    assert!(matches!(
+        methods[0].accesses.as_ref().map(|clause| &*clause.entries),
+        Some([AccessEntry::Unchecked(UncheckedAccess::ReadNone)])
+    ));
+    let StmtKind::Trait { methods, .. } = &statements[2].kind else {
+        panic!("expected a trait");
+    };
+    assert!(matches!(
+        methods[0].accesses.as_ref().map(|clause| &*clause.entries),
+        Some([AccessEntry::NestedOrigins { .. }])
+    ));
+}
+
+#[test]
+fn a_malformed_accesses_clause_names_what_the_pin_expects() {
+    let rejection = |source: &str| {
+        Parser::new(Lexer::new(source))
+            .parse_program()
+            .expect_err(source)
+            .to_string()
+    };
+    for (clause, expected) in [
+        ("__accesses", "expected '(' after '__accesses'"),
+        (
+            "__accesses()",
+            "'__accesses' requires at least one access specifier",
+        ),
+        (
+            "__accesses(read x)",
+            "expected 'none', 'imm', 'mut', or 'nested_origins' access specifier",
+        ),
+        (
+            "__accesses(imm x y)",
+            "expected ',' or ')' after access specifier",
+        ),
+        (
+            "__accesses(nested_origins)",
+            "expected '=' after 'nested_origins'",
+        ),
+        (
+            "__accesses(nested_origins=a, nested_origins=b)",
+            "nested-origin access mode was already specified",
+        ),
+        (
+            "__accesses(imm x) __accesses(imm x)",
+            "'__accesses' clause was already specified",
+        ),
+        (
+            "__accesses(\"foo\")",
+            "unsupported experimental access set \"foo\"",
+        ),
+    ] {
+        let error = rejection(&format!("def f(mut x: Int) {clause}: pass\n"));
+        assert!(error.contains(expected), "{clause}: {error}");
+    }
+    let error = rejection("def f(g: def(mut x: Int) thin __accesses(imm x)): pass\n");
+    assert!(error.contains("not supported yet"), "{error}");
 }
 
 #[test]
@@ -5349,6 +5444,7 @@ fn lambda_expr(
             raises_type: None,
             ret: ret.map(|name| *ident(name)),
             where_clauses: vec![],
+            accesses: None,
             body: vec![Stmt::from(StmtKind::Return(Some(Expr::from(body))))],
         })),
     })

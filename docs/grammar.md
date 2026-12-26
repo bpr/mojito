@@ -294,7 +294,7 @@ artifacts and imports from stdin remain unsupported.
 ### function_def
 
 ```
-function_def: decorators 'def' NAME [params_decl] '(' [params] ')' function_effect* [capture_list] ['->' result_type] where_clause* ':' block
+function_def: decorators 'def' NAME [params_decl] '(' [params] ')' function_effect* [capture_list] ['->' result_type] where_clause* [accesses_clause] ':' block
 decorators: decorator*
 decorator: '@' dotted_name ['(' [args] ')'] NEWLINE   # general — any name; the checker validates each site (see Decorators below)
 dotted_name: NAME ('.' NAME)*
@@ -312,6 +312,10 @@ function_type_where: where_clause*   # after the optional '->' result; binds to 
                                      # result consumes a following 'where' itself)
 capture_list: '{' [capture_entry (',' capture_entry)* [',']] '}'
 where_clause: 'where' expression
+accesses_clause: '__accesses' '(' (STRING | ','.access_specifier+ [',']) ')'
+access_specifier:
+    | ('none' | 'imm' | 'mut') expression  # the origin's access: an argument, field, or element path, or an origin
+    | 'nested_origins' '=' expression      # at most once; no mode exists for it to name yet
 capture_entry:
     | [('imm' | 'mut' | 'ref' | 'var')] NAME ['^']
     | ('imm' | 'mut' | 'ref' | 'var') ['^']
@@ -319,6 +323,12 @@ origin_spec: '[' ','.expression+ ']'   # origins (an expression, a named origin,
                                        # plus at most one AddressSpace operand, in any position
 reference_binding: 'ref' NAME '=' expression
 ```
+
+`__accesses`, `none`, and `nested_origins` are contextual names, not keywords.
+The STRING form is `"__unsafe_nested_origins_read_only"` or
+`"__unsafe_nested_origins_read_none"`, alone in the clause, and promises what the
+decorator of that name does. A second clause is a parse error. A clause on a
+function type is not supported yet.
 
 Every parameter is typed; omitting `-> type` means the function returns `None`. The
 full Mojo parameter grammar is **parsed**. **Default values** (`b: Int = 2`) and a
@@ -667,7 +677,7 @@ struct_member: field | struct_comptime | method
 field: 'var' NAME ':' field_type NEWLINE
 field_type: type    # a leading 'ref' is rejected, as at the pin (docs/non-goals.md)
 struct_comptime: 'comptime' NAME [params_decl] [':' type] where_clause* '=' expression NEWLINE
-method: decorators 'def' NAME [params_decl] '(' [receiver [',' params] | params] ')' ['raises' [type]] ['->' result_type] where_clause* ':' block
+method: decorators 'def' NAME [params_decl] '(' [receiver [',' params] | params] ')' ['raises' [type]] ['->' result_type] where_clause* [accesses_clause] ':' block
 receiver: [convention] 'self' [':' type]    # instance method or any __init__; absent ⇒ a @staticmethod (no self)
                                             # an __init__'s params may hold 'out' 'self' [':' type] after other parameters
 ```
@@ -761,7 +771,7 @@ compiler generates from its cases (see `docs/notes/enums.md`).
 trait_def: 'trait' NAME [conformance] ':' trait_block         # conformance here = super-traits (refinement)
 trait_block: NEWLINE INDENT trait_member+ DEDENT
 trait_member: trait_method | trait_comptime | 'pass' NEWLINE  # `pass` declares nothing (`trait Named(Sized): pass`)
-trait_method: decorators 'def' NAME [params_decl] '(' receiver [',' params] ')' ['raises' [type]] ['->' result_type] where_clause* ':' NEWLINE INDENT (trait_req | block) DEDENT
+trait_method: decorators 'def' NAME [params_decl] '(' receiver [',' params] ')' ['raises' [type]] ['->' result_type] where_clause* [accesses_clause] ':' NEWLINE INDENT (trait_req | block) DEDENT
 trait_req: [STRING NEWLINE] '...' NEWLINE                    # a pure requirement; the STRING is a triple-quoted docstring
 trait_comptime: 'comptime' NAME [params_decl] ':' type where_clause* ['=' expr] NEWLINE
                                                               # a compile-time member requirement, optionally defaulted

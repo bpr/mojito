@@ -224,6 +224,28 @@ fn rejects_an_uninitialized_named_out_result() {
     );
 }
 
+/// The pin checks such a body against its clause, which Mojito does not
+/// yet (roadmap R3686), so accepting one would accept what the pin rejects.
+#[test]
+fn a_programs_function_may_not_refine_the_origins_it_accesses_yet() {
+    for source in [
+        "def f(mut x: Int) __accesses(imm x):\n    x = 1\n",
+        "struct S:\n    var a: Int\n    def m(mut self) __accesses(none self.a): ...\n",
+        "trait T:\n    def m(mut self, mut x: Int) __accesses(imm x): ...\n",
+        "trait T:\n    def m(self) __accesses(\"__unsafe_nested_origins_read_none\"): ...\n",
+    ] {
+        let error = check_with_std(source).expect_err("the clause is not supported");
+        assert!(
+            matches!(&error, TypeError::Unsupported(message) if message.contains("not supported yet")),
+            "{source}: {error}"
+        );
+    }
+    check_with_std(
+        "def f(x: Int) -> Int __accesses(\"__unsafe_nested_origins_read_only\"):\n    return x\n",
+    )
+    .expect("a string access set is a promise the pin does not check either");
+}
+
 #[test]
 fn accepts_recursion() {
     ok("def f(n: Int) -> Int:\n    return f(n)\n\nvar x: Int = f(0)\n");

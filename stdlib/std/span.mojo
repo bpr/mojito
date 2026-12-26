@@ -6,9 +6,6 @@
 # stays alive while any copy of the view does and structural mutation of
 # the source conflicts. Element access and the strict contiguous sub-slice
 # use current Mojo's strict bounds: violations abort.
-# Upstream's `__accesses(...)` result clauses on `Span` and `_SpanIter`
-# members are absent (R2959): the comparisons keep
-# `@__unsafe_nested_origins_read_only` in their place.
 
 from std.builtin.rebind import rebind
 from std.collections.array import Array
@@ -123,7 +120,9 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # unsafe-any pointer binds the slot untracked: the caller vouches that
     # `length` elements stay live behind it for the origin's lifetime.
     @always_inline("builtin")
-    def __init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin], length: Int):
+    def __init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin], length: Int) __accesses(
+        none Self.origin
+    ):
         self._data = unsafe_ptr
         self._size = length
 
@@ -164,7 +163,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
 
     @always_inline("builtin")
     @stable(since="1.3")
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(none Self.origin):
         return self._size
 
     # Destroys every element in index order, leaving the memory
@@ -178,7 +177,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
             for i in range(len(self)):
                 self._data.unsafe_offset(i).unsafe_deinit_pointee()
 
-    def __bool__(self) -> Bool:
+    def __bool__(self) -> Bool __accesses(none Self.origin):
         return self._size > 0
 
     # The `Self` overloads are `Equatable`'s witnesses; the overloads over a
@@ -252,7 +251,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         return {
             unsafe_ptr = self._data.unsafe_origin_cast[target_origin](),
             length = self._size,
@@ -261,7 +260,9 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # The span's data pointer, carrying the span's own origin (a libc
     # buffer argument).
     @always_inline("builtin")
-    def unsafe_ptr(self) -> Pointer[Self.T, Self.origin]:
+    def unsafe_ptr(self) -> Pointer[Self.T, Self.origin] __accesses(
+        none Self.origin
+    ):
         return self._data
 
     # Borrowed iteration yields element references like List's (write-through
@@ -274,12 +275,16 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # An element is the span's own origin, as upstream's getters return
     # `ref[Self.origin]`.
     @inline(.always)
-    def __getitem__(ref self, index: Int) -> ref[Self.origin] Self.T:
+    def __getitem__(ref self, index: Int) -> ref[Self.origin] Self.T __accesses(
+        none Self.origin
+    ):
         _check_span_bounds(index, self._size)
         return self._data[index]
 
     @inline(.always)
-    def __getitem__(ref self, idx: Some[Indexer]) -> ref[Self.origin] Self.T:
+    def __getitem__(ref self, idx: Some[Indexer]) -> ref[Self.origin] Self.T __accesses(
+        none Self.origin
+    ):
         var i = index(idx)
         _check_span_bounds(i, self._size)
         return self._data[i]
@@ -290,7 +295,9 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # slicing.
     @inline(.always)
     @stable(since="1.3")
-    def __getitem__(self, slice: ContiguousSlice) -> Self:
+    def __getitem__(self, slice: ContiguousSlice) -> Self __accesses(
+        none Self.origin
+    ):
         var start = slice.start.or_else(0)
         var end = slice.end.or_else(self._size)
         _check_span_slice_bounds(start, end, self._size)
@@ -317,16 +324,18 @@ struct _SpanIter[
     var index: Int
 
     @inline(.always)
-    def __init__(out self, index: Int, src: Span[Self.T, Self.origin]):
+    def __init__(out self, index: Int, src: Span[Self.T, Self.origin]) __accesses(
+        none Self.origin
+    ):
         self.index = index
         self.src = src
 
     @inline(.always)
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(none Self.origin):
         return len(self.src) - self.index
 
     @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
+    def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
         var n = self.__len__()
         return (n, {n})
 
@@ -337,7 +346,7 @@ struct _SpanIter[
     @inline(.always)
     def __next__(mut self) raises StopIteration -> ref[
         Self.origin
-    ] Self.T where conforms_to(Self.T, Copyable):
+    ] Self.T where conforms_to(Self.T, Copyable) __accesses(none Self.origin):
         if self.index >= len(self.src):
             raise StopIteration()
         var r = self.index

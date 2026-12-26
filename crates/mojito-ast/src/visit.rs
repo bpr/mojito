@@ -11,10 +11,10 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    ComprehensionClause, Condition, Decorator, DestructureTarget, DestructureTargetKind, EnumCase,
-    ExceptHead, Expr, ExprKind, FnParam, FunctionTypeParam, MatchCase, MatchPattern,
-    MatchPatternKind, Method, Param, ParamArg, SequenceTarget, Stmt, StmtKind, StructComptime,
-    SubscriptArg, TStringPart, TraitComptime, TraitMethod, TypeParam,
+    AccessesClause, ComprehensionClause, Condition, Decorator, DestructureTarget,
+    DestructureTargetKind, EnumCase, ExceptHead, Expr, ExprKind, FnParam, FunctionTypeParam,
+    MatchCase, MatchPattern, MatchPatternKind, Method, Param, ParamArg, SequenceTarget, Stmt,
+    StmtKind, StructComptime, SubscriptArg, TStringPart, TraitComptime, TraitMethod, TypeParam,
 };
 
 /// Callbacks for a read-only walk. Every method has a no-op default.
@@ -83,6 +83,7 @@ pub fn walk_stmt<V: Visitor>(visitor: &mut V, statement: &Stmt) {
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             body,
             ..
         } => {
@@ -101,6 +102,7 @@ pub fn walk_stmt<V: Visitor>(visitor: &mut V, statement: &Stmt) {
             walk_optional_annotation(visitor, ret.as_ref());
             walk_exprs(visitor, ret_reference.as_deref().unwrap_or_default());
             walk_exprs(visitor, where_clauses);
+            walk_accesses(visitor, accesses.as_ref());
             walk_block(visitor, body);
         }
         StmtKind::Struct {
@@ -632,6 +634,7 @@ pub fn walk_method<V: Visitor>(visitor: &mut V, method: &Method) {
     walk_exprs(visitor, method.ret_reference.as_deref().unwrap_or_default());
     walk_optional_annotation(visitor, method.self_type.as_ref());
     walk_exprs(visitor, &method.where_clauses);
+    walk_accesses(visitor, method.accesses.as_ref());
     walk_block(visitor, &method.body);
 }
 
@@ -661,6 +664,7 @@ pub fn walk_trait_method<V: Visitor>(visitor: &mut V, method: &TraitMethod) {
     walk_exprs(visitor, method.ret_reference.as_deref().unwrap_or_default());
     walk_optional_annotation(visitor, method.self_type.as_ref());
     walk_exprs(visitor, &method.where_clauses);
+    walk_accesses(visitor, method.accesses.as_ref());
     walk_optional_block(visitor, method.default_body.as_deref());
 }
 
@@ -766,6 +770,13 @@ pub fn display_bindings(statements: &[Stmt]) -> HashMap<String, Expr> {
 fn walk_exprs<V: Visitor>(visitor: &mut V, expressions: &[Expr]) {
     for expression in expressions {
         walk_expr(visitor, expression);
+    }
+}
+
+/// The expressions an `__accesses(...)` clause spells.
+fn walk_accesses<V: Visitor>(visitor: &mut V, accesses: Option<&AccessesClause>) {
+    for access in accesses.into_iter().flat_map(AccessesClause::exprs) {
+        walk_expr(visitor, access);
     }
 }
 
@@ -991,6 +1002,7 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             body,
             decorators,
             ..
@@ -1011,6 +1023,7 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
             for condition in where_clauses {
                 walk_expr_mut(visitor, condition);
             }
+            walk_accesses_mut(visitor, accesses.as_mut());
             walk_decorators_mut(visitor, decorators);
             walk_block_mut(visitor, body);
         }
@@ -1496,6 +1509,7 @@ fn walk_method_mut<V: MutVisitor>(visitor: &mut V, method: &mut Method) {
     for condition in &mut method.where_clauses {
         walk_expr_mut(visitor, condition);
     }
+    walk_accesses_mut(visitor, method.accesses.as_mut());
     walk_decorators_mut(visitor, &mut method.decorators);
     walk_block_mut(visitor, &mut method.body);
 }
@@ -1525,9 +1539,17 @@ fn walk_trait_method_mut<V: MutVisitor>(visitor: &mut V, method: &mut TraitMetho
     for condition in &mut method.where_clauses {
         walk_expr_mut(visitor, condition);
     }
+    walk_accesses_mut(visitor, method.accesses.as_mut());
     walk_decorators_mut(visitor, &mut method.decorators);
     if let Some(body) = &mut method.default_body {
         walk_block_mut(visitor, body);
+    }
+}
+
+/// The expressions an `__accesses(...)` clause spells.
+fn walk_accesses_mut<V: MutVisitor>(visitor: &mut V, accesses: Option<&mut AccessesClause>) {
+    for access in accesses.into_iter().flat_map(AccessesClause::exprs_mut) {
+        walk_expr_mut(visitor, access);
     }
 }
 

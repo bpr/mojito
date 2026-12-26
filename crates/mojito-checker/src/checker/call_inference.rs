@@ -3,7 +3,7 @@
 //! element typing. Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::constraints::LACKING_EVIDENCE;
-use super::origins::CallValues;
+use super::origins::{CallValues, ExclusivityCallee};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::SpreadBinding;
@@ -1531,11 +1531,7 @@ impl Checker {
             let bound = self.bind_bracket_origins(ty.clone(), explicit.origins());
             return self.infer_generic_call(
                 span,
-                (
-                    name,
-                    signature.map_or(&[][..], |signature| &signature.default_solves),
-                    signature.map_or(&[][..], |signature| &signature.view_return),
-                ),
+                (name, signature),
                 &bound,
                 (param_args, explicit),
                 args,
@@ -1766,11 +1762,14 @@ impl Checker {
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
         self.check_free_call_aliasing(
-            &self.free_callee(
+            &ExclusivityCallee::of_function(
                 (span, name),
                 &names,
                 (&declared, &params),
                 &ref_params,
+                signature.map_or_else(Default::default, |signature| {
+                    std::borrow::Cow::Borrowed(&signature.accesses)
+                }),
                 Some(&collected),
             ),
             &effective_conventions,
@@ -1841,11 +1840,11 @@ impl Checker {
     /// what its bracket `param_args` bound, `explicit`, already substituted
     /// into its signature. An argument the call leaves out solves the
     /// binders its parameter's type names from its default's solved type
-    /// in `default_solves`, as an argument of that type would.
+    /// in `signature`, as an argument of that type would.
     fn infer_generic_call(
         &self,
         span: &SourceSpan,
-        (name, default_solves, view_return): (&str, &[Option<Ty>], &[super::ViewReturnOrigin]),
+        (name, signature): (&str, Option<&CallableOriginSignature>),
         generic: &Ty,
         (param_args, explicit): (&[mojito_ast::ast::ParamArg], ExplicitTypes),
         args: &[Expr],
@@ -1874,6 +1873,7 @@ impl Checker {
                 "generic call inference received non-generic callee '{name}'"
             )));
         };
+        let default_solves = signature.map_or(&[][..], |signature| &signature.default_solves);
         let decls = &*ParamDecl::argument_view(binders);
         let forwarded_element = self.forwarded_kwargs_element(name, kwargs)?;
         if forwarded_element.is_some() && kw_variadic.is_none() {
@@ -2003,7 +2003,7 @@ impl Checker {
             .origins()
             .iter()
             .map(|bound| (bound.id, bound.origin.clone()))
-            .collect();
+            .collect::<HashMap<_, _>>();
         let declared = self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref());
         let CallValues { values, open } = self.call_values((binders, &declared), decls, &tyargs);
         let resolve = |ty: &Ty| {
@@ -2097,13 +2097,19 @@ impl Checker {
         let elements = variadic.as_ref();
         let collected =
             self.generic_collected_arguments(collector, elements, &overflow, args, resolve);
-        let gathers = Some(&collected);
-        let callee = self.free_callee((span, name), names, (params, &bound), &ref_params, gathers);
+        let accesses = signature.map_or_else(Default::default, |signature| {
+            signature.bound_accesses(&bracket, origins.as_ref())
+        });
+        let (slot_types, gathers) = ((&params[..], &bound[..]), Some(&collected));
+        let site = (span, name);
+        let callee =
+            ExclusivityCallee::of_function(site, names, slot_types, &ref_params, accesses, gathers);
         self.check_free_call_aliasing(&callee, &effective_conventions, &slots, args, kwargs)?;
         let facts = self.declared_slots(conventions, params, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
+        let view_return = signature.map_or(&[][..], |signature| &signature.view_return);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
         let mut referent = resolve(&ret)?;
         if !forwards.is_empty() {

@@ -2028,7 +2028,7 @@ impl Checker {
     /// `Int`, an alias, a `comptime` constant, or an inline-builtin call.
     /// `None` for an index that reads a run-time value or folds to a
     /// symbolic or non-integer value.
-    fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
+    pub(super) fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
         match self.compile_dependent_ct_expr(index).ok()?.as_constant()? {
             CtValue::IntLiteral(value) => Some(value.clone()),
             CtValue::Int(value) => Some((*value).into()),

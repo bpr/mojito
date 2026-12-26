@@ -12,8 +12,8 @@ use crate::package::{
     ModuleIdentity, ModuleRecords, PackageModule, PackageModules, PackagedModule,
 };
 use mojito_ast::ast::{
-    ComprehensionClause, ExceptClause, ExceptHead, Expr, ExprKind, ImportNames, ParamArg, Stmt,
-    StmtKind, TStringPart,
+    AccessesClause, ComprehensionClause, ExceptClause, ExceptHead, Expr, ExprKind, ImportNames,
+    ParamArg, Stmt, StmtKind, TStringPart,
 };
 use mojito_ast::lang_items::{LangItem, LangItemKind, LangItemRow, LangMethod, STUBS_MODULE};
 use mojito_ast::visit::{Visitor, walk_block};
@@ -2481,6 +2481,7 @@ fn rewrite_stmt(
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             body,
             decorators,
             ..
@@ -2509,6 +2510,9 @@ fn rewrite_stmt(
             }
             for condition in where_clauses {
                 rewrite_expr(condition, names, namespaces);
+            }
+            for access in accesses.iter_mut().flat_map(AccessesClause::exprs_mut) {
+                rewrite_expr(access, names, namespaces);
             }
             let locals =
                 without_local_bindings(names, params.iter().map(|param| param.name.clone()), body);
@@ -2609,6 +2613,9 @@ fn rewrite_stmt(
                 }
                 for condition in &mut m.where_clauses {
                     rewrite_expr(condition, names, namespaces);
+                }
+                for access in m.accesses.iter_mut().flat_map(AccessesClause::exprs_mut) {
+                    rewrite_expr(access, names, namespaces);
                 }
                 let locals = without_local_bindings(
                     names,
@@ -2822,6 +2829,9 @@ fn rewrite_trait_method(
     }
     for condition in &mut m.where_clauses {
         rewrite_expr(condition, names, namespaces);
+    }
+    for access in m.accesses.iter_mut().flat_map(AccessesClause::exprs_mut) {
+        rewrite_expr(access, names, namespaces);
     }
     if let Some(body) = &mut m.default_body {
         rewrite_program(body, names, namespaces);

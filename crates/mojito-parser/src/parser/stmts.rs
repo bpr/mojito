@@ -3,7 +3,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::{ExceptClause, ExceptHead, MatchCase, MatchPattern, MatchPatternKind};
+use mojito_ast::ast::{
+    AccessEntry, AccessKind, AccessesClause, ExceptClause, ExceptHead, MatchCase, MatchPattern,
+    MatchPatternKind, UncheckedAccess,
+};
 
 impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     /// Consume one raw lexer item even when it is an error, guaranteeing forward
@@ -497,6 +500,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         }
 
         let where_clauses = self.parse_where_clauses()?;
+        let accesses = self.parse_accesses_clause()?;
 
         self.expect(&Token::Colon, "Expected ':' before the function body")?;
         let body = self.parse_suite()?;
@@ -514,6 +518,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             ret,
             ret_reference,
             where_clauses,
+            accesses,
             body,
         })
     }
@@ -529,6 +534,107 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             clauses.push(self.parse_expression(Precedence::Lowest)?);
         }
         Ok(clauses)
+    }
+
+    /// Whether the next token is the contextual word `__accesses`.
+    pub(super) fn at_accesses_clause(&mut self) -> Result<bool, ParseError> {
+        Ok(matches!(self.peek_token()?, Some(Token::Identifier(word)) if word == "__accesses"))
+    }
+
+    /// Parse the optional `__accesses(...)` clause that ends a signature: a
+    /// comma-separated list of `none`, `imm`, or `mut` origin paths and a
+    /// `nested_origins=` mode, or the name of a nested-origin decorator as
+    /// one string.
+    pub(super) fn parse_accesses_clause(&mut self) -> Result<Option<AccessesClause>, ParseError> {
+        if !self.at_accesses_clause()? {
+            return Ok(None);
+        }
+        self.next_token()?;
+        let start = self.last_span.0;
+        self.expect(&Token::LParen, "expected '(' after '__accesses'")?;
+        let entries = if let Some(Token::StringLiteral(spelling, _)) = self.peek_token()?.cloned() {
+            self.next_token()?;
+            self.expect(&Token::RParen, "expected ')' after access-set string")?;
+            let promise = UncheckedAccess::of_spelling(&spelling).ok_or_else(|| {
+                ParseError::Message(format!(
+                    "unsupported experimental access set \"{spelling}\""
+                ))
+                .at(self.last_span)
+            })?;
+            vec![AccessEntry::Unchecked(promise)]
+        } else {
+            self.parse_access_specifiers()?
+        };
+        let span = (start, self.last_span.1);
+        if self.at_accesses_clause()? {
+            self.next_token()?;
+            return Err(ParseError::Message(
+                "'__accesses' clause was already specified".to_string(),
+            )
+            .at(self.last_span));
+        }
+        Ok(Some(AccessesClause { entries, span }))
+    }
+
+    /// The specifiers of an `__accesses(...)` clause, through its `)`.
+    fn parse_access_specifiers(&mut self) -> Result<Vec<AccessEntry>, ParseError> {
+        let mut entries = Vec::new();
+        if matches!(self.peek_token()?, Some(Token::RParen)) {
+            self.next_token()?;
+            return Err(ParseError::Message(
+                "'__accesses' requires at least one access specifier".to_string(),
+            )
+            .at(self.last_span));
+        }
+        loop {
+            let word = self.next_token()?;
+            let start = self.last_span.0;
+            let access = match &word {
+                Token::Identifier(word) if word == "none" => Some(AccessKind::None),
+                Token::Identifier(word) if word == "imm" => Some(AccessKind::Imm),
+                Token::Identifier(word) if word == "mut" => Some(AccessKind::Mut),
+                Token::Identifier(word) if word == "nested_origins" => None,
+                _ => {
+                    return Err(ParseError::UnexpectedToken(
+                        word,
+                        "expected 'none', 'imm', 'mut', or 'nested_origins' access specifier"
+                            .to_string(),
+                    )
+                    .at(self.last_span));
+                }
+            };
+            entries.push(if let Some(access) = access {
+                // One primary with its suffixes: `Self.origin`, `x.f[0]`.
+                let origin = self.parse_expression(Precedence::Power)?;
+                AccessEntry::Origin {
+                    access,
+                    origin,
+                    span: (start, self.last_span.1),
+                }
+            } else {
+                self.expect(&Token::Assign, "expected '=' after 'nested_origins'")?;
+                let mode = self.parse_expression(Precedence::Lowest)?;
+                let span = (start, self.last_span.1);
+                if entries
+                    .iter()
+                    .any(|entry| matches!(entry, AccessEntry::NestedOrigins { .. }))
+                {
+                    return Err(ParseError::Message(
+                        "nested-origin access mode was already specified".to_string(),
+                    )
+                    .at(span));
+                }
+                AccessEntry::NestedOrigins { mode, span }
+            });
+            if matches!(self.peek_token()?, Some(Token::Comma)) {
+                self.next_token()?;
+                if !matches!(self.peek_token()?, Some(Token::RParen)) {
+                    continue;
+                }
+            }
+            self.expect(&Token::RParen, "expected ',' or ')' after access specifier")?;
+            return Ok(entries);
+        }
     }
 
     /// Parse a closure capture list, spelled as a bare `{...}` after effects.
@@ -624,13 +730,13 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             return Ok((false, None));
         }
         // An optional error type follows, unless the next token ends the header
-        // (a contextual `where` starts the declaration's constraint clauses,
-        // never an error type).
+        // (a contextual `where` or `__accesses` starts one of the declaration's
+        // trailing clauses, never an error type).
         self.next_token()?; // consume 'raises'
         let next_is_effect = matches!(
             self.peek_token()?,
             Some(Token::Identifier(word))
-                if matches!(word.as_str(), "capturing" | "thin" | "abi" | "where")
+                if matches!(word.as_str(), "capturing" | "thin" | "abi" | "where" | "__accesses")
         );
         let error = if !next_is_effect
             && !matches!(

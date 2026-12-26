@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1575
+# swept-count	1587
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -328,6 +328,9 @@ assets/ownership_error/variadic_argument_read_after_move.mojo	compile-reject	agr
 assets/ownership_error/variant_unsafe_get_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'v["value"]'
 assets/ownership_error/view_method_names_field_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'h.xs["element"]'
 assets/ownership_error/write_through_moved.mojo	compile-reject	agree	error: value 'p' cannot be consumed, because 'p.x' is used later
+assets/parse_error/accesses_clause_empty.mojo	compile-reject	agree	error: '__accesses' requires at least one access specifier
+assets/parse_error/accesses_clause_repeated.mojo	compile-reject	agree	error: '__accesses' clause was already specified
+assets/parse_error/accesses_clause_unknown_specifier.mojo	compile-reject	agree	error: expected 'none', 'imm', 'mut', or 'nested_origins' access specifier
 assets/parse_error/assert_reserved_keyword.mojo	compile-reject	agree	error: unexpected token in expression
 assets/parse_error/assert_statement_extra_message.mojo	compile-reject	agree	error: statements must start at the beginning of a line
 assets/parse_error/assert_statement_module_scope.mojo	compile-reject	agree	error: 'assert' must be inside a function; move this into a function body
@@ -410,6 +413,15 @@ assets/type_error/abandoned_struct_temporary.mojo	compile-reject	agree	error: '(
 assets/type_error/abandoned_temporary_names_first_linear_bound.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
 assets/type_error/absable_no_power.mojo	compile-reject	agree	error: 'T' does not implement the '__pow__' method
 assets/type_error/abs_undeclared_absable.mojo	compile-reject	agree	error: invalid call to 'abs': value passed to 'value' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'Absable'
+assets/type_error/accesses_expanding.mojo	compile-reject	agree	error: access specification may not expand the argument's default access
+assets/type_error/accesses_nested_origins_mode.mojo	compile-reject	agree	error: could not find an 'NestedOriginAccess' type
+assets/type_error/accesses_not_a_path.mojo	compile-reject	agree	error: access origin must be a name, field, or element path
+assets/type_error/accesses_out_argument.mojo	compile-reject	agree	error: 'out' arguments cannot have refined access specifications
+assets/type_error/accesses_overlapping.mojo	compile-reject	agree	error: overlapping origin access specifications
+assets/type_error/accesses_register_argument.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in origin specifier
+assets/type_error/accesses_unreachable_origin.mojo	compile-reject	agree	error: access origin is not reachable through any argument
+assets/type_error/accesses_var_argument.mojo	compile-reject	agree	error: 'var' arguments are always mutable and cannot have refined access specifications
+assets/type_error/accesses_variadic_argument.mojo	compile-reject	agree	error: variadic arguments and packs cannot have refined access specifications
 assets/type_error/advanced_origins_untracked_local.mojo	compile-reject	agree	error: invalid call to 'observe_untracked': value passed to 'value' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/allocation_implicit_drop.mojo	compile-reject	ledgered	error: use of unknown declaration 'alloc'; did you mean to import it from 'std.memory'? Add 'from std.memory import alloc'
 assets/type_error/always_inline_arm_field_read_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed

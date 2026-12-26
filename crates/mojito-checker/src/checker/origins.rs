@@ -20,6 +20,7 @@ type SolvedCallOrigins = (
     HashMap<usize, bool>,
 );
 
+mod accesses;
 mod actuals;
 mod binders;
 mod construct;
@@ -32,6 +33,7 @@ mod solve;
 mod subst;
 mod transfer;
 
+pub(in crate::checker) use accesses::{AccessSignature, bind_access_contract};
 pub(in crate::checker) use actuals::mentions_origin_param;
 pub(in crate::checker) use binders::origin_construction;
 pub(in crate::checker) use construct::{
@@ -40,7 +42,7 @@ pub(in crate::checker) use construct::{
     names_origin_binder_in, uninferred_origin_parameter,
 };
 pub(in crate::checker) use exclusivity::{
-    CollectedArguments, ExclusivityCallee, ExclusivityReceiver, NestedOrigins, RefContracts,
+    CollectedArguments, ExclusivityCallee, ExclusivityReceiver, RefContracts,
 };
 pub(in crate::checker) use interior::validate_origin_signature;
 pub(in crate::checker) use result_alias::ResultSlot;

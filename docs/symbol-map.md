@@ -1013,13 +1013,15 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   included — by their own places and the origins their types carry, both the
   declared parameter type's and the bound one's, which alone shows an origin
   received through a type argument; an `ExclusivityCallee` names the callee and
-  its `NestedOrigins`: `ReadOnly` for `@__unsafe_nested_origins_read_only`, and
-  `ReadNone` for `@__unsafe_nested_origins_read_none`, whose callee reaches
-  none of the origins its argument types carry, so only the arguments' own
-  places are judged (`MethodSig::nested_origins`, or
-  `Checker::{nested_origins_read_only_functions,
-  nested_origins_read_none_functions}` for a free function, each exported as
-  its own `InterfaceTable`), an `ExclusivityReceiver` the receiver; reporting
+  its `AccessContract` (`mojito-types/src/origin.rs`), an
+  `ExclusivityReceiver` the receiver; `origins/accesses.rs` owns that
+  contract: `Checker::access_contract` resolves a signature's nested-origin
+  decorators and `__accesses(...)` clause over an `AccessSignature`,
+  upstream's `checkAccessesSpec`, into `MethodSig::accesses`, or
+  `CallableOriginSignature::accesses` for a free function;
+  `bind_access_contract` binds its origin binders as the call does; and
+  `refine_accesses` replaces an argument's default accesses with the declared
+  ones, upstream's `EffectiveCallAccesses`; reporting
   upstream's `AliasingArguments`; `Checker::may_alias` compares two places,
   by `OriginPlace::may_overlap` (upstream's `OriginPath::mayOverlap`), whose
   pairs of symbolic element indices are disjoint only where

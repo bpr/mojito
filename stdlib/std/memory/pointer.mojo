@@ -31,9 +31,8 @@
 # - `NicheStorage`, `write_niche`, `isa_niche`, the `DevicePassable`
 #   members, and the `PythonObject` downcast initializer: their traits and
 #   `PythonObject` are not bundled.
-# Upstream's `__accesses(none …)` result clauses are absent (R2959); the
-# subscripts, comparisons, `__sub__`, and `offset_from` keep
-# `@__unsafe_nested_origins_read_only` in their place.
+# The positional `__getitem__`, `@unavailable` at the pin, still runs here, and
+# declares the accesses its keyword sibling declares.
 # `@stable` and `@deprecated` on each alias are omitted, since a decorator
 # may not precede a `comptime` declaration yet (R1925), so the three
 # `Optional*Pointer` aliases do not warn as the pin does.
@@ -235,7 +234,7 @@ struct Pointer[
     """The underlying pointer."""
 
     @always_inline("builtin")
-    def _get_kgen_pointer(self) -> Self._mlir_type:
+    def _get_kgen_pointer(self) -> Self._mlir_type __accesses(none Self.origin):
         """Returns the raw `kgen.pointer` MLIR value backing this pointer."""
         return self._mlir_value
 
@@ -251,7 +250,9 @@ struct Pointer[
 
     @doc_hidden
     @inline(.nodebug)
-    def __init__(out self, *, _mlir_value: Self._mlir_lit_ref):
+    def __init__(out self, *, _mlir_value: Self._mlir_lit_ref) __accesses(
+        none Self.origin
+    ):
         self = Self(_mlir_value=__mlir_op.`lit.ref.to_pointer`(_mlir_value))
 
     @inline(.always)
@@ -305,9 +306,10 @@ struct Pointer[
             )
         )
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data.
 
         Returns:
@@ -319,11 +321,12 @@ struct Pointer[
             ](self._mlir_value)
         )
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     def __getitem__[
         I: Indexer
-    ](self, *, unsafe_offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, *, unsafe_offset: I) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -345,7 +348,6 @@ struct Pointer[
         """
         return self.unsafe_offset(unsafe_offset)[]
 
-    @__unsafe_nested_origins_read_only
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
@@ -353,7 +355,9 @@ struct Pointer[
     )
     def __getitem__[
         I: Indexer, //
-    ](self, offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, offset: I) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -421,12 +425,11 @@ struct Pointer[
         return self.unsafe_offset(offset)
 
     @doc_hidden
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __sub__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none rhs.origin):
         """Returns the signed distance from `rhs` to `self` in elements of
         `T` (not bytes), such that `rhs.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -468,13 +471,12 @@ struct Pointer[
         """
         return self.offset_from(rhs)
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __eq__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointer addresses are equal.
 
         Args:
@@ -485,10 +487,9 @@ struct Pointer[
         """
         return self.__int__() == rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are equal.
 
         Args:
@@ -499,13 +500,12 @@ struct Pointer[
         """
         return self.__int__() == rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __ne__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -516,10 +516,9 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __ne__(self, rhs: Self) -> Bool:
+    def __ne__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -530,12 +529,11 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     def __lt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -546,9 +544,8 @@ struct Pointer[
         """
         return self.__int__() < rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
-    def __lt__(self, rhs: Self) -> Bool:
+    def __lt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -559,12 +556,11 @@ struct Pointer[
         """
         return self.__int__() < rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     def __le__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -576,9 +572,8 @@ struct Pointer[
         """
         return self.__int__() <= rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
-    def __le__(self, rhs: Self) -> Bool:
+    def __le__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -590,12 +585,11 @@ struct Pointer[
         """
         return self.__int__() <= rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     def __gt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -607,9 +601,8 @@ struct Pointer[
         """
         return self.__int__() > rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
-    def __gt__(self, rhs: Self) -> Bool:
+    def __gt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -621,12 +614,11 @@ struct Pointer[
         """
         return self.__int__() > rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
     def __ge__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -639,9 +631,8 @@ struct Pointer[
         """
         return self.__int__() >= rhs.__int__()
 
-    @__unsafe_nested_origins_read_only
     @inline(.nodebug)
-    def __ge__(self, rhs: Self) -> Bool:
+    def __ge__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -655,7 +646,7 @@ struct Pointer[
         return self.__int__() >= rhs.__int__()
 
     @inline(.always)
-    def __int__(self) -> Int:
+    def __int__(self) -> Int __accesses(none Self.origin):
         """Returns the pointer address as an integer.
 
         Returns:
@@ -666,7 +657,9 @@ struct Pointer[
         )
 
     @inline(.nodebug)
-    def unsafe_offset[I: Indexer](self, offset: I, /) -> Self:
+    def unsafe_offset[I: Indexer](self, offset: I, /) -> Self __accesses(
+        none Self.origin
+    ):
         """Return a pointer at an offset from the current one.
 
         Parameters:
@@ -684,12 +677,11 @@ struct Pointer[
             )
         }
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def offset_from(
         self,
         other: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none other.origin):
         """Returns the signed distance from `other` to `self` in elements of
         `T` (not bytes), such that `other.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -796,7 +788,9 @@ struct Pointer[
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
-    ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
+    ](self) -> Pointer[U, Self.origin, address_space=Self.address_space] __accesses(
+        none Self.origin
+    ):
         """Bitcasts a Pointer to a different type.
 
         Parameters:
@@ -842,7 +836,7 @@ struct Pointer[
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         """Changes the origin of a pointer.
 
         Parameters:

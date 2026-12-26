@@ -101,6 +101,7 @@ pub(super) fn synthesize_copyable_copy(
             ret: Some(Expr::new(ExprKind::Identifier("Self".to_string()), span)),
             ret_reference: None,
             where_clauses: Vec::new(),
+            accesses: None,
             body,
             provenance: mojito_ast::ast::MethodProvenance::SynthesizedDefault(gate),
         });
@@ -242,6 +243,7 @@ pub(super) fn synthesize_hashable_hash(program: &mut [Stmt]) {
             ret: None,
             ret_reference: None,
             where_clauses: Vec::new(),
+            accesses: None,
             body,
             provenance: mojito_ast::ast::MethodProvenance::SynthesizedDefault(gate),
         });
@@ -368,6 +370,7 @@ pub(super) fn synthesize_equatable_eq(program: &mut [Stmt]) {
             ret: Some(Expr::new(ExprKind::Identifier("Bool".to_string()), span)),
             ret_reference: None,
             where_clauses: Vec::new(),
+            accesses: None,
             body,
             provenance: mojito_ast::ast::MethodProvenance::SynthesizedDefault(gate),
         });

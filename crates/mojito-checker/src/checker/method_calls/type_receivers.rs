@@ -504,6 +504,7 @@ impl Checker {
                 instantiated.bound_ref_return(self, &reference)
             });
             let declared_ret = instantiated.bound_result(self, &sig.ret.clone());
+            let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
                 variadic,
@@ -607,7 +608,7 @@ impl Checker {
                     view_return: Vec::new(),
                     declared_return: None,
                     declared_params: sig.params.clone(),
-                    nested_origins: NestedOrigins::AsDeclared,
+                    accesses,
                     bracket_attributes,
                     refined_bound: None,
                 });

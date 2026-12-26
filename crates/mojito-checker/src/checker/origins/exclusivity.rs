@@ -11,7 +11,9 @@
 //! `@__unsafe_nested_origins_read_only` (`List.append`) reaches every origin
 //! its argument types carry immutably, so two such paths do not conflict,
 //! and one decorated `@__unsafe_nested_origins_read_none` (`rebind_var`)
-//! reaches none of them: only its arguments' own places are judged.
+//! reaches none of them: only its arguments' own places are judged. An
+//! `__accesses(...)` clause replaces the default accesses below each origin
+//! it names ([`refine_accesses`](super::accesses::refine_accesses)).
 //! An argument's own place is the storage its origin names, whatever it is
 //! spelled through: the pin rejects `swap_add(r, x)` under `ref r = x`, as it
 //! rejects `f(items, items[0])` and `self.bump(self.sizes[0])` over `def
@@ -30,42 +32,10 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::{
-    ElementIndex, Mutability, Origin, OriginPlace, OriginSeg, RefSig, SigMutability,
+    AccessContract, ElementIndex, Mutability, NestedOriginAccess, Origin, OriginPlace, OriginSeg,
+    RefSig, SigMutability,
 };
 use mojito_types::types::TyKind;
-
-/// How a callee reaches the origins its argument types carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(in crate::checker) enum NestedOrigins {
-    /// As each origin allows: a mutable origin is reached mutably.
-    AsDeclared,
-    /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
-    /// argument's own place whatever its clause.
-    ReadOnly,
-    /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
-    /// own place is still reached immutably.
-    ReadNone,
-}
-
-impl NestedOrigins {
-    pub(in crate::checker) fn of(decorators: &[mojito_ast::ast::Decorator]) -> Self {
-        if mojito_ast::ast::is_nested_origins_read_none(decorators) {
-            Self::ReadNone
-        } else if mojito_ast::ast::is_nested_origins_read_only(decorators) {
-            Self::ReadOnly
-        } else {
-            Self::AsDeclared
-        }
-    }
-
-    fn read_only(self) -> bool {
-        self != Self::AsDeclared
-    }
-
-    fn reaches_carried(self) -> bool {
-        self != Self::ReadNone
-    }
-}
 
 /// The declared `ref` contracts of a call's callee, which decide the `ref`
 /// arguments it reaches mutably: only an origin the declaration itself makes
@@ -128,11 +98,37 @@ pub(in crate::checker) struct ExclusivityCallee<'a> {
     /// The parameter types this call binds, type parameters substituted.
     pub(in crate::checker) bound: &'a [Ty],
     pub(in crate::checker) references: RefContracts<'a>,
-    pub(in crate::checker) nested_origins: NestedOrigins,
+    /// What the callee's signature declares, its origin binders bound for
+    /// this call.
+    pub(in crate::checker) accesses: std::borrow::Cow<'a, AccessContract>,
     /// The arguments the callee's positional collector gathers.
     pub(in crate::checker) collected: Option<&'a CollectedArguments<'a>>,
     /// The callee is a type's initializer.
     pub(in crate::checker) initializer: bool,
+}
+
+impl<'a> ExclusivityCallee<'a> {
+    /// A free function's side of the exclusivity rule.
+    pub(in crate::checker) const fn of_function(
+        (call, name): (&'a SourceSpan, &'a str),
+        parameter_names: &'a [String],
+        (declared, bound): (&'a [Ty], &'a [Ty]),
+        references: &'a [Option<RefSig>],
+        accesses: std::borrow::Cow<'a, AccessContract>,
+        collected: Option<&'a CollectedArguments<'a>>,
+    ) -> Self {
+        Self {
+            call,
+            name,
+            parameter_names,
+            declared,
+            bound,
+            references: RefContracts::of_parameters(references),
+            accesses,
+            collected,
+            initializer: false,
+        }
+    }
 }
 
 /// The arguments a positional collector (`*args`) gathers, each judged as an
@@ -166,29 +162,44 @@ pub(in crate::checker) struct ExclusivityReceiver<'a> {
     pub(in crate::checker) bound: &'a Ty,
 }
 
+/// One declared argument of a callee.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArgumentSlot {
+    Receiver,
+    Parameter(usize),
+}
+
 /// One argument's access to caller storage: its own place when passed by
 /// reference, read by borrow, or moved from, each it may designate when it
 /// is a reference to one of several, and the places its type carries.
+#[derive(Default)]
 pub(super) struct ArgumentAccess {
     pub(super) name: String,
-    own: Vec<(OriginPlace, bool)>,
-    carried: Vec<(OriginPlace, bool)>,
+    /// Which of the callee's arguments this is; `None` for one a collector
+    /// gathers.
+    pub(super) slot: Option<ArgumentSlot>,
+    pub(super) own: Vec<(OriginPlace, bool)>,
+    pub(super) carried: Vec<(OriginPlace, bool)>,
+    /// The places the declared parameter type carries, and those the
+    /// argument reaches at all, which a refined origin is attributed by;
+    /// empty for a callee that refines none.
+    pub(super) declared: Vec<OriginPlace>,
+    pub(super) reached: Vec<OriginPlace>,
     /// The callee only reads the places the argument's type carries.
-    carried_read_only: bool,
+    pub(super) carried_read_only: bool,
     /// A parameter type it fills names an `OriginSet` slot, which carries
     /// the set the argument's own type holds: any set converts to the
     /// slot's, so the binder's solution says nothing of this argument.
-    holds_sets: bool,
+    pub(super) holds_sets: bool,
 }
 
 impl ArgumentAccess {
-    const fn new(name: String, carried_read_only: bool) -> Self {
+    fn new(name: String, slot: Option<ArgumentSlot>, nested: NestedOriginAccess) -> Self {
         Self {
             name,
-            own: Vec::new(),
-            carried: Vec::new(),
-            carried_read_only,
-            holds_sets: false,
+            slot,
+            carried_read_only: nested != NestedOriginAccess::Unrestricted,
+            ..Self::default()
         }
     }
 
@@ -303,34 +314,6 @@ impl Checker {
         }
     }
 
-    /// A free function's side of the exclusivity rule.
-    pub(in crate::checker) fn free_callee<'a>(
-        &self,
-        (call, name): (&'a SourceSpan, &'a str),
-        parameter_names: &'a [String],
-        (declared, bound): (&'a [Ty], &'a [Ty]),
-        references: &'a [Option<RefSig>],
-        collected: Option<&'a CollectedArguments<'a>>,
-    ) -> ExclusivityCallee<'a> {
-        ExclusivityCallee {
-            call,
-            name,
-            parameter_names,
-            declared,
-            bound,
-            references: RefContracts::of_parameters(references),
-            nested_origins: if self.nested_origins_read_none_functions.contains(name) {
-                NestedOrigins::ReadNone
-            } else if self.nested_origins_read_only_functions.contains(name) {
-                NestedOrigins::ReadOnly
-            } else {
-                NestedOrigins::AsDeclared
-            },
-            collected,
-            initializer: false,
-        }
-    }
-
     /// Reject a call two of whose arguments (the receiver included) reach
     /// overlapping caller storage with at least one mutable path, reporting
     /// the first such pair in argument order as current Mojo does.
@@ -348,79 +331,13 @@ impl Checker {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
-        let carried = callee.nested_origins.reaches_carried();
-        let mut accesses: Vec<ArgumentAccess> = Vec::new();
-        if let Some(receiver) = receiver {
-            let mut access =
-                ArgumentAccess::new("self".to_string(), callee.nested_origins.read_only());
-            access.own = self.own_places(
-                receiver.object,
-                receiver.convention,
-                callee.references.writes_receiver(receiver.convention),
-                (callee.nested_origins, Some(receiver.declared)),
-            );
-            if carried {
-                self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
-                self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
-                self.record_held_sets(&mut access, receiver.object);
-            }
-            accesses.push(access);
-        }
-        for (index, slot) in slots.iter().enumerate() {
-            let argument = match slot {
-                ArgSlot::Positional(position) => &args[*position],
-                ArgSlot::Keyword(position) => &kwargs[*position].value,
-                ArgSlot::Default => continue,
-            };
-            let mut access = ArgumentAccess::new(
-                callee
-                    .parameter_names
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| format!("arg{index}")),
-                callee.nested_origins.read_only(),
-            );
-            let convention = conventions.get(index).copied().flatten();
-            access.own = self.own_places(
-                argument,
-                convention,
-                callee.references.writes_parameter(index, convention),
-                (callee.nested_origins, callee.declared.get(index)),
-            );
-            if carried {
-                for parameter in [callee.declared.get(index), callee.bound.get(index)]
-                    .into_iter()
-                    .flatten()
-                {
-                    self.record_carried_places(&mut access, parameter, CarriedSlots::Declared);
-                }
-                self.record_held_sets(&mut access, argument);
-            }
-            accesses.push(access);
-        }
-        if let Some(collected) = callee.collected {
-            for (argument, types) in &collected.elements {
-                let mut access = ArgumentAccess::new(
-                    collected.name.to_string(),
-                    callee.nested_origins.read_only(),
-                );
-                access.own = self.own_places(
-                    argument,
-                    collected.convention,
-                    collected.convention == Some(ArgConvention::Mut),
-                    (callee.nested_origins, None),
-                );
-                if carried {
-                    for ty in types {
-                        self.record_carried_places(&mut access, ty, CarriedSlots::Declared);
-                    }
-                    self.record_held_sets(&mut access, argument);
-                }
-                accesses.push(access);
-            }
-        }
+        let accesses =
+            self.effective_call_accesses(callee, receiver, conventions, slots, args, kwargs);
         for (left, first) in accesses.iter().enumerate() {
             for second in &accesses[left + 1..] {
+                if first.slot.is_some() && first.slot == second.slot {
+                    continue;
+                }
                 let first_mutable = self.mutably_aliases(first, second);
                 let second_mutable = self.mutably_aliases(second, first);
                 if !first_mutable && !second_mutable {
@@ -437,6 +354,140 @@ impl Checker {
             }
         }
         self.check_result_slot(callee, &accesses)
+    }
+
+    /// The accesses a call makes of the caller's storage, upstream's
+    /// `EffectiveCallAccesses`: each argument's default from its convention
+    /// and type, then what the callee's signature declares in its place.
+    fn effective_call_accesses(
+        &self,
+        callee: &ExclusivityCallee<'_>,
+        receiver: Option<&ExclusivityReceiver<'_>>,
+        conventions: &[Option<ArgConvention>],
+        slots: &[ArgSlot],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Vec<ArgumentAccess> {
+        let nested = callee.accesses.nested;
+        let mut accesses: Vec<ArgumentAccess> = Vec::new();
+        if let Some(receiver) = receiver {
+            let mut access =
+                ArgumentAccess::new("self".to_string(), Some(ArgumentSlot::Receiver), nested);
+            access.own = self.own_places(
+                receiver.object,
+                receiver.convention,
+                callee.references.writes_receiver(receiver.convention),
+                (nested, Some(receiver.declared)),
+            );
+            self.record_carried_accesses(
+                &mut access,
+                callee,
+                Some(receiver.declared),
+                Some(receiver.bound),
+                receiver.object,
+            );
+            accesses.push(access);
+        }
+        for (index, slot) in slots.iter().enumerate() {
+            let argument = match slot {
+                ArgSlot::Positional(position) => &args[*position],
+                ArgSlot::Keyword(position) => &kwargs[*position].value,
+                ArgSlot::Default => continue,
+            };
+            let mut access = ArgumentAccess::new(
+                callee
+                    .parameter_names
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("arg{index}")),
+                Some(ArgumentSlot::Parameter(index)),
+                nested,
+            );
+            let convention = conventions.get(index).copied().flatten();
+            let declared = callee.declared.get(index);
+            access.own = self.own_places(
+                argument,
+                convention,
+                callee.references.writes_parameter(index, convention),
+                (nested, declared),
+            );
+            self.record_carried_accesses(
+                &mut access,
+                callee,
+                declared,
+                callee.bound.get(index),
+                argument,
+            );
+            accesses.push(access);
+        }
+        if let Some(collected) = callee.collected {
+            for (argument, types) in &collected.elements {
+                let mut access = ArgumentAccess::new(collected.name.to_string(), None, nested);
+                access.own = self.own_places(
+                    argument,
+                    collected.convention,
+                    collected.convention == Some(ArgConvention::Mut),
+                    (nested, None),
+                );
+                self.record_carried_accesses(
+                    &mut access,
+                    callee,
+                    types.first(),
+                    types.get(1),
+                    argument,
+                );
+                accesses.push(access);
+            }
+        }
+        if !callee.accesses.sets.is_empty() {
+            let sets: Vec<_> = callee
+                .accesses
+                .sets
+                .iter()
+                .map(|set| self.specialized_access_set(set, &accesses))
+                .collect();
+            super::accesses::refine_accesses(&mut accesses, &sets);
+        }
+        accesses
+    }
+
+    /// Record the default accesses through the origins `argument`'s
+    /// `declared` and `bound` types carry, and, for a callee that refines
+    /// an origin, the places a refinement is attributed by.
+    fn record_carried_accesses(
+        &self,
+        access: &mut ArgumentAccess,
+        callee: &ExclusivityCallee<'_>,
+        declared: Option<&Ty>,
+        bound: Option<&Ty>,
+        argument: &Expr,
+    ) {
+        let refined = !callee.accesses.sets.is_empty();
+        let reached = callee.accesses.nested != NestedOriginAccess::UncheckedReadNone;
+        if !reached && !refined {
+            return;
+        }
+        if let Some(declared) = declared {
+            self.record_carried_places(access, declared, CarriedSlots::Declared);
+        }
+        if refined {
+            access.declared = access
+                .carried
+                .iter()
+                .map(|(place, _)| place.clone())
+                .collect();
+        }
+        if let Some(bound) = bound {
+            self.record_carried_places(access, bound, CarriedSlots::Declared);
+        }
+        self.record_held_sets(access, argument);
+        if refined {
+            let reached = access.paths().map(|(place, _)| place.clone()).collect();
+            access.reached = reached;
+        }
+        if !reached {
+            access.carried.clear();
+        }
     }
 
     /// The caller storage `argument` names: the place its origin designates,
@@ -568,7 +619,7 @@ impl Checker {
         argument: &Expr,
         convention: Option<ArgConvention>,
         writes: bool,
-        (nested, declared): (NestedOrigins, Option<&Ty>),
+        (nested, declared): (NestedOriginAccess, Option<&Ty>),
     ) -> Vec<(OriginPlace, bool)> {
         let (designator, transferred) = match &argument.kind {
             ExprKind::Transfer(inner) => (inner.as_ref(), true),
@@ -576,7 +627,7 @@ impl Checker {
         };
         let mutable = match convention {
             Some(ArgConvention::Mut) => writes,
-            Some(ArgConvention::Ref) => writes && !nested.read_only(),
+            Some(ArgConvention::Ref) => writes && nested == NestedOriginAccess::Unrestricted,
             Some(ArgConvention::Var | ArgConvention::Deinit) if transferred => true,
             Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => {
                 return Vec::new();
@@ -702,18 +753,30 @@ impl Checker {
         origin: &Origin,
         mutable: Option<bool>,
     ) {
+        for (place, mutable) in self.origin_places(origin, mutable) {
+            access.carry(&place, mutable);
+        }
+    }
+
+    /// The caller places `origin` names, each with whether an access of it
+    /// may write: as a mutability cast fixes it, else as `mutable` says,
+    /// else as the place's owner allows.
+    pub(super) fn origin_places(
+        &self,
+        origin: &Origin,
+        mutable: Option<bool>,
+    ) -> Vec<(OriginPlace, bool)> {
         match origin {
-            Origin::Place(place) => {
-                let mutable = mutable.unwrap_or_else(|| self.owner_is_mutable(place.root));
-                access.carry(place, mutable);
-            }
-            Origin::Union(members) => {
-                for member in members {
-                    self.record_origin_places(access, member, mutable);
-                }
-            }
+            Origin::Place(place) => vec![(
+                place.clone(),
+                mutable.unwrap_or_else(|| self.owner_is_mutable(place.root)),
+            )],
+            Origin::Union(members) => members
+                .iter()
+                .flat_map(|member| self.origin_places(member, mutable))
+                .collect(),
             Origin::MutCast(inner, _) => {
-                self.record_origin_places(access, inner, origin.static_mutability().or(mutable));
+                self.origin_places(inner, origin.static_mutability().or(mutable))
             }
             Origin::Param(_)
             | Origin::Of(_)
@@ -722,7 +785,7 @@ impl Checker {
             | Origin::Static
             | Origin::Untracked { .. }
             | Origin::UnsafeAny { .. }
-            | Origin::Unbound => {}
+            | Origin::Unbound => Vec::new(),
         }
     }
 

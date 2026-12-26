@@ -225,6 +225,9 @@ pub enum TypeError {
     /// moves one of its parameters, or two initializers that differ only
     /// in their refined types. Carries the pin's message.
     InvalidReceiver(String),
+    /// An `__accesses(...)` clause that names no origin its function can
+    /// reach, or refines one it may not. Carries the pin's message.
+    InvalidAccesses(String),
     /// An address builtin's operand of the wrong MLIR type
     /// (`__get_litref_as_mvalue` of a value that is no `!lit.ref`).
     /// Carries the pin's message.
@@ -930,6 +933,7 @@ impl fmt::Display for TypeError {
             Self::InvalidDecorator(message)
             | Self::Unavailable(message)
             | Self::InvalidReceiver(message)
+            | Self::InvalidAccesses(message)
             | Self::InvalidAddressOperand(message)
             | Self::InvalidSpecialMethod(message) => f.write_str(message),
             Self::ImmutableBinding(name) => {

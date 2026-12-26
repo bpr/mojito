@@ -843,11 +843,6 @@ pub struct Checker {
     /// on a pending record until a node holds it: the checked handoff,
     /// written as it is decided.
     emitter: RefCell<Emitter>,
-    /// Free functions decorated `@__unsafe_nested_origins_read_only`; see
-    /// [`MethodSig::nested_origins`].
-    nested_origins_read_only_functions: declaration_table::DeclarationSet,
-    /// Free functions decorated `@__unsafe_nested_origins_read_none`.
-    nested_origins_read_none_functions: declaration_table::DeclarationSet,
     /// The type binders bounded by a trait-valued sibling (`T: Tr`), each
     /// with that sibling: as upstream decides nothing of a `ParamType` over
     /// the trait metatype, a value of one is destroyed by the generic
@@ -1255,8 +1250,6 @@ impl Checker {
             bundled_stdlib_declaration: false,
             enum_declaration: false,
             emitter: RefCell::new(Emitter::default()),
-            nested_origins_read_only_functions: declaration_table::DeclarationSet::default(),
-            nested_origins_read_none_functions: declaration_table::DeclarationSet::default(),
             trait_bounded_binders: RefCell::new(HashMap::new()),
             call_bindings: RefCell::new(FactMap::default()),
             bound_direct_calls: RefCell::new(FactMap::default()),
@@ -3590,9 +3583,8 @@ struct MethodSig {
     /// A synthesized trait default ([`mojito_ast::ast::MethodProvenance::SynthesizedDefault`]):
     /// the elaborator mints no per-instance clone of it.
     synthesized_default: bool,
-    /// How a call's exclusivity check counts the origins the argument
-    /// types carry.
-    nested_origins: NestedOrigins,
+    /// The storage and origins the signature declares the method reaches.
+    accesses: mojito_types::origin::AccessContract,
     /// The signature qualifier of the overload this method is
     /// (`$ov$T$Copyable$Int`), when it is one of several same-named
     /// overloads: what a call selecting that overload records. `None` for
@@ -3658,7 +3650,7 @@ impl MethodSig {
             implicit: false,
             origin_binders: vec![None; len],
             synthesized_default: false,
-            nested_origins: NestedOrigins::AsDeclared,
+            accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
         }
@@ -4616,8 +4608,9 @@ struct MethodCallResolution {
     /// parameters abstract: the origins a parameter *names*, whose slots fix
     /// their own mutability for the argument exclusivity rule.
     declared_params: Vec<Ty>,
-    /// See [`MethodSig::nested_origins`].
-    nested_origins: NestedOrigins,
+    /// See [`MethodSig::accesses`]; the callee's origin binders are bound
+    /// as the call binds them.
+    accesses: mojito_types::origin::AccessContract,
     /// What each of the call's bracket arguments bound to.
     bracket_attributes: DeclaredAttributes,
     /// See [`mojito_checked::checked::CheckedCallContract::refined_bound`].
@@ -4828,6 +4821,25 @@ struct CallableOriginSignature {
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
     /// out solves them from it, as from an argument of that type.
     default_solves: Vec<Option<Ty>>,
+    /// See [`MethodSig::accesses`].
+    accesses: mojito_types::origin::AccessContract,
+}
+
+impl CallableOriginSignature {
+    /// [`Self::accesses`] with the origin binders a call's bracket and its
+    /// arguments bound, in one step.
+    fn bound_accesses(
+        &self,
+        bracket: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+        solved: Option<&origins::ConstructorOriginBindings>,
+    ) -> std::borrow::Cow<'_, mojito_types::origin::AccessContract> {
+        std::borrow::Cow::Owned(origins::bind_access_contract(&self.accesses, &|id| {
+            bracket
+                .get(&id)
+                .or_else(|| solved.and_then(|solved| solved.bound.origins.get(&id)))
+                .cloned()
+        }))
+    }
 }
 
 /// A struct header's conditional-conformance condition (`Copyable where
@@ -4935,6 +4947,25 @@ impl MethodInstantiation {
                 &self.declared,
                 index.checked_sub(offset)?,
             )
+        })
+    }
+
+    /// `contract`, the accesses the method declares, with the binders of
+    /// `enclosing`, its struct at a receiver, and the method's own bound in
+    /// one step: what the call bound an own binder to is the caller's,
+    /// whose binder ids may coincide with the struct's.
+    fn bound_accesses(
+        &self,
+        contract: &mojito_types::origin::AccessContract,
+        enclosing: &origins::OriginBindings,
+    ) -> mojito_types::origin::AccessContract {
+        origins::bind_access_contract(contract, &|id| {
+            let own = self.origin_bindings.as_ref();
+            self.bracket_origins
+                .get(&id)
+                .or_else(|| own.and_then(|own| own.bound.origins.get(&id)))
+                .or_else(|| enclosing.origins.get(&id))
+                .cloned()
         })
     }
 

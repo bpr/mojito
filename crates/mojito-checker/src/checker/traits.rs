@@ -651,6 +651,11 @@ impl Checker {
         m: &mojito_ast::ast::TraitMethod,
         owner: &str,
     ) -> Result<(MethodSig, Vec<Ty>), TypeError> {
+        if m.accesses.is_some() {
+            return Err(TypeError::Unsupported(
+                "an '__accesses' clause on a trait method is not supported yet".to_string(),
+            ));
+        }
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
         super::origins::validate_origin_signature(
             &declared,
@@ -815,7 +820,7 @@ impl Checker {
             implicit: false,
             origin_binders: vec![None; regular_params.len()],
             synthesized_default: false,
-            nested_origins: NestedOrigins::AsDeclared,
+            accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
         };
@@ -2552,7 +2557,7 @@ impl Checker {
             implicit: req_sig.implicit,
             origin_binders: req_sig.origin_binders.clone(),
             synthesized_default: false,
-            nested_origins: req_sig.nested_origins,
+            accesses: req_sig.accesses.clone(),
             overload: None,
             generated: false,
         }

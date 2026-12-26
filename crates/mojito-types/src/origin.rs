@@ -1448,6 +1448,52 @@ impl RefSig {
     }
 }
 
+/// How a callee reaches the origins its argument types carry, apart from
+/// those an [`OriginAccessSet`] refines: upstream's `NestedOriginAccess`,
+/// without the modes only a `NestedOriginAccess` value names (R3690).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NestedOriginAccess {
+    /// As each origin allows: a mutable origin is reached mutably.
+    #[default]
+    Unrestricted,
+    /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
+    /// argument's own place whatever its clause. The body is trusted.
+    UncheckedReadOnly,
+    /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
+    /// own place is still reached immutably. The body is trusted.
+    UncheckedReadNone,
+}
+
+/// The accesses a signature's `__accesses(...)` clause allows below one
+/// origin, in place of every default access there: upstream's
+/// `#lit.origin.access_set`. No access at all is `none`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OriginAccessSet {
+    /// An argument's own storage (`Self_`, `Param`) or an origin the
+    /// argument types name (`Bound`), never a projection.
+    pub root: SigOrigin,
+    pub accesses: Vec<OriginAccess>,
+}
+
+/// One access an [`OriginAccessSet`] allows: its set's root or a
+/// projection of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OriginAccess {
+    pub origin: SigOrigin,
+    /// Whether the access may write; `None` when the origin's own `mut`
+    /// binder decides.
+    pub mutable: Option<bool>,
+}
+
+/// What a signature says of the storage and origins its callee reaches, as
+/// upstream's `FnOriginMetadataAttr` holds it. The default says nothing:
+/// the conventions and types of the arguments decide.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccessContract {
+    pub nested: NestedOriginAccess,
+    pub sets: Vec<OriginAccessSet>,
+}
+
 impl Origin {
     /// Construct a canonical union: flatten nesting, remove duplicates, and
     /// sort members independently of source order.

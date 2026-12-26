@@ -42,9 +42,7 @@
 # differs from upstream's:
 # - the `Copyable` conformance has no `else` message, and
 #   `consume_elements` spells its `where ... else` message in the tuple
-#   form (R1115);
-# - `__init__` keeps `@__unsafe_nested_origins_read_only` where upstream's
-#   declares `__accesses(none Self.origin)` (R2959).
+#   form (R1115).
 from std.builtin.globals import global_constant
 from std.builtin.rebind import rebind
 from std.builtin.constrained import _constrained_conforms_to
@@ -701,11 +699,8 @@ struct VariadicPack[
 
     @doc_hidden
     @inline(.nodebug)
-    # This disables nested origin exclusivity checking because it is taking a
-    # raw variadic pack which can have nested origins in it (which this does not
-    # dereference).
-    @__unsafe_nested_origins_read_only
-    def __init__(out self, value: Self._mlir_type):
+    # The raw pack carries origins, but initialization does not access them.
+    def __init__(out self, value: Self._mlir_type) __accesses(none Self.origin):
         """Constructs a VariadicPack from the internal representation.
 
         Args:

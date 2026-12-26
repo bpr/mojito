@@ -46,18 +46,20 @@ struct _ListIter[
     @inline(.always)
     def __init__(
         out self, index: Int, data: Pointer[Self.T, Self.origin], length: Int
-    ):
+    ) __accesses(none Self.origin):
         self._index = index
         self._data = data
         self._length = length
 
     @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)] __accesses(
+        none Self.origin
+    ):
         return Self(self._index, self._data, self._length)
 
     def __next__(mut self) raises StopIteration -> ref[
         Self.origin
-    ] Self.T where conforms_to(Self.T, Copyable):
+    ] Self.T where conforms_to(Self.T, Copyable) __accesses(none Self.origin):
         comptime if Self.forward:
             if self._index >= self._length:
                 raise StopIteration()
@@ -70,7 +72,7 @@ struct _ListIter[
             return self._data.unsafe_offset(self._index)[]
 
     @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
+    def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
         var iter_len: Int
 
         comptime if Self.forward:

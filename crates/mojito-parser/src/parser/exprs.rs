@@ -205,6 +205,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 ret,
                 ret_reference,
                 where_clauses: Vec::new(),
+                accesses: None,
                 body: vec![return_stmt],
             },
             (start, self.last_span.1),

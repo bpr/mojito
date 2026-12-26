@@ -3,13 +3,13 @@
 Details are in `docs/roadmap.md`. Run each line in order. An entry that has
 already landed is skipped.
 
-## 1. Ownership: 7 entries
+## 1. Ownership: 6 entries
 
 Call aliasing first, then stale references.
 
 ```sh
 scripts/claude_loop.py --model opus --only R3644 --only R3646 --only R3643
-scripts/claude_loop.py --model opus --only R3641 --only R3486 --only R2959 --only R2969
+scripts/claude_loop.py --model opus --only R3641 --only R3486 --only R2969
 ```
 
 ## 2. W6: everything below the check reads the dialects' types
