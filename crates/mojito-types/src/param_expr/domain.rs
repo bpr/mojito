@@ -1,16 +1,18 @@
-//! The integer domains of the parameter operators.
+//! The integer and `Bool` domains of the parameter operators.
 //!
 //! A sum or a product of parameters is one canonical polynomial over the
-//! domain its operands share. The domains and their arithmetic name no form
+//! domain its operands share, and a `Bool`'s operators have one canonical
+//! form over it and its storage. The domains and their arithmetic name no form
 //! of a parameter, so a [`ParamExpr`](super::ParamExpr) and the parameter
 //! attribute of `mojito-dialect` share them.
 
+use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 
 use super::MetaTy;
-use crate::ct::CtValue;
-use crate::types::{Ty, TyKind, storage_ty, storage_value_ty};
+use crate::ct::{CtLane, CtValue};
+use crate::types::{Ty, TyKind, kgen_simd_ty, storage_ty, storage_value_ty};
 
 /// The integer domains the canonical polynomial ranges over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +110,62 @@ impl IntDomain {
             }
             Self::Index => CtValue::Index(value.wrapping_signed(64).unwrap_or_default()),
             Self::Literal => CtValue::IntLiteral(value.clone()),
+        }
+    }
+}
+
+/// A `Bool` or its `!kgen.scalar<bool>` storage: the two domains of
+/// `Bool`'s operators.
+///
+/// The operators' builtin bodies apply `pop.simd.and`, `or`, and `xor` to
+/// the storages and create the `Bool` back. One canonical form serves both,
+/// and `struct.extract` and `struct.create` map it node by node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolDomain {
+    Bool,
+    Storage,
+}
+
+impl BoolDomain {
+    /// The domain of a value of type `meta`.
+    pub fn of(meta: &MetaTy) -> Option<Self> {
+        let ty = meta.as_value()?;
+        if ty.kind().is_bool() {
+            return Some(Self::Bool);
+        }
+        (*ty == Self::Storage.ty()).then_some(Self::Storage)
+    }
+
+    /// The type of a value of the domain.
+    pub fn ty(self) -> Ty {
+        match self {
+            Self::Bool => Ty::bool(),
+            Self::Storage => kgen_simd_ty(Dtype::Bool, 1),
+        }
+    }
+
+    /// The meta-type of a value of the domain.
+    pub fn meta(self) -> MetaTy {
+        MetaTy::value(self.ty())
+    }
+
+    /// The other domain: a `Bool`'s storage, or the `Bool` a storage creates.
+    #[must_use]
+    pub const fn image(self) -> Self {
+        match self {
+            Self::Bool => Self::Storage,
+            Self::Storage => Self::Bool,
+        }
+    }
+
+    /// The constant of `value` in the domain.
+    pub fn constant(self, value: bool) -> CtValue {
+        match self {
+            Self::Bool => CtValue::Bool(value),
+            Self::Storage => CtValue::Simd {
+                dtype: Dtype::Bool,
+                lanes: vec![CtLane::Bool(value)],
+            },
         }
     }
 }

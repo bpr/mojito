@@ -391,13 +391,13 @@ re-homing, not a redesign. R3046 landed its attribute half,
 |---|---|
 | `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings, binder names, and type decorations are kept. |
 | `ParamContext::intern` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
-| raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a `rebuild` fixed point, an integer one of `kgen::param::operator::rebuild`. |
+| raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a `rebuild` fixed point, of `kgen::param::operator::rebuild` where that has its fold. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
 | `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, a value domain's own type, or a `mojito` gap type for an aggregate (R3074), from `MetaTy::value`'s one canonical spelling. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata. |
 | ordering | `kgen::param::order`, the one walk of `param_expr::order` over keys and type handles. A fold asks its `same` whether two keys are one parameter, since a key is finer. |
-| folding | The integer operators fold on the attribute (`kgen::param::operator`, R3542). The other operators and nodes fold as `ParamExpr`s until R3706 to R3708 (W6.5a to W6.5c), and the check's folds until R3583 (W7.18). |
+| folding | The integer, `Bool`, comparison, and `SIMD` operators fold on the attribute (`kgen::param::operator`, R3542, R3706), and so do a field read and a struct value (`kgen::param::struct_value`). The other operators and nodes fold as `ParamExpr`s until R3707 and R3708 (W6.5b, W6.5c), and the check's folds until R3583 (W7.18). |
 | replacement, query descriptors | Unchanged pure Rust, until R3545 (W6.8). |
 | `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary until R3562 (W6.25) returns a compile-time result as an attribute. R3586 (W7.21) deletes `CtValue`. |
 

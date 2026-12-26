@@ -568,6 +568,7 @@ assets/ok/file_descriptor_stdout_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/file_handle_roundtrip.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float16_display.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float16_semantics.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/float64_storage_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float_literal_from_int_literal.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float_literal_parameter_overload.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float_literal_reflected_dunders.mojo	-	ineligible	no-scalar-entry-shape

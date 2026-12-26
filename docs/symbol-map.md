@@ -2461,15 +2461,21 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `MetaTy` (`MetaTy::value`, `MetaTy::is_canonical`), with the constant payload
   in `kgen::param::value::{PayloadValue, import_value, export_value}`.
   `kgen::param::operator::{get, rebuild}` is upstream's
-  `ParamOperatorAttr::get`: it folds an integer operator over keys, through
-  `kgen::param::polynomial::{Polynomial, int_domain}` and
-  `kgen::param::scalar::fold_infix`, and answers `None` for an operator
-  `ParamContext` still folds alone (R3706, R3707). `export_param` checks each
-  operator node by `rebuild`. `kgen::param::order::{compare, same, ordered}` is
-  the canonical operand order and parameter identity over keys, the walk of
+  `ParamOperatorAttr::get`: it folds an operator over keys, and answers `None`
+  for one `ParamContext` still folds alone (R3707). The integer operators fold
+  through `kgen::param::polynomial::Polynomial`, the `Bool` ones, `cond`, and
+  the `i1` casts in `kgen::param::boolean`, the comparisons and mask reductions
+  in `kgen::param::comparison`, the literal conversions in
+  `kgen::param::literal`, and constants in `kgen::param::scalar`.
+  `kgen::param::struct_value::{field, struct_value}` build the `Field` and
+  `StructValue` nodes, and `kgen::param::domain` answers what a fold asks of a
+  type (`int_domain`, `bool_domain`, `vector`, `storage`, `same_kind`).
+  `export_param` checks each operator node by `rebuild`.
+  `kgen::param::order::{compare, same, ordered}` is the canonical operand order
+  and parameter identity over keys, the walk of
   `mojito-types`' `param_expr::order::{Order, Term, compare}` that
-  `ParamExpr`'s `Ord` is too. `param_expr::domain::IntDomain` and the scalar
-  arithmetic of `param_expr::fold` are shared by the two;
+  `ParamExpr`'s `Ord` is too. `param_expr::domain::{IntDomain, BoolDomain}` and
+  the scalar and lane arithmetic of `param_expr::fold` are shared by the two;
   `types::{dyn_cast, isa}` borrow a type handle as one Pliron type, as
   upstream's do;
   `types::{import_type, export_type}` maps each `TyKind` to and from its

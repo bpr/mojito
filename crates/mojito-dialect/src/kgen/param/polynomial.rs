@@ -8,75 +8,13 @@
 use std::cmp::Ordering;
 
 use pliron::context::Context;
-use pliron::r#type::TypeHandle;
 
-use mojito_ast::ast::Dtype;
-use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 use mojito_types::param_expr::domain::IntDomain;
 use mojito_types::param_expr::{MAX_MONOMIALS, ParamError, ParamOp};
 
-use super::value::PayloadValue;
+use super::domain::int_domain;
 use super::{ParamKey, PayloadNode, order, scalar};
-use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::lit::types::StructType;
-use crate::mojito::IndexType;
-use crate::pop::types::IntLiteralType;
-use crate::types::{PayloadTyArg, dyn_cast, isa};
-
-/// The integer domain of a value of the type `ty`, as [`IntDomain::of`]
-/// reads it off a meta-type.
-pub fn int_domain(ctx: &Context, ty: TypeHandle) -> Option<IntDomain> {
-    if isa::<IndexType>(ctx, ty) {
-        return Some(IntDomain::Index);
-    }
-    if let Some(storage) = dyn_cast::<SimdType>(ctx, ty) {
-        return match (&storage.width, &storage.dtype) {
-            (SimdWidthSlot::Known(1), SimdDtypeSlot::Known(dtype)) => match dtype.0 {
-                Dtype::Int => Some(IntDomain::IntStorage),
-                Dtype::UInt => Some(IntDomain::UIntStorage),
-                _ => None,
-            },
-            _ => None,
-        };
-    }
-    if let Some(slot) = int_literal_slot(ctx, ty) {
-        let payload = slot.get(ctx);
-        let literal = payload.node.as_constant().map_or_else(
-            || isa::<IntLiteralType>(ctx, payload.ty),
-            |value| matches!(value, PayloadValue::PopIntLiteral(_)),
-        );
-        return literal.then_some(IntDomain::Literal);
-    }
-    let applied = dyn_cast::<StructType>(ctx, ty)?;
-    let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = applied.args.as_slice() else {
-        return None;
-    };
-    if applied.symbol != LangItem::Simd.linked() {
-        return None;
-    }
-    let (dtype, length) = (
-        constant_field(ctx, *dtype, LangItem::DType)?,
-        constant_field(ctx, *length, LangItem::SimdLength)?,
-    );
-    match (dtype, length) {
-        (PayloadValue::Dtype(dtype), PayloadValue::Index(1)) => match dtype.0 {
-            Dtype::Int => Some(IntDomain::Int),
-            Dtype::UInt => Some(IntDomain::UInt),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The `value` argument of an `IntLiteral[value]` application.
-pub fn int_literal_slot(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
-    let applied = dyn_cast::<StructType>(ctx, ty)?;
-    match applied.args.as_slice() {
-        [PayloadTyArg::Val(slot)] if applied.symbol == LangItem::IntLiteral.linked() => Some(*slot),
-        _ => None,
-    }
-}
 
 /// What a product by a constant zero does to a monomial holding a partial
 /// atom.
@@ -206,6 +144,28 @@ impl<'c> Polynomial<'c> {
         Ok(product)
     }
 
+    #[must_use]
+    pub fn negated(&self) -> Self {
+        let mut negated = Self::zero(self.ctx, self.domain);
+        for (monomial, coefficient) in &self.terms {
+            negated.insert(monomial.clone(), &coefficient.neg());
+        }
+        negated
+    }
+
+    /// The one atom this polynomial is, at coefficient one.
+    pub fn as_atom(&self) -> Option<ParamKey> {
+        match self.terms.as_slice() {
+            [(monomial, coefficient)] if *coefficient == IntLiteral::from(1_i64) => {
+                match monomial.as_slice() {
+                    [atom] => Some(*atom),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn as_constant(&self) -> Option<IntLiteral> {
         match self.terms.as_slice() {
             [] => Some(IntLiteral::from(0_i64)),
@@ -238,15 +198,15 @@ impl<'c> Polynomial<'c> {
     }
 }
 
-/// The value of the one field of a closed `item` struct value.
-fn constant_field(ctx: &Context, key: ParamKey, item: LangItem) -> Option<&PayloadValue> {
-    match key.get(ctx).node.as_constant()? {
-        PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
-            [field] => Some(&field.value),
-            _ => None,
-        },
-        _ => None,
-    }
+/// Whether evaluation cannot fail once the parameters are bound: no
+/// partial operator occurs below.
+pub fn is_total(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    !matches!(node, PayloadNode::Op { op, .. } if op.0.is_partial())
+        && node
+            .operands()
+            .into_iter()
+            .all(|operand| is_total(ctx, operand))
 }
 
 /// Atom by atom, a prefix first.
@@ -256,15 +216,4 @@ fn compare_monomials(ctx: &Context, left: &[ParamKey], right: &[ParamKey]) -> Or
         .map(|(left, right)| order::compare(ctx, *left, *right))
         .find(|ordering| ordering.is_ne())
         .unwrap_or_else(|| left.len().cmp(&right.len()))
-}
-
-/// Whether evaluation cannot fail once the parameters are bound: no
-/// partial operator occurs below.
-fn is_total(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    !matches!(node, PayloadNode::Op { op, .. } if op.0.is_partial())
-        && node
-            .operands()
-            .into_iter()
-            .all(|operand| is_total(ctx, operand))
 }

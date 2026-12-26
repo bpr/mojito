@@ -1,76 +1,116 @@
-//! The scalar folds of the integer operators over constant payloads,
-//! upstream's folds over `#kgen.int`, `index`, and `#pop.int_literal`
-//! attributes.
+//! The scalar and lane folds of the parameter operators over constant
+//! payloads, upstream's folds over `#kgen.int`, `index`, `#pop.simd`, and
+//! `#pop` literal attributes.
 //!
 //! The arithmetic is [`mojito_types::param_expr::fold`]'s, which the check
 //! folds a `CtValue` by. Only the choice of a rule by the operands' forms is
 //! stated here, over [`PayloadValue`]. A form no rule here takes is refused.
 
-use mojito_ast::ast::InfixOp;
+use pliron::context::Context;
+
+use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::CtValue;
-use mojito_types::param_expr::ParamError;
+use mojito_types::ct::{CtLane, CtValue, lane_compare};
+use mojito_types::mlir::SimdReduction;
 use mojito_types::param_expr::fold::{
-    fold_float_literal, fold_int, fold_int_literal, fold_uint, machine_int, machine_uint,
+    fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs, fold_uint,
+    machine_float, machine_int, machine_uint, neg_lane,
 };
+use mojito_types::param_expr::{ParamError, ParamOp};
+use mojito_types::types::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
 
-use super::value::{PayloadValue, float_literal, int_literal};
+use super::domain::dtype_value;
+use super::order;
+use super::value::{PayloadLane, PayloadValue, float_literal, int_literal};
+use crate::types::PayloadDtype;
 
-/// Fold `left op right` over two integers or two literals.
+/// Fold `left op right` over two constants.
 ///
-/// A literal beside a machine integer takes its type, and a comparison is a
-/// `Bool`. Two `#pop` literal attributes fold as
-/// `#pop<int_literal_bin>` does, a zero divisor of `floordiv` and `mod`
-/// giving `0`.
+/// A literal beside a machine scalar takes its type, and beside a vector it
+/// splats. A comparison is a `Bool`, or the mask of its lanes. Two `#pop`
+/// literal attributes fold as `#pop<int_literal_bin>` does, a zero divisor
+/// of `floordiv` and `mod` giving `0`.
 pub fn fold_infix(
+    ctx: &Context,
     op: InfixOp,
     left: &PayloadValue,
     right: &PayloadValue,
 ) -> Result<PayloadValue, ParamError> {
-    use PayloadValue::{Index, Int, PopFloatLiteral, PopIntLiteral, UInt};
+    use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
+    use PayloadValue::{
+        Bool, Float, Index, Int, KgenString, MlirAttr, PopFloatLiteral, PopIntLiteral, Simd, Str,
+        Type, UInt,
+    };
     let folds_to_zero = matches!(op, InfixOp::FloorDiv | InfixOp::Mod);
     match (left, right) {
+        (KgenString(_), _) | (_, KgenString(_)) => {
+            return Err(unimplemented_by(KGEN_STRING_TYPE_SPELLING, op));
+        }
+        (MlirAttr(_), _) | (_, MlirAttr(_)) => {
+            return Err(unimplemented_by(KGEN_DEFERRED_TYPE_SPELLING, op));
+        }
+        (Type(a), Type(b)) => {
+            let equal = order::same_template(ctx, *a, *b);
+            return match op {
+                Eq => Ok(Bool(equal)),
+                Ne => Ok(Bool(!equal)),
+                _ => Err(unsupported(
+                    "only == and != are defined for compile-time types",
+                )),
+            };
+        }
+        (Str(a), Str(b)) => {
+            return match op {
+                InfixOp::Add => Ok(Str(format!("{a}{b}"))),
+                Eq => Ok(Bool(a == b)),
+                Ne => Ok(Bool(a != b)),
+                _ => Err(unsupported("unsupported compile-time String operator")),
+            };
+        }
+        (Bool(a), Bool(b)) => {
+            return match op {
+                Eq => Ok(Bool(a == b)),
+                Ne | InfixOp::BitXor => Ok(Bool(a != b)),
+                InfixOp::And | InfixOp::BitAnd => Ok(Bool(*a && *b)),
+                InfixOp::Or | InfixOp::BitOr => Ok(Bool(*a || *b)),
+                _ => Err(unsupported("unsupported compile-time Bool operator")),
+            };
+        }
+        (Simd { .. }, _) | (_, Simd { .. }) => return fold_lanes(op, left, right),
         (PopIntLiteral(_), PopIntLiteral(b)) if folds_to_zero && literal(b)?.is_zero() => {
             return Ok(PopIntLiteral("0".to_string()));
         }
         (PopIntLiteral(a), PopIntLiteral(b)) => {
-            return fold_infix(
-                op,
-                &PayloadValue::IntLiteral(a.clone()),
-                &PayloadValue::IntLiteral(b.clone()),
-            )
-            .map(literal_attribute);
+            let (a, b) = (a.clone(), b.clone());
+            let (a, b) = (PayloadValue::IntLiteral(a), PayloadValue::IntLiteral(b));
+            return fold_infix(ctx, op, &a, &b).map(literal_attribute);
         }
         (PopFloatLiteral(a), PopFloatLiteral(b)) => {
-            return fold_infix(
-                op,
-                &PayloadValue::FloatLiteral(a.clone()),
-                &PayloadValue::FloatLiteral(b.clone()),
-            )
-            .map(literal_attribute);
+            let (a, b) = (a.clone(), b.clone());
+            let (a, b) = (PayloadValue::FloatLiteral(a), PayloadValue::FloatLiteral(b));
+            return fold_infix(ctx, op, &a, &b).map(literal_attribute);
         }
         _ => {}
     }
-    if matches!(
-        op,
-        InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Gt | InfixOp::Le | InfixOp::Ge
-    ) {
-        return compare(op, left, right).map(PayloadValue::Bool);
+    if matches!(op, Eq | Ne | Lt | Gt | Le | Ge) {
+        return compare(op, left, right).map(Bool);
     }
+    let exact_float = |value: FloatLiteral| PayloadValue::FloatLiteral(value.to_string());
+    let machine = |value: f64| Float(value.to_bits());
     match (left, right) {
         (Int(a), Int(b)) => fold_int(op, *a, *b).map(Int),
         (UInt(a), UInt(b)) => fold_uint(op, *a, *b).map(UInt),
         (Index(a), Index(b)) => fold_int(op, *a, *b).map(Index),
+        (Float(a), Float(b)) => fold_float(op, f64::from_bits(*a), f64::from_bits(*b)).map(machine),
         (PayloadValue::IntLiteral(a), PayloadValue::IntLiteral(b)) => {
             match fold_int_literal(op, &literal(a)?, &literal(b)?)? {
                 CtValue::IntLiteral(value) => Ok(PayloadValue::IntLiteral(value.to_string())),
-                CtValue::FloatLiteral(value) => Ok(PayloadValue::FloatLiteral(value.to_string())),
+                CtValue::FloatLiteral(value) => Ok(exact_float(value)),
                 _ => Err(unsupported("unsupported exact compile-time operator")),
             }
         }
         (PayloadValue::FloatLiteral(a), PayloadValue::FloatLiteral(b)) => {
-            fold_float_literal(op, &rational(a)?, &rational(b)?)
-                .map(|value| PayloadValue::FloatLiteral(value.to_string()))
+            fold_float_literal(op, &rational(a)?, &rational(b)?).map(exact_float)
         }
         (Int(a), PayloadValue::IntLiteral(b)) => {
             fold_int(op, *a, machine_int(&literal(b)?)?).map(Int)
@@ -90,25 +130,188 @@ pub fn fold_infix(
         (PayloadValue::IntLiteral(a), Index(b)) => {
             fold_int(op, machine_int(&literal(a)?)?, *b).map(Index)
         }
+        (PayloadValue::FloatLiteral(a), PayloadValue::IntLiteral(b)) => {
+            let b = FloatLiteral::from_int(&literal(b)?);
+            fold_float_literal(op, &rational(a)?, &b).map(exact_float)
+        }
+        (PayloadValue::IntLiteral(a), PayloadValue::FloatLiteral(b))
+            if matches!(
+                op,
+                InfixOp::Add | InfixOp::Sub | InfixOp::Mul | InfixOp::Div
+            ) =>
+        {
+            let a = FloatLiteral::from_int(&literal(a)?);
+            fold_float_literal(op, &a, &rational(b)?).map(exact_float)
+        }
+        (Float(a), literal @ (PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))) => {
+            fold_float(op, f64::from_bits(*a), machine_literal(literal)?).map(machine)
+        }
+        (literal @ (PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)), Float(b)) => {
+            fold_float(op, machine_literal(literal)?, f64::from_bits(*b)).map(machine)
+        }
         _ => Err(unsupported("unsupported compile-time operands")),
     }
 }
 
-/// Fold unary `-` over an `Int` or an exact literal.
+/// Fold unary `-`. A `bool` lane negates to its inversion, as the pin folds
+/// `pop.neg` over a mask.
 pub fn fold_neg(value: &PayloadValue) -> Result<PayloadValue, ParamError> {
     match value {
         PayloadValue::Int(value) => Ok(PayloadValue::Int(value.wrapping_neg())),
         PayloadValue::IntLiteral(digits) => {
             Ok(PayloadValue::IntLiteral(literal(digits)?.neg().to_string()))
         }
+        PayloadValue::FloatLiteral(text) => Ok(PayloadValue::FloatLiteral(
+            rational(text)?.neg().to_string(),
+        )),
+        PayloadValue::Float(bits) => match neg_lane(Dtype::Float64, &CtLane::Float(*bits)) {
+            Some(CtLane::Float(bits)) => Ok(PayloadValue::Float(bits)),
+            _ => Err(unsupported("unary '-' expects a comptime numeric value")),
+        },
+        PayloadValue::Simd { dtype, lanes } => lanes
+            .iter()
+            .map(|lane| neg_lane(dtype.0, &lane.lane()))
+            .collect::<Option<Vec<_>>>()
+            .map(|lanes| vector(dtype.0, &lanes))
+            .ok_or_else(|| unsupported("unary '-' expects numeric or bool SIMD lanes")),
         _ => Err(unsupported("unary '-' expects a comptime numeric value")),
     }
 }
 
-/// Compare two integers or literals by their exact values.
+/// Fold the source comparison `==`, `<`, or `<=` to a `Bool`.
+///
+/// [`fold_infix`] compares two vectors lane by lane, and the dunder reads
+/// its mask as a `Bool`: `==` when every lane holds, and an ordered operator
+/// when any lane does, as a folded call drops its `comptime assert` that the
+/// operands be scalars.
+pub fn fold_comparison(
+    ctx: &Context,
+    op: ParamOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Result<PayloadValue, ParamError> {
+    let (infix, reduction) = match op {
+        ParamOp::Eq => (InfixOp::Eq, ParamOp::SimdReduceAnd),
+        ParamOp::Lt => (InfixOp::Lt, ParamOp::SimdReduceOr),
+        ParamOp::Le => (InfixOp::Le, ParamOp::SimdReduceOr),
+        _ => return Err(unsupported("unsupported compile-time comparison")),
+    };
+    match fold_infix(ctx, infix, left, right)? {
+        mask @ PayloadValue::Simd { .. } => {
+            fold_mask_reduction(reduction, &mask).map(PayloadValue::Bool)
+        }
+        value => Ok(value),
+    }
+}
+
+/// `pop.cmp` over two closed storages: their lanes' `bool` mask.
+pub fn fold_lane_compare(
+    ctx: &Context,
+    op: ParamOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Result<PayloadValue, ParamError> {
+    let infix = match op {
+        ParamOp::SimdCmpEq => InfixOp::Eq,
+        ParamOp::SimdCmpNe => InfixOp::Ne,
+        ParamOp::SimdCmpLt => InfixOp::Lt,
+        ParamOp::SimdCmpLe => InfixOp::Le,
+        _ => return Err(unsupported(&format!("'{}' is no lane compare", op.name()))),
+    };
+    match fold_infix(ctx, infix, left, right)? {
+        PayloadValue::Simd { lanes, .. } => Ok(PayloadValue::Simd {
+            dtype: PayloadDtype(Dtype::Bool),
+            lanes,
+        }),
+        PayloadValue::Bool(value) => Ok(vector(Dtype::Bool, &[CtLane::Bool(value)])),
+        _ => Err(unsupported("a lane compare expects a mask")),
+    }
+}
+
+/// `pop.simd.reduce_and` or `reduce_or` over a closed `bool` mask: whether
+/// every lane, or some lane, is set.
+pub fn fold_mask_reduction(op: ParamOp, mask: &PayloadValue) -> Result<bool, ParamError> {
+    let reduction = match op {
+        ParamOp::SimdReduceAnd => SimdReduction::And,
+        ParamOp::SimdReduceOr => SimdReduction::Or,
+        _ => {
+            return Err(unsupported(&format!(
+                "'{}' is no mask reduction",
+                op.name()
+            )));
+        }
+    };
+    let lanes = match mask {
+        PayloadValue::Bool(value) => vec![*value],
+        PayloadValue::Simd { lanes, .. } => lanes
+            .iter()
+            .map(|lane| match lane {
+                PayloadLane::Bool(value) => Ok(*value),
+                _ => Err(unsupported("a mask reduction expects 'bool' lanes")),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(unsupported("a mask reduction expects a 'bool' mask")),
+    };
+    Ok(reduction.reduce_bools(lanes.into_iter()))
+}
+
+/// The vector of `width` lanes of `dtype` that the literal conversion `op`
+/// gives the `#pop` literal `literal`, in its host form: an `Int`, a `UInt`,
+/// or a `Float64` is held as that scalar.
+///
+/// An integer lane wraps the integer as the pin does, a float lane rounds
+/// the exact value once, and a `bool` lane is whether the integer is
+/// nonzero. A float literal converts only into float lanes.
+pub fn literal_vector(
+    op: ParamOp,
+    literal: &PayloadValue,
+    dtype: Dtype,
+    width: i64,
+) -> Option<PayloadValue> {
+    let lane = match (op, literal) {
+        (ParamOp::IntLiteralConvert, PayloadValue::PopIntLiteral(digits)) => {
+            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)
+        }
+        (ParamOp::FloatLiteralConvert, PayloadValue::PopFloatLiteral(text)) => {
+            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)
+        }
+        _ => None,
+    }?;
+    let hosted = match (dtype, &lane) {
+        (_, _) if width != 1 => None,
+        (Dtype::Float64, CtLane::Float(bits)) => Some(PayloadValue::Float(*bits)),
+        (Dtype::Int, CtLane::Int(lane)) => i64::try_from(*lane).ok().map(PayloadValue::Int),
+        (Dtype::UInt, CtLane::Int(lane)) => u64::try_from(*lane).ok().map(PayloadValue::UInt),
+        _ => None,
+    };
+    let width = usize::try_from(width).ok()?;
+    Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
+}
+
+/// Compare two constants numerically, by their exact values across the
+/// number forms, and two `DType`s for equality. A NaN or an infinity has no
+/// exact value and compares as `pop.cmp`'s predicates do.
 pub fn compare(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Result<bool, ParamError> {
-    let (left, right) = (exact(left)?, exact(right)?);
-    let ordering = left.as_rational().cmp(right.as_rational());
+    if let (Some(left), Some(right)) = (dtype_value(left), dtype_value(right)) {
+        return match op {
+            InfixOp::Eq => Ok(left == right),
+            InfixOp::Ne => Ok(left != right),
+            _ => Err(unsupported(
+                "'DType' supports only '==' and '!=' comparisons",
+            )),
+        };
+    }
+    let (Some(exact_left), Some(exact_right)) = (exact(left)?, exact(right)?) else {
+        let float = |value: &PayloadValue| match value {
+            PayloadValue::Float(bits) => Some(f64::from_bits(*bits)),
+            _ => machine_literal(value).ok(),
+        };
+        return float(left)
+            .zip(float(right))
+            .and_then(|(left, right)| lane_compare(op, left, right))
+            .ok_or_else(|| unsupported("numeric comparison expects numeric operands"));
+    };
+    let ordering = exact_left.as_rational().cmp(exact_right.as_rational());
     Ok(match op {
         InfixOp::Eq => ordering.is_eq(),
         InfixOp::Ne => ordering.is_ne(),
@@ -135,6 +338,67 @@ fn unsupported(message: &str) -> ParamError {
     ParamError::Unsupported(message.to_string())
 }
 
+/// Fold `left op right` over two constants one of which is a vector: a
+/// width-1 vector or a literal splats to the other operand's shape.
+fn fold_lanes(
+    op: InfixOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Result<PayloadValue, ParamError> {
+    let shape = |value: &PayloadValue| match value {
+        PayloadValue::Simd { dtype, lanes } => Some((dtype.0, lanes.len())),
+        _ => None,
+    };
+    let (dtype, width) = match (shape(left), shape(right)) {
+        (Some((dtype, a)), Some((_, b))) => (dtype, a.max(b)),
+        (Some(shape), None) | (None, Some(shape)) => shape,
+        (None, None) => return Err(unsupported("SIMD folding expects a SIMD operand")),
+    };
+    splat(left, dtype, width)
+        .zip(splat(right, dtype, width))
+        .and_then(|(left, right)| fold_lane_pairs(op, dtype, &left, &right))
+        .map(|(dtype, lanes)| vector(dtype, &lanes))
+        .ok_or_else(|| unsupported("unsupported compile-time SIMD operator"))
+}
+
+/// `value` as `width` lanes of `dtype`: a vector of that shape is its
+/// lanes, and a width-1 one, a literal, or a `Bool` into `bool` lanes
+/// splats.
+fn splat(value: &PayloadValue, dtype: Dtype, width: usize) -> Option<Vec<CtLane>> {
+    let lane = match value {
+        PayloadValue::Simd { dtype: own, lanes } if own.0 == dtype => match lanes.as_slice() {
+            lanes if lanes.len() == width => {
+                return Some(lanes.iter().map(PayloadLane::lane).collect());
+            }
+            [lane] => lane.lane(),
+            _ => return None,
+        },
+        PayloadValue::IntLiteral(digits) => {
+            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)?
+        }
+        PayloadValue::FloatLiteral(text) => {
+            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)?
+        }
+        PayloadValue::Bool(value) if dtype == Dtype::Bool => CtLane::Bool(*value),
+        _ => return None,
+    };
+    Some(vec![lane; width])
+}
+
+fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
+    PayloadValue::Simd {
+        dtype: PayloadDtype(dtype),
+        lanes: lanes.iter().map(PayloadLane::import).collect(),
+    }
+}
+
+fn unimplemented_by(ty: &str, op: InfixOp) -> ParamError {
+    unsupported(&format!(
+        "'{ty}' does not implement the '{}' method",
+        op.dunder().unwrap_or("operator")
+    ))
+}
+
 fn literal(digits: &str) -> Result<IntLiteral, ParamError> {
     int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))
 }
@@ -143,13 +407,23 @@ fn rational(text: &str) -> Result<FloatLiteral, ParamError> {
     float_literal(text).map_err(|error| ParamError::Unsupported(error.to_string()))
 }
 
-fn exact(value: &PayloadValue) -> Result<FloatLiteral, ParamError> {
-    if let PayloadValue::FloatLiteral(text) = value {
-        return rational(text);
-    }
-    integer_value(value)
-        .map(|value| FloatLiteral::from_int(&value))
-        .ok_or_else(|| unsupported("numeric comparison expects numeric operands"))
+/// The machine `Float64` a literal beside one converts to.
+fn machine_literal(value: &PayloadValue) -> Result<f64, ParamError> {
+    machine_float(match value {
+        PayloadValue::IntLiteral(digits) => literal(digits)?.to_f64(),
+        PayloadValue::FloatLiteral(text) => rational(text)?.to_f64(),
+        _ => None,
+    })
+}
+
+/// The exact value of a number, `None` for a NaN, an infinity, and a value
+/// that is no number.
+fn exact(value: &PayloadValue) -> Result<Option<FloatLiteral>, ParamError> {
+    Ok(match value {
+        PayloadValue::Float(bits) => FloatLiteral::from_f64(f64::from_bits(*bits)),
+        PayloadValue::FloatLiteral(text) => Some(rational(text)?),
+        integer => integer_value(integer).map(|value| FloatLiteral::from_int(&value)),
+    })
 }
 
 /// A literal as its `#pop` attribute; any other value itself.

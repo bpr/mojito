@@ -10,32 +10,36 @@
 //!
 //! The integer operators are here: `+`, `*`, `-`, `<<` by a constant, and a
 //! cast fold over the canonical polynomial ([`Polynomial`]), and the rest
-//! fold constants. The other operands' operators fold in `ParamContext`
+//! fold constants. [`boolean`], [`comparison`], and [`literal`] hold the
+//! others' rules. The operators over dtypes' codes, strings, memory, and the
+//! target, and those over a literal's attribute, fold in `ParamContext`
 //! alone, and [`get`] and [`rebuild`] answer `None` for them.
 
 use pliron::context::Context;
-use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
-use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::domain::IntDomain;
 use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::{Ty, kgen_simd_ty};
 
-use super::polynomial::{Polynomial, ZeroTerms, int_domain, int_literal_slot};
-use super::value::{PayloadValue, float_literal, int_literal};
-use super::{ParamKey, ParamPayload, PayloadNode, PayloadOp, export_meta, order, scalar};
-use crate::kgen::types::SimdType;
+use super::domain::{
+    closed_type, int_domain, int_literal_slot, is_numeric_literal, is_scalar, spelled, storage,
+};
+use super::literal::{literal_at, literal_convert};
+use super::polynomial::{Polynomial, ZeroTerms};
+use super::struct_value::extract;
+use super::value::{PayloadValue, constant, constant_of, int_literal, type_of, typed_constant};
+use super::{ParamKey, ParamPayload, PayloadNode, PayloadOp, boolean, comparison, order, scalar};
 use crate::lit::types::StructType;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, PayloadTyArg, import_type, isa};
+use crate::types::{PayloadTyArg, isa};
 
-/// The canonical `op` over `operands`, or `None` for operands whose fold is
-/// `ParamContext::op`'s alone.
+/// The canonical `op` over `operands`, or `None` for an operator whose fold
+/// is `ParamContext::op`'s alone.
 pub fn get(
     ctx: &Context,
     op: ParamOp,
@@ -45,22 +49,68 @@ pub fn get(
     if is_pop_literal_operation(ctx, op, operands) {
         return pop_literal(ctx, op, operands).map(Some);
     }
-    match op {
-        ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Drop),
-        ParamOp::Sub => difference(ctx, operands),
-        ParamOp::Shl => shift(ctx, operands),
-        ParamOp::CastToBuiltin | ParamOp::CastFromBuiltin => cast(ctx, op, operands[0]),
-        ParamOp::Neg
-        | ParamOp::Div
-        | ParamOp::FloorDiv
-        | ParamOp::Mod
-        | ParamOp::Pow
-        | ParamOp::Shr
-        | ParamOp::BitAnd
-        | ParamOp::BitOr
-        | ParamOp::BitXor => opaque(ctx, op, operands),
-        _ => Ok(None),
-    }
+    let folded = match (op, operands) {
+        (ParamOp::BoolAnd | ParamOp::BoolOr, _) => boolean::connective(ctx, op, operands),
+        (ParamOp::BoolXor, _) => boolean::xor(ctx, operands),
+        (ParamOp::Cond, [condition, then_value, else_value]) => {
+            boolean::cond(ctx, [*condition, *then_value, *else_value])
+        }
+        (ParamOp::Eq | ParamOp::Lt | ParamOp::Le, [left, right]) => {
+            comparison::comparison(ctx, op, *left, *right)
+        }
+        (
+            ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
+            [left, right],
+        ) => comparison::lane_compare(ctx, op, *left, *right),
+        (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [mask]) => {
+            comparison::reduction(ctx, op, *mask)
+        }
+        (ParamOp::CastToBuiltin | ParamOp::CastFromBuiltin, [operand]) => cast(ctx, op, *operand),
+        (ParamOp::IntLiteralConvert | ParamOp::FloatLiteralConvert, [result, literal]) => {
+            literal_convert(ctx, op, *result, *literal)
+        }
+        (
+            ParamOp::Add
+            | ParamOp::Mul
+            | ParamOp::Sub
+            | ParamOp::Neg
+            | ParamOp::Div
+            | ParamOp::FloorDiv
+            | ParamOp::Mod
+            | ParamOp::Pow
+            | ParamOp::Shl
+            | ParamOp::Shr
+            | ParamOp::BitAnd
+            | ParamOp::BitOr
+            | ParamOp::BitXor,
+            _,
+        ) => arithmetic(ctx, op, operands),
+        (
+            ParamOp::DtypeToUi8
+            | ParamOp::DtypeFromUi8
+            | ParamOp::StringSize
+            | ParamOp::StringAddress
+            | ParamOp::StringConcat
+            | ParamOp::DataToStr
+            | ParamOp::SimdSplat
+            | ParamOp::Cast
+            | ParamOp::Rebind
+            | ParamOp::TargetGetField
+            | ParamOp::TargetHasFeature
+            | ParamOp::GetEnv
+            | ParamOp::StoreToMem
+            | ParamOp::LoadFromMem
+            | ParamOp::VariadicToArray
+            | ParamOp::IntToFloatLiteral
+            | ParamOp::FloatToIntLiteral
+            | ParamOp::FloatLiteralIsNan
+            | ParamOp::FloatLiteralIsNegZero
+            | ParamOp::FloatLiteralIsNormal,
+            _,
+        ) => return Ok(None),
+        _ => Err(arity(op, operands)),
+    };
+    folded.map(Some)
 }
 
 /// Rebuild `op` over `operands` as the canonical constructors kept it.
@@ -79,26 +129,45 @@ pub fn rebuild(
         _ if is_pop_literal_operation(ctx, op, operands) => {
             pop_literal(ctx, op, operands).map(Some)
         }
-        ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Keep),
+        ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Keep).map(Some),
         _ if op.is_unfolded_call() => {
-            Ok(result_type(ctx, op, operands)?.map(|ty| node(ctx, ty, op, operands.to_vec())))
+            let ty = result_type(ctx, op, operands)?;
+            Ok(Some(node(ctx, ty, op, operands.to_vec())))
         }
         _ => get(ctx, op, operands),
     }
 }
 
-fn check_arity(op: ParamOp, operands: &[ParamKey]) -> Result<(), ParamError> {
-    if op.accepts_arity(operands.len()) {
-        Ok(())
-    } else {
-        Err(ParamError::Arity {
-            operation: op.name().to_string(),
-            found: operands.len(),
-        })
+/// The arithmetic operator `op`: over one integer domain the canonical
+/// polynomial where it has an algebra, over one `Bool` domain the lattice,
+/// and otherwise [`opaque`].
+pub(super) fn arithmetic(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[ParamKey],
+) -> Result<ParamKey, ParamError> {
+    match (op, operands) {
+        (ParamOp::Add | ParamOp::Mul, _) => ring(ctx, op, operands, ZeroTerms::Drop),
+        (ParamOp::Sub, [left, right]) => difference(ctx, *left, *right),
+        (ParamOp::Shl, [base, amount]) => shift(ctx, *base, *amount),
+        (ParamOp::BitAnd | ParamOp::BitOr | ParamOp::BitXor, _) => {
+            match boolean::shared_domain(ctx, operands) {
+                Some(_) if op == ParamOp::BitXor => boolean::xor(ctx, operands),
+                Some(domain) => Ok(boolean::lattice(ctx, op, domain, operands)),
+                None => opaque(ctx, op, operands),
+            }
+        }
+        _ => opaque(ctx, op, operands),
     }
 }
 
-fn node(ctx: &Context, ty: TypeHandle, op: ParamOp, operands: Vec<ParamKey>) -> ParamKey {
+/// The unfolded node `op` over `operands`.
+pub(super) fn node(
+    ctx: &Context,
+    ty: TypeHandle,
+    op: ParamOp,
+    operands: Vec<ParamKey>,
+) -> ParamKey {
     let node = PayloadNode::Op {
         op: PayloadOp(op),
         operands,
@@ -106,50 +175,14 @@ fn node(ctx: &Context, ty: TypeHandle, op: ParamOp, operands: Vec<ParamKey>) -> 
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
-fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
-    let node = PayloadNode::Constant(value);
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
-/// A type that holds no parameter, in `ctx`.
-fn closed_type(ctx: &Context, ty: &Ty) -> TypeHandle {
-    import_type(ctx, ty).expect("a closed scalar type has a Pliron type")
-}
-
-/// The domain of `key`'s type.
-fn domain_of(ctx: &Context, key: ParamKey) -> Option<IntDomain> {
-    int_domain(ctx, key.get(ctx).ty)
-}
-
-/// `ty` as a diagnostic spells it.
-fn spelled(ctx: &Context, ty: TypeHandle) -> String {
-    export_meta(ctx, &ExportContext::default(), ty)
-        .map_or_else(|_| ty.disp(ctx).to_string(), |meta| meta.to_string())
-}
-
 /// The type of a value of a machine domain.
-fn machine_type(ctx: &Context, domain: IntDomain) -> TypeHandle {
+pub(super) fn machine_type(ctx: &Context, domain: IntDomain) -> TypeHandle {
     closed_type(ctx, &domain.ty().unwrap_or_else(Ty::int))
-}
-
-/// The constant of the domain `domain` that `value` reduces to.
-fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> ParamKey {
-    let signed = || value.wrapping_signed(64).unwrap_or_default();
-    let payload = match domain {
-        IntDomain::Int | IntDomain::IntStorage => PayloadValue::Int(signed()),
-        IntDomain::Index => PayloadValue::Index(signed()),
-        IntDomain::UInt | IntDomain::UIntStorage => {
-            PayloadValue::UInt(value.wrapping_unsigned(64).unwrap_or_default())
-        }
-        IntDomain::Literal => PayloadValue::IntLiteral(value.to_string()),
-    };
-    let ty = domain.ty().unwrap_or_else(|| Ty::int_literal_of(value));
-    constant(ctx, closed_type(ctx, &ty), payload)
 }
 
 /// The integer domain `op`'s operands share, after converting literal
 /// constants to a machine operand's type; `None` outside the integers.
-fn arithmetic_domain(
+pub(super) fn arithmetic_domain(
     ctx: &Context,
     op: ParamOp,
     operands: &[ParamKey],
@@ -182,147 +215,11 @@ fn arithmetic_domain(
     Ok(Some(machine))
 }
 
-/// `+` and `*` over one integer domain: a sum of products with collected
-/// coefficients.
-fn ring(
-    ctx: &Context,
-    op: ParamOp,
-    operands: &[ParamKey],
-    zeros: ZeroTerms,
-) -> Result<Option<ParamKey>, ParamError> {
-    let Some(domain) = arithmetic_domain(ctx, op, operands)? else {
-        return Ok(None);
-    };
-    let polynomial = if op == ParamOp::Add {
-        Polynomial::sum(ctx, domain, operands, zeros)?
-    } else {
-        Polynomial::product(ctx, domain, operands, zeros)?
-    };
-    Ok(Some(polynomial_node(ctx, &polynomial)))
-}
-
-/// `a << k` with a constant in-range `k` is `a * 2**k`.
-fn shift(ctx: &Context, operands: &[ParamKey]) -> Result<Option<ParamKey>, ParamError> {
-    let [base, amount] = operands else {
-        return Ok(None);
-    };
-    let amount = amount
-        .get(ctx)
-        .node
-        .as_constant()
-        .and_then(scalar::integer_value)
-        .and_then(|amount| amount.to_i64())
-        .filter(|amount| (0..63).contains(amount));
-    match (domain_of(ctx, *base), amount) {
-        (Some(domain), Some(amount)) if base.get(ctx).node.as_constant().is_none() => {
-            let factor = integer(ctx, domain, &IntLiteral::from(1_i64 << amount));
-            ring(ctx, ParamOp::Mul, &[*base, factor], ZeroTerms::Drop)
-        }
-        _ => opaque(ctx, ParamOp::Shl, operands),
-    }
-}
-
-/// `a - b` over one integer domain, the sum `a + (-1) * b`.
-fn difference(ctx: &Context, operands: &[ParamKey]) -> Result<Option<ParamKey>, ParamError> {
-    let Some(domain) = arithmetic_domain(ctx, ParamOp::Add, operands)? else {
-        return Ok(None);
-    };
-    let [left, right] = operands else {
-        return Ok(None);
-    };
-    let minus_one = integer(ctx, domain, &IntLiteral::from(-1_i64));
-    ring(ctx, ParamOp::Mul, &[minus_one, *right], ZeroTerms::Drop)?.map_or(Ok(None), |negated| {
-        ring(ctx, ParamOp::Add, &[*left, negated], ZeroTerms::Drop)
-    })
-}
-
-/// A cast between `Int`'s `!kgen.scalar<index>` storage and `index` over
-/// the canonical polynomial: each coefficient is kept and each atom maps to
-/// its cast, a cast of the inverse cast being its operand. An `Int` operand
-/// casts its storage, and a symbolic `IntLiteral` one casts from the
-/// literal domain.
-fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
-    if let Some(cast) = ui8_cast(ctx, op, operand) {
-        return Ok(Some(cast));
-    }
-    let Some(held) = domain_of(ctx, operand) else {
-        return Ok(None);
-    };
-    let closed = operand.get(ctx).node.as_constant();
-    let (from, to, inverse) = if op == ParamOp::CastToBuiltin {
-        let from = if held == IntDomain::Literal && closed.is_none() {
-            IntDomain::Literal
-        } else {
-            IntDomain::IntStorage
-        };
-        (from, IntDomain::Index, ParamOp::CastFromBuiltin)
-    } else {
-        (
-            IntDomain::Index,
-            IntDomain::IntStorage,
-            ParamOp::CastToBuiltin,
-        )
-    };
-    let operand = match (closed, held) {
-        (Some(PayloadValue::IntLiteral(digits)), _) if from == IntDomain::IntStorage => {
-            let value =
-                int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))?;
-            integer(ctx, from, &value)
-        }
-        (_, IntDomain::Int) if from == IntDomain::IntStorage => extract(ctx, held, from, operand)?,
-        _ => operand,
-    };
-    if domain_of(ctx, operand) != Some(from) {
-        return Err(ParamError::TypeMismatch {
-            operation: op.name().to_string(),
-            expected: from.name(),
-            found: spelled(ctx, operand.get(ctx).ty),
-        });
-    }
-    let ty = machine_type(ctx, to);
-    map_polynomial(ctx, from, to, operand, |atom| {
-        cast_operand(ctx, inverse, atom)
-            .filter(|cast| domain_of(ctx, *cast) == Some(to))
-            .unwrap_or_else(|| node(ctx, ty, op, vec![atom]))
-    })
-    .map(Some)
-}
-
-/// A cast between a `UInt8`'s `!kgen.scalar<ui8>` storage and the MLIR
-/// builtin `ui8`: a constant retypes, and a cast of the inverse cast is its
-/// operand. `None` when `operand` is in neither domain of the pair.
-fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Option<ParamKey> {
-    let ui8 = closed_type(ctx, &Ty::ui8());
-    let storage = closed_type(ctx, &kgen_simd_ty(Dtype::UInt8, 1));
-    let payload = operand.get(ctx);
-    let (to, inverse) = match op {
-        ParamOp::CastToBuiltin if payload.ty == storage => (ui8, ParamOp::CastFromBuiltin),
-        ParamOp::CastFromBuiltin if payload.ty == ui8 => (storage, ParamOp::CastToBuiltin),
-        _ => return None,
-    };
-    if let Some(value) = payload.node.as_constant() {
-        return Some(constant(ctx, to, value.clone()));
-    }
-    Some(
-        cast_operand(ctx, inverse, operand)
-            .filter(|cast| cast.get(ctx).ty == to)
-            .unwrap_or_else(|| node(ctx, to, op, vec![operand])),
-    )
-}
-
-/// What `key` casts, when it is the cast `op`.
-fn cast_operand(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<ParamKey> {
-    match &key.get(ctx).node {
-        PayloadNode::Op { op: held, operands } if held.0 == op => operands.first().copied(),
-        _ => None,
-    }
-}
-
 /// `operand`, of the domain `from`, mapped term by term into `to`: each
 /// coefficient kept, each atom replaced by `image(atom)`. A cast or a
 /// scalar's `struct.extract` is a ring isomorphism, so the image of a
 /// canonical polynomial is canonical.
-fn map_polynomial(
+pub(super) fn map_polynomial(
     ctx: &Context,
     from: IntDomain,
     to: IntDomain,
@@ -340,41 +237,8 @@ fn map_polynomial(
     Ok(polynomial_node(ctx, &mapped))
 }
 
-/// A scalar's `_mlir_value` (`struct.extract`) over the canonical
-/// polynomial of `base`: each atom's storage is its field, and a scalar
-/// created from a storage gives that storage.
-fn extract(
-    ctx: &Context,
-    scalar: IntDomain,
-    storage: IntDomain,
-    base: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let ty = machine_type(ctx, storage);
-    map_polynomial(ctx, scalar, storage, base, |atom| {
-        created_from(ctx, atom)
-            .filter(|field| domain_of(ctx, *field) == Some(storage))
-            .unwrap_or_else(|| {
-                let node = PayloadNode::Field {
-                    base: atom,
-                    name: MLIR_VALUE_FIELD.to_string(),
-                };
-                Uniqued::new(ctx, ParamPayload { ty, node })
-            })
-    })
-}
-
-/// The storage a scalar's struct value was created from.
-fn created_from(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match &key.get(ctx).node {
-        PayloadNode::StructValue { fields, .. } => match fields.as_slice() {
-            [field] if field.name == MLIR_VALUE_FIELD => Some(field.value),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKey {
+/// The canonical node of `polynomial`.
+pub(super) fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKey {
     let domain = polynomial.domain;
     let mut terms = Vec::new();
     let mut last = None;
@@ -395,6 +259,175 @@ fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKey {
         return integer(ctx, domain, &IntLiteral::from(0_i64));
     }
     joined(ctx, domain, ParamOp::Add, terms)
+}
+
+fn arity(op: ParamOp, operands: &[ParamKey]) -> ParamError {
+    ParamError::Arity {
+        operation: op.name().to_string(),
+        found: operands.len(),
+    }
+}
+
+fn check_arity(op: ParamOp, operands: &[ParamKey]) -> Result<(), ParamError> {
+    if op.accepts_arity(operands.len()) {
+        Ok(())
+    } else {
+        Err(arity(op, operands))
+    }
+}
+
+/// The domain of `key`'s type.
+fn domain_of(ctx: &Context, key: ParamKey) -> Option<IntDomain> {
+    int_domain(ctx, key.get(ctx).ty)
+}
+
+/// The constant of the domain `domain` that `value` reduces to.
+fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> ParamKey {
+    let signed = || value.wrapping_signed(64).unwrap_or_default();
+    let payload = match domain {
+        IntDomain::Int | IntDomain::IntStorage => PayloadValue::Int(signed()),
+        IntDomain::Index => PayloadValue::Index(signed()),
+        IntDomain::UInt | IntDomain::UIntStorage => {
+            PayloadValue::UInt(value.wrapping_unsigned(64).unwrap_or_default())
+        }
+        IntDomain::Literal => PayloadValue::IntLiteral(value.to_string()),
+    };
+    let ty = domain.ty().unwrap_or_else(|| Ty::int_literal_of(value));
+    constant(ctx, closed_type(ctx, &ty), payload)
+}
+
+/// `+` and `*`: over one integer domain a sum of products with collected
+/// coefficients.
+fn ring(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[ParamKey],
+    zeros: ZeroTerms,
+) -> Result<ParamKey, ParamError> {
+    let Some(domain) = arithmetic_domain(ctx, op, operands)? else {
+        return opaque(ctx, op, operands);
+    };
+    let polynomial = if op == ParamOp::Add {
+        Polynomial::sum(ctx, domain, operands, zeros)?
+    } else {
+        Polynomial::product(ctx, domain, operands, zeros)?
+    };
+    Ok(polynomial_node(ctx, &polynomial))
+}
+
+/// `a << k` over an integer domain with a constant in-range `k` is
+/// `a * 2**k`.
+fn shift(ctx: &Context, base: ParamKey, amount: ParamKey) -> Result<ParamKey, ParamError> {
+    let bits = amount
+        .get(ctx)
+        .node
+        .as_constant()
+        .and_then(scalar::integer_value)
+        .and_then(|bits| bits.to_i64())
+        .filter(|bits| (0..63).contains(bits));
+    match (domain_of(ctx, base), bits) {
+        (Some(domain), Some(bits)) if base.get(ctx).node.as_constant().is_none() => {
+            let factor = integer(ctx, domain, &IntLiteral::from(1_i64 << bits));
+            ring(ctx, ParamOp::Mul, &[base, factor], ZeroTerms::Drop)
+        }
+        _ => opaque(ctx, ParamOp::Shl, &[base, amount]),
+    }
+}
+
+/// `a - b`: over one integer domain the sum `a + (-1) * b`.
+fn difference(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<ParamKey, ParamError> {
+    let Some(domain) = arithmetic_domain(ctx, ParamOp::Add, &[left, right])? else {
+        return opaque(ctx, ParamOp::Sub, &[left, right]);
+    };
+    let minus_one = integer(ctx, domain, &IntLiteral::from(-1_i64));
+    let negated = ring(ctx, ParamOp::Mul, &[minus_one, right], ZeroTerms::Drop)?;
+    ring(ctx, ParamOp::Add, &[left, negated], ZeroTerms::Drop)
+}
+
+/// A cast between a storage and the MLIR builtin type it holds.
+///
+/// Between `Int`'s `!kgen.scalar<index>` and `index` it maps the canonical
+/// polynomial: each coefficient is kept and each atom maps to its cast, a
+/// cast of the inverse cast being its operand. An `Int` operand casts its
+/// storage, and a symbolic `IntLiteral` one casts from the literal domain.
+/// [`boolean::cast`] and [`ui8_cast`] are the other pairs.
+fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, ParamError> {
+    if let Some(cast) = boolean::cast(ctx, op, operand)? {
+        return Ok(cast);
+    }
+    if let Some(cast) = ui8_cast(ctx, op, operand)? {
+        return Ok(cast);
+    }
+    let held = domain_of(ctx, operand);
+    let closed = operand.get(ctx).node.as_constant();
+    let (from, to, inverse) = if op == ParamOp::CastToBuiltin {
+        let from = if held == Some(IntDomain::Literal) && closed.is_none() {
+            IntDomain::Literal
+        } else {
+            IntDomain::IntStorage
+        };
+        (from, IntDomain::Index, ParamOp::CastFromBuiltin)
+    } else {
+        (
+            IntDomain::Index,
+            IntDomain::IntStorage,
+            ParamOp::CastToBuiltin,
+        )
+    };
+    let operand = match (closed, held) {
+        (Some(PayloadValue::IntLiteral(digits)), _) if from == IntDomain::IntStorage => {
+            let value =
+                int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))?;
+            integer(ctx, from, &value)
+        }
+        (_, Some(scalar @ IntDomain::Int)) if from == IntDomain::IntStorage => {
+            extract(ctx, scalar, operand)?
+        }
+        _ => operand,
+    };
+    if domain_of(ctx, operand) != Some(from) {
+        return Err(ParamError::TypeMismatch {
+            operation: op.name().to_string(),
+            expected: from.name(),
+            found: spelled(ctx, operand.get(ctx).ty),
+        });
+    }
+    let ty = machine_type(ctx, to);
+    map_polynomial(ctx, from, to, operand, |atom| {
+        cast_operand(ctx, inverse, atom)
+            .filter(|cast| domain_of(ctx, *cast) == Some(to))
+            .unwrap_or_else(|| node(ctx, ty, op, vec![atom]))
+    })
+}
+
+/// A cast between a `UInt8`'s `!kgen.scalar<ui8>` storage and the MLIR
+/// builtin `ui8`: a constant retypes, and a cast of the inverse cast is its
+/// operand. `None` when `operand` is in neither domain of the pair.
+fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
+    let ui8 = closed_type(ctx, &Ty::ui8());
+    let storage = closed_type(ctx, &kgen_simd_ty(Dtype::UInt8, 1));
+    let payload = operand.get(ctx);
+    let (to, inverse) = match op {
+        ParamOp::CastToBuiltin if payload.ty == storage => (ui8, ParamOp::CastFromBuiltin),
+        ParamOp::CastFromBuiltin if payload.ty == ui8 => (storage, ParamOp::CastToBuiltin),
+        _ => return Ok(None),
+    };
+    if let Some(value) = payload.node.as_constant() {
+        return typed_constant(ctx, value.clone(), to).map(Some);
+    }
+    Ok(Some(
+        cast_operand(ctx, inverse, operand)
+            .filter(|cast| cast.get(ctx).ty == to)
+            .unwrap_or_else(|| node(ctx, to, op, vec![operand])),
+    ))
+}
+
+/// What `key` casts, when it is the cast `op`.
+fn cast_operand(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<ParamKey> {
+    match &key.get(ctx).node {
+        PayloadNode::Op { op: held, operands } if held.0 == op => operands.first().copied(),
+        _ => None,
+    }
 }
 
 /// `op` over the canonical `operands` of `domain`, or the one operand
@@ -503,93 +536,89 @@ fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
     if let (Some(left), Some(right)) = (
         left.get(ctx).node.as_constant(),
         right.get(ctx).node.as_constant(),
-    ) && let Ok(value) = scalar::fold_infix(infix, left, right)
-        && type_of(ctx, &value) == Some(ty)
+    ) && let Ok(value) = scalar::fold_infix(ctx, infix, left, right)
+        && type_of(ctx, &value).is_ok_and(|held| held == ty)
     {
         return Ok(constant(ctx, ty, value));
     }
     Ok(node(ctx, ty, op, operands.to_vec()))
 }
 
-/// An integer operator with no algebra: folded when every operand is
-/// constant and the fold succeeds, and otherwise the node. A closed operator
-/// whose fold fails (a division by zero) stays a node too, so an untaken
-/// branch retains it unevaluated.
-fn opaque(
-    ctx: &Context,
-    op: ParamOp,
-    operands: &[ParamKey],
-) -> Result<Option<ParamKey>, ParamError> {
-    let Some(ty) = result_type(ctx, op, operands)? else {
-        return Ok(None);
-    };
+/// An operator with no algebra: folded when every operand is constant and
+/// the fold succeeds, and otherwise the node. A closed operator whose fold
+/// fails (a division by zero) stays a node too, so an untaken branch retains
+/// it unevaluated.
+fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
+    let ty = result_type(ctx, op, operands)?;
+    // A literal beside a `SIMD` operand converts as the dunder's
+    // `rhs: Self` converts it.
+    let operands = operands
+        .iter()
+        .map(|operand| literal_at(ctx, *operand, ty))
+        .collect::<Vec<_>>();
     if let Some(constants) = operands
         .iter()
         .map(|operand| operand.get(ctx).node.as_constant())
         .collect::<Option<Vec<_>>>()
-        && let Ok(value) = fold(op, &constants)
-        && let Some(held) = type_of(ctx, &value)
+        && let Ok(value) = fold(ctx, op, &constants)
     {
         // A `pop` op over `!kgen.simd` storage yields that storage.
-        let ty = if isa::<SimdType>(ctx, ty) { ty } else { held };
-        return Ok(Some(constant(ctx, ty, value)));
+        return if storage(ctx, ty).is_some() {
+            typed_constant(ctx, value, ty)
+        } else {
+            constant_of(ctx, value)
+        };
     }
-    Ok(Some(node(ctx, ty, op, operands.to_vec())))
+    Ok(node(ctx, ty, op, operands))
 }
 
-/// The type of an operator with no algebra over these integers, `None` when
-/// one of them is no integer.
+/// The type of an operator with no algebra: its operands' one type, a
+/// numeric literal constant beside a machine operand taking the machine
+/// type.
 fn result_type(
     ctx: &Context,
     op: ParamOp,
     operands: &[ParamKey],
-) -> Result<Option<TypeHandle>, ParamError> {
-    let Some(domains) = operands
-        .iter()
-        .map(|operand| domain_of(ctx, *operand))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
+) -> Result<TypeHandle, ParamError> {
+    let Some(first) = operands.first().map(|operand| operand.get(ctx).ty) else {
+        return Err(arity(op, operands));
     };
-    let types = operands
-        .iter()
-        .map(|operand| operand.get(ctx).ty)
-        .collect::<Vec<_>>();
     let mismatch = |expected: String, found: TypeHandle| ParamError::TypeMismatch {
         operation: op.name().to_string(),
         expected,
         found: spelled(ctx, found),
     };
-    let stored = matches!(domains[0], IntDomain::IntStorage | IntDomain::UIntStorage);
-    if stored && !op.is_lane_arithmetic() {
-        return Err(mismatch(
-            "a scalar compile-time value".to_string(),
-            types[0],
-        ));
+    let stored = op.is_lane_arithmetic() && storage(ctx, first).is_some();
+    if !stored && !is_scalar(ctx, first) {
+        return Err(mismatch("a scalar compile-time value".to_string(), first));
     }
-    // A literal constant beside a machine operand takes the machine type.
-    let machine = types
+    let literal = |ty: TypeHandle| is_numeric_literal(ctx, ty);
+    let machine = operands
         .iter()
-        .zip(&domains)
-        .find(|(_, domain)| **domain != IntDomain::Literal)
-        .map_or(types[0], |(ty, _)| *ty);
-    for ((operand, ty), domain) in operands.iter().zip(&types).zip(&domains) {
-        let converts =
-            *domain == IntDomain::Literal && operand.get(ctx).node.as_constant().is_some();
-        if !converts && !order::same_type(ctx, *ty, machine) {
-            return Err(mismatch(spelled(ctx, types[0]), *ty));
+        .map(|operand| operand.get(ctx).ty)
+        .find(|ty| !literal(*ty))
+        .unwrap_or(first);
+    for operand in operands {
+        let payload = operand.get(ctx);
+        let converts = payload.node.as_constant().is_some() && literal(payload.ty);
+        if !converts && !order::same_type(ctx, payload.ty, machine) {
+            return Err(mismatch(spelled(ctx, first), payload.ty));
         }
     }
-    Ok(Some(machine))
+    Ok(machine)
 }
 
-/// Fold `op` over constant integers, left to right.
-fn fold(op: ParamOp, operands: &[&PayloadValue]) -> Result<PayloadValue, ParamError> {
+/// Fold `op` over constants, left to right.
+fn fold(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[&PayloadValue],
+) -> Result<PayloadValue, ParamError> {
     match (op, op.infix(), operands) {
         (ParamOp::Neg, _, [operand]) => scalar::fold_neg(operand),
         (_, Some(infix), [first, rest @ ..]) if !rest.is_empty() => {
             rest.iter().try_fold((*first).clone(), |left, right| {
-                scalar::fold_infix(infix, &left, right)
+                scalar::fold_infix(ctx, infix, &left, right)
             })
         }
         _ => Err(ParamError::Arity {
@@ -597,23 +626,4 @@ fn fold(op: ParamOp, operands: &[&PayloadValue]) -> Result<PayloadValue, ParamEr
             found: operands.len(),
         }),
     }
-}
-
-/// The type of a value [`scalar`] folds to, `None` for any other.
-fn type_of(ctx: &Context, value: &PayloadValue) -> Option<TypeHandle> {
-    Some(match value {
-        PayloadValue::PopIntLiteral(_) => IntLiteralType::get(ctx).into(),
-        PayloadValue::PopFloatLiteral(_) => FloatLiteralType::get(ctx).into(),
-        PayloadValue::Int(_) => closed_type(ctx, &Ty::int()),
-        PayloadValue::UInt(_) => closed_type(ctx, &Ty::uint()),
-        PayloadValue::Index(_) => closed_type(ctx, &Ty::index()),
-        PayloadValue::Bool(_) => closed_type(ctx, &Ty::bool()),
-        PayloadValue::IntLiteral(digits) => {
-            closed_type(ctx, &Ty::int_literal_of(&int_literal(digits).ok()?))
-        }
-        PayloadValue::FloatLiteral(text) => {
-            closed_type(ctx, &Ty::float_literal_of(&float_literal(text).ok()?))
-        }
-        _ => return None,
-    })
 }

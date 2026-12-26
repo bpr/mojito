@@ -1,0 +1,295 @@
+//! What a fold asks of the type of a parameter, over type handles.
+//!
+//! [`mojito_types::types`] answers the same questions of a `Ty`, and
+//! [`MetaTy`](mojito_types::param_expr::MetaTy) of a meta-type.
+
+use pliron::builtin::types::IntegerType;
+use pliron::context::Context;
+use pliron::printable::Printable;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
+use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
+use mojito_types::types::Ty;
+
+use super::value::PayloadValue;
+use super::{ParamKey, export_meta};
+use crate::kgen::types::{
+    DTypeType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot, SimdType, SimdWidthSlot,
+    StringType, TypeType,
+};
+use crate::lit::types::{MetaType, StructType, TraitType};
+use crate::mojito::{
+    IndexType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
+};
+use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
+
+/// The kinds of literal whose type carries its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiteralKind {
+    String,
+    Int,
+    Float,
+}
+
+/// A type that holds no parameter, in `ctx`.
+///
+/// # Panics
+///
+/// When `ty` has no Pliron type, which every type a fold names has.
+pub fn closed_type(ctx: &Context, ty: &Ty) -> TypeHandle {
+    import_type(ctx, ty).expect("a closed type of the folds has a Pliron type")
+}
+
+/// `ty` as a diagnostic spells it.
+pub fn spelled(ctx: &Context, ty: TypeHandle) -> String {
+    export_meta(ctx, &ExportContext::default(), ty)
+        .map_or_else(|_| ty.disp(ctx).to_string(), |meta| meta.to_string())
+}
+
+/// The integer domain of a value of the type `ty`, as [`IntDomain::of`]
+/// reads it off a meta-type.
+pub fn int_domain(ctx: &Context, ty: TypeHandle) -> Option<IntDomain> {
+    if isa::<IndexType>(ctx, ty) {
+        return Some(IntDomain::Index);
+    }
+    if let Some(storage) = storage(ctx, ty) {
+        return match known(ctx, &storage)? {
+            (Dtype::Int, 1) => Some(IntDomain::IntStorage),
+            (Dtype::UInt, 1) => Some(IntDomain::UIntStorage),
+            _ => None,
+        };
+    }
+    if let Some(vector) = vector(ctx, ty) {
+        return match known(ctx, &vector)? {
+            (Dtype::Int, 1) => Some(IntDomain::Int),
+            (Dtype::UInt, 1) => Some(IntDomain::UInt),
+            _ => None,
+        };
+    }
+    int_literal_slot(ctx, ty).map(|_| IntDomain::Literal)
+}
+
+/// The `Bool` domain of a value of the type `ty`, as [`BoolDomain::of`]
+/// reads it off a meta-type.
+pub fn bool_domain(ctx: &Context, ty: TypeHandle) -> Option<BoolDomain> {
+    if is_struct(ctx, ty, LangItem::Bool) {
+        return Some(BoolDomain::Bool);
+    }
+    let storage = storage(ctx, ty)?;
+    (known(ctx, &storage)? == (Dtype::Bool, 1)).then_some(BoolDomain::Storage)
+}
+
+/// The `value` argument of a `StringLiteral[value]`, `IntLiteral[value]`,
+/// or `FloatLiteral[value]` application, a known literal or an expression
+/// of its `!kgen.string` or `!pop` type.
+pub fn literal_slot(ctx: &Context, ty: TypeHandle) -> Option<(LiteralKind, ParamKey)> {
+    let applied = dyn_cast::<StructType>(ctx, ty)?;
+    let [PayloadTyArg::Val(slot)] = applied.args.as_slice() else {
+        return None;
+    };
+    let kind = [
+        (LangItem::StringLiteral, LiteralKind::String),
+        (LangItem::IntLiteral, LiteralKind::Int),
+        (LangItem::FloatLiteral, LiteralKind::Float),
+    ]
+    .into_iter()
+    .find_map(|(item, kind)| (applied.symbol == item.linked()).then_some(kind))?;
+    let payload = slot.get(ctx);
+    let literal = match (kind, payload.node.as_constant()) {
+        (LiteralKind::String, Some(value)) => matches!(value, PayloadValue::KgenString(_)),
+        (LiteralKind::Int, Some(value)) => matches!(value, PayloadValue::PopIntLiteral(_)),
+        (LiteralKind::Float, Some(value)) => matches!(value, PayloadValue::PopFloatLiteral(_)),
+        (LiteralKind::String, None) => isa::<StringType>(ctx, payload.ty),
+        (LiteralKind::Int, None) => isa::<IntLiteralType>(ctx, payload.ty),
+        (LiteralKind::Float, None) => isa::<FloatLiteralType>(ctx, payload.ty),
+    };
+    literal.then_some((kind, *slot))
+}
+
+/// The `value` argument of an `IntLiteral[value]` application.
+pub fn int_literal_slot(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
+    match literal_slot(ctx, ty)? {
+        (LiteralKind::Int, slot) => Some(slot),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is a numeric literal's type.
+pub fn is_numeric_literal(ctx: &Context, ty: TypeHandle) -> bool {
+    matches!(
+        literal_slot(ctx, ty),
+        Some((LiteralKind::Int | LiteralKind::Float, _))
+    )
+}
+
+/// The `!kgen.simd` storage `ty` is. A pointer's, of the `address` dtype,
+/// is none: no operator reads its lanes.
+pub fn storage(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
+    dyn_cast::<SimdType>(ctx, ty)
+        .filter(|storage| storage.dtype != SimdDtypeSlot::Address)
+        .map(|storage| storage.clone())
+}
+
+/// The storage of the `SIMD[dtype, length]` type `ty`, its `_mlir_value`'s
+/// type.
+pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
+    let applied = dyn_cast::<StructType>(ctx, ty)?;
+    if applied.symbol != LangItem::Simd.linked() {
+        return None;
+    }
+    let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = applied.args.as_slice() else {
+        return None;
+    };
+    let width = match length.get(ctx).node.as_constant() {
+        Some(length) => SimdWidthSlot::Known(length_value(length)?),
+        None => SimdWidthSlot::Expr(*length),
+    };
+    let payload = dtype.get(ctx);
+    let dtype = match payload.node.as_constant() {
+        Some(value) => SimdDtypeSlot::Known(crate::types::PayloadDtype(dtype_value(value)?)),
+        None if is_struct(ctx, payload.ty, LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
+        None => return None,
+    };
+    Some(SimdType { width, dtype })
+}
+
+/// The dtype and lane count of a vector whose slots are both known.
+pub fn known(ctx: &Context, vector: &SimdType) -> Option<(Dtype, i64)> {
+    known_dtype(ctx, vector).zip(known_width(ctx, vector))
+}
+
+/// The dtype of a vector, when it is known.
+pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
+    match &vector.dtype {
+        SimdDtypeSlot::Known(dtype) => Some(dtype.0),
+        SimdDtypeSlot::Address => None,
+        SimdDtypeSlot::Expr(key) => key.get(ctx).node.as_constant().and_then(dtype_value),
+    }
+}
+
+/// The dtype a closed `DType` value is.
+pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
+    match struct_field(value, LangItem::DType)? {
+        PayloadValue::Dtype(dtype) => Some(dtype.0),
+        _ => None,
+    }
+}
+
+/// The dtype of a vector or storage in `ty`, itself or nested, that no lane
+/// exists for ([`Dtype::has_lane`]).
+pub fn laneless_dtype(ctx: &Context, ty: TypeHandle) -> Option<Dtype> {
+    match storage(ctx, ty) {
+        Some(storage) => known_dtype(ctx, &storage).filter(|dtype| !dtype.has_lane()),
+        None => export_type(ctx, &ExportContext::default(), ty)
+            .ok()
+            .and_then(|ty| mojito_types::types::laneless_simd_dtype(&ty)),
+    }
+}
+
+/// Whether a value of the type `ty` is a type: `ty` is `!kgen.type`, a
+/// trait, or a parameter that is one.
+pub fn is_type(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<TypeType>(ctx, ty) || is_trait(ctx, ty)
+}
+
+/// The type of a value `ty` types: `!kgen.type` for a trait, whose values
+/// are types, and `ty` for any other type, as
+/// [`MetaTy::value`](mojito_types::param_expr::MetaTy::value) spells it.
+pub fn value_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    if is_trait(ctx, ty) {
+        TypeType::get(ctx).into()
+    } else {
+        ty
+    }
+}
+
+/// Whether two values of the types `left` and `right` are of one kind: one
+/// type, whatever trait types a type value.
+pub fn same_kind(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    left == right || super::order::same_type(ctx, erased(ctx, left), erased(ctx, right))
+}
+
+/// `ty` with every trait that types a type value as `!kgen.type`, through
+/// the lists and the compile-time aggregates it holds.
+pub fn erased(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    let each = |held: &[TypeHandle]| held.iter().map(|ty| erased(ctx, *ty)).collect::<Vec<_>>();
+    if is_trait(ctx, ty) {
+        TypeType::get(ctx).into()
+    } else if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
+        ParamListType::get(ctx, erased(ctx, list.0)).into()
+    } else if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
+        MetaTupleType::get(ctx, each(&held.0)).into()
+    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
+        MetaListType::get(ctx, each(&held.0)).into()
+    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
+        MetaSetType::get(ctx, each(&held.0)).into()
+    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
+        let entries = held.0.iter().map(|entry| MetaDictEntry {
+            key: erased(ctx, entry.key),
+            value: erased(ctx, entry.value),
+        });
+        MetaDictType::get(ctx, entries.collect()).into()
+    } else {
+        ty
+    }
+}
+
+/// Whether an operator with no algebra takes a value of the type `ty`.
+pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<IndexType>(ctx, ty)
+        || isa::<IntegerType>(ctx, ty)
+        || isa::<DTypeType>(ctx, ty)
+        || is_struct(ctx, ty, LangItem::DType)
+        || is_struct(ctx, ty, LangItem::Bool)
+        || vector(ctx, ty).is_some()
+        || literal_slot(ctx, ty).is_some()
+}
+
+/// Whether `ty` is the struct `item` applied to nothing.
+fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
+    dyn_cast::<StructType>(ctx, ty)
+        .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
+}
+
+/// Whether `ty` is a trait composition, or a parameter whose value is one.
+fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
+    if isa::<TraitType>(ctx, ty) {
+        return true;
+    }
+    let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) else {
+        return false;
+    };
+    let ParamTypeBody::Expr(key) = &parameter.0 else {
+        return false;
+    };
+    dyn_cast::<MetaType>(ctx, key.get(ctx).ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
+}
+
+fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
+    match &vector.width {
+        SimdWidthSlot::Known(width) => Some(*width),
+        SimdWidthSlot::Expr(key) => key.get(ctx).node.as_constant().and_then(length_value),
+    }
+}
+
+/// The lane count a closed `SIMDLength` value is.
+fn length_value(value: &PayloadValue) -> Option<i64> {
+    match struct_field(value, LangItem::SimdLength)? {
+        PayloadValue::Index(lanes) => Some(*lanes),
+        _ => None,
+    }
+}
+
+/// The value of the one field of a closed `item` struct value.
+fn struct_field(value: &PayloadValue, item: LangItem) -> Option<&PayloadValue> {
+    match value {
+        PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
+            [field] => Some(&field.value),
+            _ => None,
+        },
+        _ => None,
+    }
+}

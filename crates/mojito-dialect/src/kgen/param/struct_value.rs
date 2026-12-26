@@ -1,0 +1,303 @@
+//! The canonicalizing constructors of a struct's field and of a struct
+//! value, upstream's `StructExtractAttr::get` and the fold of
+//! `StructCreateOp`.
+//!
+//! `mojito_types::param_expr::ParamContext::field` and `struct_value` are
+//! the check's copies, and a change to one goes in both.
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+
+use mojito_types::ct::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
+use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
+use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
+
+use super::boolean::image;
+use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
+use super::operator::{arithmetic, machine_type, map_polynomial};
+use super::polynomial::{Polynomial, ZeroTerms};
+use super::value::{PayloadValue, constant_of, spelled_value, typed_constant};
+use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, export_key, order};
+use crate::types::ExportContext;
+
+/// The field `name` of the struct value `base`, of the declared type `ty`.
+///
+/// A constant base folds to its field, and a struct value to the field it
+/// was built with. A literal's `value` is its type's `value` parameter. The
+/// `_mlir_value` of a `Bool`, an `Int`, or a `UInt` maps its operators to
+/// the storages.
+pub fn field(
+    ctx: &Context,
+    base: ParamKey,
+    name: &str,
+    ty: TypeHandle,
+) -> Result<ParamKey, ParamError> {
+    let payload = base.get(ctx);
+    let storage = name == MLIR_VALUE_FIELD;
+    if name == LITERAL_VALUE_MEMBER
+        && let Some((_, slot)) = literal_slot(ctx, payload.ty)
+    {
+        return Ok(slot);
+    }
+    if storage && bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool) {
+        return image(ctx, BoolDomain::Bool, base, None);
+    }
+    let missing = |owner: String| ParamError::TypeMismatch {
+        operation: format!("field `{name}`"),
+        expected: format!("a field of `{owner}`"),
+        found: name.to_string(),
+    };
+    match payload.node.as_constant() {
+        // A constant `SIMD`'s storage is that constant at the storage type,
+        // an `Int`'s, a `UInt`'s, and a `Float64`'s among them.
+        Some(
+            value @ (PayloadValue::Simd { .. }
+            | PayloadValue::Int(_)
+            | PayloadValue::UInt(_)
+            | PayloadValue::Float(_)),
+        ) if storage => return typed_constant(ctx, value.clone(), ty),
+        Some(PayloadValue::Struct {
+            name: owner,
+            fields,
+        }) => {
+            return fields
+                .iter()
+                .find(|field| field.name == name)
+                .ok_or_else(|| missing(owner.clone()))
+                .and_then(|field| constant_of(ctx, field.value.clone()));
+        }
+        Some(value) => {
+            return Err(ParamError::TypeMismatch {
+                operation: format!("field `{name}`"),
+                expected: "a struct value".to_string(),
+                found: spelled_value(ctx, value),
+            });
+        }
+        None => {}
+    }
+    if storage
+        && let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, payload.ty)
+    {
+        return extract(ctx, scalar, base);
+    }
+    if let PayloadNode::StructValue { fields, spelling } = &payload.node {
+        return fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| field.value)
+            .ok_or_else(|| {
+                missing(
+                    export_key(ctx, &ExportContext::default(), *spelling)
+                        .map_or_else(|_| spelled(ctx, payload.ty), |expr| expr.to_string()),
+                )
+            });
+    }
+    Ok(read(ctx, ty, base, name))
+}
+
+/// The struct value `spelling` folds to, an application of an
+/// `@always_inline("builtin")` `__init__`: `fields` in declaration order,
+/// typed as the construction is.
+///
+/// A construction from a value's own fields, in order, is that value. A
+/// scalar created from its storage maps the storage's operators back to the
+/// scalars. A `SIMD` created from a constant storage is that constant, and
+/// one created from a lane-wise operator over storages is the operator over
+/// the vectors owning them. Any other construction is kept.
+pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) -> ParamKey {
+    let ty = spelling.get(ctx).ty;
+    one_field(fields)
+        .and_then(|storage| created(ctx, storage, spelling))
+        .or_else(|| {
+            own_fields_base(ctx, fields).filter(|base| order::same_type(ctx, base.get(ctx).ty, ty))
+        })
+        .or_else(|| match literal_slot(ctx, ty) {
+            // A field-less value of a string literal of known text is that
+            // text: its type carries everything its value holds.
+            Some((LiteralKind::String, slot)) if fields.is_empty() => {
+                match slot.get(ctx).node.as_constant() {
+                    Some(PayloadValue::KgenString(text)) => {
+                        constant_of(ctx, PayloadValue::Str(text.clone())).ok()
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| construction(ctx, ty, fields.to_vec(), spelling))
+}
+
+/// The `Int` or `UInt` of the domain `scalar` created from `storage` over
+/// its canonical polynomial: each atom that is a scalar's field is that
+/// scalar, and any other the struct value of it.
+///
+/// A created atom is spelled `spelling` when it is the whole storage, and
+/// otherwise the application of [`SCALAR_FROM_STORAGE_FUNCTION`] to it.
+pub fn create(
+    ctx: &Context,
+    scalar: IntDomain,
+    storage: ParamKey,
+    spelling: Option<ParamKey>,
+) -> Result<ParamKey, ParamError> {
+    let domain = scalar.storage().ok_or_else(|| ParamError::TypeMismatch {
+        operation: "struct value".to_string(),
+        expected: "an `Int` or a `UInt`".to_string(),
+        found: scalar.name(),
+    })?;
+    let ty = machine_type(ctx, scalar);
+    let spelling = spelling.filter(|_| {
+        Polynomial::of(ctx, domain, storage, ZeroTerms::Drop)
+            .ok()
+            .and_then(|polynomial| polynomial.as_atom())
+            .is_some_and(|atom| order::same(ctx, atom, storage))
+    });
+    map_polynomial(ctx, domain, scalar, storage, |atom| {
+        match &atom.get(ctx).node {
+            PayloadNode::Field { base, name }
+                if name == MLIR_VALUE_FIELD
+                    && int_domain(ctx, base.get(ctx).ty) == Some(scalar) =>
+            {
+                *base
+            }
+            _ => {
+                let spelling = spelling
+                    .unwrap_or_else(|| apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![atom], ty));
+                creation(ctx, ty, atom, spelling)
+            }
+        }
+    })
+}
+
+/// The `_mlir_value` of `base`, of the scalar domain `scalar`, over its
+/// canonical polynomial: each atom's storage is its field, and a scalar
+/// created from a storage gives that storage.
+pub fn extract(ctx: &Context, scalar: IntDomain, base: ParamKey) -> Result<ParamKey, ParamError> {
+    let storage = scalar.storage().ok_or_else(|| ParamError::TypeMismatch {
+        operation: format!("field `{MLIR_VALUE_FIELD}`"),
+        expected: "an `Int` or a `UInt`".to_string(),
+        found: spelled(ctx, base.get(ctx).ty),
+    })?;
+    let ty = machine_type(ctx, storage);
+    map_polynomial(ctx, scalar, storage, base, |atom| {
+        match &atom.get(ctx).node {
+            PayloadNode::StructValue { fields, .. } => one_field(fields),
+            _ => None,
+        }
+        .filter(|field| int_domain(ctx, field.get(ctx).ty) == Some(storage))
+        .unwrap_or_else(|| read(ctx, ty, atom, MLIR_VALUE_FIELD))
+    })
+}
+
+/// The value whose `_mlir_value` `storage` is: the base of a field read, the
+/// value a closed storage holds, or the `Int` or `UInt` created from an
+/// integer storage. `None` for any other storage.
+pub fn storage_owner(ctx: &Context, storage: ParamKey) -> Option<ParamKey> {
+    let payload = storage.get(ctx);
+    match &payload.node {
+        PayloadNode::Field { base, name } if name == MLIR_VALUE_FIELD => Some(*base),
+        PayloadNode::Constant(value) => constant_of(ctx, value.clone()).ok(),
+        _ => match int_domain(ctx, payload.ty)? {
+            IntDomain::IntStorage => create(ctx, IntDomain::Int, storage, None).ok(),
+            IntDomain::UIntStorage => create(ctx, IntDomain::UInt, storage, None).ok(),
+            _ => None,
+        },
+    }
+}
+
+/// The value of a lone `_mlir_value` field.
+pub fn one_field(fields: &[PayloadField]) -> Option<ParamKey> {
+    match fields {
+        [field] if field.name == MLIR_VALUE_FIELD => Some(field.value),
+        _ => None,
+    }
+}
+
+/// The unfolded read of the field `name` of `base`.
+pub fn read(ctx: &Context, ty: TypeHandle, base: ParamKey, name: &str) -> ParamKey {
+    let node = PayloadNode::Field {
+        base,
+        name: name.to_string(),
+    };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The unfolded value of the type `ty` whose `_mlir_value` is `storage`.
+pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: ParamKey) -> ParamKey {
+    let field = PayloadField {
+        name: MLIR_VALUE_FIELD.to_string(),
+        value: storage,
+    };
+    construction(ctx, ty, vec![field], spelling)
+}
+
+/// The compile-time application of `function` to `args`, which nothing
+/// folds.
+pub fn apply(ctx: &Context, function: &str, args: Vec<ParamKey>, ty: TypeHandle) -> ParamKey {
+    let node = PayloadNode::Apply {
+        function: function.to_string(),
+        args,
+    };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+fn construction(
+    ctx: &Context,
+    ty: TypeHandle,
+    fields: Vec<PayloadField>,
+    spelling: ParamKey,
+) -> ParamKey {
+    let node = PayloadNode::StructValue { fields, spelling };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// What a `Bool` or a `SIMD` created from its storage folds to, `None` for
+/// any other construction and for one that stays a struct value.
+fn created(ctx: &Context, storage: ParamKey, spelling: ParamKey) -> Option<ParamKey> {
+    let ty = spelling.get(ctx).ty;
+    let payload = storage.get(ctx);
+    if bool_domain(ctx, ty) == Some(BoolDomain::Bool)
+        && bool_domain(ctx, payload.ty) == Some(BoolDomain::Storage)
+    {
+        return image(ctx, BoolDomain::Storage, storage, Some(spelling)).ok();
+    }
+    if let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, ty)
+        && int_domain(ctx, payload.ty) == scalar.storage()
+        && let Ok(created) = create(ctx, scalar, storage, Some(spelling))
+    {
+        return Some(created);
+    }
+    vector(ctx, ty)?;
+    match &payload.node {
+        PayloadNode::Op { op, operands } => lane_operator(ctx, op.0, operands)
+            .filter(|vector| order::same_type(ctx, vector.get(ctx).ty, ty)),
+        PayloadNode::Constant(value) => constant_of(ctx, value.clone()).ok(),
+        _ => None,
+    }
+}
+
+/// The lane-wise operator `op` over the vectors owning the storages
+/// `operands`.
+fn lane_operator(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<ParamKey> {
+    if !op.is_lane_arithmetic() {
+        return None;
+    }
+    let owners = operands
+        .iter()
+        .map(|operand| storage_owner(ctx, *operand))
+        .collect::<Option<Vec<_>>>()?;
+    arithmetic(ctx, op, &owners).ok()
+}
+
+/// The one value every field of a construction reads its own field of, in
+/// order: the construction is that value.
+fn own_fields_base(ctx: &Context, fields: &[PayloadField]) -> Option<ParamKey> {
+    let mut bases = fields.iter().map(|field| match &field.value.get(ctx).node {
+        PayloadNode::Field { base, name } if *name == field.name => Some(*base),
+        _ => None,
+    });
+    let first = bases.next()??;
+    bases
+        .all(|base| base.is_some_and(|base| order::same(ctx, base, first)))
+        .then_some(first)
+}

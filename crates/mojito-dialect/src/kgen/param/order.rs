@@ -17,6 +17,7 @@ use pliron::r#type::TypeHandle;
 use mojito_types::param_expr::order::{
     self, Order, form, integer, list, number, optional, text, typed,
 };
+use mojito_types::types::struct_template;
 
 use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
@@ -55,7 +56,7 @@ pub fn compare(ctx: &Context, left: ParamKey, right: ParamKey) -> Ordering {
         }
         _ => Ordering::Equal,
     });
-    quick.then_with(|| order::compare(&KeyOrder(ctx), &Node::Param(left), &Node::Param(right)))
+    quick.then_with(|| order::compare(&KeyOrder::new(ctx), &Node::Param(left), &Node::Param(right)))
 }
 
 /// Whether two keys name one parameter.
@@ -65,7 +66,18 @@ pub fn same(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
 
 /// Whether two handles are one type, as two parameters of them compare.
 pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
-    order::compare(&KeyOrder(ctx), &Node::Type(left), &Node::Type(right)).is_eq()
+    order::compare(&KeyOrder::new(ctx), &Node::Type(left), &Node::Type(right)).is_eq()
+}
+
+/// Whether two handles are one type as a type comparison (`T == Int`)
+/// decides it, a struct's backend instance (`Box$mono$…`) being the struct
+/// it instantiates.
+pub fn same_template(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    let templates = KeyOrder {
+        ctx,
+        templates: true,
+    };
+    order::compare(&templates, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
 /// Both operands of a commutative operator, in canonical order.
@@ -78,7 +90,20 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 }
 
 /// The order over the keys and the type handles of one context.
-struct KeyOrder<'c>(&'c Context);
+struct KeyOrder<'c> {
+    ctx: &'c Context,
+    /// Whether a struct is named by the template it instantiates.
+    templates: bool,
+}
+
+impl<'c> KeyOrder<'c> {
+    const fn new(ctx: &'c Context) -> Self {
+        Self {
+            ctx,
+            templates: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Node {
@@ -101,8 +126,8 @@ impl Order for KeyOrder<'_> {
 
     fn open(&self, node: &Node) -> Part {
         match node {
-            Node::Param(key) => key_term(self.0, *key),
-            Node::Type(handle) => type_term(self.0, *handle),
+            Node::Param(key) => key_term(self.ctx, *key),
+            Node::Type(handle) => type_term(self.ctx, *handle, self.templates),
         }
     }
 }
@@ -390,12 +415,18 @@ fn arguments_term(ctx: &Context, arguments: &[PayloadTyArg]) -> Part {
     })
 }
 
-/// A type: its Pliron type's name, then the parts it holds.
-fn type_term(ctx: &Context, handle: TypeHandle) -> Part {
+/// A type: its Pliron type's name, then the parts it holds. A struct is
+/// named by its template where `templates` asks it.
+fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
     let name = handle.deref(ctx).get_type_id().to_string();
     let name = name.as_str();
     if let Some(held) = dyn_cast::<lit::StructType>(ctx, handle) {
-        typed(name, [text(&held.symbol), arguments_term(ctx, &held.args)])
+        let symbol = if templates {
+            struct_template(&held.symbol)
+        } else {
+            &held.symbol
+        };
+        typed(name, [text(symbol), arguments_term(ctx, &held.args)])
     } else if let Some(held) = dyn_cast::<kgen::SimdType>(ctx, handle) {
         typed(
             name,

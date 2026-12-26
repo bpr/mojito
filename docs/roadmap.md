@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3710**.
+Next free ID: **R3712**.
 
 ## Ordered Work
 
@@ -1323,33 +1323,12 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3706 A `Bool`, comparison, or `SIMD` operator folds only as a
-  `ParamExpr`**
-
-  Slice W6.5a of `docs/pliron-backend-pivot-plan.md`. The integer operators
-  fold on the attribute since R3542, in `kgen::param::operator`, whose `get`
-  and `rebuild` answer `None` for these.
-  - Port from `ParamContext` (`crates/mojito-types/src/param_expr.rs`):
-    `cond`, `eq`, `lt`, `le`; `and`, `or`, `xor`, `bool_and`, `bool_or`, and
-    `bool_xor` on `Bool` and its storage; `simd_cmp_*` and `simd_reduce_*`;
-    the `Bool` casts; `int_literal_convert` and `float_literal_convert`; and
-    the operators on `SIMD` and on a builtin `ui8`, whose lane folds go in
-    `kgen::param::scalar`.
-  - Port the constructors of `Field` and `StructValue` too (`field`,
-    `struct_value`, `build_create`). `extract` in `operator.rs` is the
-    integer half of `field`.
-  - Compare the two copies over the corpus as R3542 did: record each call of
-    `ParamContext::op` and `rebuild` in a throwaway build, and fold it again
-    on the attribute at exit.
-  - Done when each of these folds alike in both forms.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3707 A string, literal, target, dtype, or memory operator folds only
   as a `ParamExpr`**
 
   Slice W6.5b of `docs/pliron-backend-pivot-plan.md`, the rest of the
-  operators.
+  operators. `kgen::param::operator::get` names them in the one arm that
+  answers `None`.
   - `dtype_to_ui8`, `dtype_from_ui8`, `string_size`, `string_address`,
     `string_concat`, `data_to_str`, `simd_splat`, `cast`, `rebind`,
     `target_get_field`, `target_has_feature`, `get_env`, `store_to_mem`,
@@ -1360,7 +1339,7 @@ has one type.
   - Done when each folds alike in both forms, `kgen::param::operator::get`
     returns no `Option`, and `mojito-dialect` no longer calls
     `ParamContext::rebuild` (`export_key` in `kgen/param.rs`).
-  - Depends on R3706 (W6.5a).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3708 A parameter node that is no operator is built canonical only as
@@ -12536,6 +12515,36 @@ Track: `divergences`.
     `mojito_dialect::kgen::param::order`. The test
     `keys_order_as_their_expressions_do` holds them equal.
   - Found while landing R3542 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3710 `n <= 5` and `n < 6` are two parameters, where the pin has
+  one**
+
+  The pin's `simplifyRelationalCompare` rewrites `<=` against a constant to
+  `<`, a constant on the left to a negation, and a comparison with the
+  largest value to `True`. Both of Mojito's folds keep each as it is written.
+  - A value of `S[n < 6]` is refused for `S[n <= 5]`, as is `S[4 < n]` for
+    `S[5 <= n]`, and `S[True]` for `S[n <= 9223372036854775807]`.
+  - Change both copies: `build_comparison` in
+    `crates/mojito-types/src/param_expr.rs`, and `comparison` in
+    `crates/mojito-dialect/src/kgen/param/comparison.rs`.
+  - An emitted module prints the rewritten comparison, so its goldens change.
+  - Done when the pin and Mojito agree on the three.
+  - Found while landing R3706 (2026-12-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3711 `a if c else a` in a type is not `a`**
+
+  The pin's `simplifyCond` gives the arm when both arms are one parameter.
+  Both of Mojito's folds select an arm only by a constant condition.
+  - A value of `S[a]` is refused for `S[a if c else a]`.
+  - Change both copies: `build_cond` in
+    `crates/mojito-types/src/param_expr.rs`, and `cond` in
+    `crates/mojito-dialect/src/kgen/param/boolean.rs`.
+  - Done when the pin and Mojito agree on it.
+  - Found while landing R3706 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

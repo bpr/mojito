@@ -7,7 +7,10 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::origin::Origin;
 use mojito_types::param_expr::{ParamContext, ParamError};
-use mojito_types::types::{GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{
+    GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
+};
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
 use pliron::parsable::{Parsable, parse_from_str};
@@ -617,14 +620,81 @@ const INTEGER_OPERATORS: [ParamOp; 15] = [
     ParamOp::CastFromBuiltin,
 ];
 
-/// The scalar folds over payloads give the value, or the error, that the
-/// folds over `CtValue`s give.
+/// Constants of the other forms a fold reads, at the values where a rule
+/// changes: `Bool`s, strings, types, dtypes, floats, exact literals, and
+/// vectors of one lane and of four.
+fn scalars() -> Vec<CtValue> {
+    let exact = |text| FloatLiteral::parse_exact(text).expect("a rational");
+    let floats = [0.0, -0.0, 1.0, 2.5, f64::NAN, f64::INFINITY, f64::MAX];
+    let mut values = vec![
+        CtValue::Bool(true),
+        CtValue::Bool(false),
+        CtValue::Str("a".to_string()),
+        CtValue::Str("b".to_string()),
+        CtValue::KgenString("a".to_string()),
+        CtValue::MlirAttr("unit".to_string()),
+        CtValue::None,
+        CtValue::Type(Ty::int()),
+        CtValue::Type(struct_ty("Box")),
+        CtValue::Type(struct_ty("Box$mono$1")),
+        CtValue::Dtype(Dtype::Int),
+        dtype_value(Dtype::Int),
+        dtype_value(Dtype::Float32),
+        CtValue::Int(1),
+        CtValue::Int(-2),
+        CtValue::UInt(3),
+        CtValue::Index(1),
+        CtValue::IntLiteral(0.into()),
+        CtValue::IntLiteral(1.into()),
+        CtValue::IntLiteral((-2).into()),
+        CtValue::IntLiteral(300.into()),
+        CtValue::FloatLiteral(exact("5/2")),
+        CtValue::FloatLiteral(exact("0.0")),
+        CtValue::FloatLiteral(exact("-0.0")),
+        CtValue::FloatLiteral(exact("1/3")),
+        CtValue::PopIntLiteral(1.into()),
+        CtValue::PopFloatLiteral(exact("5/2")),
+    ];
+    values.extend(floats.map(|value| CtValue::Float(value.to_bits())));
+    let int = |value: i128| CtLane::Int(value);
+    let float = |value: f64| CtLane::Float(value.to_bits());
+    let kinds = [
+        (Dtype::Bool, [CtLane::Bool(true), CtLane::Bool(false)]),
+        (Dtype::UInt8, [int(255), int(1)]),
+        (Dtype::Int, [int(-7), int(0)]),
+        (Dtype::Int32, [int(-7), int(2)]),
+        (Dtype::Float32, [float(2.5), float(f64::NAN)]),
+        (Dtype::Float64, [float(2.5), float(-0.0)]),
+    ];
+    for (dtype, pair) in kinds {
+        for shape in [&[0][..], &[1], &[0, 0, 0, 0], &[0, 1, 1, 0]] {
+            let lanes = shape.iter().map(|at| pair[*at].clone()).collect();
+            values.push(CtValue::Simd { dtype, lanes });
+        }
+    }
+    values
+}
+
+const COMPARISONS: [ParamOp; 3] = [ParamOp::Eq, ParamOp::Lt, ParamOp::Le];
+
+const LANE_COMPARES: [ParamOp; 4] = [
+    ParamOp::SimdCmpEq,
+    ParamOp::SimdCmpNe,
+    ParamOp::SimdCmpLt,
+    ParamOp::SimdCmpLe,
+];
+
+const REDUCTIONS: [ParamOp; 2] = [ParamOp::SimdReduceAnd, ParamOp::SimdReduceOr];
+
+/// The scalar and lane folds over payloads give the value, or the error,
+/// that the folds over `CtValue`s give.
 #[test]
 fn scalar_folds_agree_with_the_checks() {
     use mojito_types::param_expr::fold;
     let ctx = context();
     let values: Vec<_> = integers()
         .into_iter()
+        .chain(scalars())
         .map(|value| {
             let payload = import_value(&ctx, &value).expect("imports");
             (value, payload)
@@ -644,6 +714,8 @@ fn scalar_folds_agree_with_the_checks() {
             InfixOp::Gt,
             InfixOp::Le,
             InfixOp::Ge,
+            InfixOp::And,
+            InfixOp::Or,
         ]);
     // Two forms no operator joins fail alike, though a literal attribute
     // compares with nothing else.
@@ -652,8 +724,26 @@ fn scalar_folds_agree_with_the_checks() {
             for (right, right_payload) in &values {
                 agree(
                     fold::fold_infix(op, left, right),
-                    scalar::fold_infix(op, left_payload, right_payload),
+                    scalar::fold_infix(&ctx, op, left_payload, right_payload),
                     &format!("{left:?} {op:?} {right:?}"),
+                );
+            }
+        }
+    }
+    for (left, left_payload) in &values {
+        for (right, right_payload) in &values {
+            for op in COMPARISONS {
+                agree(
+                    fold::fold_comparison(op.infix().expect("an infix"), left, right),
+                    scalar::fold_comparison(&ctx, op, left_payload, right_payload),
+                    &format!("{left:?} {op:?} {right:?}"),
+                );
+            }
+            for op in LANE_COMPARES {
+                agree(
+                    fold::fold_lane_compare(op, left, right),
+                    scalar::fold_lane_compare(&ctx, op, left_payload, right_payload),
+                    &format!("{op:?} of {left:?} and {right:?}"),
                 );
             }
         }
@@ -664,7 +754,59 @@ fn scalar_folds_agree_with_the_checks() {
             scalar::fold_neg(payload),
             &format!("-{value:?}"),
         );
+        for op in REDUCTIONS {
+            agree(
+                fold::fold_mask_reduction(op, value),
+                scalar::fold_mask_reduction(op, payload).map(PayloadValue::Bool),
+                &format!("{op:?} of {value:?}"),
+            );
+        }
     }
+}
+
+/// Each expression with its key.
+fn keyed(ctx: &Context, exprs: Vec<ParamExpr>) -> Vec<(ParamExpr, ParamKey)> {
+    exprs
+        .into_iter()
+        .map(|expr| {
+            let key = import_param(ctx, &expr)
+                .unwrap_or_else(|error| panic!("imports `{expr}`: {error}"))
+                .0;
+            (expr, key)
+        })
+        .collect()
+}
+
+/// `op` over one list of operands is one parameter in both forms, built and
+/// rebuilt, or one error. Answers how many of the two folds gave a
+/// parameter.
+fn operator_agrees(
+    params: &ParamContext,
+    ctx: &Context,
+    op: ParamOp,
+    exprs: &[ParamExpr],
+    keys: &[ParamKey],
+) -> usize {
+    let mut folded = 0;
+    for (checked, built) in [
+        (params.op(op, exprs), operator::get(ctx, op, keys)),
+        (params.rebuild(op, exprs), operator::rebuild(ctx, op, keys)),
+    ] {
+        let what = || format!("{} over {exprs:?}: {checked:?}", op.name());
+        let built = built
+            .transpose()
+            .unwrap_or_else(|| panic!("{} has no fold on the attribute", op.name()));
+        match (&checked, built) {
+            (Ok(checked), Ok(built)) => {
+                folded += 1;
+                let imported = import_param(ctx, checked).expect("imports").0;
+                assert!(order::same(ctx, imported, built), "{}", what());
+            }
+            (Err(checked), Err(error)) => assert_eq!(*checked, error, "{}", what()),
+            (_, other) => panic!("{}, but {other:?}", what()),
+        }
+    }
+    folded
 }
 
 /// The first binder of `f` spelled `name`: a context keeps one spelling of
@@ -744,31 +886,10 @@ fn integer_operators_fold_as_the_checks_do() {
                 .map(|value| params.constant(value).expect("constant")),
         )
         .collect();
-    let operands: Vec<_> = exprs
-        .into_iter()
-        .map(|expr| {
-            let key = import_param(&ctx, &expr).expect("imports").0;
-            (expr, key)
-        })
-        .collect();
+    let operands = keyed(&ctx, exprs);
     let mut folded = 0;
     let mut agree = |op: ParamOp, exprs: &[ParamExpr], keys: &[ParamKey]| {
-        for (checked, built) in [
-            (params.op(op, exprs), operator::get(&ctx, op, keys)),
-            (params.rebuild(op, exprs), operator::rebuild(&ctx, op, keys)),
-        ] {
-            let what = || format!("{} over {exprs:?}: {checked:?}", op.name());
-            match (&checked, built.transpose()) {
-                (_, None) => {}
-                (Ok(checked), Some(Ok(built))) => {
-                    folded += 1;
-                    let imported = import_param(&ctx, checked).expect("imports").0;
-                    assert!(order::same(&ctx, imported, built), "{}", what());
-                }
-                (Err(checked), Some(Err(error))) => assert_eq!(*checked, error, "{}", what()),
-                (_, Some(other)) => panic!("{}, but {other:?}", what()),
-            }
-        }
+        folded += operator_agrees(&params, &ctx, op, exprs, keys);
     };
     for op in INTEGER_OPERATORS {
         for (left, left_key) in &operands {
@@ -782,6 +903,382 @@ fn integer_operators_fold_as_the_checks_do() {
         }
     }
     assert!(folded > 20_000, "{folded} folds compared");
+}
+
+/// The binder `slot` of `g`, a value of the type `ty`.
+fn value_binder(params: &ParamContext, slot: usize, name: &str, ty: Ty) -> ParamExpr {
+    params.register(ParamId::new("g", slot), name, MetaTy::value(ty))
+}
+
+/// The types of the vectors the operators below are over: a scalar and a
+/// vector of a known dtype, one of an open dtype, one of an open width, and
+/// a `bool` one of an open width.
+fn vector_types(params: &ParamContext) -> Vec<Ty> {
+    let dtype = SimdDtype::Expr(value_binder(params, 40, "dt", Ty::dtype()));
+    let width = SimdWidth::Expr(value_binder(params, 41, "w", simd_length_ty()));
+    vec![
+        Ty::uint(),
+        Ty::float64(),
+        Ty::simd(SimdDtype::Known(Dtype::Bool), SimdWidth::Known(1)),
+        Ty::simd(SimdDtype::Known(Dtype::Float32), SimdWidth::Known(4)),
+        Ty::simd(dtype, SimdWidth::Known(1)),
+        Ty::simd(SimdDtype::Known(Dtype::Int32), width.clone()),
+        Ty::simd(SimdDtype::Known(Dtype::Bool), width),
+    ]
+}
+
+/// Operands of the operators over `Bool`s, vectors, their storages, and the
+/// builtin types they cast to: binders, field reads, created values,
+/// constants, and nested operators.
+fn value_operands(params: &ParamContext) -> Vec<ParamExpr> {
+    let build = |result: std::result::Result<ParamExpr, ParamError>| result.expect("builds");
+    let one = |value: &ParamExpr| std::slice::from_ref(value).to_vec();
+    let bool_storage = kgen_simd_ty(Dtype::Bool, 1);
+    let b = value_binder(params, 0, "b", Ty::bool());
+    let c = value_binder(params, 1, "c", Ty::bool());
+    let raw = value_binder(params, 2, "raw", bool_storage.clone());
+    let bit = value_binder(params, 3, "bit", Ty::i1());
+    let n = value_binder(params, 4, "n", Ty::int());
+    let read = build(params.field(&b, "_mlir_value", MetaTy::value(bool_storage)));
+    let not = build(params.not(&b));
+    let text = value_binder(params, 5, "text", TyKind::KgenString.into());
+    let three = build(params.constant(CtValue::IntLiteral(3.into())));
+    let half = build(params.constant(CtValue::FloatLiteral(
+        FloatLiteral::parse_exact("5/2").expect("a rational"),
+    )));
+    let mut operands = vec![
+        build(params.op(ParamOp::BitAnd, &[b.clone(), c.clone()])),
+        build(params.op(ParamOp::BitOr, &[not.clone(), c.clone()])),
+        build(params.op(ParamOp::BoolAnd, &[b.clone(), c.clone()])),
+        build(params.op(ParamOp::Cond, &[b.clone(), c.clone(), not.clone()])),
+        build(params.op(
+            ParamOp::Eq,
+            &[n.clone(), build(params.constant(CtValue::Int(3)))],
+        )),
+        build(params.op(ParamOp::BitAnd, &[read.clone(), raw.clone()])),
+        build(params.op(ParamOp::CastFromBuiltin, &one(&bit))),
+        build(params.op(ParamOp::CastToBuiltin, &one(&read))),
+        build(params.field(
+            &n,
+            "_mlir_value",
+            MetaTy::value(kgen_simd_ty(Dtype::Int, 1)),
+        )),
+        params.struct_value(
+            &[("_mlir_value".to_string(), raw.clone())],
+            &params.apply("Bool.__init__", &one(&raw), MetaTy::bool()),
+        ),
+        params.boolean(true),
+        params.boolean(false),
+        params.register(ParamId::new("g", 6), "T", MetaTy::Type),
+        params.type_shape(Ty::int()),
+        build(params.constant(CtValue::Str("a".to_string()))),
+        value_binder(params, 7, "s", Ty::string_literal_at(TyArg::expr(text))),
+        value_binder(params, 8, "d", Ty::dtype()),
+        build(params.constant(dtype_value(Dtype::Int))),
+        value_binder(params, 9, "held", TyKind::KgenDtype.into()),
+        value_binder(params, 10, "p", struct_ty("L")),
+        three,
+        half,
+        b,
+        c,
+        raw,
+        bit,
+        n,
+        read,
+        not,
+    ];
+    for (at, ty) in vector_types(params).into_iter().enumerate() {
+        let storage = MetaTy::value(simd_storage(&ty).expect("a vector's storage"));
+        let v = value_binder(params, 20 + at, &format!("v{at}"), ty);
+        let stored = build(params.field(&v, "_mlir_value", storage.clone()));
+        let other = params.register(ParamId::new("g", 30 + at), "stored", storage);
+        let less = build(params.op(ParamOp::SimdCmpLt, &[stored.clone(), other.clone()]));
+        operands.extend([
+            build(params.op(ParamOp::Neg, &one(&v))),
+            build(params.op(ParamOp::BitAnd, &[stored.clone(), other.clone()])),
+            build(params.op(ParamOp::SimdCmpEq, &[stored.clone(), other.clone()])),
+            v,
+            stored,
+            other,
+            less,
+        ]);
+    }
+    let mask = |dtype, lanes: Vec<CtLane>| {
+        let ty = kgen_simd_ty(dtype, lanes.len() as i64);
+        build(params.typed_constant(CtValue::Simd { dtype, lanes }, &ty))
+    };
+    operands.extend([
+        mask(Dtype::Bool, vec![CtLane::Bool(false)]),
+        mask(Dtype::Bool, vec![CtLane::Bool(true); 4]),
+        mask(Dtype::Bool, vec![CtLane::Bool(false); 4]),
+        mask(Dtype::Float32, vec![CtLane::Float(2.5f64.to_bits()); 4]),
+        mask(Dtype::Float32, vec![CtLane::Float(2.5f64.to_bits())]),
+        build(params.constant(CtValue::Float(2.5f64.to_bits()))),
+        build(params.constant(CtValue::Simd {
+            dtype: Dtype::Float32,
+            lanes: vec![CtLane::Float(1f64.to_bits()); 4],
+        })),
+        build(params.constant(CtValue::UInt(3))),
+    ]);
+    operands
+}
+
+/// Each of `operators` over every pair of [`value_operands`], or over each
+/// of them, is one parameter in both forms, or one error. Answers how many
+/// folds gave a parameter.
+fn value_operators_agree(operators: impl IntoIterator<Item = ParamOp>) -> usize {
+    let params = ParamContext::new();
+    let ctx = context();
+    let operands = keyed(&ctx, value_operands(&params));
+    let mut folded = 0;
+    for op in operators {
+        for (left, left_key) in &operands {
+            if op.accepts_arity(1) {
+                let left = std::slice::from_ref(left);
+                folded += operator_agrees(&params, &ctx, op, left, &[*left_key]);
+                continue;
+            }
+            for (right, right_key) in &operands {
+                let exprs = [left.clone(), right.clone()];
+                folded += operator_agrees(&params, &ctx, op, &exprs, &[*left_key, *right_key]);
+            }
+        }
+    }
+    folded
+}
+
+#[test]
+fn value_arithmetic_folds_as_the_checks_do() {
+    let folded = value_operators_agree(INTEGER_OPERATORS);
+    assert!(folded > 5_000, "{folded} folds compared");
+}
+
+#[test]
+fn connectives_and_reductions_fold_as_the_checks_do() {
+    let connectives = [ParamOp::BoolAnd, ParamOp::BoolOr, ParamOp::BoolXor];
+    let folded = value_operators_agree(connectives.into_iter().chain(REDUCTIONS));
+    assert!(folded > 1_000, "{folded} folds compared");
+}
+
+#[test]
+fn comparisons_fold_as_the_checks_do() {
+    let folded = value_operators_agree(COMPARISONS.into_iter().chain(LANE_COMPARES));
+    assert!(folded > 2_000, "{folded} folds compared");
+}
+
+/// A mask's reduction is one parameter in both forms: over every lane
+/// compare of two storages, and over its truth test.
+#[test]
+fn mask_reductions_fold_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut masks = Vec::new();
+    for (at, ty) in vector_types(&params).into_iter().enumerate() {
+        let storage = MetaTy::value(simd_storage(&ty).expect("a vector's storage"));
+        let v = value_binder(&params, 20 + at, "v", ty);
+        let stored = params.field(&v, "_mlir_value", storage.clone());
+        let stored = stored.expect("a field read");
+        let raw = params.register(ParamId::new("g", 30 + at), "stored", storage);
+        for op in LANE_COMPARES {
+            for operands in [[&stored, &raw], [&raw, &stored], [&stored, &stored]] {
+                let operands = operands.map(ParamExpr::clone);
+                let Ok(mask) = params.op(op, &operands) else {
+                    continue;
+                };
+                let shape = params.type_shape(mask.meta().as_value().expect("a type").clone());
+                let zero = params.constant(CtValue::PopIntLiteral(0.into()));
+                let tested = params
+                    .op(ParamOp::IntLiteralConvert, &[shape, zero.expect("zero")])
+                    .and_then(|zeros| params.op(ParamOp::SimdCmpNe, &[mask.clone(), zeros]))
+                    .expect("a truth test");
+                masks.extend([mask, tested]);
+            }
+        }
+    }
+    let mut folded = 0;
+    for (mask, key) in keyed(&ctx, masks) {
+        for op in REDUCTIONS {
+            let mask = std::slice::from_ref(&mask);
+            folded += operator_agrees(&params, &ctx, op, mask, &[key]);
+        }
+    }
+    assert!(folded > 300, "{folded} folds compared");
+}
+
+/// A conditional is one parameter in both forms, or one error, over every
+/// kind of condition and of arms.
+#[test]
+fn conditionals_fold_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let trait_ty: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
+    let mut arms = value_operands(&params);
+    arms.push(params.register(ParamId::new("g", 50), "C", MetaTy::Trait(trait_ty)));
+    let conditions = keyed(
+        &ctx,
+        vec![
+            value_binder(&params, 0, "b", Ty::bool()),
+            params.boolean(true),
+            params.boolean(false),
+            value_binder(&params, 4, "n", Ty::int()),
+        ],
+    );
+    let arms = keyed(&ctx, arms);
+    for (condition, condition_key) in &conditions {
+        for (left, left_key) in &arms {
+            for (right, right_key) in &arms {
+                let exprs = [condition.clone(), left.clone(), right.clone()];
+                let keys = [*condition_key, *left_key, *right_key];
+                operator_agrees(&params, &ctx, ParamOp::Cond, &exprs, &keys);
+            }
+        }
+    }
+}
+
+/// A literal's conversion is one parameter in both forms, or one error, at
+/// every kind of vector and storage.
+#[test]
+fn literal_conversions_fold_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut types = vec![Ty::int(), Ty::bool(), struct_ty("L")];
+    for ty in vector_types(&params) {
+        types.push(simd_storage(&ty).expect("a vector's storage"));
+        types.push(ty);
+    }
+    types.extend([
+        kgen_simd_ty(Dtype::Int, 1),
+        kgen_simd_ty(Dtype::UInt8, 4),
+        kgen_simd_ty(Dtype::Bool, 4),
+    ]);
+    let results = types.into_iter().map(|ty| params.type_shape(ty));
+    let results = keyed(&ctx, results.collect());
+    let literals = [
+        value_binder(&params, 60, "i", TyKind::PopIntLiteral.into()),
+        value_binder(&params, 61, "f", TyKind::PopFloatLiteral.into()),
+        value_binder(&params, 4, "n", Ty::int()),
+    ]
+    .into_iter()
+    .chain(
+        integers()
+            .into_iter()
+            .map(|value| params.constant(value).expect("constant")),
+    );
+    let literals = keyed(&ctx, literals.collect());
+    for op in [ParamOp::IntLiteralConvert, ParamOp::FloatLiteralConvert] {
+        for (result, result_key) in results.iter().chain(&literals) {
+            for (literal, literal_key) in &literals {
+                let exprs = [result.clone(), literal.clone()];
+                operator_agrees(&params, &ctx, op, &exprs, &[*result_key, *literal_key]);
+            }
+        }
+    }
+}
+
+/// A field read and a construction are one parameter in both forms: over
+/// every operand, at the storage type its value has.
+#[test]
+fn fields_and_struct_values_fold_as_the_checks_do() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let imported = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
+    let pair = CtValue::Struct {
+        name: SymbolRef::new("P"),
+        fields: vec![("v".to_string(), CtValue::Int(1))],
+    };
+    let mut bases = value_operands(&params);
+    bases.extend(integer_operands(&params));
+    bases.push(params.constant(pair).expect("constant"));
+    for value in integers().into_iter().chain(scalars()) {
+        bases.push(params.constant(value).expect("constant"));
+    }
+    for base in &bases {
+        let storage = base.meta().as_value().map_or_else(MetaTy::int, |ty| {
+            MetaTy::value(if ty.is_bool() {
+                kgen_simd_ty(Dtype::Bool, 1)
+            } else {
+                storage_ty(ty)
+            })
+        });
+        for name in ["_mlir_value", "value", "v"] {
+            let checked = params.field(base, name, storage.clone());
+            let ty = import_meta(&ctx, &storage).expect("imports");
+            let built = struct_value::field(&ctx, imported(base), name, ty);
+            match (&checked, built) {
+                (Ok(checked), Ok(built)) => assert!(
+                    order::same(&ctx, imported(checked), built),
+                    "`{name}` of {base:?}: {checked:?}"
+                ),
+                (Err(checked), Err(error)) => assert_eq!(*checked, error),
+                (_, other) => panic!("`{name}` of {base:?}: {checked:?}, but {other:?}"),
+            }
+        }
+    }
+    let mut owners = vec![Ty::int(), Ty::uint(), Ty::bool(), struct_ty("L")];
+    owners.extend(vector_types(&params));
+    for owner in owners {
+        for base in &bases {
+            let spelling = params.apply(
+                "init",
+                std::slice::from_ref(base),
+                MetaTy::value(owner.clone()),
+            );
+            for name in ["_mlir_value", "v"] {
+                let fields = [(name.to_string(), base.clone())];
+                let checked = params.struct_value(&fields, &spelling);
+                let fields = [PayloadField {
+                    name: name.to_string(),
+                    value: imported(base),
+                }];
+                let built = struct_value::struct_value(&ctx, &fields, imported(&spelling));
+                assert!(
+                    order::same(&ctx, imported(&checked), built),
+                    "`{owner}` of {base:?}: {checked:?}"
+                );
+            }
+        }
+    }
+}
+
+/// What a fold asks of a type has one answer in both forms.
+#[test]
+fn types_answer_as_the_checks_do() {
+    use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
+    let params = ParamContext::new();
+    let ctx = context();
+    let mut exprs = samples(&params);
+    exprs.extend(value_operands(&params));
+    exprs.extend(integer_operands(&params));
+    let operands = keyed(&ctx, exprs);
+    for (expr, key) in &operands {
+        let (meta, ty) = (expr.meta(), key.get(&ctx).ty);
+        assert_eq!(domain::int_domain(&ctx, ty), IntDomain::of(meta), "{meta}");
+        assert_eq!(
+            domain::bool_domain(&ctx, ty),
+            BoolDomain::of(meta),
+            "{meta}"
+        );
+        assert_eq!(domain::is_type(&ctx, ty), meta.is_type(), "{meta}");
+        let kind = |held: fn(&TyKind) -> bool| meta.as_value().is_some_and(|ty| held(ty.kind()));
+        assert_eq!(
+            domain::vector(&ctx, ty).is_some(),
+            kind(TyKind::is_simd),
+            "{meta}"
+        );
+        assert_eq!(
+            domain::is_numeric_literal(&ctx, ty),
+            meta.as_value().is_some_and(Ty::is_numeric_literal),
+            "{meta}"
+        );
+        for (other, other_key) in &operands {
+            assert_eq!(
+                domain::same_kind(&ctx, ty, other_key.get(&ctx).ty),
+                meta.erased() == other.meta().erased(),
+                "{meta} and {}",
+                other.meta()
+            );
+        }
+    }
 }
 
 /// The identities the integer polynomial gives, on the attribute alone.

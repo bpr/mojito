@@ -8,21 +8,33 @@
 
 use core::fmt;
 
+use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::input_err_noloc;
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
+use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
+use mojito_types::param_expr::{MetaTy, ParamError};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{GeneratorTy, TyKind};
+use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, ct_value_is_symbolic};
 
-use super::{ParamKey, export_key, import_key};
+use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, import_key, import_meta};
+use crate::kgen::memory::is_parametric;
+use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
+use crate::lit::types::{MetaType, StructType, TraitType};
+use crate::mojito::{
+    IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
+};
+use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{
-    ExportContext, PayloadDtype, PayloadTyArg, export_ty_args, export_type, import_ty_args,
-    import_type,
+    ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_ty_args, export_type,
+    import_ty_args, import_type, isa,
 };
 
 /// A closed compile-time value.
@@ -158,6 +170,24 @@ pub enum PayloadLane {
     Bool(bool),
 }
 
+impl PayloadLane {
+    pub const fn import(lane: &CtLane) -> Self {
+        match lane {
+            CtLane::Int(value) => Self::Int(Wide(*value)),
+            CtLane::Float(bits) => Self::Float(*bits),
+            CtLane::Bool(value) => Self::Bool(*value),
+        }
+    }
+
+    pub const fn lane(&self) -> CtLane {
+        match self {
+            Self::Int(value) => CtLane::Int(value.0),
+            Self::Float(bits) => CtLane::Float(*bits),
+            Self::Bool(value) => CtLane::Bool(*value),
+        }
+    }
+}
+
 /// An `i128` lane, printed as a quoted decimal, as Pliron parses no
 /// `i128`.
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy)]
@@ -273,14 +303,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         CtValue::Dtype(dtype) => PayloadValue::Dtype(PayloadDtype(*dtype)),
         CtValue::Simd { dtype, lanes } => PayloadValue::Simd {
             dtype: PayloadDtype(*dtype),
-            lanes: lanes
-                .iter()
-                .map(|lane| match lane {
-                    CtLane::Int(value) => PayloadLane::Int(Wide(*value)),
-                    CtLane::Float(bits) => PayloadLane::Float(*bits),
-                    CtLane::Bool(value) => PayloadLane::Bool(*value),
-                })
-                .collect(),
+            lanes: lanes.iter().map(PayloadLane::import).collect(),
         },
         CtValue::Struct { name, fields } => PayloadValue::Struct {
             name: name.as_str().to_string(),
@@ -416,14 +439,7 @@ pub fn export_value(
         PayloadValue::Dtype(dtype) => CtValue::Dtype(dtype.0),
         PayloadValue::Simd { dtype, lanes } => CtValue::Simd {
             dtype: dtype.0,
-            lanes: lanes
-                .iter()
-                .map(|lane| match lane {
-                    PayloadLane::Int(value) => CtLane::Int(value.0),
-                    PayloadLane::Float(bits) => CtLane::Float(*bits),
-                    PayloadLane::Bool(value) => CtLane::Bool(*value),
-                })
-                .collect(),
+            lanes: lanes.iter().map(PayloadLane::lane).collect(),
         },
         PayloadValue::Struct { name, fields } => CtValue::Struct {
             name: SymbolRef::new(name.as_str()),
@@ -511,6 +527,132 @@ pub fn export_value(
     })
 }
 
+/// The type of `value`, as
+/// [`MetaTy::of_value`](mojito_types::param_expr::MetaTy::of_value) reads it
+/// off a constant. A frozen struct is typed by its name alone.
+pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
+    let types = |values: &[PayloadValue]| {
+        values
+            .iter()
+            .map(|value| type_of(ctx, value))
+            .collect::<Result<Vec<_>>>()
+    };
+    let closed = |ty: Ty| import_type(ctx, &ty);
+    let literal = |item: LangItem, slot: PayloadValue| -> Result<TypeHandle> {
+        let slot = constant(ctx, type_of(ctx, &slot)?, slot);
+        let symbol = item.linked().to_string();
+        Ok(StructType::get(ctx, symbol, vec![PayloadTyArg::Val(slot)]).into())
+    };
+    Ok(match value {
+        PayloadValue::Int(_) => closed(Ty::int())?,
+        PayloadValue::UInt(_) => closed(Ty::uint())?,
+        PayloadValue::Index(_) => IndexType::get(ctx).into(),
+        PayloadValue::Float(_) => closed(Ty::float64())?,
+        PayloadValue::IntLiteral(digits) => literal(
+            LangItem::IntLiteral,
+            PayloadValue::PopIntLiteral(digits.clone()),
+        )?,
+        PayloadValue::FloatLiteral(text) => literal(
+            LangItem::FloatLiteral,
+            PayloadValue::PopFloatLiteral(text.clone()),
+        )?,
+        PayloadValue::Str(text) => literal(
+            LangItem::StringLiteral,
+            PayloadValue::KgenString(text.clone()),
+        )?,
+        PayloadValue::Bool(_) => closed(Ty::bool())?,
+        PayloadValue::None => closed(Ty::none())?,
+        PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)?).into(),
+        PayloadValue::List(values) => MetaListType::get(ctx, types(values)?).into(),
+        PayloadValue::Set { elements, .. } => MetaSetType::get(ctx, types(elements)?).into(),
+        PayloadValue::Dict { entries, .. } => {
+            let entries = entries
+                .iter()
+                .map(|entry| {
+                    Ok(MetaDictEntry {
+                        key: type_of(ctx, &entry.key)?,
+                        value: type_of(ctx, &entry.value)?,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            MetaDictType::get(ctx, entries).into()
+        }
+        PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
+        PayloadValue::Simd { dtype, lanes } => {
+            closed(canonical_simd_ty(dtype.0, lanes.len() as i64))?
+        }
+        PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
+        PayloadValue::Variant { alternatives, .. } => {
+            VariantType::get(ctx, alternatives.clone()).into()
+        }
+        // A function symbol does not carry its signature.
+        PayloadValue::Pointer { .. }
+        | PayloadValue::StoreToMem(_)
+        | PayloadValue::FuncSymbol { .. }
+        | PayloadValue::RemovedArg => InferType::get(ctx).into(),
+        PayloadValue::Type(_) => TypeType::get(ctx).into(),
+        PayloadValue::Trait(traits) => {
+            MetaType::get(ctx, TraitType::get(ctx, traits.clone()).into()).into()
+        }
+        PayloadValue::KgenString(_) => StringType::get(ctx).into(),
+        PayloadValue::PopIntLiteral(_) => IntLiteralType::get(ctx).into(),
+        PayloadValue::PopFloatLiteral(_) => FloatLiteralType::get(ctx).into(),
+        PayloadValue::MlirAttr(_) => DeferredType::get(ctx).into(),
+        PayloadValue::KgenTarget(_) => TargetType::get(ctx).into(),
+        PayloadValue::PopArray { element, elements } => {
+            let size = ArraySizeSlot::Known(elements.len() as u64);
+            ArrayType::get(ctx, size, *element).into()
+        }
+        // The value's type names its own binders and its type's the
+        // positional ones, a renaming `Ty::generator` alone does.
+        PayloadValue::Generator { .. } => {
+            let value = export_value(ctx, &ExportContext::default(), value)?;
+            import_meta(ctx, &MetaTy::of_value(&value))?
+        }
+    })
+}
+
+/// The constant `value` of the type `ty`.
+pub(super) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+    let node = PayloadNode::Constant(value);
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The constant `value`, typed by [`type_of`]. One that names a parameter
+/// is refused, since a constant has none anywhere below it.
+pub(super) fn constant_of(
+    ctx: &Context,
+    value: PayloadValue,
+) -> std::result::Result<ParamKey, ParamError> {
+    if is_symbolic(ctx, &value) {
+        return Err(ParamError::NotConstant(spelled_value(ctx, &value)));
+    }
+    let ty = type_of(ctx, &value).map_err(|error| ParamError::Unsupported(error.to_string()))?;
+    Ok(constant(ctx, ty, value))
+}
+
+/// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
+/// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
+/// lane. Any other type leaves the value typed by itself.
+pub(super) fn typed_constant(
+    ctx: &Context,
+    value: PayloadValue,
+    ty: TypeHandle,
+) -> std::result::Result<ParamKey, ParamError> {
+    let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
+    let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
+    if holds && !is_symbolic(ctx, &value) {
+        return Ok(constant(ctx, ty, value));
+    }
+    constant_of(ctx, value)
+}
+
+/// `value` as a diagnostic spells it.
+pub(super) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
+    export_value(ctx, &ExportContext::default(), value)
+        .map_or_else(|_| value.disp(ctx).to_string(), |value| value.to_string())
+}
+
 pub(crate) fn int_literal(digits: &str) -> Result<IntLiteral> {
     IntLiteral::parse_radix(digits, 10).map_or_else(
         || input_err_noloc!("`{digits}` is no decimal integer literal"),
@@ -523,4 +665,43 @@ pub(crate) fn float_literal(text: &str) -> Result<FloatLiteral> {
         || input_err_noloc!("`{text}` is no exact float literal"),
         Ok,
     )
+}
+
+/// Whether `value` names a parameter, as
+/// [`ct_value_is_symbolic`] asks it.
+fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
+    let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value));
+    match value {
+        PayloadValue::Pointer { memory, .. } => match memory {
+            PayloadMemory::Dangling => false,
+            PayloadMemory::Slots(cells) => cells.iter().any(|cell| match cell {
+                PayloadCell::Written(value) => is_symbolic(ctx, value),
+                PayloadCell::Empty => false,
+            }),
+        },
+        PayloadValue::StoreToMem(values)
+        | PayloadValue::Tuple(values)
+        | PayloadValue::List(values)
+        | PayloadValue::Set {
+            elements: values, ..
+        } => any(values),
+        PayloadValue::Dict { entries, .. } => entries
+            .iter()
+            .any(|entry| is_symbolic(ctx, &entry.key) || is_symbolic(ctx, &entry.value)),
+        PayloadValue::Struct { fields, .. } => {
+            fields.iter().any(|field| is_symbolic(ctx, &field.value))
+        }
+        PayloadValue::Type(ty) => is_parametric(ctx, *ty),
+        PayloadValue::PopArray { element, elements } => {
+            is_parametric(ctx, *element) || any(elements)
+        }
+        PayloadValue::Variant {
+            alternatives,
+            payload,
+            ..
+        } => alternatives.iter().any(|ty| is_parametric(ctx, *ty)) || any(payload),
+        PayloadValue::FuncSymbol { .. } => export_value(ctx, &ExportContext::default(), value)
+            .is_ok_and(|value| ct_value_is_symbolic(&value)),
+        _ => false,
+    }
 }

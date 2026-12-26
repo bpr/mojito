@@ -1248,7 +1248,7 @@ package's checked syntax.
 | W6.3 | R3540 (landed 2026-12-26) | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. Landed as `kgen::module::KgenModule`, upstream's `KGENModule`, whose `lookup_struct` finds a struct's op in the program's module or in that of the package it links: `load_package` imports the package's structs as ops into a module of their own. A lifecycle member and a struct's parameters are read from the op (`StructDeclOp::{member, param_decls}`), and the passes that need a whole declaration export that one op. Contrary to the entry: the table's main source was `export_declarations`, not `export_type_declarations`; 51 files named it, not 34; and no pass looks an alias up by name. The rules that classify a type stay on the table, in methods of `Declarations` no entry named, which is W6.8a. | No file under `transforms/` looks a struct or a field up in `Declarations` itself. What was measured is below. | W6.1, W6.2 |
 | W6.4 | R3541 (landed 2026-12-26) | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. Landed as more lookups of `KgenModule`: `lookup_trait` and `lookup_function` find the op, `callee` reads a function's declaration once, and `witness` and `witness_signature` read a conformance table and a trait's requirement. `load_package` imports a package's traits and functions as ops beside its structs. Contrary to the entry: a program's function is a `kgen.generator` or a `kgen.extern_generator`, and a `lit.fn` is a trait's requirement alone; and the `symbol_table` module looks nothing up. | No file under `transforms/` looks one up in `Declarations` itself. What was measured is below. | W6.3 |
 | W6.5 | R3542 (landed 2026-12-26) | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. Landed for the integer operators, as `kgen::param::operator::{get, rebuild}`, upstream's `ParamOperatorAttr::get`, over `kgen::param::{polynomial, scalar}`; the rest are W6.5a to W6.5c. The operand order is now structural, in both copies (`param_expr::order` and `kgen::param::order`), where it compared printed text. Contrary to the entry: upstream folds in each attribute's own `get`, and its `ParameterEvaluator` only substitutes; no pass folded by exporting one attribute, but the canonical check of `export_key` rebuilt every operator, and it is the first reader; and the folds that replace a binder wait for W6.8. | Each integer operator folds alike in both forms over the corpus. What was measured is below. | W6.1 |
-| W6.5a | R3706 | A `Bool`, comparison, or `SIMD` operator folds only as a `ParamExpr`. | Each of them folds alike in both forms. | W6.5 |
+| W6.5a | R3706 (landed 2026-12-26) | A `Bool`, comparison, or `SIMD` operator folds only as a `ParamExpr`. Landed as `kgen::param::{boolean, comparison, literal, struct_value}`, over `kgen::param::domain`, which asks of a type handle what `IntDomain::of`, `BoolDomain::of`, and `MetaTy` ask of a `Ty`. `struct_value::{field, struct_value}` are the constructors of `Field` and `StructValue`. Contrary to the entry: `and` is on a `ui8` storage in all but 18 of its 49,414 calls, `eq` is mostly over two `DType`s and `cond` over arms of any type, and an operator with no algebra also takes a `!kgen.dtype`, an `i1`, and a literal. `operator::get` answers `None` only for the operators of W6.5b, which one arm names. | Each of them folds alike in both forms. What was measured is below. | W6.5 |
 | W6.5b | R3707 | A string, literal, target, dtype, or memory operator folds only as a `ParamExpr`. | `mojito-dialect` no longer calls `ParamContext::rebuild`. | W6.5a |
 | W6.5c | R3708 | A parameter node that is no operator is built canonical only as a `ParamExpr`. | Each builds alike in both forms. | W6.5b |
 | W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5b |
@@ -1462,6 +1462,22 @@ package's checked syntax.
     byte-identical.
   - `assets/ok/hello_world.mojo` in a release build, warm, takes 260 ms and
     82 MB, where it took 260 ms and 81 MB.
+- What R3706 (W6.5a) found, on 2026-12-26:
+  - The replay of R3542 now also records `ParamContext::field` and
+    `struct_value`, which are no operators. Over the same 2,197 fixtures each
+    of 1,094,071 operator folds, 362,722 field reads, and 264,547 struct
+    values gives one parameter in both forms. The operators with no fold on
+    the attribute are W6.5b's alone.
+  - `simd_cmp_le`, `simd_reduce_and`, and `simd_reduce_or` are folded 19 times
+    in all over the corpus, so tests fold each operator over every pair of
+    86 operands, each conditional, literal conversion, field, and struct value,
+    and each scalar fold over every pair of constants.
+  - A constant `Float64`'s `_mlir_value` was refused by both copies, and the
+    pin takes it. `ParamContext::field` now does too.
+  - Neither copy has two of the pin's folds: R3710 and R3711.
+  - The run output of the 2,197 fixtures and the module `emit-mir` prints for
+    460 of them are byte-identical. `assets/ok/hello_world.mojo` in a release
+    build, warm, still takes 260 ms and 82 MB.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

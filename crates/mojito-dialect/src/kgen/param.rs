@@ -13,8 +13,9 @@
 //! a binder's name, and a type's decorations are all kept, so an export is
 //! the node imported, spelled as it was.
 //!
-//! [`operator`] builds and folds an integer operator over keys, and
-//! [`order`] compares two. The other folds and replacement stay with
+//! [`operator`] builds and folds an operator over keys, [`struct_value`] a
+//! struct's field and a struct value, and [`order`] compares two keys. The
+//! other nodes' folds and replacement stay with
 //! [`ParamContext`](mojito_types::param_expr::ParamContext).
 //! Import saves the node as it is; export rebuilds it raw
 //! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
@@ -44,10 +45,15 @@ use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, Meta
 use crate::spelled::spelled_leaf;
 use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
+pub mod boolean;
+pub mod comparison;
+pub mod domain;
+pub mod literal;
 pub mod operator;
 pub mod order;
 pub mod polynomial;
 pub mod scalar;
+pub mod struct_value;
 pub mod value;
 
 use value::{PayloadValue, export_value, import_value};

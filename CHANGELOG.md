@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A `Bool`, comparison, or `SIMD` parameter operator, a conditional, a literal
+  conversion, a field read, and a struct value fold on the parameter attribute
+  too (R3706), in `kgen::param::{boolean, comparison, literal, struct_value}`.
+  No program that ran behaves otherwise.
+- A constant `Float64`'s `_mlir_value` can be a parameter: `S[x._mlir_value]`
+  at `x = 2.5`, with `S` over a `` __mlir_type.`!kgen.scalar<f64>` ``, was
+  refused as no struct value.
+
 - An integer parameter operator (`n + 1`, `n * k`, a shift by a constant, or an
   `index` cast) folds on the parameter attribute, as upstream's
   `ParamOperatorAttr::get` folds it (R3542). The check that a stored operator

@@ -29,7 +29,7 @@ pub mod domain;
 pub mod fold;
 pub mod order;
 
-use self::domain::IntDomain;
+use self::domain::{BoolDomain, IntDomain};
 use crate::ct::CtValue;
 use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
@@ -1414,13 +1414,13 @@ impl ParamContext {
             return self.build_bool_image(BoolDomain::Bool, base, None);
         }
         if let Some(value) = base.as_constant() {
-            // A constant `SIMD`'s storage, an `Int`'s or a `UInt`'s among
-            // them, is that constant at the storage type (upstream's
-            // `StructExtractOp::fold`).
+            // A constant `SIMD`'s storage, an `Int`'s, a `UInt`'s, or a
+            // `Float64`'s among them, is that constant at the storage type
+            // (upstream's `StructExtractOp::fold`).
             if name == crate::ct::MLIR_VALUE_FIELD
                 && matches!(
                     value,
-                    CtValue::Simd { .. } | CtValue::Int(_) | CtValue::UInt(_)
+                    CtValue::Simd { .. } | CtValue::Int(_) | CtValue::UInt(_) | CtValue::Float(_)
                 )
                 && let Some(storage) = meta.as_value()
             {
@@ -3517,10 +3517,7 @@ impl ParamContext {
     fn bool_constant(&self, domain: BoolDomain, value: bool) -> Result<ParamExpr, ParamError> {
         match domain {
             BoolDomain::Bool => Ok(self.boolean(value)),
-            BoolDomain::Storage => self.typed_constant(
-                domain.constant(value),
-                &crate::types::kgen_simd_ty(Dtype::Bool, 1),
-            ),
+            BoolDomain::Storage => self.typed_constant(domain.constant(value), &domain.ty()),
         }
     }
 
@@ -6861,51 +6858,7 @@ impl Node {
     }
 }
 
-/// A `Bool` or its `!kgen.scalar<bool>` storage: the two domains of
-/// `Bool`'s operators, whose builtin bodies apply `pop.simd.and`, `or`, and
-/// `xor` to the storages and create the `Bool` back. One canonical form
-/// serves both, and `struct.extract` and `struct.create` map it node by
-/// node ([`ParamContext::build_bool_image`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoolDomain {
-    Bool,
-    Storage,
-}
-
 impl BoolDomain {
-    fn of(meta: &MetaTy) -> Option<Self> {
-        let ty = meta.as_value()?;
-        if ty.kind().is_bool() {
-            return Some(Self::Bool);
-        }
-        (*ty == crate::types::kgen_simd_ty(Dtype::Bool, 1)).then_some(Self::Storage)
-    }
-
-    fn meta(self) -> MetaTy {
-        match self {
-            Self::Bool => MetaTy::bool(),
-            Self::Storage => MetaTy::value(crate::types::kgen_simd_ty(Dtype::Bool, 1)),
-        }
-    }
-
-    /// The other domain: a `Bool`'s storage, or the `Bool` a storage creates.
-    const fn image(self) -> Self {
-        match self {
-            Self::Bool => Self::Storage,
-            Self::Storage => Self::Bool,
-        }
-    }
-
-    fn constant(self, value: bool) -> CtValue {
-        match self {
-            Self::Bool => CtValue::Bool(value),
-            Self::Storage => CtValue::Simd {
-                dtype: Dtype::Bool,
-                lanes: vec![crate::ct::CtLane::Bool(value)],
-            },
-        }
-    }
-
     /// The truth a closed value of either domain holds.
     fn truth(expr: &ParamExpr) -> Option<bool> {
         match expr.as_constant()? {
