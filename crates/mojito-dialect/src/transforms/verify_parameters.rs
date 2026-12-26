@@ -46,6 +46,7 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
@@ -68,8 +69,10 @@ use crate::export::{body_removals, export_declarations, export_function_declarat
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::verify_symbol_uses;
+use crate::kgen::module::struct_decls;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::{export_meta, export_param};
+use crate::lit::structs::export_struct;
 use crate::lit::var::VarDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::parameter_rules::method_owner_params;
@@ -122,23 +125,20 @@ impl Pass for VerifyParametersPass {
 pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
     let params = ExportContext::default();
     let declarations = export_declarations(ctx, &params, module, &|_| None)?;
-    let declared = declarations
-        .structs
-        .iter()
-        .filter(|structure| !is_inflated_function_name(&structure.name))
-        .map(|structure| (&structure.name, verify_struct(structure, &declarations)))
-        .chain(
-            declarations
-                .traits
-                .iter()
-                .map(|declared| (&declared.name, verify_trait(declared, &declarations))),
-        );
-    for (name, held) in declared {
-        if let Err(finding) = held {
-            return input_err!(module.loc(ctx), "`{name}`: {finding}");
+    let types = &TrivialTypes::of_module(ctx, module, declarations)?;
+    let declaration = |name: &str, held: Held| match held {
+        Ok(()) => Ok(()),
+        Err(finding) => input_err!(module.loc(ctx), "`{name}`: {finding}"),
+    };
+    for (name, structure) in struct_decls(ctx, module)? {
+        if !is_inflated_function_name(&name) {
+            let structure = export_struct(ctx, types.params(), structure)?;
+            declaration(&name, verify_struct(ctx, &structure, types))?;
         }
     }
-    let types = &TrivialTypes::new(declarations);
+    for declared in &types.declarations().traits {
+        declaration(&declared.name, verify_trait(ctx, declared, types))?;
+    }
     let callees = &Callees::of_module(ctx, module)?;
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if !Operation::is_op::<GeneratorOp>(op, ctx) {
@@ -203,9 +203,9 @@ fn binders<'d>(
 /// The uses in `structure`'s declaration: in its parameters, its fields, its
 /// conformances' conditions, and its compile-time members, each of which
 /// declares parameters of its own.
-fn verify_struct(structure: &StructDeclaration, declarations: &Declarations) -> Held {
+fn verify_struct(ctx: &Context, structure: &StructDeclaration, types: &TrivialTypes) -> Held {
     let scope: Scope = binders(&structure.param_decls).collect();
-    let uses = &mut ParameterCollector::new(&scope, declarations);
+    let uses = &mut ParameterCollector::new(ctx, &scope, types);
     uses.param_decls(&structure.param_decls, |_| Ok(()))
         .map_err(within("its parameters"))?;
     for (name, ty) in &structure.fields {
@@ -237,9 +237,9 @@ fn verify_struct(structure: &StructDeclaration, declarations: &Declarations) -> 
 
 /// The uses in `declared`'s declaration: in its parameters, and in each
 /// requirement's signature, under the requirement's own parameters.
-fn verify_trait(declared: &TraitDeclaration, declarations: &Declarations) -> Held {
+fn verify_trait(ctx: &Context, declared: &TraitDeclaration, types: &TrivialTypes) -> Held {
     let scope: Scope = binders(&declared.param_decls).collect();
-    let uses = &mut ParameterCollector::new(&scope, declarations);
+    let uses = &mut ParameterCollector::new(ctx, &scope, types);
     uses.param_decls(&declared.param_decls, |_| Ok(()))
         .map_err(within("its parameters"))?;
     for requirement in &declared.requirements {
@@ -549,7 +549,7 @@ impl GeneratorVerifier<'_> {
 
     /// A reader of the uses in one part of a body, under `scope`.
     const fn uses<'s>(&'s self, scope: &'s Scope) -> ParameterCollector<'s> {
-        ParameterCollector::new(scope, self.types.declarations())
+        ParameterCollector::new(self.ctx, scope, self.types)
     }
 
     /// `held` as a verdict on `op`.
@@ -599,19 +599,21 @@ impl Slot {
 /// A walk of the parameter uses in types and expressions, upstream's
 /// `ParameterCollector`, which verifies each as it reads it.
 struct ParameterCollector<'a> {
+    ctx: &'a Context,
     /// The parameters declared around the walk.
     scope: &'a Scope,
-    declarations: &'a Declarations,
+    types: &'a TrivialTypes,
     /// The parameters of each signature the walk is inside, the innermost
     /// last.
     signatures: Vec<Vec<Slot>>,
 }
 
 impl<'a> ParameterCollector<'a> {
-    const fn new(scope: &'a Scope, declarations: &'a Declarations) -> Self {
+    const fn new(ctx: &'a Context, scope: &'a Scope, types: &'a TrivialTypes) -> Self {
         Self {
+            ctx,
             scope,
-            declarations,
+            types,
             signatures: Vec::new(),
         }
     }
@@ -733,13 +735,15 @@ impl<'a> ParameterCollector<'a> {
                 self.pointee(&reference.referent, &reference.address_space)
             }
             TyKind::Struct(name, args) => {
-                let Some(structure) = self.declarations.structure(name) else {
+                let Some(structure) = self.types.module().lookup_struct(name) else {
                     return Err(format!(
                         "struct type `{name}` names no struct the module or a package it links \
                          declares"
                     ));
                 };
-                let binders = &structure.param_decls;
+                let binders = &structure
+                    .param_decls(self.ctx, self.types.params())
+                    .map_err(|error| error.disp(self.ctx).to_string())?;
                 misplaced_argument(name, binders, args).map_or(Ok(()), Err)?;
                 self.arguments(Some(binders), args)
             }

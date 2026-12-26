@@ -22,33 +22,46 @@ use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
-use crate::kgen::module::linked_package;
+use crate::kgen::module::{KgenModule, linked_package};
 use crate::types::{ExportContext, export_type};
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
 ///
 /// It also reads those of the package the module links, as the context has
-/// loaded it ([`linked_package`]): a generator's module declares none of
-/// its package's structs.
+/// loaded it ([`linked_package`], [`KgenModule`]): a generator's module
+/// declares none of its package's structs. The default is an analysis of a
+/// module declaring nothing.
+#[derive(Default)]
 pub struct TrivialTypes {
     declarations: Declarations,
+    module: KgenModule,
     params: ExportContext,
     answers: RefCell<HMap<TypeHandle, bool>>,
 }
 
 impl TrivialTypes {
-    /// The answers `declarations` give, read outside a module's analysis.
-    pub fn new(declarations: Declarations) -> Self {
-        Self {
+    /// The answers for `module`, whose declarations are `declarations`, read
+    /// outside its analysis.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::of`].
+    pub fn of_module(ctx: &Context, module: ModuleOp, declarations: Declarations) -> Result<Self> {
+        Ok(Self {
             declarations,
-            params: ExportContext::default(),
-            answers: RefCell::default(),
-        }
+            module: KgenModule::of(ctx, module)?,
+            ..Self::default()
+        })
     }
 
     /// The module's struct and trait declarations.
     pub const fn declarations(&self) -> &Declarations {
         &self.declarations
+    }
+
+    /// The structs the module's symbols name.
+    pub const fn module(&self) -> &KgenModule {
+        &self.module
     }
 
     /// What exporting the module's types and constants interns into.
@@ -59,6 +72,13 @@ impl TrivialTypes {
     /// The [`Ty`] `ty` stands for.
     pub fn export(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
         export_type(ctx, &self.params, ty)
+    }
+
+    /// The lifecycle member `member` of the struct `ty` names, `None` for a
+    /// struct without one or any other type.
+    pub fn struct_member(&self, ctx: &Context, ty: &Ty, member: &str) -> Option<String> {
+        let (name, _) = ty.kind().as_non_simd_struct()?;
+        self.module.lookup_struct(name)?.member(ctx, member)
     }
 
     /// Whether a copy of a value of `ty` is the value itself: a
@@ -92,9 +112,8 @@ impl Analysis for TrivialTypes {
             ..export_type_declarations(ctx, &params, module)?
         };
         Ok(Self {
-            declarations,
             params,
-            answers: RefCell::default(),
+            ..Self::of_module(ctx, module, declarations)?
         })
     }
 }

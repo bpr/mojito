@@ -9883,8 +9883,10 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`dialect::transforms::pre_elaboration::run_pipeline`, the `pre_elaboration`
   `--timings` span), as upstream runs it right after `LowerLIT`, then hands it
   to the elaborator (`elaborate_module`), nothing exported or imported between;
-  each pass reads the linked package's struct declarations through the context
-  that loaded it (`dialect::kgen::module::load_package`). An imported package's
+  each pass looks a struct up in its module (`dialect::kgen::module::KgenModule`)
+  and finds the linked package's as `lit.struct_decl` ops too, in a module of
+  the package's own that the context has held since it loaded the package
+  (`load_package`). An imported package's
   bodies are ops too, held by `dialect::package::PackageBodies` from their
   emission on: a unit's generators are emitted into the package's context when
   one of its functions is first reached, each is lowered as the one generator

@@ -130,15 +130,15 @@ fn name_destructor(
     ty: Option<&Ty>,
 ) -> Result<Option<FuncSymbolAttr>> {
     let declarations = types.declarations();
-    let Some(symbol) = ty.and_then(|ty| declarations.destructor(ty)) else {
+    let Some(symbol) = ty.and_then(|ty| types.struct_member(ctx, ty, "__deinit__")) else {
         clear_destructor(ctx, op);
         return Ok(None);
     };
-    let Some(signature) = declared_signature(ctx, declarations, symbol)? else {
+    let Some(signature) = declared_signature(ctx, declarations, &symbol)? else {
         return input_err_noloc!("a death names `{symbol}`, which no declaration declares");
     };
     let member = FuncSymbolAttr {
-        symbol: symbol.to_string(),
+        symbol,
         arguments: Vec::new(),
         signature,
     };

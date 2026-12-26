@@ -14,7 +14,6 @@
 //! methods.
 
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
@@ -29,19 +28,18 @@ use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
-use mojito_checked::declaration::StructDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
 
 use super::callees::function_ops;
 use super::generator_liveness::live_symbols;
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
+use crate::kgen::module::struct_decls;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::lifecycle_rules::relocated_types;
-use crate::lit::structs::{StructDeclOp, export_struct};
+use crate::lit::structs::{DeclaredStruct, StructDeclOp};
 use crate::lit::traits::export_trait;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};
-use crate::types::ExportContext;
 
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "eliminate-dead-symbols";
@@ -207,14 +205,7 @@ fn eliminate_dead_generators(
     }
     let functions = erased.len() as u64;
     let dead: HashSet<&str> = dead.iter().map(String::as_str).collect();
-    let ops: Vec<Ptr<Operation>> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
-    for structure in ops
-        .into_iter()
-        .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
-    {
-        let Some(name) = structure.symbol(ctx) else {
-            return input_err!(structure.loc(ctx), "a `lit.struct_decl` carries its symbol");
-        };
+    for (name, structure) in struct_decls(ctx, module)? {
         if live.structs.contains(&name) {
             drop_members(ctx, structure, &dead);
         } else {
@@ -248,13 +239,7 @@ impl<'s, 'c> Walk<'s, 'c> {
         let structs: HashMap<_, _> = symbols
             .structs
             .iter()
-            .map(|(name, op)| {
-                let structure = DeclaredStruct {
-                    op: *op,
-                    declaration: OnceCell::new(),
-                };
-                (name.as_str(), structure)
-            })
+            .map(|(name, op)| (name.as_str(), DeclaredStruct::new(*op)))
             .collect();
         let uses = SymbolUses::new(ctx, functions.keys().chain(structs.keys()).copied());
         Self {
@@ -372,22 +357,6 @@ impl<'s, 'c> Walk<'s, 'c> {
             .filter_map(|constructor| self.uses.lookup(constructor))
             .collect();
         self.uses.named.extend(constructors);
-    }
-}
-
-/// A struct's op, and the declaration it stands for once the walk reads it.
-struct DeclaredStruct {
-    op: StructDeclOp,
-    declaration: OnceCell<StructDeclaration>,
-}
-
-impl DeclaredStruct {
-    fn declaration(&self, ctx: &Context, params: &ExportContext) -> Result<&StructDeclaration> {
-        if let Some(declaration) = self.declaration.get() {
-            return Ok(declaration);
-        }
-        let declaration = export_struct(ctx, params, self.op)?;
-        Ok(self.declaration.get_or_init(|| declaration))
     }
 }
 

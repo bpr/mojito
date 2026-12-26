@@ -1589,6 +1589,14 @@ fn a_generator_module_reads_its_linked_packages_structs() {
             .structure("__module$std$string$String")
             .is_some()
     );
+    let structure = types
+        .module()
+        .lookup_struct("__module$std$string$String")
+        .expect("the context holds the package's structs as ops");
+    assert_eq!(
+        structure.symbol(&ctx).as_deref(),
+        Some("__module$std$string$String")
+    );
 }
 
 /// A module linking no package reads only its own structs, though the
@@ -1610,7 +1618,7 @@ fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
         .expect("hello_world links std");
     let mut ctx = mojito::dialect::pliron::context::Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
-    mojito::dialect::kgen::module::load_package(&mut ctx, STD_PACKAGE, imported);
+    mojito::dialect::kgen::module::load_package(&mut ctx, STD_PACKAGE, imported).unwrap();
     let module = ModuleOp::new(&mut ctx, "main".try_into().unwrap());
     let types = TrivialTypes::compute(
         module.get_operation(),
@@ -1624,4 +1632,41 @@ fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
             .structure("__module$std$string$String")
             .is_none()
     );
+    assert!(
+        types
+            .module()
+            .lookup_struct("__module$std$string$String")
+            .is_none()
+    );
+}
+
+/// A context imports a package's structs once: loading it again, through
+/// another view, keeps the ops. A module's own struct hides the package's of
+/// the same name.
+#[test]
+fn a_package_loaded_twice_keeps_its_struct_ops() {
+    use mojito::dialect::kgen::module::{KgenModule, load_package};
+    use mojito::dialect::lit::structs::import_struct;
+    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+    use mojito::dialect::pliron::identifier::Legaliser;
+    use mojito::dialect::pliron::op::Op;
+
+    const STRING: &str = "__module$std$string$String";
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .expect("hello_world compiles");
+    let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
+    let lookup = |ctx: &_| KgenModule::of(ctx, module).unwrap().lookup_struct(STRING);
+    let first = lookup(&ctx).expect("the package declares `String`");
+    let imported = compiled.declarations().imported.clone().unwrap();
+    let again = mojito::declarations::Declarations::of_package(imported.package().clone());
+    load_package(&mut ctx, STD_PACKAGE, again.imported.unwrap()).unwrap();
+    let second = lookup(&ctx).unwrap();
+    assert_eq!(first.get_operation(), second.get_operation());
+
+    let declaration = imported.structure(STRING).unwrap();
+    let own = import_struct(&mut ctx, &mut Legaliser::default(), declaration).unwrap();
+    own.get_operation()
+        .insert_at_back(module.get_body(&ctx, 0), &ctx);
+    assert_eq!(lookup(&ctx).unwrap().get_operation(), own.get_operation());
 }

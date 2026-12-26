@@ -24,7 +24,7 @@ use crate::export::binary_operator;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::variant::VariantCreateOp;
-use crate::lifecycle_rules::close_over_fields;
+use crate::lifecycle_rules::destroyed_by;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::lifecycle::{DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
@@ -247,13 +247,9 @@ impl LifecycleRuns {
     /// without one running its fields'.
     pub fn callees(self, declarations: &Declarations) -> BTreeSet<String> {
         let structs = StructReads::new(declarations);
-        let destroyed = close_over_fields(
+        let destroyed = destroyed_by(
             self.destroyed.into_iter().map(|ty| (ty, true)).collect(),
-            &|name| {
-                declarations
-                    .structure(name)
-                    .map(|structure| structure.fields.as_slice())
-            },
+            declarations,
         );
         let mut callees: BTreeSet<String> = self.named.into_iter().collect();
         for (member, types) in [

@@ -1062,7 +1062,8 @@ fn load_linked_package(
         &package.declarations,
     ));
     if let Some(imported) = declarations.imported {
-        load_package(ctx, mojito::dialect::import::STD_PACKAGE, imported);
+        load_package(ctx, mojito::dialect::import::STD_PACKAGE, imported)
+            .map_err(|e| e.disp(ctx).to_string())?;
     }
     Ok(Some(package))
 }

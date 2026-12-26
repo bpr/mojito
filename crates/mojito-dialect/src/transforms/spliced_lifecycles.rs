@@ -43,7 +43,6 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
 use mojito_types::types::{Ty, is_symbolic};
 
 use crate::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
@@ -87,13 +86,12 @@ pub fn name_spliced_lifecycles(
     let constants = |_: &Context, _: Value| None;
     let mut rewriter =
         PatternRewriter::numbered_from(FoldAdaptor::new(types, callees, &constants), *next);
-    let declarations = types.declarations();
-    name_constructors(ctx, &rewriter, function, declarations)?;
-    lower_drops(ctx, &mut rewriter, function, declarations)?;
-    lower_destroys(ctx, &mut rewriter, (function, types), declarations)?;
-    lower_copies_and_moves(ctx, &mut rewriter, function, declarations, Naming::ByType)?;
+    name_constructors(ctx, &rewriter, function, types)?;
+    lower_drops(ctx, &mut rewriter, function, types)?;
+    lower_destroys(ctx, &mut rewriter, function, types)?;
+    lower_copies_and_moves(ctx, &mut rewriter, function, types, Naming::ByType)?;
     pass_result_slots(ctx, &mut rewriter, function)?;
-    forward_trivial_lifecycles(ctx, &rewriter, function, declarations);
+    forward_trivial_lifecycles(ctx, &rewriter, function, types);
     *next = rewriter.next_register();
     Ok(())
 }
@@ -113,11 +111,11 @@ pub(crate) fn forward_trivial_copies_and_moves(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<bool> {
-    let called = lower_copies_and_moves(ctx, rewriter, function, declarations, Naming::Carried)?;
+    let called = lower_copies_and_moves(ctx, rewriter, function, types, Naming::Carried)?;
     let passed = pass_result_slots(ctx, rewriter, function)?;
-    let forwarded = forward_trivial_lifecycles(ctx, rewriter, function, declarations);
+    let forwarded = forward_trivial_lifecycles(ctx, rewriter, function, types);
     Ok(called || passed || forwarded)
 }
 
@@ -147,21 +145,17 @@ pub(crate) fn name_constructors(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     for create in sites::<VariantCreateOp>(ctx, function) {
         let op = create.get_operation();
         let named = matches!(create.index(ctx), Some(GepIndex::Known(_)))
             .then(|| rewriter.adaptor.ty(ctx, op.deref(ctx).get_operand(0)))
             .flatten()
-            .and_then(|ty| {
-                declarations
-                    .struct_member(&ty, "__moveinit__")
-                    .map(str::to_string)
-            });
+            .and_then(|ty| types.struct_member(ctx, &ty, "__moveinit__"));
         match named {
             Some(symbol) => {
-                let moved_by = lifecycle_member(ctx, declarations, &symbol, &[])?;
+                let moved_by = lifecycle_member(ctx, types.declarations(), &symbol, &[])?;
                 set_constructor(ctx, op, Some(moved_by));
             }
             None => clear_constructor(ctx, op),
@@ -177,11 +171,7 @@ pub(crate) fn name_constructors(
         let copied = call
             .value_result(ctx)
             .and_then(|value| rewriter.adaptor.ty(ctx, value))
-            .and_then(|ty| {
-                declarations
-                    .struct_member(&ty, "__copyinit__")
-                    .map(str::to_string)
-            });
+            .and_then(|ty| types.struct_member(ctx, &ty, "__copyinit__"));
         gap.result_adapter =
             PayloadResultAdapter::CopyIteratorReference(optional_name(copied.as_deref()));
         call.get_operation()
@@ -207,18 +197,18 @@ fn lower_drops(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> Result<()> {
     for drop in sites::<DropRegOp>(ctx, function) {
         let value = drop.get_operation().deref(ctx).get_operand(0);
         let named = rewriter
             .adaptor
             .ty(ctx, value)
-            .and_then(|ty| declarations.destructor(&ty).map(str::to_string));
+            .and_then(|ty| types.struct_member(ctx, &ty, "__deinit__"));
         let Some(destructor) = named else {
             continue;
         };
-        let callee = lifecycle_member(ctx, declarations, &destructor, &[])?;
+        let callee = lifecycle_member(ctx, types.declarations(), &destructor, &[])?;
         lower_drop(ctx, rewriter, drop, callee)?;
     }
     Ok(())
@@ -236,9 +226,10 @@ fn lower_drops(
 fn lower_destroys(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
-    (function, types): (Ptr<Operation>, &TrivialTypes),
-    declarations: &Declarations,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
 ) -> Result<()> {
+    let declarations = types.declarations();
     let judge = ConsumeJudge {
         register_passable: &|ty| declarations.register_passable(ty),
         runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
@@ -255,7 +246,8 @@ fn lower_destroys(
         if is_symbolic(&element) {
             continue;
         }
-        let destructor = declarations.destructor(&element);
+        let destructor = types.struct_member(ctx, &element, "__deinit__");
+        let destructor = destructor.as_deref();
         let reading = match destroy_lowering(&judge, &element, destructor) {
             DestroyLowering::CallReading => Some(true),
             DestroyLowering::CallThroughReference => Some(false),
@@ -303,9 +295,10 @@ fn lower_copies_and_moves(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
     naming: Naming,
 ) -> Result<bool> {
+    let declarations = types.declarations();
     let mut named = Vec::new();
     for op in ordered_ops(ctx, function) {
         let name = if Operation::is_op::<ValueCopyOp>(op, ctx) {
@@ -320,7 +313,7 @@ fn lower_copies_and_moves(
             Naming::ByType => rewriter
                 .adaptor
                 .ty(ctx, result)
-                .and_then(|ty| declarations.struct_member(&ty, name).map(str::to_string)),
+                .and_then(|ty| types.struct_member(ctx, &ty, name)),
             Naming::Carried => constructor(ctx, op).map(|member| member.symbol),
         };
         let Some(constructor) = constructor else {
@@ -375,7 +368,7 @@ fn forward_trivial_lifecycles(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &Declarations,
+    types: &TrivialTypes,
 ) -> bool {
     let forwarded: Vec<Ptr<Operation>> = ordered_ops(ctx, function)
         .into_iter()
@@ -393,7 +386,7 @@ fn forward_trivial_lifecycles(
             let (value, result) = operand_and_result(ctx, op);
             let ty = |value: Value| -> Option<Ty> { rewriter.adaptor.ty(ctx, value) };
             ty(result).zip(ty(value)).is_some_and(|(dest, value)| {
-                forwards_trivially(site, (&dest, &value), declarations)
+                forwards_trivially(site, (&dest, &value), types.declarations())
             })
         })
         .collect();

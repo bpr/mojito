@@ -111,12 +111,16 @@ pub struct LifetimeCheck {
 }
 
 impl LifetimeCheck {
-    /// The check of the bodies `declarations` declares.
-    pub fn new(declarations: &Declarations) -> Self {
-        Self {
-            types: TrivialTypes::new(declarations.clone()),
+    /// The check of the bodies of `module`, which `declarations` declares.
+    ///
+    /// # Errors
+    ///
+    /// As [`TrivialTypes::of_module`].
+    pub fn new(ctx: &Context, module: ModuleOp, declarations: &Declarations) -> Result<Self> {
+        Ok(Self {
+            types: TrivialTypes::of_module(ctx, module, declarations.clone())?,
             callees: Callees::default(),
-        }
+        })
     }
 
     /// Check the generator `function`: its moves and interior origins, in
@@ -527,7 +531,7 @@ pub fn check_and_elaborate(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
-    let check = LifetimeCheck::new(declarations);
+    let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
     let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);
@@ -582,7 +586,7 @@ pub fn check_module(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
-    let check = LifetimeCheck::new(declarations);
+    let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
     let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);
@@ -613,7 +617,7 @@ pub fn elaborate_drops(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<()> {
-    let check = LifetimeCheck::new(declarations);
+    let check = LifetimeCheck::new(ctx, module, declarations)?;
     let generators = generators(ctx, module)?;
     let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);

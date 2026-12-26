@@ -75,6 +75,25 @@ fn a_struct_s_type_exports_without_its_members() {
     assert_eq!(format!("{exported:?}"), format!("{held:?}"));
 }
 
+/// A lifecycle member and the parameters read from the op alone are the
+/// ones its whole declaration has.
+#[test]
+fn a_member_and_the_parameters_read_from_the_op() {
+    let (ctx, _module, structs) = declared();
+    let params = ExportContext::default();
+    let whole = export_struct(&ctx, &params, structs[0]).unwrap();
+    assert!(!whole.members.is_empty() && !whole.param_decls.is_empty());
+    for entry in &whole.members {
+        assert_eq!(
+            structs[0].member(&ctx, &entry.member).as_deref(),
+            whole.member(&entry.member)
+        );
+    }
+    assert_eq!(structs[0].member(&ctx, "__deinit__"), None);
+    let read = structs[0].param_decls(&ctx, &params).unwrap();
+    assert_eq!(format!("{read:?}"), format!("{:?}", whole.param_decls));
+}
+
 #[test]
 fn unsorted_tables_are_refused() {
     let message = refusal(|declaration| declaration.witness_tables.reverse());

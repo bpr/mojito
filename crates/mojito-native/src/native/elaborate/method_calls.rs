@@ -17,7 +17,6 @@
 //!
 //! [`Specializer::resolve_method_call`]: crate::native::mono::Specializer::resolve_method_call
 
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::{binary_operator, ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
@@ -180,7 +179,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 .map(|(position, op)| (op, position))
                 .collect();
         pending.sort_by_key(|postlude| order.get(&postlude.call().get_operation()).copied());
-        let types = TrivialTypes::new(Declarations::default());
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);

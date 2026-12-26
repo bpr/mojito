@@ -10,7 +10,6 @@
 //! Upstream expands the first two in `LowerCallingConventions` and the
 //! third in its LLVM lowering, after elaboration; the gap is R3325.
 
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::PatternRewriter;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -32,7 +31,7 @@ impl Instantiation<'_, '_, '_, '_> {
         instance: Ptr<Operation>,
     ) -> Result<(), MonoError> {
         self.prime_registers(instance);
-        let types = TrivialTypes::new(Declarations::default());
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);

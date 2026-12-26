@@ -39,7 +39,7 @@ fn case(file: &str, name: &str) -> Case {
         .into_iter()
         .find(|function| Signature::of(&ctx, *function).is_ok_and(|found| found.symbol == name))
         .unwrap();
-    let check = LifetimeCheck::new(&declarations);
+    let check = LifetimeCheck::new(&ctx, module, &declarations).unwrap();
     Case {
         ctx,
         generator,

@@ -316,7 +316,7 @@ fn fold_destroy_witnesses(
     if calls.is_empty() {
         return Ok(());
     }
-    let types = TrivialTypes::new(Declarations::default());
+    let types = TrivialTypes::default();
     let callees = Callees::default();
     let constants = |_: &Context, _: Value| None;
     let mut rewriter =

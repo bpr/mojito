@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A pass finds a struct's `lit.struct_decl` op through `KgenModule`, upstream's
+  `KGENModule`, where it searched a table of declarations rebuilt from the
+  module (R3540). A loaded package's structs are ops in the context as well, so
+  a program's own struct and an imported one are found alike. `load_package`
+  returns a `Result`. No behavior changes.
+
 - The values an op holds and the rules the passes read are in `mojito-dialect`,
   as upstream keeps them in its dialect libraries, and the rules only the
   emitter reads are in `mojito-emit` (R3539). `mojito-ir` keeps the four

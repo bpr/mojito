@@ -27,7 +27,7 @@ use serde::ser;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use crate::lifecycle_rules::close_over_fields;
+use crate::lifecycle_rules::destroyed_by;
 use crate::parameter_rules::{
     Removals, UnreadParameters, is_lifecycle_constructor_call, method_owner_params, method_struct,
     supplied_parameter_arguments,
@@ -202,14 +202,9 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
 
     /// Read the `__deinit__` of each struct the values `pending` tear
     /// down reach, each beside whether it dies whole or only its fields
-    /// ([`close_over_fields`]).
+    /// ([`destroyed_by`]).
     pub fn destroyed(&mut self, pending: Vec<(Ty, bool)>) {
-        let declarations = self.declarations;
-        let destroyed = close_over_fields(pending, &|name| {
-            declarations
-                .structure(name)
-                .map(|structure| structure.fields.as_slice())
-        });
+        let destroyed = destroyed_by(pending, self.declarations);
         for ty in &destroyed.structs {
             self.member(ty, "__deinit__");
         }

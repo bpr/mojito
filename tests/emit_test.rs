@@ -9020,7 +9020,8 @@ fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
         &mut ctx,
         STD_PACKAGE,
         imported.ok_or("the unit imports no package")?,
-    );
+    )
+    .map_err(|error| error.disp(&ctx).to_string())?;
     let module = ModuleOp::new(&mut ctx, "emitted".try_into().expect("an identifier"));
     module.get_operation().deref_mut(&ctx).attributes.set(
         ATTR_KEY_DEPENDENCIES.clone(),

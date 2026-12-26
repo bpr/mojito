@@ -77,7 +77,7 @@ pub fn lower_lit(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<Vec<String>> {
-    let types = TrivialTypes::new(declarations.clone());
+    let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
     let callees = Callees::default();
     let functions = module_functions(ctx, module);
     let bindings = function_bindings(ctx, &functions, &types)?;

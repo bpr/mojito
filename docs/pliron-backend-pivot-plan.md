@@ -1241,13 +1241,14 @@ package's checked syntax.
 |---|---|---|---|---|
 | W6.1 | R3538 (landed 2026-12-26) | A pass reads a Pliron type by building a whole `Ty` from it. Landed as `types::{dyn_cast, isa}`, upstream's `dyn_cast<T>` and `isa<T>`, which borrow the type and replace `read`, which copied it, and every downcast of a borrowed type in `mojito-dialect` and `mojito-native`. `passed_by_address` and `passes_address_at` answer from the operand's handle. Contrary to the entry: `callees.rs` exported a type at one place, through `TrivialTypes::export`, and its two other exports read declarations (R3541); a parameter or an origin needs no view, since its key's `get` borrows it already; and `types.rs` keeps `export_pair`, which asks for four verifiers rules that still take a `Ty` (R3553). | The bundled library's package is unchanged but for its build hash. The counts are below. | none |
 | W6.2 | R3539 (landed 2026-12-26) | A crate between the check and the dialects holds rules upstream keeps in its dialect libraries and its parser. Landed as a move with no rule changed. `mojito-emit` took `origin_loans`, `call_shape`, `call_defaults`, and `collectors`, the last as `collector_rules`, since the emitter has a `collectors` that builds the ops. `mojito-dialect` took the rest under their own names, but for `fold`, now `fold::rules`, and `effects` and `location`, which joined the modules of those names. `VarId` and `SHADOW_SLOT_TAG` are in `mojito_common::slot`, so the dialects no longer reach `mojito-hir`. Contrary to the entry: `list_displays.rs` reads five functions of `collectors`, not four, and they are `mojito_dialect::variadic_list`. `replace_abstract_self` is in `instantiation`. | `mojito-ir` holds the four functions that need the native layout, and nothing else. | none |
-| W6.3 | R3540 | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. | No file under `transforms/` looks a struct, a field, or an alias up in `Declarations` itself. | W6.1, W6.2 |
+| W6.3 | R3540 (landed 2026-12-26) | A pass reads a struct from a Rust table rebuilt from the module's own `lit.struct_decl`. Landed as `kgen::module::KgenModule`, upstream's `KGENModule`, whose `lookup_struct` finds a struct's op in the program's module or in that of the package it links: `load_package` imports the package's structs as ops into a module of their own. A lifecycle member and a struct's parameters are read from the op (`StructDeclOp::{member, param_decls}`), and the passes that need a whole declaration export that one op. Contrary to the entry: the table's main source was `export_declarations`, not `export_type_declarations`; 51 files named it, not 34; and no pass looks an alias up by name. The rules that classify a type stay on the table, in methods of `Declarations` no entry named, which is W6.8a. | No file under `transforms/` looks a struct or a field up in `Declarations` itself. What was measured is below. | W6.1, W6.2 |
 | W6.4 | R3541 | A pass reads a trait, a conformance, or a function from a Rust table rebuilt from the module. | No file under `transforms/` looks one up in `Declarations` itself. | W6.3 |
 | W6.5 | R3542 | A parameter attribute is folded by exporting it to a `ParamExpr`, folding that, and importing the result. | Each operator folds alike in both forms over the operators the corpus's modules hold, and no pass folds through an export. | W6.1 |
 | W6.6 | R3543 | A constant an op holds is read back as a `CtValue`. | No pass exports a constant to fold an op. | W6.2, W6.5 |
 | W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2, W6.5 |
 | W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.6, W6.7 |
-| W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.3, W6.6, W6.7 |
+| W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
+| W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
@@ -1399,6 +1400,20 @@ package's checked syntax.
     build hash.
   - `assets/ok/mut_owned_params.mojo` in a debug build, warm, takes 6.3 s
     before and after.
+- What R3540 (W6.3) found, on 2026-12-26:
+  - A program's module declares its own structs alone, where upstream's one
+    module holds a package's too. So the context holds a loaded package's
+    structs as ops, and a lookup tries the program's module first. Importing a
+    struct when it is first looked up is rejected, since making an op takes
+    `&mut Context` and most lookups hold `&Context`.
+  - `assets/ok/hello_world.mojo` in a release build, warm, takes 240 ms and
+    62 MB, where it took 233 ms and 55 MB: the package's 132 structs, imported
+    into the program's context and into the package's own. Reading each on
+    first lookup is R3622 (W10.6).
+  - The emitted module and the run output of 48 `assets/ok` fixtures are
+    byte-identical, as is the output of 779 fixtures of `assets/ok`,
+    `ownership_ok`, and `ownership_error`. The bundled library's package
+    differs only in its build hash.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

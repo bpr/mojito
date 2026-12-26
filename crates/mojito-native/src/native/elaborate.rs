@@ -1077,8 +1077,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// ends by its parts, and a site naming a member it cannot call, are
     /// refused.
     fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
-        let declarations = Declarations::default();
-        let types = TrivialTypes::new(declarations);
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -1396,7 +1395,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         if calls.is_empty() {
             return;
         }
-        let types = TrivialTypes::new(Declarations::default());
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -1449,8 +1448,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// program reaches is refused.
     fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         self.prime_registers(instance);
-        let declarations = Declarations::default();
-        let types = TrivialTypes::new(declarations);
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -1863,8 +1861,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     ) -> Result<(), MonoError> {
         self.prime_registers(constant.get_operation());
         let declarations = self.specializer.source_declarations();
+        let program = (self.shared.generators.module(), declarations);
         let made = self.rewriting(|ctx, rewriter| {
-            construct_display(ctx, rewriter, constant, &display.view(), declarations)
+            construct_display(ctx, rewriter, constant, &display.view(), program)
         });
         match made {
             Ok(ops) => {
@@ -1886,7 +1885,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         edit: impl FnOnce(&mut Context, &mut PatternRewriter<'_>) -> T,
     ) -> T {
-        let types = TrivialTypes::new(Declarations::default());
+        let types = TrivialTypes::default();
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
@@ -2672,7 +2671,7 @@ fn rebuild_module(
     });
     let mut verifier = KgenVerifier::new(ctx, module).map_err(|error| {
         module_failure(format_args!(
-            "a struct instance does not export: {}",
+            "a struct instance does not read: {}",
             error.disp(ctx)
         ))
     })?;
@@ -2716,7 +2715,7 @@ fn type_by_instances(
                 .map(|declared| (name.clone(), declared))
         })
         .collect();
-    let types = TrivialTypes::new(Declarations::default());
+    let types = TrivialTypes::default();
     let callees = Callees::default();
     let constants = |_: &Context, _: Value| None;
     let mut refusals = Vec::new();

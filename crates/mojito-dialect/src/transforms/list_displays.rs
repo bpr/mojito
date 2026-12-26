@@ -10,6 +10,7 @@
 //! as the ops of the body they join.
 
 use pliron::builtin::op_interfaces::OneResultInterface;
+use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
 use pliron::op::Op;
@@ -18,13 +19,14 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ast::lang_items::LangMethod;
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, variadic_list_type};
 
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallOp, FuncSymbolAttr};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::kgen::module::KgenModule;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::CallAttr;
 use crate::pop::array::ArrayCreateOp;
@@ -32,7 +34,7 @@ use crate::pop::memory::{StackAllocLifetimeStartOp, StackAllocationOp, StoreOp};
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::declared_signature;
 use crate::transforms::lifecycle_calls::plain_gap;
-use crate::types::{import_ty_args, import_type};
+use crate::types::{ExportContext, import_ty_args, import_type};
 use crate::value::Const;
 use crate::variadic_list::{
     array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
@@ -53,26 +55,27 @@ pub struct ListDisplay<'d> {
 }
 
 /// Write `display` in place of `constant`, whose result takes the
-/// initializer's.
+/// initializer's, in a program whose module is `module`.
 ///
 /// The ops made are given in order. The storage they spill to is never
 /// ended: an elaborated body says nothing of when a call's temporaries die.
 ///
 /// # Errors
 ///
-/// When a type or a constant does not import, or `declarations` declares
-/// no callee.
+/// When a type or a constant does not import, `module` names no
+/// `VariadicList`, or `declarations` declares no callee.
 pub fn construct_display(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     constant: ParamConstantOp,
     display: &ListDisplay<'_>,
-    declarations: &Declarations,
+    (module, declarations): (ModuleOp, &Declarations),
 ) -> Result<Vec<Ptr<Operation>>> {
     let site = constant.get_operation();
     let mut writer = DisplayWriter {
         rewriter,
         site,
+        module: KgenModule::of(ctx, module)?,
         declarations,
         made: Vec::new(),
     };
@@ -128,6 +131,7 @@ pub fn construct_display(
 struct DisplayWriter<'w, 'a, 'd> {
     rewriter: &'w mut PatternRewriter<'a>,
     site: Ptr<Operation>,
+    module: KgenModule,
     declarations: &'d Declarations,
     made: Vec<Ptr<Operation>>,
 }
@@ -186,21 +190,23 @@ impl DisplayWriter<'_, '_, '_> {
         element: &Ty,
         owned: bool,
     ) -> Result<Value> {
-        let decls = self.declarations.list_decls();
+        let name = LangItem::VariadicList.linked();
+        let Some(list) = self.module.lookup_struct(name) else {
+            return input_err_noloc!("a list display's `{name}` is declared by nothing");
+        };
+        let list = list.param_decls(ctx, &ExportContext::default())?;
+        let constructor = self
+            .declarations
+            .function(LangMethod::VariadicListInit.symbol())
+            .map_or(&[][..], |declaration| declaration.param_decls.as_slice());
         let length = references.len();
         let array_ty = list_array_type(element, owned, length);
         let array = import_type(ctx, &array_ty)?;
         let array = ArrayCreateOp::new(ctx, references, array).get_operation();
         let array = self.define(ctx, array);
         let array = self.spill(ctx, array, (&array_ty, &array_lit_ref_type(&array_ty)))?;
-        let list = variadic_list_type(
-            decls.list,
-            element.clone(),
-            owned,
-            owned,
-            element_origin(owned),
-        );
-        let arguments = list_constructor_args(decls.constructor, element, owned, length);
+        let list = variadic_list_type(&list, element.clone(), owned, owned, element_origin(owned));
+        let arguments = list_constructor_args(constructor, element, owned, length);
         self.call(
             ctx,
             (LangMethod::VariadicListInit.symbol(), &arguments),

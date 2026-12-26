@@ -252,6 +252,15 @@ pub fn close_over_fields(mut pending: Vec<(Ty, bool)>, fields: &StructFields<'_>
     destroyed
 }
 
+/// [`close_over_fields`] over the fields `declarations` give each struct.
+pub fn destroyed_by(pending: Vec<(Ty, bool)>, declarations: &Declarations) -> Destroyed {
+    close_over_fields(pending, &|name| {
+        declarations
+            .structure(name)
+            .map(|structure| structure.fields.as_slice())
+    })
+}
+
 /// The arguments of the value type `ty` for the struct parameters `decls`
 /// a constructor restates, a value for every one, origins and their
 /// `mut=` values in place, as the instance holds them. A pack struct

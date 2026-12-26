@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3704**.
+Next free ID: **R3705**.
 
 ## Ordered Work
 
@@ -1322,26 +1322,16 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3540 A pass reads a struct from a Rust table rebuilt from the
-  module's own `lit.struct_decl`**
-
-  Slice W6.3 of `docs/pliron-backend-pivot-plan.md`.
-  - `export_type_declarations` (`export.rs`) rebuilds the structs and traits
-    of `Declarations`, which 34 files of the crate name outside the tests.
-  - Read a struct, its fields, and its aliases from the module's symbol table,
-    as upstream's `SymbolTableCollection` lookups do.
-  - A rule still takes the table until its own entry in `waist-w6b` moves it.
-  - Done when no file under `transforms/` looks a struct, a field, or an alias
-    up in `Declarations` itself.
-  - Depends on R3538 (W6.1), R3539 (W6.2).
-  - Model: Opus, Planned.
-
 - [ ] **R3541 A pass reads a trait, a conformance, or a function from a Rust
   table rebuilt from the module**
 
   Slice W6.4 of `docs/pliron-backend-pivot-plan.md`.
   - Read `lit.trait_decl`, `kgen.conformance`, `kgen.witness`, and `lit.fn`
-    from the symbol table, as R3540 (W6.3) reads a struct.
+    from the module, as a struct is read (R3540 (W6.3)): add traits and
+    functions to `kgen::module::KgenModule`, and a loaded package's to the
+    module `load_package` makes of its structs.
+  - A package's traits take 0.2 ms to import. Its functions number in the
+    thousands, so measure before importing them all when it is loaded.
   - Sites: `callees.rs` (16 mentions of the table), `witness_folds.rs` (10),
     and the `symbol_table` module.
   - Done when no file under `transforms/` looks one up in `Declarations`
@@ -1398,6 +1388,34 @@ has one type.
   - Depends on R3543 (W6.6), R3544 (W6.7).
   - Model: Opus, Planned.
 
+- [ ] **R3704 A rule that classifies a struct type reads the struct from
+  `Declarations`**
+
+  Slice W6.8a of `docs/pliron-backend-pivot-plan.md`.
+  - The rules are in `crates/mojito-checked/src/declarations.rs`:
+    `copy_is_identity`, `register_passable`, `drop_runs_no_code`,
+    `copy_runs_no_code`, `flattened_singleton`, `transparent_wrapper`,
+    `struct_gep_fields`, `struct_instance`, `field_position`,
+    `field_types_in`, and the private ones they call.
+  - Write them over a type handle and `KgenModule`. A field at a type's
+    arguments goes through the replacer of R3545 (W6.8).
+  - The emitter, the elaborator, and the backends keep the methods until their
+    own entries. A change to one copy goes in both until then.
+  - Sites under `transforms/`: `trivial_types.rs`, `inline_cost.rs` (5),
+    `check_lifetimes/destructor_calls.rs` (3), `canonicalize.rs`,
+    `inlining_utils.rs`, `lower_lit_ops.rs` (2), `lower_lit_types.rs` (2),
+    `spliced_lifecycles.rs` (2), and `kgen_verifier.rs`.
+  - Sites beside it: `fold/rules.rs` (5), `storage_parts.rs`,
+    `mojito/lifecycle/verify.rs`, and `aggregate_parts.rs` (3 each),
+    `call_bindings.rs`, `destructor_rules.rs`, `kgen/aggregate.rs`,
+    `mojito/slot/verify.rs`, and `register_loan_lattice.rs` (2 each), and one
+    each in `call_contract.rs`, `lifecycle_rules.rs`, `memory_rules.rs`,
+    `mojito/aggregate.rs`, `read_only_memory.rs`, and `value_set.rs`. A file
+    whose own entry is in `waist-w6b` may keep the call until then.
+  - Done when no file under `transforms/` asks `Declarations` about a type.
+  - Depends on R3541 (W6.4), R3545 (W6.8).
+  - Model: Opus, Planned.
+
 ### Dialect Types Below The Check: Rules And Verifiers
 
 Track: `waist-w6b`.
@@ -1418,8 +1436,10 @@ holds the stage's rules.
   - Modules: `type_facts` (74 matches), `lifecycle_rules` (27),
     `storage_parts`, `aggregate_parts`, and `effects`' `lane_type`. Upstream's
     are `LITUtils` and `KGENUtils`.
+  - `lifecycle_rules::destroyed_by` takes `Declarations` until then. It takes
+    `KgenModule` after.
   - Done when no function of the five takes or returns a `Ty`.
-  - Depends on R3540 (W6.3), R3543 (W6.6), R3544 (W6.7).
+  - Depends on R3704 (W6.8a), R3543 (W6.6), R3544 (W6.7).
   - Model: Opus, Not Planned.
 
 - [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
@@ -1427,6 +1447,8 @@ holds the stage's rules.
   Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.
   - Modules: `struct_reads` (24 matches), `destructor_rules`, `pack_deaths`,
     `pack_spreads`, `consumes`, and `construction`.
+  - `struct_reads` looks a struct up in `Declarations` at 5 places. It takes
+    `KgenModule`.
   - Done when no function of the six takes or returns a `Ty`.
   - Depends on R3546 (W6.9).
   - Model: Opus, Not Planned.
@@ -1459,6 +1481,8 @@ holds the stage's rules.
 
   Slice W6.13 of `docs/pliron-backend-pivot-plan.md`.
   - Modules: `parameter_rules` (533 lines) and `parameter_reads` (1,412).
+  - They look a struct up in `Declarations` at 5 places, 3 of them in
+    `parameter_reads`. They take `KgenModule`.
   - Done when no function of the two takes or returns a `Ty`.
   - Depends on R3547 (W6.10), R3549 (W6.12).
   - Model: Opus, Not Planned.
@@ -1483,6 +1507,8 @@ holds the stage's rules.
   - Sites: `kgen/call/verify.rs` (17 exports), `kgen/func.rs` (17),
     `kgen/pog.rs` (18), and `kgen/aggregate.rs` (6). The last three also
     define exports, which stay until R3565 (W6.28).
+  - `verify_struct_creations` (`kgen/aggregate.rs`) looks a package's struct up
+    itself. `KgenModule::lookup_struct` finds it.
   - Done when no verifier under `kgen/` exports, and the cases of
     `tests/dialect_verifier/kgen/` are unchanged.
   - Depends on R3549 (W6.12).
@@ -1660,10 +1686,10 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 
   Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `link.rs`, `artifact.rs`, `package.rs`, `kgen/call.rs`,
-    `kgen_verifier.rs`, the VM's `machine/dialect.rs`, `type_converter.rs`,
-    and the facade's `package.rs`, `compiler.rs`, and `main.rs`.
+    the VM's `machine/dialect.rs`, `type_converter.rs`, and the facade's
+    `package.rs`, `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table once R3541 (W6.4) and R3555
-    (W6.18) land: 13 files of `transforms/` call one of the three today.
+    (W6.18) land: 12 files of `transforms/` call one of the three today.
   - Read each declaration through the lookups of R3540 (W6.3) and R3541
     (W6.4).
   - Done when `export_declarations`, `export_type_declarations`, and
@@ -2401,7 +2427,8 @@ declaration, and the emitter writes the ops from them later.
   Slice W10.6 of `docs/pliron-backend-pivot-plan.md`.
   - `interface.rs` (2,251 lines) and `mojito-checked`'s `package.rs` decode
     rows. Read the declaration from the `lit.package` on first lookup, as
-    upstream's importer does.
+    upstream's importer does. `kgen::module::load_package` imports every
+    struct of the package at once, which this replaces.
   - Done when both files are deleted.
   - Depends on R3621 (W10.5).
   - Model: Opus, Planned.

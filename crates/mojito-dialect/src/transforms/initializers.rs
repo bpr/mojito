@@ -133,10 +133,7 @@ pub fn construct_initializers(
         .into_iter()
         .filter_map(|op| initializer_witness(ctx, op))
         .collect();
-    let (types, callees) = (
-        TrivialTypes::new(Declarations::default()),
-        Callees::default(),
-    );
+    let (types, callees) = (TrivialTypes::default(), Callees::default());
     let constants = |_: &Context, _: Value| None;
     let mut rewriter =
         PatternRewriter::numbered_from(FoldAdaptor::new(&types, &callees, &constants), Some(*next));

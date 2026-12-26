@@ -253,7 +253,7 @@ impl<'a> Walk<'a> {
             declarations,
         } = ProgramGraph::build(ctx, module, &params, read, has_parameters)?;
         let callers = direct_callers(ctx, functions.iter().map(|(_, function)| *function));
-        let types = TrivialTypes::new(declarations.clone());
+        let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
         let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
             module,
@@ -601,7 +601,7 @@ impl<'a> Walk<'a> {
             if self.cyclic.contains(&row) {
                 self.cyclic.insert(at);
             }
-            self.types = TrivialTypes::new(self.declarations.clone());
+            self.types = TrivialTypes::of_module(ctx, self.module, self.declarations.clone())?;
             self.callees = Callees::of_module(ctx, self.module)?;
             changed = true;
         }

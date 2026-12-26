@@ -1112,7 +1112,7 @@ mod tests {
         elaborate_importing(compiled, bodies, |ctx, declarations| {
             crate::declarations::link_declarations(declarations, &bodies.package().declarations);
             let imported = declarations.imported.clone().expect("the package links");
-            load_package(ctx, STD_PACKAGE, imported);
+            load_package(ctx, STD_PACKAGE, imported).expect("the package's structs import");
         })
     }
 

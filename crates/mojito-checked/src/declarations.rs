@@ -300,31 +300,7 @@ impl Declarations {
     /// ([`mojito_types::types::declared_pack_arguments`]), as its
     /// construction does.
     pub fn field_types(&self, ty: &Ty) -> Option<Cow<'_, [(String, Ty)]>> {
-        let (declaration, arguments) = self.struct_instance(ty)?;
-        let decls = declaration.argument_view();
-        let view = declaration.view_arguments(arguments);
-        let fields = mojito_types::types::struct_field_types(
-            &decls,
-            &mojito_types::types::declared_pack_arguments(&declaration.name, &decls, &view),
-            &declaration.fields,
-        )?;
-        let decls = &declaration.param_decls;
-        if ParamDecl::mutability_binders(decls).next().is_none() {
-            return Some(fields);
-        }
-        // An origin's `mut=` binder is no argument binder, but a field type
-        // may read it (`Span[Self.T, Self.origin]`).
-        fields
-            .iter()
-            .map(|(name, field)| {
-                mojito_types::types::bind_instance_mutabilities(decls, arguments, field, &|name| {
-                    self.structure(name)
-                        .map(|structure| structure.param_decls.as_slice())
-                })
-                .map(|field| (name.clone(), field))
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(Cow::Owned)
+        field_types_in(ty, &|name| self.structure(name))
     }
 
     /// The element types a `kgen.struct.gep` of a pointer to a value of
@@ -1255,6 +1231,39 @@ pub fn struct_instance_in<'d, 't, D>(
         .and_then(|instance| structure(&instance))
         .map(|declaration| (declaration, &[][..]))
         .or_else(|| Some((structure(name)?, arguments.as_slice())))
+}
+
+/// The fields of a value of the struct type `ty` at its arguments, from the
+/// declaration `structure` finds for it ([`struct_instance_in`]), as
+/// [`Declarations::field_types`] reads them.
+pub fn field_types_in<'d>(
+    ty: &Ty,
+    structure: &dyn Fn(&str) -> Option<&'d StructDeclaration>,
+) -> Option<Cow<'d, [(String, Ty)]>> {
+    let (declaration, arguments) = struct_instance_in(ty, structure)?;
+    let decls = declaration.argument_view();
+    let view = declaration.view_arguments(arguments);
+    let fields = mojito_types::types::struct_field_types(
+        &decls,
+        &mojito_types::types::declared_pack_arguments(&declaration.name, &decls, &view),
+        &declaration.fields,
+    )?;
+    let decls = &declaration.param_decls;
+    if ParamDecl::mutability_binders(decls).next().is_none() {
+        return Some(fields);
+    }
+    // An origin's `mut=` binder is no argument binder, but a field type
+    // may read it (`Span[Self.T, Self.origin]`).
+    fields
+        .iter()
+        .map(|(name, field)| {
+            mojito_types::types::bind_instance_mutabilities(decls, arguments, field, &|name| {
+                structure(name).map(|structure| structure.param_decls.as_slice())
+            })
+            .map(|field| (name.clone(), field))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Cow::Owned)
 }
 
 /// The type of the value an entry register of type `entry` binds: a

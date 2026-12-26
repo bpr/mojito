@@ -151,7 +151,7 @@ impl<'a> GeneratorModule<'a> {
                 ATTR_KEY_DEPENDENCIES.clone(),
                 LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
             );
-            load_package(ctx, STD_PACKAGE, imported.clone());
+            load_package(ctx, STD_PACKAGE, imported.clone())?;
         }
         let mut legalizer = Legaliser::default();
         declare_types(ctx, module.get_body(ctx, 0), &mut legalizer, declarations)?;

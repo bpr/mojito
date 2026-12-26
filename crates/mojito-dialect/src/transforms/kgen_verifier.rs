@@ -13,6 +13,7 @@
 //! vector in one and none in an argument no field reads. A type here names
 //! its struct, whose fields are its declaration's.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -25,11 +26,13 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::{input_err, verify_err};
 
-use mojito_checked::declarations::Declarations;
+use mojito_checked::declarations::field_types_in;
 use mojito_types::types::{SimdWidth, Ty, TyKind, kgen_simd_slots};
 
-use crate::export::export_type_declarations;
+use crate::kgen::module::struct_decls;
 use crate::kgen::ops::FuncOp;
+use crate::lifecycle_rules::StructDeclarations;
+use crate::lit::structs::DeclaredStruct;
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::types::{ExportContext, export_type};
 
@@ -70,7 +73,7 @@ impl Pass for KgenVerifierPass {
 pub struct KgenVerifier {
     params: ExportContext,
     /// The structs a value's type names, each instance under its own name.
-    declarations: Declarations,
+    structs: HashMap<String, DeclaredStruct>,
     /// The vector each type met so far holds of a length LLVM lowers none
     /// of, as it is spelled, if it holds one.
     refused: HashMap<TypeHandle, Option<String>>,
@@ -82,12 +85,14 @@ impl KgenVerifier {
     ///
     /// # Errors
     ///
-    /// A struct declaration that does not export.
+    /// A `lit.struct_decl` without its symbol.
     pub fn new(ctx: &Context, module: ModuleOp) -> Result<Self> {
-        let params = ExportContext::default();
         Ok(Self {
-            declarations: export_type_declarations(ctx, &params, module)?,
-            params,
+            structs: struct_decls(ctx, module)?
+                .into_iter()
+                .map(|(name, structure)| (name, DeclaredStruct::new(structure)))
+                .collect(),
+            params: ExportContext::default(),
             refused: HashMap::new(),
         })
     }
@@ -97,7 +102,8 @@ impl KgenVerifier {
     /// # Errors
     ///
     /// The first vector length refused, in op order, and otherwise the first
-    /// finding of an op's verifier.
+    /// finding of an op's verifier; or a type or a struct declaration that does
+    /// not export.
     pub fn function(&mut self, ctx: &Context, func: Ptr<Operation>) -> Result<()> {
         for op in std::iter::once(func).chain(nested_ops(ctx, func)) {
             self.vector_lengths(ctx, op)?;
@@ -124,8 +130,7 @@ impl KgenVerifier {
         }
         for ty in types {
             if !self.refused.contains_key(&ty) {
-                let exported = export_type(ctx, &self.params, ty)?;
-                let refused = refused_vector(&exported, &self.declarations, &mut HashSet::new());
+                let refused = self.refused(ctx, ty)?;
                 self.refused.insert(ty, refused);
             }
             if let Some(Some(vector)) = self.refused.get(&ty) {
@@ -137,6 +142,21 @@ impl KgenVerifier {
         }
         Ok(())
     }
+
+    /// The vector of a refused length `ty` holds ([`refused_vector`]).
+    fn refused(&self, ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
+        let unread = RefCell::new(None);
+        let structure = |name: &str| {
+            let structure = self.structs.get(name)?;
+            structure
+                .declaration(ctx, &self.params)
+                .map_err(|error| unread.replace(Some(error)))
+                .ok()
+        };
+        let exported = export_type(ctx, &self.params, ty)?;
+        let refused = refused_vector(&exported, &structure, &mut HashSet::new());
+        unread.into_inner().map_or(Ok(refused), Err)
+    }
 }
 
 /// The longest vector LLVM lowers: `SelectionDAG`'s operand limit.
@@ -147,7 +167,7 @@ const MAX_SIMD_LENGTH: i64 = 1 << 15;
 /// met, since a struct may point to itself.
 fn refused_vector(
     ty: &Ty,
-    declarations: &Declarations,
+    structs: &StructDeclarations<'_>,
     walked: &mut HashSet<Ty>,
 ) -> Option<String> {
     let kind = ty.kind();
@@ -159,19 +179,19 @@ fn refused_vector(
         return refused_length(&width).map(|width| format!("!kgen.simd<{width}, {lane}>"));
     }
     if let Some((element, _)) = kind.address_parts() {
-        return refused_vector(element, declarations, walked);
+        return refused_vector(element, structs, walked);
     }
     match kind {
         TyKind::KgenAddressSimd { width } => {
             refused_length(width).map(|width| format!("!kgen.simd<{width}, address>"))
         }
-        TyKind::PopArray { element, .. } => refused_vector(element, declarations, walked),
+        TyKind::PopArray { element, .. } => refused_vector(element, structs, walked),
         TyKind::Tuple(elements)
         | TyKind::RuntimePack(elements)
         | TyKind::Variant(elements)
         | TyKind::LitRefPack { elements, .. } => elements
             .iter()
-            .find_map(|element| refused_vector(element, declarations, walked)),
+            .find_map(|element| refused_vector(element, structs, walked)),
         TyKind::Func(func) => func
             .params
             .iter()
@@ -179,13 +199,13 @@ fn refused_vector(
             .chain(&func.kw_variadic)
             .chain([&func.ret])
             .chain(&func.error)
-            .find_map(|ty| refused_vector(ty, declarations, walked)),
+            .find_map(|ty| refused_vector(ty, structs, walked)),
         _ => {
-            let fields = declarations.field_types(ty)?;
+            let fields = field_types_in(ty, structs)?;
             walked.insert(ty.clone()).then_some(())?;
             fields
                 .iter()
-                .find_map(|(_, field)| refused_vector(field, declarations, walked))
+                .find_map(|(_, field)| refused_vector(field, structs, walked))
         }
     }
 }

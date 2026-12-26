@@ -140,9 +140,7 @@ fn name(
         if let Some((slot, _, mut attr)) = slot_use(ctx, slots, op) {
             let member = use_constructor_member(attr.mode.export());
             let named = match member {
-                Some(member) => declarations
-                    .struct_member(&slot_ty(ctx, types, slot)?, member)
-                    .map(str::to_string),
+                Some(member) => types.struct_member(ctx, &slot_ty(ctx, types, slot)?, member),
                 None => None,
             };
             attr.constructor = optional_name(named.as_deref());
@@ -160,7 +158,7 @@ fn name(
         let named = rewriter
             .adaptor
             .ty(ctx, result)
-            .and_then(|ty| declarations.struct_member(&ty, member).map(str::to_string));
+            .and_then(|ty| types.struct_member(ctx, &ty, member));
         match named {
             Some(symbol) => {
                 let member = lifecycle_member(ctx, declarations, &symbol, &[])?;
@@ -169,7 +167,7 @@ fn name(
             None => clear_constructor(ctx, op),
         }
     }
-    name_constructors(ctx, rewriter, function, declarations)
+    name_constructors(ctx, rewriter, function, types)
 }
 
 /// A copy or move lowered to its constructor's call ([`apply`]), with the

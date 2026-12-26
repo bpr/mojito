@@ -134,7 +134,7 @@ pub fn lower_lit_types(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<Vec<String>> {
-    let types = TrivialTypes::new(declarations.clone());
+    let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
     let callees = Callees::default();
     let functions = module_functions(ctx, module);
     let bindings = function_bindings(ctx, &functions, &types)?;
@@ -186,8 +186,7 @@ pub fn lower_function_types(
     } else {
         false
     };
-    let forwarded =
-        forward_trivial_copies_and_moves(ctx, &mut rewriter, function, types.declarations())?;
+    let forwarded = forward_trivial_copies_and_moves(ctx, &mut rewriter, function, types)?;
     *next = rewriter.next_register();
     Ok(lowered || forwarded)
 }

@@ -60,7 +60,7 @@ use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::import::{GeneratorModule, STD_PACKAGE};
 use crate::inline_cost::FreshSplice;
-use crate::kgen::module::{load_package, loaded_package};
+use crate::kgen::module::{load_package, view_package};
 use crate::rewriter::named_register_bound;
 use crate::transforms::callees::{PackageCallee, PackageGenerators, define_callee};
 use crate::transforms::pre_elaboration::{generator, lower_lit_pipeline, package_successors};
@@ -149,7 +149,8 @@ impl PackageBodies {
     ///
     /// # Errors
     ///
-    /// The dialects do not register in the package's context, in words.
+    /// The dialects do not register in the package's context, or a struct the
+    /// package declares does not import there, in words.
     pub fn new(
         package: Package,
         emit: UnitEmission,
@@ -157,6 +158,11 @@ impl PackageBodies {
     ) -> std::result::Result<Self, String> {
         let mut ctx = Context::new();
         crate::register(&mut ctx).map_err(|error| error.disp(&ctx).to_string())?;
+        let declarations = Declarations::of_package(Arc::clone(&package.declarations));
+        if let Some(imported) = declarations.imported {
+            load_package(&mut ctx, STD_PACKAGE, imported)
+                .map_err(|error| error.disp(&ctx).to_string())?;
+        }
         Ok(Self {
             package,
             emit,
@@ -1122,18 +1128,16 @@ fn clone_depth(name: &str) -> (&str, usize) {
     (generator, (name.len() - generator.len()) / suffix)
 }
 
-/// Run `read` with the package loaded in `ctx` through `view`, so a module
-/// linking it resolves through that view alone, then load what was loaded
+/// Run `read` with the package loaded in `ctx` answering through `view`, so a
+/// module linking it resolves through that view alone, then through the view
 /// before it: a finish nested in another's pass notes no record in the
 /// outer body's view, nor the outer one in its.
 fn viewed<R>(ctx: &mut Context, view: &PackageView, read: impl FnOnce(&mut Context) -> R) -> R {
-    let outer = loaded_package(ctx, STD_PACKAGE);
-    if let Some(imported) = &view.declarations.imported {
-        load_package(ctx, STD_PACKAGE, imported.clone());
-    }
+    let imported = view.declarations.imported.clone();
+    let outer = imported.and_then(|imported| view_package(ctx, STD_PACKAGE, imported));
     let result = read(ctx);
     if let Some(outer) = outer {
-        load_package(ctx, STD_PACKAGE, outer);
+        view_package(ctx, STD_PACKAGE, outer);
     }
     result
 }

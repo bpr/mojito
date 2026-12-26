@@ -303,7 +303,7 @@ impl<'a> Walk<'a> {
     ) -> Result<Self> {
         let params = ExportContext::default();
         let graph = ProgramGraph::build(ctx, module, &params, read, follows)?;
-        let types = TrivialTypes::new(graph.declarations.clone());
+        let types = TrivialTypes::of_module(ctx, module, graph.declarations.clone())?;
         let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
             module,

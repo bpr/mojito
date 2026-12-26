@@ -31,6 +31,7 @@
 //! trait, or that synthesizes an answer for a trait whose witness table is
 //! empty, since export would not give any of them back.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
@@ -47,13 +48,12 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::identifier::Legaliser;
-use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
-use pliron::verify_err;
+use pliron::{input_err, input_err_noloc, verify_err};
 
 use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::{
@@ -141,6 +141,39 @@ impl StructDeclOp {
     /// The body's one block.
     pub fn body(&self, ctx: &Context) -> Ptr<BasicBlock> {
         self.get_body(ctx, 0)
+    }
+
+    /// The symbol of the lifecycle member `member` (`__deinit__`,
+    /// `__copyinit__`, `__moveinit__`) the struct owns, from its member
+    /// table.
+    pub fn member(&self, ctx: &Context, member: &str) -> Option<String> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)?
+            .members
+            .iter()
+            .find(|entry| entry.member == member)
+            .map(|entry| entry.symbol.clone())
+    }
+
+    /// The compile-time parameters the struct declares, their expressions
+    /// into `params`.
+    ///
+    /// # Errors
+    ///
+    /// `params` that are no `!kgen.generator`, or a parameter that does not
+    /// export.
+    pub fn param_decls(&self, ctx: &Context, params: &ExportContext) -> Result<Vec<ParamDecl>> {
+        let Some(generator) = type_attr(ctx, self.get_operation(), &ATTR_KEY_PARAMS)
+            .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
+        else {
+            return input_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl`'s `params` are a `!kgen.generator`"
+            );
+        };
+        export_generator(ctx, params, &generator)
     }
 }
 
@@ -445,6 +478,39 @@ pub fn import_struct(
     Ok(op)
 }
 
+/// A struct's op, and the declaration it stands for once a walk reads it.
+pub(crate) struct DeclaredStruct {
+    op: StructDeclOp,
+    declaration: OnceCell<StructDeclaration>,
+}
+
+impl DeclaredStruct {
+    pub(crate) const fn new(op: StructDeclOp) -> Self {
+        Self {
+            op,
+            declaration: OnceCell::new(),
+        }
+    }
+
+    pub(crate) const fn op(&self) -> StructDeclOp {
+        self.op
+    }
+
+    /// The declaration, exported on first use with its expressions into
+    /// `params`.
+    pub(crate) fn declaration(
+        &self,
+        ctx: &Context,
+        params: &ExportContext,
+    ) -> Result<&StructDeclaration> {
+        if let Some(declaration) = self.declaration.get() {
+            return Ok(declaration);
+        }
+        let declaration = export_struct(ctx, params, self.op)?;
+        Ok(self.declaration.get_or_init(|| declaration))
+    }
+}
+
 /// The struct declaration `op` stands for, its expressions into `params`.
 pub fn export_struct(
     ctx: &Context,
@@ -529,12 +595,7 @@ pub fn export_struct_type(
     };
     let held = operation.deref(ctx);
     let extra = struct_decl(&held, &name)?;
-    let Some(generator) = type_attr(ctx, operation, &ATTR_KEY_PARAMS)
-        .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
-    else {
-        return input_err_noloc!("struct `{name}`'s `params` are a `!kgen.generator`");
-    };
-    let param_decls = export_generator(ctx, params, &generator)?;
+    let param_decls = op.param_decls(ctx, params)?;
     let Some(traits) = type_attr(ctx, operation, &ATTR_KEY_CANONICAL_TRAIT)
         .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
     else {
