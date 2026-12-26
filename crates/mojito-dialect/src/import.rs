@@ -63,7 +63,6 @@ use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::Ty;
 
 use crate::export::body_removals;
 use crate::header::GeneratorHeader;
@@ -77,17 +76,17 @@ use crate::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, declare_function, load_package,
 };
 use crate::kgen::ops::GeneratorOp;
-use crate::kgen::param::import_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{TraitDeclOp, import_trait};
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{GerElement, RefStructGerOp};
 use crate::lowering_detail::Placement;
 use crate::mojito::call::OptionalBound;
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
-use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp, slot_type};
+use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp};
 use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
 use crate::parameter_rules::declaration_without_arguments;
@@ -105,7 +104,7 @@ use crate::pop::scalar::{
 };
 use crate::rewriter::nested_ops;
 use crate::transforms::remove_unused_params::clone_without_removed_arguments;
-use crate::types::{ExportContext, import_type};
+use crate::types::ExportContext;
 use crate::value::{Const, RefinedBound, Reg};
 
 /// The symbol of a program's module.
@@ -530,8 +529,8 @@ pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
 ///
 /// # Errors
 ///
-/// A place whose steps are not each typed, or a type or a parameter that
-/// does not import.
+/// A place whose steps are not each typed, or an index `operand` gives no
+/// value.
 pub fn place_reference(
     ctx: &mut Context,
     name: &str,
@@ -549,7 +548,7 @@ pub fn place_reference(
     }
     let mut reference = root;
     for (step, ty) in place.proj.iter().zip(&place.projection_tys) {
-        let result = slot_type(ctx, ty)?;
+        let result = RefType::untracked(ctx, *ty, OriginMutSlot::Known(true));
         let ger = |ctx: &mut Context, element| {
             RefStructGerOp::new(ctx, reference, element, result).get_operation()
         };
@@ -560,25 +559,28 @@ pub fn place_reference(
             Proj::Field(field) => ger(ctx, GerElement::Field(field.clone())),
             Proj::ConstIndex(index) => ger(ctx, GerElement::Index(GepIndex::Known(*index as u64))),
             Proj::FieldAt(expr) => {
-                let index = GepIndex::Expr(import_param(ctx, expr)?);
+                let index = GepIndex::Expr(expr.clone());
                 ger(ctx, GerElement::Index(index))
             }
             Proj::Index(index) => {
                 let index = operand(*index)?;
                 project(ctx, PayloadProject::Index, Some(index), None)
             }
-            Proj::Variant(alternative) => {
-                let alternative = GepIndex::import(ctx, alternative)?;
-                project(ctx, PayloadProject::Variant, None, Some(alternative))
-            }
+            Proj::Variant(alternative) => project(
+                ctx,
+                PayloadProject::Variant,
+                None,
+                Some(alternative.clone()),
+            ),
             Proj::Rebind => project(ctx, PayloadProject::Rebind, None, None),
         };
         reference = op.deref(ctx).get_result(0);
         steps.push(op);
     }
+    let optional = |ty: Option<TypeHandle>| ty.map_or(OptionalType::Absent, OptionalType::Some);
     let attr = PlaceAttr {
-        root_ty: optional_type(ctx, place.root_ty.as_ref())?,
-        ty: optional_type(ctx, place.ty.as_ref())?,
+        root_ty: optional(place.root_ty),
+        ty: optional(place.ty),
         through: place
             .through
             .map_or(OptionalNumber::Absent, OptionalNumber::Some),
@@ -942,11 +944,5 @@ const fn infix_predicate(op: InfixOp) -> Option<CmpPredicate> {
         InfixOp::Gt => CmpPredicate::Gt,
         InfixOp::Ge => CmpPredicate::Ge,
         _ => return None,
-    })
-}
-
-fn optional_type(ctx: &Context, ty: Option<&Ty>) -> Result<OptionalType> {
-    ty.map_or(Ok(OptionalType::Absent), |ty| {
-        import_type(ctx, ty).map(OptionalType::Some)
     })
 }

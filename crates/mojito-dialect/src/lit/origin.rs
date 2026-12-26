@@ -207,14 +207,16 @@ pub struct TypedOrigin {
 impl TypedOrigin {
     /// `origin` typed by the reference permission `mutability`.
     pub fn import(ctx: &Context, origin: &Origin, mutability: &Mutability) -> Result<Self> {
-        let mutability = mutability.known().map_or_else(
-            || LitOriginMut::Expr(mutability.mut_argument()),
-            LitOriginMut::Known,
-        );
         Ok(Self {
             origin: import_origin(ctx, origin)?,
-            ty: origin_type(ctx, &mutability)?,
+            ty: OriginType::get(ctx, OriginMutSlot::import(ctx, mutability)?).into(),
         })
+    }
+
+    /// The reference permission the origin's type holds; `None` for a type
+    /// that is no `!lit.origin<m>`.
+    pub fn mutability(&self, ctx: &Context) -> Option<OriginMutSlot> {
+        dyn_cast::<OriginType>(ctx, self.ty).map(|ty| ty.0.clone())
     }
 
     /// The origin and the reference permission its type holds. A symbolic
@@ -235,6 +237,101 @@ impl TypedOrigin {
         };
         Ok((export_origin(ctx, params, self.origin)?, mutability))
     }
+}
+
+impl OriginMutSlot {
+    /// The slot a reference as mutable as `mutability` holds.
+    pub fn import(ctx: &Context, mutability: &Mutability) -> Result<Self> {
+        Ok(match mutability.known() {
+            Some(mutable) => Self::Known(mutable),
+            None => Self::Expr(import_key(ctx, &mutability.mut_argument())?),
+        })
+    }
+}
+
+/// The segments of `path` saved in `ctx`.
+pub fn import_path(ctx: &Context, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>> {
+    path.iter()
+        .map(|segment| PayloadSeg::import(ctx, segment))
+        .collect()
+}
+
+/// Whether a pointer under `origin` holds a loan on the storage it names,
+/// below a mutability cast.
+///
+/// A place, a binder, the receiver, and a union of closed origins do, and so
+/// does an interior or element projection of a binder or the receiver, a
+/// subtree its last step alone. The static, untracked, and unsafe-any origins
+/// hold none, and no pointer holds any other form.
+pub fn holds_loan(ctx: &Context, origin: OriginKey) -> bool {
+    let mut at = uncast(ctx, origin);
+    let mut projected = false;
+    let mut held = true;
+    loop {
+        match at.get(ctx) {
+            OriginPayload::Local(_) => return true,
+            OriginPayload::Binder(_) | OriginPayload::SelfRef => return held,
+            OriginPayload::OriginOf(_) => return !projected,
+            OriginPayload::Union(members) => {
+                return !projected && members.iter().all(|member| is_closed(ctx, *member));
+            }
+            OriginPayload::Interior { base, .. } | OriginPayload::Element { base, .. } => {
+                at = *base;
+            }
+            OriginPayload::Subtree(base) => {
+                held &= !projected;
+                at = *base;
+            }
+            OriginPayload::Field { base, .. } | OriginPayload::AnyIndex(base) => {
+                held = false;
+                at = *base;
+            }
+            OriginPayload::StaticRoot
+            | OriginPayload::Untracked(_)
+            | OriginPayload::Any(_)
+            | OriginPayload::MutCast { .. }
+            | OriginPayload::Unbound => return false,
+        }
+        projected = true;
+    }
+}
+
+/// Whether `origin` is cast to a binder's mutability.
+pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
+    let OriginPayload::MutCast { ty, .. } = origin.get(ctx) else {
+        return false;
+    };
+    dyn_cast::<OriginType>(ctx, *ty).is_some_and(|ty| matches!(ty.0, OriginMutSlot::Expr(_)))
+}
+
+/// `path` as a diagnostic names the storage below `root`:
+/// `values["element"]`, `p.items[…]`, `origin_of(t).subtree`.
+pub fn path_display(ctx: &Context, root: &str, path: &[PayloadSeg]) -> String {
+    let mut display = root.to_string();
+    for segment in path {
+        match segment {
+            PayloadSeg::Field(field) => {
+                display.push('.');
+                display.push_str(field);
+            }
+            PayloadSeg::AnyIndex => display.push_str("[…]"),
+            PayloadSeg::Interior(_) => {
+                display.push('[');
+                display.push_str(&subscript(ctx, segment));
+                display.push(']');
+            }
+            PayloadSeg::Element(_) => {
+                display.push_str(".[");
+                display.push_str(&subscript(ctx, segment));
+                display.push(']');
+            }
+            // Upstream names a subtree origin `origin_of(base).subtree`.
+            PayloadSeg::Subtree => {
+                display = format!("origin_of({display}).subtree");
+            }
+        }
+    }
+    display
 }
 
 /// Save `origin` in `ctx`, children first, as it is. A projection export
@@ -367,6 +464,45 @@ pub(crate) fn export_origin_type(
 pub(crate) fn binder_slot(slot: u64) -> Result<usize> {
     usize::try_from(slot)
         .map_err(|_| input_error_noloc!("index {slot} is beyond this host's usize"))
+}
+
+/// The origin below a mutability cast.
+fn uncast(ctx: &Context, origin: OriginKey) -> OriginKey {
+    match origin.get(ctx) {
+        OriginPayload::MutCast { operand, .. } => *operand,
+        _ => origin,
+    }
+}
+
+/// Whether a union member designates storage no call site substitutes: a
+/// place, or the static, an untracked, or an unsafe-any origin, under any
+/// cast.
+fn is_closed(ctx: &Context, member: OriginKey) -> bool {
+    let mut at = uncast(ctx, member);
+    loop {
+        at = match at.get(ctx) {
+            OriginPayload::Local(_)
+            | OriginPayload::StaticRoot
+            | OriginPayload::Untracked(_)
+            | OriginPayload::Any(_) => return true,
+            OriginPayload::Field { base, .. }
+            | OriginPayload::Element { base, .. }
+            | OriginPayload::Interior { base, .. }
+            | OriginPayload::Subtree(base)
+            | OriginPayload::AnyIndex(base) => *base,
+            _ => return false,
+        };
+    }
+}
+
+/// The operand of the interior or element projection `segment` as its
+/// member's subscript spells it; nothing for any other step.
+fn subscript(ctx: &Context, segment: &PayloadSeg) -> String {
+    match segment.export(ctx, &ExportContext::default()) {
+        Ok(OriginSeg::Interior(tag)) => tag.subscript(),
+        Ok(OriginSeg::Element(index)) => index.subscript(),
+        _ => String::new(),
+    }
 }
 
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.

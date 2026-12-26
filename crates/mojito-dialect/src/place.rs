@@ -1,11 +1,22 @@
-//! Places, the modes a slot is used in, loans, captures, and the labels
-//! of loops and `try`s.
+//! Places, the modes a slot is used in, loans, and the labels of loops
+//! and `try`s.
+//!
+//! A place holds its types as handles, a step's index as the attribute its
+//! op carries, and an interior origin's path as the `lit` origin segments
+//! of [`crate::lit::origin`], as upstream's `LValue` holds an `mlir::Value`
+//! of a `!lit.ref`: whoever builds one imports first, and an op's place is
+//! read out of it as it is.
 
 use mojito_common::slot::VarId;
-use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
-use std::collections::HashMap;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
+use crate::kgen::memory::GepIndex;
+use crate::kgen::param::ParamAttr;
+use crate::lit::origin::PayloadSeg;
+use crate::lit::types::{OriginMutSlot, RefType};
+use crate::pop::memory::pointer_struct;
+use crate::types::{dyn_cast, isa};
 use crate::value::Reg;
 
 /// How a variable is used at a given site (set from `^` and param conventions).
@@ -40,7 +51,7 @@ impl UseMode {
 /// — as opposed to an rvalue (a computed register). This mirrors `rustc` MIR's
 /// `Place`/`Projection` split, and is what a write / read-modify-write
 /// targets.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub enum Proj {
     Field(String),
     Index(Reg), // the subscript index, flattened to a register (evaluated once)
@@ -50,11 +61,11 @@ pub enum Proj {
     ConstIndex(usize),
     /// Payload of a checked `Variant` alternative.  The tag is static; runtime
     /// navigation traps if the active alternative differs.
-    Variant(mojito_types::types::VariantIndex),
+    Variant(GepIndex),
     /// `rebind[Dest](place)`: the same storage addressed at `Dest`, the step's
     /// `projection_tys` entry, as upstream's reference `rebind` applies
     /// `kgen.rebind` to the pointer it returns. Storage, ownership, and
-    /// execution read through it ([`Place::storage`]); the elaborator judges
+    /// execution read through it ([`Place::steps`]); the elaborator judges
     /// and erases it, so concrete ops never hold one.
     Rebind,
     /// Upstream's `lit.ref.struct.ger` at an index: the field of a struct that
@@ -63,33 +74,33 @@ pub enum Proj {
     /// the step's `projection_tys` entry, dependent on the index; the
     /// elaborator closes it to [`Proj::Field`] per instance, so concrete ops
     /// never hold one.
-    FieldAt(mojito_types::param_expr::ParamExpr),
+    FieldAt(ParamAttr),
 }
 
 /// A writable location: a root variable plus a chain of projections
 /// (`p.items[i].x` = root `p`, proj `[Field("items"), Index(i), Field("x")]`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Place {
     pub root: VarId,
     /// Checked type of the root slot before projections. `None` is permitted
     /// only for compatibility HIR built without a `CheckedProgram`; the
     /// emitter types every place it builds.
-    pub root_ty: Option<Ty>,
+    pub root_ty: Option<TypeHandle>,
     pub proj: Vec<Proj>,
     /// Result type after each corresponding projection in `proj`.
-    pub projection_tys: Vec<Ty>,
+    pub projection_tys: Vec<TypeHandle>,
     /// Checked type of the designated storage after all projections.
-    pub ty: Option<Ty>,
+    pub ty: Option<TypeHandle>,
     /// The local reference through which this place is accessed. `None` means
     /// direct owner access. This is static metadata ignored by the VM.
     pub through: Option<VarId>,
 }
 
 impl Place {
-    pub fn root(root: VarId, ty: Option<Ty>) -> Self {
+    pub const fn root(root: VarId, ty: Option<TypeHandle>) -> Self {
         Self {
             root,
-            root_ty: ty.clone(),
+            root_ty: ty,
             proj: Vec::new(),
             projection_tys: Vec::new(),
             ty,
@@ -97,9 +108,9 @@ impl Place {
         }
     }
 
-    pub fn project(&mut self, projection: Proj, ty: Ty) {
+    pub fn project(&mut self, projection: Proj, ty: TypeHandle) {
         self.proj.push(projection);
-        self.projection_tys.push(ty.clone());
+        self.projection_tys.push(ty);
         self.ty = Some(ty);
     }
 
@@ -108,49 +119,11 @@ impl Place {
     /// type a `rebind[dest](e)` names, as upstream's reference overload
     /// rebinds the pointer it returns.
     #[must_use]
-    pub fn rebound(mut self, dest: &Ty) -> Self {
-        if self.ty.as_ref() != Some(dest) {
-            self.project(Proj::Rebind, dest.clone());
+    pub fn rebound(mut self, dest: TypeHandle) -> Self {
+        if self.ty != Some(dest) {
+            self.project(Proj::Rebind, dest);
         }
         self
-    }
-
-    /// The type of the storage this place designates: its own, else its
-    /// last projection's, else its root's (the place's or `var_tys`') when
-    /// it projects nothing.
-    pub fn storage_ty<'a, S: std::hash::BuildHasher>(
-        &'a self,
-        var_tys: &'a HashMap<VarId, Ty, S>,
-    ) -> Option<&'a Ty> {
-        self.ty
-            .as_ref()
-            .or_else(|| self.projection_tys.last())
-            .or_else(|| {
-                self.proj
-                    .is_empty()
-                    .then(|| self.root_ty.as_ref().or_else(|| var_tys.get(&self.root)))
-                    .flatten()
-            })
-    }
-
-    /// The storage this place designates: every [`Proj::Rebind`] step and
-    /// its type removed, the terminal type kept. Borrowed when the place has
-    /// no such step, as every concrete place.
-    pub fn storage(&self) -> std::borrow::Cow<'_, Self> {
-        if !self.proj.iter().any(|step| matches!(step, Proj::Rebind)) {
-            return std::borrow::Cow::Borrowed(self);
-        }
-        let mut storage = self.clone();
-        let mut types = std::mem::take(&mut storage.projection_tys).into_iter();
-        let (proj, projection_tys) = std::mem::take(&mut storage.proj)
-            .into_iter()
-            .zip(types.by_ref())
-            .filter(|(step, _)| !matches!(step, Proj::Rebind))
-            .unzip();
-        storage.proj = proj;
-        storage.projection_tys = projection_tys;
-        storage.projection_tys.extend(types);
-        std::borrow::Cow::Owned(storage)
     }
 
     /// The steps that select storage: every step but a [`Proj::Rebind`].
@@ -164,27 +137,9 @@ impl Place {
     pub fn is_whole_root(&self) -> bool {
         self.proj.iter().all(|step| matches!(step, Proj::Rebind))
     }
-
-    /// The path of the owned part this place names directly in its root
-    /// slot: fields and tuple elements, at least one, and no reference on
-    /// the way.
-    pub fn owned_path(&self) -> Option<Vec<OwnedStep>> {
-        if self.through.is_some() || self.proj.is_empty() {
-            return None;
-        }
-        self.proj
-            .iter()
-            .map(|step| match step {
-                Proj::Field(name) => Some(OwnedStep::Field(name.clone())),
-                Proj::ConstIndex(index) => Some(OwnedStep::Element(*index)),
-                _ => None,
-            })
-            .collect()
-    }
 }
 
-/// One step of the path to an owned part of a slot ([`Place::owned_path`]):
-/// a field, or an element of compiler-private tuple storage.
+/// One step of the path to an owned part of a slot: a field, or an element of compiler-private tuple storage.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OwnedStep {
     Field(String),
@@ -196,12 +151,10 @@ pub enum OwnedStep {
 ///
 /// `Interior` path segments are invalidation domains; ordinary field/index
 /// segments retain field sensitivity.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InteriorOrigin {
     pub root: VarId,
-    pub path: Vec<OriginSeg>,
+    pub path: Vec<PayloadSeg>,
 }
 
 /// One owner dependency carried by a reference or reference-bearing value.
@@ -217,30 +170,13 @@ pub struct InteriorOrigin {
 /// call operand's lvalue holds one until its call's setup reads it, and a
 /// `ref` binding's slot holds one for its whole life: upstream's `ref`
 /// binding names an origin rather than borrowing exclusively.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct PlaceLoan {
     pub place: Place,
     pub mutable: bool,
     pub interior: Option<InteriorOrigin>,
     pub shared: bool,
     pub setup: bool,
-}
-
-/// One captured place of a `mojito.closure_make`: a reference to it, which the
-/// lifted body takes as a leading reference parameter.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ClosureCapture {
-    pub place: Place,
-}
-
-/// A static access to owner storage performed by a callable environment while
-/// executing a call. Origin paths deliberately retain abstract indices; the VM
-/// never interprets this metadata.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CapturedAccess {
-    pub root: VarId,
-    pub path: Vec<OriginSeg>,
-    pub access: mojito_types::origin::CaptureAccess,
 }
 
 /// The label of an `hlcf.loop`: upstream's string attribute, spelled as a
@@ -282,44 +218,31 @@ pub struct TryLabel(pub u32);
 /// root an existing capability, as upstream decides from the declaration; any
 /// other root is ordinary storage, a reference value among them.
 pub fn place_handle_ty(
+    ctx: &Context,
     place: &Place,
     binds_root: bool,
-    requested: Option<Mutability>,
-) -> Option<Ty> {
-    let storage = place.ty.clone()?;
-    let root = place.root_ty.as_ref()?;
-    let source_mutability = match root.kind() {
-        TyKind::Ref(reference) if binds_root => Some(reference.mutability.clone()),
-        // The whole of a pointer slot is the pointer itself unless the place
-        // is reached through it.
-        pointer
-            if (!place.is_whole_root() || place.through == Some(place.root))
-                && let Some(reference) = pointer.pointer_lit_ref() =>
-        {
-            reference
-                .origin
-                .pointer_loan_origin()
-                .map(|_| reference.mutability)
-        }
-        _ => None,
-    };
+    requested: Option<OriginMutSlot>,
+) -> Option<TypeHandle> {
+    let storage = place.ty?;
+    let root = place.root_ty?;
+    // The whole of a pointer slot is the pointer itself unless the place is
+    // reached through it.
+    let through_pointer = !place.is_whole_root() || place.through == Some(place.root);
+    let source_mutability = dyn_cast::<RefType>(ctx, root)
+        .filter(|_| binds_root)
+        .and_then(|reference| reference.origin.mutability(ctx))
+        .or_else(|| {
+            pointer_struct(ctx, root)
+                .filter(|_| through_pointer)
+                .and_then(|pointer| pointer.lent_mutability(ctx))
+        });
     if source_mutability.is_some() && place.is_whole_root() {
-        return Some(root.clone());
+        return Some(root);
     }
     let mutability = source_mutability
         .or(requested)
-        .unwrap_or(Mutability::Mutable);
-    Some(
-        TyKind::Ref(RefTy {
-            referent: storage,
-            origin: Origin::Untracked {
-                mutable: mutability != Mutability::Immutable,
-            },
-            mutability,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
-        .into(),
-    )
+        .unwrap_or(OriginMutSlot::Known(true));
+    Some(RefType::untracked(ctx, storage, mutability))
 }
 
 /// Whether the storage `place` designates holds a reference that a read
@@ -331,13 +254,8 @@ pub fn place_handle_ty(
 /// designates its slot, of reference type, rather than the referent read
 /// through it. No member or element holds one by declaration: a `!lit.ref`
 /// field holds a reference value.
-pub fn place_holds_reference(place: &Place, binds_root: bool) -> bool {
-    binds_root
-        && place.proj.is_empty()
-        && place
-            .ty
-            .as_ref()
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+pub fn place_holds_reference(ctx: &Context, place: &Place, binds_root: bool) -> bool {
+    binds_root && place.proj.is_empty() && place.ty.is_some_and(|ty| isa::<RefType>(ctx, ty))
 }
 
 /// The value an operand read or addressed at `place` passes.
@@ -346,12 +264,11 @@ pub fn place_holds_reference(place: &Place, binds_root: bool) -> bool {
 /// holds as a `ref` binding ([`place_holds_reference`]), which a call
 /// forwards rather than addresses again.
 #[must_use]
-pub fn place_value_ty(place: &Place, binds_root: bool) -> Option<&Ty> {
-    let ty = place.ty.as_ref()?;
-    Some(match ty.kind() {
-        TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
-        _ => ty,
-    })
+pub fn place_value_ty(ctx: &Context, place: &Place, binds_root: bool) -> Option<TypeHandle> {
+    let ty = place.ty?;
+    dyn_cast::<RefType>(ctx, ty)
+        .filter(|_| place_holds_reference(ctx, place, binds_root))
+        .map_or(Some(ty), |reference| Some(reference.referent))
 }
 
 /// How a `ref` binding lends the reference it holds ([`stored_handle`]): a
@@ -360,7 +277,7 @@ pub fn place_value_ty(place: &Place, binds_root: bool) -> Option<&Ty> {
 #[derive(Clone, Debug)]
 pub struct StoredHandle {
     pub place: Place,
-    pub handle: Ty,
+    pub handle: TypeHandle,
 }
 
 /// How `place` lends the reference it holds to a callee wanting it as
@@ -372,16 +289,17 @@ pub struct StoredHandle {
 /// alias's read forms it, and lends its own handle as mutable as
 /// `mutability`.
 pub fn stored_handle(
+    ctx: &Context,
     place: &Place,
     binds_root: bool,
-    mutability: Mutability,
+    mutability: OriginMutSlot,
 ) -> Option<StoredHandle> {
-    if !place_holds_reference(place, binds_root) {
+    if !place_holds_reference(ctx, place, binds_root) {
         return None;
     }
     let mut handle_place = place.clone();
     handle_place.through = place.through.or(Some(place.root));
-    let handle = place_handle_ty(&handle_place, binds_root, Some(mutability))?;
+    let handle = place_handle_ty(ctx, &handle_place, binds_root, Some(mutability))?;
     Some(StoredHandle {
         place: handle_place,
         handle,
@@ -391,18 +309,17 @@ pub fn stored_handle(
 /// The type of the mutable reference a `deinit` call consumes `place`,
 /// of type `ty`, through; `binds_root` says whether its root is a `ref`
 /// binding.
-pub fn consumed_place_handle(place: &Place, binds_root: bool, ty: Ty) -> Ty {
-    place_handle_ty(place, binds_root, Some(Mutability::Mutable)).unwrap_or_else(|| {
-        TyKind::Ref(RefTy {
-            referent: ty,
-            origin: Origin::Untracked { mutable: true },
-            mutability: Mutability::Mutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
-        .into()
-    })
+pub fn consumed_place_handle(
+    ctx: &Context,
+    place: &Place,
+    binds_root: bool,
+    ty: TypeHandle,
+) -> TypeHandle {
+    let mutable = OriginMutSlot::Known(true);
+    place_handle_ty(ctx, place, binds_root, Some(mutable.clone()))
+        .unwrap_or_else(|| RefType::untracked(ctx, ty, mutable))
 }
 
-/// A place's types are shared handles, so a place is its two lists and a
-/// few words.
-const _: () = assert!(std::mem::size_of::<Place>() <= 80);
+/// A place's types are handles, so a place is its two lists and a few
+/// words.
+const _: () = assert!(std::mem::size_of::<Place>() <= 96);

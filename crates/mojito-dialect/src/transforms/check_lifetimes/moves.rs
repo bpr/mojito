@@ -66,7 +66,11 @@ pub(super) fn check_lifetimes(
         moves[slot as usize] = state;
         slot
     });
-    let scan = LifetimeScan { facts, receiver };
+    let scan = LifetimeScan {
+        ctx,
+        facts,
+        receiver,
+    };
     let entry = LifetimeState {
         moves,
         taken: Node::owned(),
@@ -238,6 +242,7 @@ fn partly_built(
         return Ok(HashSet::new());
     };
     let scan = LifetimeScan {
+        ctx,
         facts,
         receiver: None,
     };
@@ -269,6 +274,7 @@ pub(super) fn observe_move_states(
     observer: &mut dyn FnMut(&[Node], Ptr<Operation>),
 ) -> Result<(), OwnershipError> {
     let scan = LifetimeScan {
+        ctx,
         facts,
         receiver: None,
     };
@@ -380,7 +386,7 @@ impl ForwardObserver<LifetimeState> for LifetimeObserver<'_> {
         if let Some(interior) = &facts.interior {
             state
                 .interior
-                .check_uses(interior.uses(op), SourceSpan::clone, |var| {
+                .check_uses(self.ctx, interior.uses(op), SourceSpan::clone, |var| {
                     facts.names[var as usize].clone()
                 })?;
         }
@@ -408,6 +414,7 @@ impl ForwardObserver<LifetimeState> for LifetimeObserver<'_> {
 /// redefined by the effects its facts record, and the interior
 /// generations its references carry, when the body installs any.
 struct LifetimeScan<'f> {
+    ctx: &'f Context,
     facts: &'f MoveFacts,
     /// An initializer's `out self`, whose moved parts it tells from the
     /// unbuilt ones.
@@ -421,7 +428,7 @@ impl ForwardScan for LifetimeScan<'_> {
         LifetimeState {
             moves: join_states(&state.moves, &other.moves),
             taken: join_node(&state.taken, &other.taken),
-            interior: state.interior.clone().join(&other.interior),
+            interior: state.interior.clone().join(self.ctx, &other.interior),
             ended: state.ended.union(&other.ended).copied().collect(),
         }
     }
@@ -443,7 +450,7 @@ impl ForwardScan for LifetimeScan<'_> {
             None => {}
         }
         if let Some(interior) = &self.facts.interior {
-            interior.transfer(&mut state.interior, op);
+            interior.transfer(self.ctx, &mut state.interior, op);
         }
         self.end(state, op);
         self.define(state, op);

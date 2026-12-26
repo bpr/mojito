@@ -251,6 +251,32 @@ pub fn truth(ctx: &Context, key: ParamKey) -> Option<bool> {
     key.get(ctx).node.as_constant()?.as_bool()
 }
 
+/// `key` as a `Bool`: the one a `!kgen.scalar<bool>` storage creates, any
+/// other value as it is.
+pub fn as_bool(ctx: &Context, key: ParamKey) -> ParamKey {
+    match bool_domain(ctx, key.get(ctx).ty) {
+        Some(BoolDomain::Storage) => image(ctx, BoolDomain::Storage, key, None).unwrap_or(key),
+        _ => key,
+    }
+}
+
+/// Whether `key` reads exactly one declared parameter: its read, or the
+/// `Bool` a storage binder's read creates, which upstream prints as the
+/// binder.
+pub fn reads_binder(ctx: &Context, key: ParamKey) -> bool {
+    let payload = key.get(ctx);
+    let read = match &payload.node {
+        PayloadNode::StructValue { fields, .. }
+            if bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool) =>
+        {
+            one_field(fields)
+                .filter(|held| bool_domain(ctx, held.get(ctx).ty) == Some(BoolDomain::Storage))
+        }
+        _ => Some(key),
+    };
+    read.is_some_and(|read| matches!(read.get(ctx).node, PayloadNode::DeclRef(_)))
+}
+
 /// The constant `value` of `domain`.
 pub fn bool_constant(ctx: &Context, domain: BoolDomain, value: bool) -> ParamKey {
     let payload = match domain {

@@ -76,7 +76,7 @@ impl<'a> Emitter<'a> {
             };
         }
         let place = self.walrus_place(ctx, (expression, node))?;
-        let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.place_ty(ctx, &place)?.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
@@ -134,13 +134,13 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let place = self.lvalue(ctx, operand)?;
         if place.is_whole_root() {
-            let Some(ty) = place.ty.clone() else {
+            let Some(ty) = self.place_ty(ctx, &place)? else {
                 return self.refuse("expr.untyped");
             };
             return self.move_out_held(ctx, place.root, &ty, &node.location());
         }
         let value = self.move_place(ctx, &place, node)?;
-        if let Some(ty) = place.ty {
+        if let Some(ty) = self.place_ty(ctx, &place)? {
             self.value_tys.insert(value, ty);
         }
         Ok(value)
@@ -302,7 +302,7 @@ impl<'a> Emitter<'a> {
         });
         let op = RefStoreOp::new(ctx, stored, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        Ok(self.slot_place(slot, target))
+        self.slot_place(ctx, slot, target)
     }
 
     /// The place walrus target `target`, node `node`, designates through

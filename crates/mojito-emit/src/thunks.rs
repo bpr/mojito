@@ -237,15 +237,15 @@ impl Emitter<'_> {
     }
 
     /// The place of hidden slot `var`.
-    pub fn hidden_place(&self, var: VarId) -> Result<Place, EmitError> {
+    pub fn hidden_place(&self, ctx: &Context, var: VarId) -> Result<Place, EmitError> {
         let Some(ty) = self.slot_tys.get(&var).cloned() else {
             return self.refuse("slot.untyped");
         };
-        let mut place = Place::root(var, Some(ty.clone()));
+        let mut place = self.typed_root(ctx, var, &ty)?;
         if self.runtime_aliases.contains(&var)
             && let TyKind::Ref(reference) = ty.kind()
         {
-            place.ty = Some(reference.referent.clone());
+            place.ty = Some(self.imported(ctx, &reference.referent)?);
             place.through = Some(var);
         }
         Ok(place)

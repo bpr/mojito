@@ -9,10 +9,12 @@
 //! is typed by `!lit.origin<m>`, which holds the reference's mutability as
 //! upstream's does.
 
+use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
-use super::origin::TypedOrigin;
+use super::origin::{OriginPayload, TypedOrigin};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -92,6 +94,23 @@ pub struct RefType {
     pub referent: TypeHandle,
     pub origin: TypedOrigin,
     pub address_space: PayloadAddressSpace,
+}
+
+impl RefType {
+    /// The reference to a `referent` in the generic address space, as mutable
+    /// as `mutability`, whose origin is the untracked one: mutable unless
+    /// `mutability` is closed and immutable.
+    pub fn untracked(ctx: &Context, referent: TypeHandle, mutability: OriginMutSlot) -> TypeHandle {
+        let origin = OriginMutSlot::Known(mutability != OriginMutSlot::Known(false));
+        let origin = TypedOrigin {
+            origin: Uniqued::new(
+                ctx,
+                OriginPayload::Untracked(OriginType::get(ctx, origin).into()),
+            ),
+            ty: OriginType::get(ctx, mutability).into(),
+        };
+        Self::get(ctx, referent, origin, PayloadAddressSpace::Known(0)).into()
+    }
 }
 
 /// `!lit.ref.pack<elements, origin : !lit.origin<m>>`: one reference to

@@ -53,8 +53,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::Ty;
 
 use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::hlcf::interfaces::op_name;
@@ -62,7 +61,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::ops::GeneratorOp;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::lit::types::RefType;
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
 use crate::place::UseMode;
@@ -538,15 +537,12 @@ impl Verify for StorageGetOp {
 /// The `!lit.ref` a slot holding `referent` is: mutable, in the generic
 /// address space, under the untracked origin.
 pub fn slot_type(ctx: &Context, referent: &Ty) -> Result<TypeHandle> {
-    import_type(
+    let referent = import_type(ctx, referent)?;
+    Ok(RefType::untracked(
         ctx,
-        &Ty::new(TyKind::Ref(RefTy {
-            referent: referent.clone(),
-            origin: Origin::Untracked { mutable: true },
-            mutability: Mutability::Mutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        })),
-    )
+        referent,
+        OriginMutSlot::Known(true),
+    ))
 }
 
 /// The referent of the `!lit.ref` `ty`; `None` for any other type.

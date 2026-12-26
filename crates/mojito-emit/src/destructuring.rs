@@ -77,7 +77,7 @@ impl<'a> Emitter<'a> {
         let mut unpacking = Unpacking {
             destinations,
             declared: declared.iter().copied().collect(),
-            loans: self.aggregate_borrows(value)?,
+            loans: self.aggregate_borrows(ctx, value)?,
             location,
         };
         self.destructure_elements(ctx, (items, plan), (&source, &source), &mut unpacking)?;
@@ -144,7 +144,7 @@ impl<'a> Emitter<'a> {
         };
         let place = if self.indirect_result(value) {
             let slot = self.call_result_slot(ctx, tuple, (reg, &ty))?;
-            Place::root(slot, Some(ty))
+            self.typed_root(ctx, slot, &ty)?
         } else {
             self.materialized_place(ctx, tuple, &ty)?
         };
@@ -247,7 +247,7 @@ impl<'a> Emitter<'a> {
         let lends = lends_receiver_immutably(declaration, writes);
         self.fresh(location, None);
         let dest = self.fresh(location, None);
-        let handle_ty = self.place_handle_ty(source, reference.mutability.clone())?;
+        let handle_ty = self.place_handle_ty(ctx, source, reference.mutability.clone())?;
         let receiver = self.place_reference(
             ctx,
             source,
@@ -351,8 +351,8 @@ impl<'a> Emitter<'a> {
         let loans = vec![loan];
         self.establish_loans(ctx, slot, &reference_binding_loans(&loans), location)?;
         self.aggregate_loans.insert(slot, loans);
-        let mut place = Place::root(slot, Some(storage));
-        place.ty = Some(reference.referent.clone());
+        let mut place = self.typed_root(ctx, slot, &storage)?;
+        place.ty = Some(self.imported(ctx, &reference.referent)?);
         place.through = Some(slot);
         Ok(place)
     }

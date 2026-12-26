@@ -33,7 +33,6 @@ use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::package::PackageBodies;
-use mojito_dialect::place::ClosureCapture;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::value::Const;
@@ -439,9 +438,6 @@ pub(in crate::native) struct Specializer<'a> {
     /// nested type's conformance reads its level below's.
     conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    /// The environment of each lifted body closed over in the instance being
-    /// built.
-    closure_captures: HashMap<String, Vec<ClosureCapture>>,
     /// The bindings of the instance being specialized: an erased body
     /// forwarding its own binder as a callee's type argument
     /// (`hash[Self.H](key)`), or building a value argument from its own
@@ -498,7 +494,6 @@ enum InstanceState {
 #[derive(Default)]
 struct FunctionFrame {
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    closure_captures: HashMap<String, Vec<ClosureCapture>>,
     enclosing: Bindings,
 }
 

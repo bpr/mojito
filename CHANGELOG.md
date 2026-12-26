@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A place holds the types and origins its ops hold, as upstream's `LValue`
+  holds a value of a `!lit.ref` (R3544): `Place` and `PlaceLoan` hold type
+  handles, a step's index is the op's own attribute, and an interior origin's
+  path is made of the `lit` origin's segments. A pass exports nothing to read
+  a place, and the emitter imports each type before it builds one. No program's
+  behavior changes.
+
 - An op folds over its operands' constant attributes, as upstream's `fold`
   does, where each pass exported a constant to a `Const` first (R3543).
   `FoldResult::Constant` holds a `ParamAttr`, `fold::rules` reads and returns a

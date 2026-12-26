@@ -48,7 +48,7 @@ use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::move_lattice::owns_droppable_storage;
-use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_holds_reference};
+use mojito_dialect::place::{Place, PlaceLoan, UseMode};
 use mojito_dialect::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
@@ -282,8 +282,8 @@ impl Emitter<'_> {
         );
         self.constructor_shape(constructor.0)?;
         let raised = if conversion.by_address {
-            let place = Place::root(slot, Some(ty.clone()));
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let place = self.typed_root(ctx, slot, ty)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, (site, slot))?
         } else {
             self.move_out_of(ctx, (slot, ty), Some((site, None)))?
@@ -304,15 +304,16 @@ impl Emitter<'_> {
     /// bound it. A source naming no place is refused.
     pub fn view_loans(
         &mut self,
+        ctx: &Context,
         (source, built): (&HirExpr, &Ty),
         mutable: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if !self.names_place(source) {
             return self.refuse("bind.conversion_borrow");
         }
-        let loans = self.storage_loans(source, mutable, false)?;
+        let loans = self.storage_loans(ctx, source, mutable, false)?;
         let source = loans.first().map(|loan| loan.place.clone());
-        let interiors = self.interior_place_loans(built, mutable, source.as_ref());
+        let interiors = self.interior_place_loans(ctx, built, mutable, source.as_ref())?;
         Ok(if interiors.is_empty() {
             loans
         } else {
@@ -324,10 +325,11 @@ impl Emitter<'_> {
     /// name, reborrowed through `source`; none when it names no interior.
     pub fn interior_place_loans(
         &mut self,
+        ctx: &Context,
         built: &Ty,
         mutable: bool,
         source: Option<&mojito_dialect::place::Place>,
-    ) -> Vec<PlaceLoan> {
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut interiors = Vec::new();
         for named in crate::origin_loans::construction_origin_places(built)
             .map_or_default(|(named, _)| named)
@@ -341,18 +343,17 @@ impl Emitter<'_> {
                 interiors.push(named);
             }
         }
-        interiors
-            .into_iter()
-            .flat_map(|(place, cast)| {
-                crate::origin_loans::pointer_place_loan(
-                    (&mut self.owner_slots, &self.slot_tys),
-                    &place,
-                    cast.unwrap_or(mutable),
-                    source.cloned(),
-                    true,
-                )
-            })
-            .collect()
+        self.loaned(ctx, |slots| {
+            interiors
+                .into_iter()
+                .filter_map(|(place, cast)| {
+                    let mutable = cast.unwrap_or(mutable);
+                    let source = source.cloned();
+                    crate::origin_loans::pointer_place_loan(slots, &place, mutable, source, true)
+                        .transpose()
+                })
+                .collect()
+        })
     }
 
     /// The temporary `value`, operand `expression`, bound to a hidden
@@ -376,9 +377,9 @@ impl Emitter<'_> {
         };
         let place = self.materialized_place(ctx, value, ty)?;
         let slot = place.root;
-        let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
         let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
-        let loans = self.aggregate_borrows(expression)?;
+        let loans = self.aggregate_borrows(ctx, expression)?;
         self.establish_loans(ctx, slot, &loans, &location)?;
         if !loans.is_empty() {
             self.aggregate_loans.insert(slot, loans);
@@ -435,12 +436,12 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.unchecked");
         };
-        let place = self.hidden_place(slot)?;
-        let Some(ty) = place.ty.clone() else {
+        let place = self.hidden_place(ctx, slot)?;
+        let Some(ty) = self.place_ty(ctx, &place)? else {
             return self.refuse("slot.untyped");
         };
         if let Some(wanted) = wanted {
-            let handle_ty = self.place_handle_ty(&place, wanted)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
             return self.place_reference(ctx, &place, &handle_ty, (&location, slot));
         }
         let read = self.load_place(ctx, &place, &ty, (&location, slot))?;
@@ -495,7 +496,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
-        Ok(Place::root(slot, Some(ty.clone())))
+        self.typed_root(ctx, slot, ty)
     }
 
     /// Whether `expression`, under the uses over it, names a place a view can
@@ -546,7 +547,7 @@ impl Emitter<'_> {
             self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))?
         };
         self.owner_slots.insert(temporary.owner, slot);
-        let loans = self.aggregate_borrows(inner)?;
+        let loans = self.aggregate_borrows(ctx, inner)?;
         self.establish_loans(ctx, slot, &loans, location)?;
         if !loans.is_empty() {
             self.aggregate_loans.insert(slot, loans);
@@ -698,7 +699,7 @@ impl Emitter<'_> {
         self.establish_loans(ctx, slot, &loans, location)?;
         self.aggregate_loans.insert(slot, loans);
         if uses.addressed {
-            return self.lent_place(ctx, &Place::root(slot, Some(ty)), location);
+            return self.lent_place(ctx, &self.typed_root(ctx, slot, &ty)?, location);
         }
         if uses.owned && conversion.indirect_result {
             let value = self.slot_forward(ctx, slot, location)?;
@@ -737,7 +738,7 @@ impl Emitter<'_> {
         };
         let location = node.location();
         if self.names_place(source) && !self.rooted_at_temporary(source) {
-            let place = self.place(source)?;
+            let place = self.place(ctx, source)?;
             return self
                 .addressed_read(ctx, &place, &location)
                 .map(ReadSource::Reference);
@@ -755,9 +756,8 @@ impl Emitter<'_> {
             return Ok(ReadSource::Reference(value));
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
-            let ty = self.slot_tys.get(&slot).cloned();
-            let place = Place::root(slot, ty);
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let place = self.slot_root(ctx, slot)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
             let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
             return Ok(ReadSource::Reference(reference));
         }
@@ -791,8 +791,8 @@ impl Emitter<'_> {
             && !self.reaches_reference_result(source)
             && !self.rooted_at_unstored(source);
         let place = self.lvalue(ctx, source)?;
-        let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
-        let argument = if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
+        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
+        let argument = if self.holds_reference(ctx, &place) {
             self.stored_handle_operand(ctx, (&place, Mutability::Immutable), location)?
         } else {
             let origin = if placed {
@@ -826,7 +826,7 @@ impl Emitter<'_> {
             (edge.as_ref(), None),
         )?;
         let loans = if self.names_place(source) {
-            self.view_loans((source, &conversion.ty), mutable)?
+            self.view_loans(ctx, (source, &conversion.ty), mutable)?
         } else if let Some(handle) = place.through {
             self.aggregate_loans
                 .get(&handle)
@@ -902,8 +902,8 @@ impl Emitter<'_> {
             let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
             (slot, self.is_reference(value).then_some(value))
         };
-        let place = self.hidden_place(slot)?;
-        let Some(slot_ty) = place.ty.clone() else {
+        let place = self.hidden_place(ctx, slot)?;
+        let Some(slot_ty) = self.place_ty(ctx, &place)? else {
             return self.refuse("slot.untyped");
         };
         let wanted = match conversion.source {
@@ -914,7 +914,7 @@ impl Emitter<'_> {
         let argument = match (reference, wanted) {
             (Some(reference), _) => reference,
             (None, Some(wanted)) => {
-                let handle_ty = self.place_handle_ty(&place, wanted)?;
+                let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
                 self.place_reference(ctx, &place, &handle_ty, (location, slot))?
             }
             (None, None) => {
@@ -1042,9 +1042,9 @@ impl Emitter<'_> {
             return Ok(built);
         }
         let slot = self.call_result_slot(ctx, built, (reg, &ty))?;
-        let place = Place::root(slot, Some(ty.clone()));
+        let place = self.typed_root(ctx, slot, &ty)?;
         if materialization.by_address {
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
             return self.place_reference(ctx, &place, &handle_ty, (location, slot));
         }
         let read = self.load_place(ctx, &place, &ty, (location, slot))?;

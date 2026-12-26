@@ -9,6 +9,7 @@ use crate::dialect::location::Locate;
 use crate::dialect::pliron::context::{Context, Ptr};
 use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
+use crate::dialect::types::ExportContext;
 use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
 use crate::timing;
 use mojito_checked::declarations::Declarations;
@@ -34,6 +35,7 @@ pub fn emit_declared_program(
             checked,
             declarations,
             locate,
+            exports: &ExportContext::default(),
         },
     )
 }
@@ -57,10 +59,12 @@ pub fn emit_package_unit(
     let lowering = unit
         .unit()
         .ok_or_else(|| "the unit's nodes are not of its kind".to_string())?;
+    let exports = ExportContext::default();
     let input = EmitInput {
         checked: unit.program(),
         declarations,
         locate: &crate::locations::package_locate,
+        exports: &exports,
     };
     let mut functions = Vec::new();
     let mut errors = Vec::new();

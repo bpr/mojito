@@ -39,6 +39,7 @@ use crate::mojito::slot::{PlaceAttr, RefMakeOp};
 use crate::place::{OwnedStep, Place, Proj};
 use crate::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
 use crate::rewriter::{nested_ops, region_block, region_blocks};
+use crate::types::import_type;
 use crate::value_set::{DenseSet, ValueRef, droppable_root, overlap};
 use mojito_checked::declarations::Signature;
 
@@ -424,7 +425,7 @@ impl<'a> Splice<'a> {
         order_deaths(&mut entry_dead);
         edits.push(Edit::Entry {
             block: entry,
-            deaths: self.unlocated(entry_dead),
+            deaths: self.unlocated(entry_dead)?,
         });
         let deinit = (0..slots.params)
             .filter(|slot| self.signature.is_deinit(*slot))
@@ -517,41 +518,44 @@ impl<'a> Splice<'a> {
     }
 
     /// What `death` destroys.
-    fn kill(&self, death: &Death) -> Kill {
+    fn kill(&self, death: &Death) -> Result<Kill> {
         let slot = |v: VarId| self.slots[v as usize];
         if let Some(value) = death.register() {
-            return Kill::Register(value);
+            return Ok(Kill::Register(value));
         }
         if let Some(part) = death.part() {
-            let mut place = Place::root(death.root, Some(part.root_ty.clone()));
+            let mut place = Place::root(death.root, Some(import_type(self.ctx, &part.root_ty)?));
             for (step, ty) in &part.steps {
                 let projection = match step {
                     OwnedStep::Field(name) => Proj::Field(name.clone()),
                     OwnedStep::Element(index) => Proj::ConstIndex(*index),
                 };
-                place.project(projection, ty.clone());
+                place.project(projection, import_type(self.ctx, ty)?);
             }
-            return Kill::Part {
+            return Ok(Kill::Part {
                 slot: slot(death.root),
                 place,
-            };
+            });
         }
-        match self.referents.get(&death.root) {
+        let slot = slot(death.root);
+        Ok(match self.referents.get(&death.root) {
             Some(place) => Kill::Referent {
-                slot: slot(death.root),
+                slot,
                 place: place.clone(),
             },
-            None => Kill::Slot(slot(death.root)),
-        }
+            None => Kill::Slot(slot),
+        })
     }
 
     /// `deaths`, each unlocated.
-    fn unlocated(&self, deaths: Vec<Death>) -> Vec<Placed> {
+    fn unlocated(&self, deaths: Vec<Death>) -> Result<Vec<Placed>> {
         deaths
             .into_iter()
-            .map(|death| Placed {
-                kill: self.kill(&death),
-                location: Location::Unknown,
+            .map(|death| {
+                Ok(Placed {
+                    kill: self.kill(&death)?,
+                    location: Location::Unknown,
+                })
             })
             .collect()
     }
@@ -604,7 +608,7 @@ impl<'a> Splice<'a> {
         };
         edits.push(Edit::Block {
             block,
-            items: replay.elaborate(&live_out),
+            items: replay.elaborate(&live_out)?,
         });
         if let Some(ended) = facts.ended(block) {
             let consumed = liveness.demands.consumed_at_exit(exit, ended);
@@ -674,7 +678,7 @@ impl<'a> Splice<'a> {
             if !deaths.is_empty() {
                 edits.push(Edit::Front {
                     block: region,
-                    deaths: self.unlocated(deaths),
+                    deaths: self.unlocated(deaths)?,
                 });
             }
         }
@@ -776,7 +780,7 @@ impl<'a> Splice<'a> {
             if !unread.is_empty() {
                 edits.push(Edit::Front {
                     block: part,
-                    deaths: self.unlocated(unread),
+                    deaths: self.unlocated(unread)?,
                 });
             }
         }
@@ -821,7 +825,7 @@ impl BlockReplay<'_> {
     /// point: its regions end what it uses, and an owned value it defines
     /// that nothing reads dies right after it. What the terminator takes
     /// ownership of is a use there, not a death.
-    fn elaborate(self, live_out: &DenseSet) -> Vec<Item> {
+    fn elaborate(self, live_out: &DenseSet) -> Result<Vec<Item>> {
         let splice = self.splice;
         let ctx = splice.ctx;
         let set = splice.liveness.set;
@@ -855,7 +859,7 @@ impl BlockReplay<'_> {
                 .chain(extra_before.iter())
                 .filter(|bit| !live_after.contains(*bit) && !term_ended.contains(*bit))
                 .collect();
-            splice.push_reversed(&mut reversed, splice.all_deaths(&dying), &Location::Unknown);
+            splice.push_reversed(&mut reversed, splice.all_deaths(&dying), &Location::Unknown)?;
         }
         live.union(&term_ended);
         // An in-place binding's deaths, held until its producer is reached
@@ -868,7 +872,7 @@ impl BlockReplay<'_> {
             let generation_before = step.generations;
             if let Some(live_in) = step.op {
                 if let Some(binding) = pending.take() {
-                    binding.splice(splice, &mut reversed, Vec::new());
+                    binding.splice(splice, &mut reversed, Vec::new())?;
                 }
                 let unread: DenseSet = step
                     .op_defined
@@ -877,7 +881,7 @@ impl BlockReplay<'_> {
                     .flat_map(ValueRef::bits)
                     .filter(|bit| !live.contains(*bit))
                     .collect();
-                splice.push_reversed(&mut reversed, splice.all_deaths(&unread), &location);
+                splice.push_reversed(&mut reversed, splice.all_deaths(&unread), &location)?;
                 live = live_in.clone();
                 reversed.push(Item::Op(op));
                 continue;
@@ -965,9 +969,9 @@ impl BlockReplay<'_> {
                 // before the binding overwrites it, so that death point
                 // stays.
                 if held.produced_by(ctx, op) && !dying.iter().any(|death| death.root == held.var) {
-                    held.splice(splice, &mut reversed, std::mem::take(&mut dying));
+                    held.splice(splice, &mut reversed, std::mem::take(&mut dying))?;
                 } else {
-                    held.splice(splice, &mut reversed, Vec::new());
+                    held.splice(splice, &mut reversed, Vec::new())?;
                 }
             }
             match (step.accesses.in_place, step.accesses.def) {
@@ -980,38 +984,45 @@ impl BlockReplay<'_> {
                         location: location.clone(),
                     });
                 }
-                _ => splice.push_reversed(&mut reversed, dying, &location),
+                _ => splice.push_reversed(&mut reversed, dying, &location)?,
             }
             // In the order the op loads them, before it, the owners one
             // operand reads in drop order.
             loaded_deaths.sort_by_key(|death| (load_rank(death), death.order()));
             reversed.push(Item::Op(op));
-            reversed.extend(loaded_deaths.into_iter().rev().map(|death| {
-                Item::Death(Placed {
-                    kill: splice.kill(&death),
-                    location: location.clone(),
-                })
-            }));
+            splice.push(&mut reversed, &loaded_deaths, &location)?;
         }
         if let Some(held) = pending {
-            held.splice(splice, &mut reversed, Vec::new());
+            held.splice(splice, &mut reversed, Vec::new())?;
         }
         reversed.reverse();
-        reversed
+        Ok(reversed)
     }
 }
 
 impl Splice<'_> {
     /// Push `deaths` in drop order ([`order_deaths`]) onto a block being
     /// built back to front, each at `location`.
-    fn push_reversed(&self, reversed: &mut Vec<Item>, mut deaths: Vec<Death>, location: &Location) {
+    fn push_reversed(
+        &self,
+        reversed: &mut Vec<Item>,
+        mut deaths: Vec<Death>,
+        location: &Location,
+    ) -> Result<()> {
         order_deaths(&mut deaths);
-        reversed.extend(deaths.into_iter().rev().map(|death| {
-            Item::Death(Placed {
-                kill: self.kill(&death),
+        self.push(reversed, &deaths, location)
+    }
+
+    /// Push `deaths`, already in the order they die, as
+    /// [`Self::push_reversed`] does.
+    fn push(&self, reversed: &mut Vec<Item>, deaths: &[Death], location: &Location) -> Result<()> {
+        for death in deaths.iter().rev() {
+            reversed.push(Item::Death(Placed {
+                kill: self.kill(death)?,
                 location: location.clone(),
-            })
-        }));
+            }));
+        }
+        Ok(())
     }
 }
 
@@ -1036,7 +1047,12 @@ impl InPlaceDeaths {
 
     /// Splice the binding's deaths and its producer's into `reversed`: the
     /// binding's slot first, the rest in drop order ([`order_deaths`]).
-    fn splice(self, splice: &Splice<'_>, reversed: &mut Vec<Item>, producer: Vec<Death>) {
+    fn splice(
+        self,
+        splice: &Splice<'_>,
+        reversed: &mut Vec<Item>,
+        producer: Vec<Death>,
+    ) -> Result<()> {
         let var = self.var;
         let (mut own, rest): (Vec<Death>, Vec<Death>) =
             self.dying.into_iter().partition(|death| death.root == var);
@@ -1044,19 +1060,11 @@ impl InPlaceDeaths {
         rest.sort_by_key(Death::order);
         rest.dedup_by(|a, b| a.root == b.root && a.order() == b.order());
         order_deaths(&mut own);
-        let location = self.location;
-        let deaths: Vec<Item> = rest
-            .into_iter()
-            .rev()
-            .chain(own.into_iter().rev())
-            .map(|death| {
-                Item::Death(Placed {
-                    kill: splice.kill(&death),
-                    location: location.clone(),
-                })
-            })
-            .collect();
+        let mut deaths = Vec::new();
+        splice.push(&mut deaths, &rest, &self.location)?;
+        splice.push(&mut deaths, &own, &self.location)?;
         reversed.splice(self.mark..self.mark, deaths);
+        Ok(())
     }
 }
 

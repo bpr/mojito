@@ -24,6 +24,7 @@ use pliron::verify_err;
 
 use mojito_types::types::{FieldIndex, is_symbolic};
 
+use super::param::scalar::integer_value;
 use super::param::{ParamAttr, export_param, import_param};
 use super::types::{ParamType, PointerType, StructType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
@@ -46,6 +47,33 @@ pub enum GepIndex {
 }
 
 impl GepIndex {
+    /// The index the parameter `attr` is: the position it closed to, else
+    /// its expression.
+    pub fn of(ctx: &Context, attr: &ParamAttr) -> Self {
+        attr.value(ctx)
+            .and_then(integer_value)
+            .and_then(|index| index.to_u64())
+            .map_or_else(|| Self::Expr(attr.clone()), Self::Known)
+    }
+
+    /// The position a closed index names.
+    pub fn known(&self) -> Option<usize> {
+        match self {
+            Self::Known(index) => usize::try_from(*index).ok(),
+            Self::Expr(_) => None,
+        }
+    }
+
+    /// Whether two operations may select the same position: two distinct
+    /// known ones never do, and a symbolic one may fold to any (two binders
+    /// may bind one type, and a pack may repeat one).
+    pub fn may_equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Known(left), Self::Known(right)) => left == right,
+            _ => true,
+        }
+    }
+
     /// The attribute standing for `index`.
     pub fn import(ctx: &Context, index: &FieldIndex) -> Result<Self> {
         Ok(match index {

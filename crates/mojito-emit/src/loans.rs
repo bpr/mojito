@@ -30,10 +30,9 @@ use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::origin_loans::{
-    borrowed_ref_arguments, construction_origin_places, field_interior, interior_origin,
-    interior_path, is_construction, origin_places, place_fields, pointer_origin_loans,
-    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
-    view_type_interior_loans,
+    LoanSlots, borrowed_ref_arguments, construction_origin_places, field_interior, interior_path,
+    is_construction, origin_places, place_fields, pointer_origin_loans, pointer_place_loan,
+    source_within, transfer_destinations, transferred_loans, view_type_interior_loans,
 };
 
 /// The roots of a call's transfer destinations: its receiver's, and each
@@ -73,7 +72,11 @@ impl Emitter<'_> {
     /// borrows, else its source's; and a materialized temporary, a loan of its
     /// owner's slot, else its operand's; and a borrow, those of the place it
     /// lends ([`Self::borrowed_loans`]).
-    pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<PlaceLoan>, EmitError> {
+    pub fn aggregate_borrows(
+        &mut self,
+        ctx: &Context,
+        expression: &HirExpr,
+    ) -> Result<Vec<PlaceLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
                 .conversion_view_loans
@@ -83,16 +86,16 @@ impl Emitter<'_> {
             }
             return match conversion.source {
                 ConversionSource::Borrow { mutable } => {
-                    self.view_loans((source, &conversion.ty), mutable)
+                    self.view_loans(ctx, (source, &conversion.ty), mutable)
                 }
-                _ => self.aggregate_borrows(source),
+                _ => self.aggregate_borrows(ctx, source),
             };
         }
         if let Some(temporary) = self.tables.materialized_temporary(expression.node)
             && let Some(slot) = self.owner_slots.get(&temporary.owner).copied()
         {
             return Ok(vec![PlaceLoan {
-                place: Place::root(slot, self.slot_tys.get(&slot).cloned()),
+                place: self.slot_root(ctx, slot)?,
                 mutable: temporary.mutable,
                 interior: None,
                 shared: false,
@@ -104,7 +107,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         if let Some(mutable) = borrow
-            && let Some(loans) = self.borrowed_loans((used, node), mutable)?
+            && let Some(loans) = self.borrowed_loans(ctx, (used, node), mutable)?
         {
             return Ok(loans);
         }
@@ -120,14 +123,14 @@ impl Emitter<'_> {
                 }
                 let mut loans = Vec::new();
                 for arm in arms {
-                    loans.extend(self.aggregate_borrows(arm)?);
+                    loans.extend(self.aggregate_borrows(ctx, arm)?);
                 }
                 Ok(loans)
             }
             CheckedOp::Lambda { .. } | CheckedOp::Identifier(..)
                 if let Some(info) = self.named_closure(node) =>
             {
-                Ok(self.capture_loans(info))
+                self.capture_loans(ctx, info)
             }
             CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
                 Ok(Vec::new())
@@ -140,7 +143,7 @@ impl Emitter<'_> {
             CheckedOp::Address {
                 op: AddressOp::MvalueAsLitRef { mutable },
                 ..
-            } => self.place_address_loans(used, node, *mutable),
+            } => self.place_address_loans(ctx, used, node, *mutable),
             CheckedOp::Variant {
                 op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
                 ..
@@ -148,19 +151,21 @@ impl Emitter<'_> {
                 let mut loans = Vec::new();
                 if holds_references {
                     for operand in &used.children {
-                        loans.extend(self.aggregate_borrows(operand)?);
+                        loans.extend(self.aggregate_borrows(ctx, operand)?);
                     }
                 }
                 Ok(loans)
             }
-            CheckedOp::Call { .. } => self.call_loans(used, node),
+            CheckedOp::Call { .. } => self.call_loans(ctx, used, node),
             op if op.is_method_call() || op.operator_call().is_some() => {
-                self.method_loans(used, node)
+                self.method_loans(ctx, used, node)
             }
-            CheckedOp::Invoke { .. } => Ok(self.contract_pointer_loans(node).unwrap_or_default()),
+            CheckedOp::Invoke { .. } => {
+                Ok(self.contract_pointer_loans(ctx, node)?.unwrap_or_default())
+            }
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
                 match child(used, *object) {
-                    Some(object) => self.subscript_loans(node, object),
+                    Some(object) => self.subscript_loans(ctx, node, object),
                     None => self.refuse("bind.aggregate_borrow"),
                 }
             }
@@ -180,7 +185,7 @@ impl Emitter<'_> {
                 Some(operand)
                     if holds_references || matches!(node.op, CheckedOp::Transfer { .. }) =>
                 {
-                    self.aggregate_borrows(operand)
+                    self.aggregate_borrows(ctx, operand)
                 }
                 Some(_) => Ok(Vec::new()),
                 None => self.refuse("bind.aggregate_borrow"),
@@ -188,7 +193,7 @@ impl Emitter<'_> {
             CheckedOp::ListLit(..) | CheckedOp::TupleLit(..) => {
                 let mut loans = Vec::new();
                 for element in &used.children {
-                    loans.extend(self.aggregate_borrows(element)?);
+                    loans.extend(self.aggregate_borrows(ctx, element)?);
                 }
                 Ok(loans)
             }
@@ -202,6 +207,7 @@ impl Emitter<'_> {
     /// storage's ([`Self::storage_loans`]). `None` when it is no place.
     fn borrowed_loans(
         &mut self,
+        ctx: &Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         mutable: bool,
     ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
@@ -214,18 +220,16 @@ impl Emitter<'_> {
                 let slot = self.local_slot(node)?;
                 let held = match self.aggregate_loans.get(&slot) {
                     Some(loans) => loans.clone(),
-                    None => vec![
-                        self.aliases
-                            .get(&slot)
-                            .cloned()
-                            .unwrap_or_else(|| PlaceLoan {
-                                place: self.root_place(slot),
-                                mutable,
-                                interior: None,
-                                shared: false,
-                                setup: false,
-                            }),
-                    ],
+                    None => vec![match self.aliases.get(&slot) {
+                        Some(alias) => alias.clone(),
+                        None => PlaceLoan {
+                            place: self.slot_root(ctx, slot)?,
+                            mutable,
+                            interior: None,
+                            shared: false,
+                            setup: false,
+                        },
+                    }],
                 };
                 let lent = held.into_iter().map(|loan| PlaceLoan { mutable, ..loan });
                 Ok(Some(lent.collect()))
@@ -235,9 +239,9 @@ impl Emitter<'_> {
             | CheckedOp::Variant {
                 op: VariantOp::Project { .. },
                 ..
-            } if callable_value(node).is_none() && !fresh_temporary(node) => {
-                self.storage_loans(expression, mutable, false).map(Some)
-            }
+            } if callable_value(node).is_none() && !fresh_temporary(node) => self
+                .storage_loans(ctx, expression, mutable, false)
+                .map(Some),
             _ => Ok(None),
         }
     }
@@ -248,6 +252,7 @@ impl Emitter<'_> {
     /// of that place; any other subscript's, none.
     pub fn subscript_loans(
         &mut self,
+        ctx: &Context,
         node: &CheckedExpr,
         object: &HirExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -258,19 +263,16 @@ impl Emitter<'_> {
         {
             return Ok(Vec::new());
         }
-        let loans = self.aggregate_borrows(object)?;
+        let loans = self.aggregate_borrows(ctx, object)?;
         if !loans.is_empty() || !(self.names_place(object) || self.crosses_reference(object)) {
             return Ok(loans);
         }
-        let lent = self.storage_loans(object, false, false)?;
+        let lent = self.storage_loans(ctx, object, false, false)?;
         let Some(ty) = node.ty.as_ref() else {
             return self.refuse("expr.untyped");
         };
-        let interiors = view_type_interior_loans(
-            (&mut self.owner_slots, &self.slot_tys),
-            ty,
-            lent.first().map(|loan| loan.place.root),
-        );
+        let receiver = lent.first().map(|loan| loan.place.root);
+        let interiors = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver))?;
         Ok(if interiors.is_empty() {
             lent
         } else {
@@ -288,6 +290,7 @@ impl Emitter<'_> {
     /// the next.
     pub fn call_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -295,7 +298,7 @@ impl Emitter<'_> {
             return self.refuse("expr.untyped");
         };
         if is_construction(&node.op)
-            && let Some(loans) = self.construction_loans(expression, node, ty)?
+            && let Some(loans) = self.construction_loans(ctx, expression, node, ty)?
         {
             return Ok(loans);
         }
@@ -304,18 +307,16 @@ impl Emitter<'_> {
             .callee()
             .is_some_and(|callee| callee.view_result.is_some())
         {
-            let loans = self.view_result_loans(expression, node, ty)?;
+            let loans = self.view_result_loans(ctx, expression, node, ty)?;
             if !loans.is_empty() {
                 return Ok(loans);
             }
         }
         if let Some(reference) = ty.pointer_lit_ref()
             && let Some(mutable) = reference.mutability.known()
-            && let Some(loans) = pointer_origin_loans(
-                (&mut self.owner_slots, &self.slot_tys),
-                &reference.origin,
-                mutable,
-            )
+            && let Some(loans) = self.loaned(ctx, |slots| {
+                pointer_origin_loans(slots, &reference.origin, mutable)
+            })?
             && !loans.is_empty()
         {
             return Ok(loans);
@@ -325,7 +326,7 @@ impl Emitter<'_> {
         }
         let mut loans = Vec::new();
         for argument in positional_then_keyword(expression, node) {
-            loans.extend(self.aggregate_borrows(argument)?);
+            loans.extend(self.aggregate_borrows(ctx, argument)?);
         }
         Ok(loans)
     }
@@ -340,6 +341,7 @@ impl Emitter<'_> {
     /// such as a filled default, is refused as `call.transfer_destination`.
     pub fn transfer_roots(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
         receiver: Option<CalledOn<'_>>,
@@ -368,7 +370,7 @@ impl Emitter<'_> {
             let Some(operand) = operand else {
                 return self.refuse("call.transfer_destination");
             };
-            *root = match self.place(operand) {
+            *root = match self.place(ctx, operand) {
                 Ok(place) => vec![place.root],
                 Err(_) => self.projected_roots(operand),
             };
@@ -403,33 +405,49 @@ impl Emitter<'_> {
             })
             .collect();
         for (transfer, root) in installs {
-            let domain = (!transfer.dest_path.is_empty()).then(|| InteriorOrigin {
-                root,
-                path: transfer.dest_path.clone(),
-            });
-            let held = match &domain {
-                Some(domain) => self
-                    .transfer_domain_loans
-                    .get(&(root, domain.path.clone()))
-                    .cloned(),
-                None => self.aggregate_loans.get(&root).cloned(),
+            let whole = transfer.dest_path.is_empty();
+            let domain = (root, transfer.dest_path.clone());
+            let held = if whole {
+                self.aggregate_loans.get(&root).cloned()
+            } else {
+                self.transfer_domain_loans.get(&domain).cloned()
             };
-            let Some(loans) = transferred_loans(
-                (&mut self.owner_slots, &self.slot_tys),
-                transfer,
-                held.unwrap_or_default(),
-            ) else {
+            let added = self.loaned(ctx, |slots| {
+                transferred_loans(slots, transfer, held.unwrap_or_default())
+            })?;
+            let Some(loans) = added else {
                 continue;
             };
-            match &domain {
-                Some(domain) => self
-                    .transfer_domain_loans
-                    .insert((root, domain.path.clone()), loans.clone()),
-                None => self.aggregate_loans.insert(root, loans.clone()),
+            if whole {
+                self.aggregate_loans.insert(root, loans.clone());
+            } else {
+                self.transfer_domain_loans.insert(domain, loans.clone());
+            }
+            let interior = if whole {
+                None
+            } else {
+                Some(InteriorOrigin {
+                    root,
+                    path: self.payload_path(ctx, &transfer.dest_path)?,
+                })
             };
-            self.establish_loans_into(ctx, root, &loans, (&site, root), domain.as_ref())?;
+            self.establish_loans_into(ctx, root, &loans, (&site, root), interior.as_ref())?;
         }
         Ok(())
+    }
+
+    /// What `find` finds over the slots this body's loans are placed on.
+    pub fn loaned<T>(
+        &mut self,
+        ctx: &Context,
+        find: impl FnOnce(&mut LoanSlots<'_>) -> pliron::result::Result<T>,
+    ) -> Result<T, EmitError> {
+        find(&mut LoanSlots {
+            ctx,
+            owners: &mut self.owner_slots,
+            types: &self.slot_tys,
+        })
+        .map_err(|error| self.failed(&error))
     }
 
     /// The loans the address of a place, built by
@@ -437,6 +455,7 @@ impl Emitter<'_> {
     /// its reference's origin names, and the owners a union origin adds.
     fn place_address_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
         mutable: bool,
@@ -452,29 +471,25 @@ impl Emitter<'_> {
             && let Origin::Place(origin) = reference.origin.uncast()
             && lies_in_interior(origin)
         {
-            let place = self.container_place(source)?;
-            return Ok(pointer_place_loan(
-                (&mut self.owner_slots, &self.slot_tys),
-                origin,
-                mutable,
-                place,
-                true,
-            ));
+            let place = self.container_place(ctx, source)?;
+            let loan = self.loaned(ctx, |slots| {
+                pointer_place_loan(slots, origin, mutable, place, true)
+            })?;
+            return Ok(loan.into_iter().collect());
         }
-        let mut loans = self.storage_loans(source, mutable, true)?;
+        let mut loans = self.storage_loans(ctx, source, mutable, true)?;
         let roots: Vec<VarId> = loans.iter().map(|loan| loan.place.root).collect();
         if let Some(reference) = node.ty.as_ref().and_then(Ty::pointer_lit_ref)
             && matches!(reference.origin.uncast(), Origin::Union(_))
         {
+            let named = self.loaned(ctx, |slots| {
+                pointer_origin_loans(slots, &reference.origin, mutable)
+            })?;
             loans.extend(
-                pointer_origin_loans(
-                    (&mut self.owner_slots, &self.slot_tys),
-                    &reference.origin,
-                    mutable,
-                )
-                .into_iter()
-                .flatten()
-                .filter(|loan| !roots.contains(&loan.place.root)),
+                named
+                    .into_iter()
+                    .flatten()
+                    .filter(|loan| !roots.contains(&loan.place.root)),
             );
         }
         Ok(loans)
@@ -482,14 +497,25 @@ impl Emitter<'_> {
 
     /// The loans of the places the origin of the pointer call `node`'s
     /// contract returns names; `None` for any other result.
-    fn contract_pointer_loans(&mut self, node: &CheckedExpr) -> Option<Vec<PlaceLoan>> {
-        let reference = node.op.selected_call()?.result_ty.pointer_lit_ref()?;
-        let mutable = reference.mutability.known()?;
-        pointer_origin_loans(
-            (&mut self.owner_slots, &self.slot_tys),
-            &reference.origin,
-            mutable,
-        )
+    fn contract_pointer_loans(
+        &mut self,
+        ctx: &Context,
+        node: &CheckedExpr,
+    ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
+        let Some((reference, mutable)) = node
+            .op
+            .selected_call()
+            .and_then(|contract| contract.result_ty.pointer_lit_ref())
+            .and_then(|reference| {
+                let mutable = reference.mutability.known()?;
+                Some((reference, mutable))
+            })
+        else {
+            return Ok(None);
+        };
+        self.loaned(ctx, |slots| {
+            pointer_origin_loans(slots, &reference.origin, mutable)
+        })
     }
 
     /// The loans the result of method call `node`, an operator's call of its
@@ -502,6 +528,7 @@ impl Emitter<'_> {
     /// ([`Self::construction_loans`]).
     fn method_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -513,15 +540,15 @@ impl Emitter<'_> {
         };
         if borrowed_ref_arguments(&node.op).is_some()
             && let Some(ty) = &node.ty
-            && let Some(loans) = self.construction_loans(expression, node, ty)?
+            && let Some(loans) = self.construction_loans(ctx, expression, node, ty)?
         {
             return Ok(loans);
         }
         let callee = node.op.callee();
         if callee.is_some_and(|callee| callee.receiver_value_result) {
-            return self.aggregate_borrows(object);
+            return self.aggregate_borrows(ctx, object);
         }
-        if let Some(loans) = self.contract_pointer_loans(node) {
+        if let Some(loans) = self.contract_pointer_loans(ctx, node)? {
             return Ok(loans);
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
@@ -532,7 +559,7 @@ impl Emitter<'_> {
             }
             let mut loans = Vec::new();
             for argument in positional_then_keyword(expression, node) {
-                loans.extend(self.aggregate_borrows(argument)?);
+                loans.extend(self.aggregate_borrows(ctx, argument)?);
             }
             return Ok(loans);
         };
@@ -541,19 +568,19 @@ impl Emitter<'_> {
         if self.field_path(object)
             && let Some(ty) = &node.ty
         {
-            let loans = self.interior_place_loans(ty, false, None);
-            let receiver = self.place(object)?.root;
+            let loans = self.interior_place_loans(ctx, ty, false, None)?;
+            let receiver = self.place(ctx, object)?.root;
             if !loans.is_empty() && loans.iter().all(|loan| loan.place.root == receiver) {
                 return Ok(loans);
             }
         }
-        let mut loans = self.lent_to_view(object, &named)?;
+        let mut loans = self.lent_to_view(ctx, object, &named)?;
         for argument in ids_children(expression, args.iter().copied()) {
             let source = self
                 .converted(argument)
                 .map_or(argument, |(_, source)| source);
             if self.lends_to_view(source) {
-                loans.extend(self.lent_to_view(source, &[])?);
+                loans.extend(self.lent_to_view(ctx, source, &[])?);
             }
         }
         Ok(loans)
@@ -567,16 +594,17 @@ impl Emitter<'_> {
     /// or a whole loan of it is already among them.
     fn lent_to_view(
         &mut self,
+        ctx: &Context,
         source: &HirExpr,
         named: &[String],
     ) -> Result<Vec<PlaceLoan>, EmitError> {
-        let mut loans = self.aggregate_borrows(source)?;
+        let mut loans = self.aggregate_borrows(ctx, source)?;
         let mut lent = self.subscripted_origins(source);
         if named.is_empty() {
             lent.retain(lies_in_interior);
         }
         if !lent.is_empty() {
-            let container = self.container_place(source)?.map(|place| place.root);
+            let container = self.container_place(ctx, source)?.map(|place| place.root);
             for mut origin in lent {
                 if named.is_empty() {
                     origin.path.push(OriginSeg::Subtree);
@@ -586,12 +614,12 @@ impl Emitter<'_> {
                         .path
                         .extend(tags.map(|tag| OriginSeg::Interior(tag.into())));
                 }
-                let Some(interior) = interior_origin(&mut self.owner_slots, &origin, container)
-                else {
+                let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, container))?;
+                let Some(interior) = named else {
                     continue;
                 };
                 loans.push(PlaceLoan {
-                    place: self.root_place(interior.root),
+                    place: self.slot_root(ctx, interior.root)?,
                     mutable: false,
                     interior: Some(interior),
                     shared: false,
@@ -605,10 +633,10 @@ impl Emitter<'_> {
         }
         let mutable = self.lent(source)?.1 == Some(true);
         if !self.stands_in_place(source) {
-            loans.extend(self.storage_loans(source, mutable, false)?);
+            loans.extend(self.storage_loans(ctx, source, mutable, false)?);
             return Ok(loans);
         }
-        let place = self.place(source)?;
+        let place = self.place(ctx, source)?;
         if (self.runtime_aliases.contains(&place.root) && (place.root as usize) >= self.n_params)
             || loans.iter().any(|loan| {
                 loan.place.root == place.root && loan.place.is_whole_root() && place.is_whole_root()
@@ -657,6 +685,7 @@ impl Emitter<'_> {
     /// [`Self::container_place`] when that is where it lies.
     pub fn storage_loans(
         &mut self,
+        ctx: &Context,
         source: &HirExpr,
         mutable: bool,
         shared: bool,
@@ -668,7 +697,7 @@ impl Emitter<'_> {
             shared,
             setup: false,
         };
-        let container = self.container_place(source)?;
+        let container = self.container_place(ctx, source)?;
         if self.stands_in_place(source) {
             return Ok(container
                 .map(|place| loan(place, None))
@@ -678,13 +707,14 @@ impl Emitter<'_> {
         let root = container.as_ref().map(|place| place.root);
         let mut loans = Vec::new();
         for origin in self.projected_origins(source) {
-            let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, root) else {
+            let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, root))?;
+            let Some(canonical) = named else {
                 continue;
             };
-            let place = container
-                .clone()
-                .filter(|place| place.root == canonical.root)
-                .unwrap_or_else(|| self.root_place(canonical.root));
+            let place = match &container {
+                Some(place) if place.root == canonical.root => place.clone(),
+                _ => self.slot_root(ctx, canonical.root)?,
+            };
             loans.push(loan(place, interior_path(&canonical)));
         }
         if loans.is_empty() {
@@ -696,9 +726,13 @@ impl Emitter<'_> {
     /// The place borrowed place `source` lies in that no op reaches: its
     /// own where it stands, else that of the outermost container it is read
     /// out of. `None` when that is no place.
-    fn container_place(&mut self, source: &HirExpr) -> Result<Option<Place>, EmitError> {
+    fn container_place(
+        &mut self,
+        ctx: &Context,
+        source: &HirExpr,
+    ) -> Result<Option<Place>, EmitError> {
         if self.stands_in_place(source) {
-            return self.place(source).map(Some);
+            return self.place(ctx, source).map(Some);
         }
         let mut container = None;
         let mut current = source;
@@ -711,7 +745,7 @@ impl Emitter<'_> {
         if self.crosses_reference(current) {
             return Ok(None);
         }
-        Ok(container.and_then(|container| self.place(container).ok()))
+        Ok(container.and_then(|container| self.place(ctx, container).ok()))
     }
 
     /// The origins a view receiver `source` read through a subscript lies
@@ -814,11 +848,6 @@ impl Emitter<'_> {
         self.tables.expression(computed.node).map(|node| &node.op)
     }
 
-    /// The whole place of slot `root`.
-    fn root_place(&self, root: VarId) -> Place {
-        Place::root(root, self.slot_tys.get(&root).cloned())
-    }
-
     /// The node `expression` computes under the uses, temporaries, reference
     /// reads, and assertions over it, and the capability the outermost borrow
     /// over it lends it with, if one does: a call's reference result is its
@@ -862,6 +891,7 @@ impl Emitter<'_> {
     /// storage.
     fn construction_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
         ty: &Ty,
@@ -889,7 +919,7 @@ impl Emitter<'_> {
         let mut lowered = Vec::new();
         for (argument, _) in &candidates {
             lowered.push(if self.field_path(argument) {
-                Some(self.place(argument)?)
+                Some(self.place(ctx, argument)?)
             } else {
                 None
             });
@@ -919,7 +949,7 @@ impl Emitter<'_> {
             let source = match chosen {
                 Some(index) => {
                     if lowered[index].is_none() {
-                        lowered[index] = self.container_place(candidates[index].0)?;
+                        lowered[index] = self.container_place(ctx, candidates[index].0)?;
                     }
                     lowered[index].clone()
                 }
@@ -935,16 +965,12 @@ impl Emitter<'_> {
                         setup: false,
                     });
                 }
-                Some(source) => loans.extend(pointer_place_loan(
-                    (&mut self.owner_slots, &self.slot_tys),
-                    &place,
-                    mutable,
-                    Some(source),
-                    true,
-                )),
+                Some(source) => loans.extend(self.loaned(ctx, |slots| {
+                    pointer_place_loan(slots, &place, mutable, Some(source), true)
+                })?),
                 None => {
                     if carried.is_none() {
-                        carried = Some(self.value_argument_loans(expression, node)?);
+                        carried = Some(self.value_argument_loans(ctx, expression, node)?);
                     }
                     let from_values: Vec<PlaceLoan> = carried
                         .as_deref()
@@ -954,20 +980,13 @@ impl Emitter<'_> {
                         .cloned()
                         .collect();
                     if from_values.is_empty() {
-                        loans.extend(
-                            pointer_place_loan(
-                                (&mut self.owner_slots, &self.slot_tys),
-                                &place,
-                                mutable,
-                                None,
-                                true,
-                            )
-                            .into_iter()
-                            .map(|loan| PlaceLoan {
-                                setup: true,
-                                ..loan
-                            }),
-                        );
+                        let kept = self.loaned(ctx, |slots| {
+                            pointer_place_loan(slots, &place, mutable, None, true)
+                        })?;
+                        loans.extend(kept.map(|loan| PlaceLoan {
+                            setup: true,
+                            ..loan
+                        }));
                     } else {
                         loans.extend(from_values);
                     }
@@ -993,7 +1012,7 @@ impl Emitter<'_> {
                         shared: true,
                         setup: false,
                     }],
-                    None => self.storage_loans(argument, mutable, true)?,
+                    None => self.storage_loans(ctx, argument, mutable, true)?,
                 });
             }
         }
@@ -1006,13 +1025,14 @@ impl Emitter<'_> {
     /// names (`Wrap(b.view())`).
     fn value_argument_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = Vec::new();
         for argument in positional_then_keyword(expression, node) {
             if self.category(argument) != Some(ValueCategory::Place) {
-                loans.extend(self.aggregate_borrows(argument)?);
+                loans.extend(self.aggregate_borrows(ctx, argument)?);
             }
         }
         Ok(loans)
@@ -1024,6 +1044,7 @@ impl Emitter<'_> {
     /// slot), and a whole loan of each lent place no interior loan covers.
     fn view_result_loans(
         &mut self,
+        ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
         ty: &Ty,
@@ -1031,7 +1052,7 @@ impl Emitter<'_> {
         let arguments = positional_then_keyword(expression, node);
         let mut loans = Vec::new();
         for argument in &arguments {
-            loans.extend(self.aggregate_borrows(argument)?);
+            loans.extend(self.aggregate_borrows(ctx, argument)?);
         }
         if !loans.is_empty() {
             return Ok(loans);
@@ -1042,15 +1063,14 @@ impl Emitter<'_> {
                 .converted(argument)
                 .map_or(argument, |(_, source)| source);
             if self.lends_to_view(source) {
-                lent.extend(self.storage_loans(source, false, false)?);
+                lent.extend(self.storage_loans(ctx, source, false, false)?);
             }
         }
         let receiver = match lent.as_slice() {
             [sole] => Some(sole.place.root),
             _ => None,
         };
-        let mut loans =
-            view_type_interior_loans((&mut self.owner_slots, &self.slot_tys), ty, receiver);
+        let mut loans = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver))?;
         for loan in lent {
             if loans.iter().all(|held| held.place.root != loan.place.root) {
                 loans.push(loan);

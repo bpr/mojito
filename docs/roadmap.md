@@ -1323,20 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3544 A place is read out of its op as a Rust `Place`, its types and
-  origins exported**
-
-  Slice W6.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Hold `Place` and `PlaceLoan` over type handles and the origin attributes
-    of `lit/origin.rs`. The emitter imports before it builds one.
-  - Every lattice of `check-lifetimes` reads `Place`, so it moves before them.
-  - Probe: `index_constant` (`lower_lit_types/places.rs`) exports a step's
-    constant index, since a `FieldIndex` holds a `ParamExpr` (R3543).
-  - Done when the `place` module names no `Ty` and no `mojito_types::origin`
-    type.
-  - Depends on R3539 (W6.2).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3545 A parameter is replaced in a type by exporting the type**
 
   Slice W6.8 of `docs/pliron-backend-pivot-plan.md`.
@@ -1416,11 +1402,14 @@ holds the stage's rules.
 - [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
 
   Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `struct_reads` (24 matches), `destructor_rules`, `pack_deaths`,
-    `pack_spreads`, `consumes`, and `construction`.
+  - Modules: `struct_reads` (24 matches), `destructor_rules`, `pack_spreads`,
+    `consumes`, and `construction`.
+  - `pack_deaths` reads a place's own types (R3544), but `destructor_calls.rs`
+    exports each element to ask whether its drop runs code.
   - `struct_reads` looks a struct up in `Declarations` at 5 places. It takes
     `KgenModule`.
-  - Done when no function of the six takes or returns a `Ty`.
+  - Done when no function of the five takes or returns a `Ty`, and
+    `destructor_calls.rs` exports no element.
   - Depends on R3546 (W6.9).
   - Model: Opus, Not Planned.
 
@@ -1465,6 +1454,9 @@ holds the stage's rules.
   - Modules R3539 (W6.2) moved to `mojito-emit`: `call_shape`,
     `call_defaults`, `collector_rules`, and `origin_loans` (30 mentions of an
     `Origin`).
+  - A place holds type handles (R3544), and the emitter types its slots with a
+    `Ty`. So `places.rs` imports each type it gives a place, and exports the
+    type of a place it reads through `EmitInput::exports`.
   - Move with them `variadic_list` of `mojito-dialect`, the five functions
     `list_displays.rs` shares with the emitter.
   - Done when no function of the four modules takes or returns a `Ty` or an
@@ -1525,7 +1517,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 
   Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
   - Move the lattices it reads: `move_lattice`, `loan_lattice`,
-    `register_loan_lattice`, `interior_lattice`, and `value_set`.
+    `register_loan_lattice`, and `value_set`.
+  - `destructors/splice.rs` imports each part's type to build its place, since
+    a `value_set::Part` holds a `Ty` (R3544).
   - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 25 times in
     10 files: `constructor_calls.rs` (6), `destructor_calls.rs` (4),
     `register_loans.rs` (3), and `destructors/stores.rs` (3) first.

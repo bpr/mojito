@@ -36,7 +36,7 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::types::Ty;
@@ -65,7 +65,6 @@ use crate::slots::owned_pack_slot;
 use crate::transforms::lifecycle_calls::{lower_destroy_death, lower_drop};
 use crate::transforms::lower_lit_ops::erase_dead_steps;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::import_type;
 use crate::value::Reg;
 
 /// Emit the destructor calls of the generator `function`, its types read
@@ -93,26 +92,17 @@ pub(super) fn emit(
 
 /// The place the `mojito.destroy` `destroy` of the body `slots` describes
 /// ends: a whole slot, typed as its referent, or the place it carries.
-fn dying_place(
-    ctx: &Context,
-    types: &TrivialTypes,
-    slots: &Slots,
-    destroy: DestroyOp,
-) -> Result<Place> {
+fn dying_place(ctx: &Context, slots: &Slots, destroy: DestroyOp) -> Result<Place> {
     let reference = destroy.get_operand(ctx);
     let Some(place) = destroy.place(ctx) else {
         let slot = slots.values.get(&reference).copied().map_or_else(
             || input_err_noloc!("`{}` destroys a value that is no slot", slots.symbol),
             Ok,
         )?;
-        let ty = referent(ctx, reference.get_type(ctx))
-            .map(|ty| types.export(ctx, ty))
-            .transpose()?;
-        return Ok(Place::root(slot, ty));
+        return Ok(Place::root(slot, referent(ctx, reference.get_type(ctx))));
     };
     chain_place(
         ctx,
-        types.params(),
         |value| slots.values.get(&value).copied(),
         &slots.symbol,
         reference,
@@ -154,7 +144,11 @@ fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialType
         .module()
         .declaration(ctx, &slots.symbol)?
         .and_then(owned_pack_slot);
-    let runs_no_code = |ty: &Ty| declarations.drop_runs_no_code(ty);
+    let runs_no_code = |ty: TypeHandle| {
+        types
+            .export(ctx, ty)
+            .map(|ty| declarations.drop_runs_no_code(&ty))
+    };
     let mut refined = Vec::new();
     for op in ordered_ops(ctx, function) {
         let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) else {
@@ -163,8 +157,8 @@ fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialType
         if destructor(ctx, op).is_some() {
             continue;
         }
-        let place = dying_place(ctx, types, &slots, destroy)?;
-        if let Some(deaths) = pack_deaths(&place, owned_pack, &runs_no_code) {
+        let place = dying_place(ctx, &slots, destroy)?;
+        if let Some(deaths) = pack_deaths(ctx, &place, owned_pack, &runs_no_code)? {
             refined.push((op, deaths));
         }
     }
@@ -318,8 +312,9 @@ fn call_destructors(
     let spans = death_spans(ctx, function)?;
     for op in ordered_ops(ctx, function) {
         if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
-            let place = dying_place(ctx, types, &slots, destroy)?;
-            let Some(member) = name_destructor(ctx, types, op, place.ty.as_ref())? else {
+            let place = dying_place(ctx, &slots, destroy)?;
+            let ty = place.ty.map(|ty| types.export(ctx, ty)).transpose()?;
+            let Some(member) = name_destructor(ctx, types, op, ty.as_ref())? else {
                 continue;
             };
             let made = receiver(ctx, types, &slots, destroy, &place)?;
@@ -353,16 +348,16 @@ fn receiver(
     destroy: DestroyOp,
     place: &Place,
 ) -> Result<Ptr<Operation>> {
-    let Some(ty) = place.ty.clone() else {
+    let Some(handle) = place.ty else {
         return input_err_noloc!("`{}` destroys a place of no type", slots.symbol);
     };
     let reference = destroy.get_operand(ctx);
-    let handle = import_type(ctx, &ty)?;
     let carried = destroy.place(ctx).unwrap_or(PlaceAttr {
         root_ty: OptionalType::Some(handle),
         ty: OptionalType::Some(handle),
         through: OptionalNumber::Absent,
     });
+    let ty = types.export(ctx, handle)?;
     if types.declarations().register_passable(&ty) {
         let access = if place.proj.is_empty() && place.through.is_none() {
             Access::Use(VarUseAttr {
@@ -378,7 +373,7 @@ fn receiver(
         .ref_bindings
         .iter()
         .any(|(_, slot)| *slot == place.root);
-    let made = import_type(ctx, &consumed_place_handle(place, binds_root, ty))?;
+    let made = consumed_place_handle(ctx, place, binds_root, handle);
     Ok(RefMakeOp::new(ctx, reference, carried, made).get_operation())
 }
 

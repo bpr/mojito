@@ -892,7 +892,7 @@ impl Walk<'_, '_> {
         let place = self.place_of(ctx, op, reference)?;
         let (address, ty) = self.place_address(ctx, op, reference, &place)?;
         let (address, designated) = match ty.kind() {
-            TyKind::Ref(held) if self.holds_reference(&place) => {
+            TyKind::Ref(held) if self.holds_reference(ctx, &place) => {
                 let referent = held.referent.clone();
                 let stored = import_type(ctx, &ty)?;
                 let load = LoadOp::new(ctx, address, stored).get_operation();
@@ -1095,7 +1095,7 @@ impl Walk<'_, '_> {
         let (mut address, ty) = self.place_address(ctx, op, reference, &place)?;
         if Operation::is_op::<RefLoadOp>(op, ctx)
             && let TyKind::Ref(held) = ty.kind()
-            && self.holds_reference(&place)
+            && self.holds_reference(ctx, &place)
             && !matches!(
                 self.types.export(ctx, result.get_type(ctx))?.kind(),
                 TyKind::Ref(_)
@@ -1249,23 +1249,16 @@ impl Walk<'_, '_> {
                 .get(&value)
                 .and_then(|var| u32::try_from(*var).ok())
         };
-        chain_place(
-            ctx,
-            self.types.params(),
-            slot_of,
-            self.symbol,
-            reference,
-            &place,
-        )
+        chain_place(ctx, slot_of, self.symbol, reference, &place)
     }
 
     /// Whether `place` is a whole slot holding an address by declaration.
-    fn holds_reference(&self, place: &Place) -> bool {
+    fn holds_reference(&self, ctx: &Context, place: &Place) -> bool {
         let binds = self
             .slots
             .get(place.root as usize)
             .is_some_and(Slot::binds_address);
-        place_holds_reference(place, binds)
+        place_holds_reference(ctx, place, binds)
     }
 
     /// Whether `var` is a parameter bound to its caller's storage.

@@ -51,8 +51,11 @@ use crate::kgen::constant::{
     Constant, ConstantAttr, ParamConstantOp, constant_of, import_constant, replace_constant,
     set_constant,
 };
+use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
+use crate::kgen::param::domain::is_struct;
 use crate::kgen::types::PointerType;
-use crate::lit::types::{RefType, StructType};
+use crate::lit::origin::{OriginKey, holds_loan, is_symbolic_cast};
+use crate::lit::types::{OriginMutSlot, RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::types::{PayloadTyArg, dyn_cast, export_pair, import_type, isa};
 use crate::value::Const;
@@ -638,10 +641,39 @@ pub fn address_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
         .or_else(|| pointer_struct(ctx, ty).map(|pointer| pointer.element))
 }
 
-/// A `Pointer[mut, T, origin, address_space]`'s mutability and pointee.
+/// A `Pointer[mut, T, origin, address_space]`'s arguments.
 pub struct PointerStruct {
     pub mutability: PayloadTyArg,
     pub element: TypeHandle,
+    pub origin: OriginKey,
+    pub address_space: PayloadTyArg,
+}
+
+impl PointerStruct {
+    /// The permission of the reference the pointer lends on the storage its
+    /// origin names, its `mut` argument: a `Bool`, or the read of the binder
+    /// deciding it.
+    ///
+    /// `None` where the origin holds no loan ([`holds_loan`]), and for an
+    /// erased argument, which decodes to no reference.
+    pub fn lent_mutability(&self, ctx: &Context) -> Option<OriginMutSlot> {
+        let (PayloadTyArg::Val(mutability), PayloadTyArg::Val(space)) =
+            (&self.mutability, &self.address_space)
+        else {
+            return None;
+        };
+        if !is_struct(ctx, space.get(ctx).ty, LangItem::AddressSpace)
+            || !holds_loan(ctx, self.origin)
+        {
+            return None;
+        }
+        let decided = as_bool(ctx, *mutability);
+        if let Some(mutable) = truth(ctx, decided) {
+            return Some(OriginMutSlot::Known(mutable));
+        }
+        (reads_binder(ctx, decided) && !is_symbolic_cast(ctx, self.origin))
+            .then_some(OriginMutSlot::Expr(decided))
+    }
 }
 
 /// The parts of `ty` when it is a `Pointer` application, its provenance
@@ -654,8 +686,8 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
     let [
         mutability,
         PayloadTyArg::Ty(element),
-        PayloadTyArg::Origin { .. },
-        _,
+        PayloadTyArg::Origin { origin, .. },
+        address_space,
     ] = pointer.args.as_slice()
     else {
         return None;
@@ -663,6 +695,8 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
     Some(PointerStruct {
         mutability: mutability.clone(),
         element: *element,
+        origin: *origin,
+        address_space: address_space.clone(),
     })
 }
 

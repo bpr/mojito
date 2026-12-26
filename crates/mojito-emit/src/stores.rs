@@ -16,7 +16,7 @@ use mojito_dialect::call_bindings::{OperandBinding, addressed_operand, reads_rec
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::move_lattice::owns_droppable_storage;
-use mojito_dialect::place::{Place, place_holds_reference, place_value_ty};
+use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
@@ -304,7 +304,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.call_result_slot(ctx, current, (reg, element))?;
-        Ok(Place::root(slot, Some(element.clone())))
+        self.typed_root(ctx, slot, element)
     }
 
     /// Store `element` back into `lvalue`, subscript `target`'s, whose core
@@ -658,7 +658,7 @@ impl<'a> Emitter<'a> {
                 self.receiver_of_place(ctx, slot, (&location, node), Some(Mutability::Immutable))?
             }
             StoredElement::Slot(slot) => {
-                let Some(ty) = slot.ty.clone() else {
+                let Some(ty) = self.place_ty(ctx, slot)? else {
                     return self.refuse("expr.untyped");
                 };
                 self.forward_slot(ctx, slot.root, ty, (&location, Some(slot.root)))?
@@ -676,7 +676,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let held = self.call_result_slot(ctx, value, (reg, &ty))?;
-        let place = Place::root(held, Some(ty));
+        let place = self.typed_root(ctx, held, &ty)?;
         self.receiver_of_place(ctx, &place, (&location, node), Some(Mutability::Immutable))
     }
 
@@ -1017,22 +1017,20 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let place = self.lvalue(ctx, operand)?;
-        let binds_root = self.ref_bindings.contains(&place.root);
-        let ty = place_value_ty(&place, binds_root).cloned();
-        let ty = ty.unwrap_or_else(Ty::error);
+        let ty = self.place_value_ty(ctx, &place)?.unwrap_or_else(Ty::error);
         let wanted = first.and_then(|first| index_address(first, source, &ty));
         let location = node.location();
         if self.reaches_reference_result(operand) || self.takes_ops(operand) {
             let value = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
             return Ok((value, place));
         }
-        let holds = place_holds_reference(&place, binds_root);
+        let holds = self.holds_reference(ctx, &place);
         let value = match wanted {
             Some(wanted) if holds => {
                 self.stored_handle_operand(ctx, (&place, wanted), &location)?
             }
             Some(wanted) => {
-                let handle_ty = self.place_handle_ty(&place, wanted)?;
+                let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
                 self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)))?
             }
             None => self.value(ctx, self.core(operand))?,
@@ -1049,13 +1047,13 @@ impl<'a> Emitter<'a> {
         place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let binds_root = self.ref_bindings.contains(&place.root);
-        let (Some(slot_ty), Some(ty)) = (&place.ty, place_value_ty(place, binds_root).cloned())
+        let (Some(slot_ty), Some(ty)) =
+            (self.place_ty(ctx, place)?, self.place_value_ty(ctx, place)?)
         else {
             return self.refuse("expr.untyped");
         };
-        let value = if place_holds_reference(place, binds_root) {
-            self.referent(ctx, place.root, (slot_ty, &ty), location)?
+        let value = if self.holds_reference(ctx, place) {
+            self.referent(ctx, place.root, (&slot_ty, &ty), location)?
         } else {
             self.load_place(ctx, place, &ty, (location, place.root))?
         };
@@ -1143,10 +1141,8 @@ impl<'a> Emitter<'a> {
             if addressed && !reread {
                 return Ok(value);
             }
-            let binds_root = self.ref_bindings.contains(&place.root);
-            let holds = place_holds_reference(place, binds_root);
-            let ty = place_value_ty(place, binds_root).cloned();
-            let ty = ty.unwrap_or_else(Ty::error);
+            let holds = self.holds_reference(ctx, place);
+            let ty = self.place_value_ty(ctx, place)?.unwrap_or_else(Ty::error);
             if let Some(wanted) = index_address(contract, source, &ty) {
                 if holds {
                     return self.stored_handle_operand(ctx, (place, wanted), &location);
@@ -1211,7 +1207,7 @@ impl<'a> Emitter<'a> {
         let place = self.materialized_place(ctx, value, ty)?;
         let slot = place.root;
         if first.is_some_and(|contract| passes_as_is(contract, source, ty)) {
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
             let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
             return Ok((reference, Held::Reference));
         }

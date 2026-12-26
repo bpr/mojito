@@ -355,7 +355,7 @@ pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// Whether `ty` is the struct `item` applied to nothing.
-fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
+pub fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
     dyn_cast::<StructType>(ctx, ty)
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
 }

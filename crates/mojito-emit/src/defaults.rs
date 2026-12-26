@@ -31,7 +31,7 @@ use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
-use mojito_dialect::place::{Place, UseMode, place_handle_ty};
+use mojito_dialect::place::UseMode;
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_types::origin::Mutability;
@@ -553,7 +553,7 @@ impl Emitter<'_> {
             return self.filled_slot_reference(ctx, slot, (ty, Mutability::Immutable), location);
         }
         let result = self.reserve_filled(location);
-        let place = Place::root(slot, Some(ty.clone()));
+        let place = self.typed_root(ctx, slot, ty)?;
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), handle).get_operation();
@@ -615,9 +615,11 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let result = self.reserve_filled(location);
-        let place = Place::root(slot, Some(ty.clone()));
+        let place = self.typed_root(ctx, slot, ty)?;
         let (root, attr, _) = self.place_operand(ctx, &place)?;
-        let handle_ty = place_handle_ty(&place, false, Some(mutability)).unwrap_or_else(Ty::error);
+        let handle_ty = self
+            .handle_ty(ctx, &place, false, Some(&mutability))?
+            .unwrap_or_else(Ty::error);
         let reference = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, reference).get_operation();
         self.define_filled(ctx, op, &[result]);

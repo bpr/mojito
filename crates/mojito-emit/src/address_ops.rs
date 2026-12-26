@@ -16,7 +16,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
-use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
@@ -129,8 +128,9 @@ impl Emitter<'_> {
         let (pointer, ty) = self.untracked_pointer(ctx, &node.location(), address)?;
         let slot = self.hold(ctx, pointer, &ty)?;
         let index = self.constant(ctx, node, &Const::Int(0))?;
-        let mut place = Place::root(slot, Some(ty));
-        place.project(self.index_step(index)?, element.clone());
+        let mut place = self.typed_root(ctx, slot, &ty)?;
+        let step = self.index_step(index)?;
+        self.project(ctx, &mut place, step, element)?;
         self.store_at(ctx, &place, src)
     }
 

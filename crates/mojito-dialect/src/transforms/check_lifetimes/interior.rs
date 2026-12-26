@@ -53,7 +53,7 @@ impl InteriorFacts {
     ///
     /// A shape the scan cannot read: a place no chain of steps leads to
     /// from a slot, an access or a root without its slot, a marker not
-    /// named after its register, or a path that does not export.
+    /// named after its register.
     pub(super) fn of(
         ctx: &Context,
         ordered: &[Ptr<Operation>],
@@ -69,10 +69,10 @@ impl InteriorFacts {
                 for loan in &attr.loans {
                     if let OptionalPath::Some(path) = &loan.interior {
                         let root = roots.next().map_or_else(|| body.shape(), Ok)?;
-                        origins.push(origin(ctx, body, root, path)?);
+                        origins.push(origin(body, root, path)?);
                     }
                 }
-                if let Some(generation) = InteriorGeneration::of(origins) {
+                if let Some(generation) = InteriorGeneration::of(ctx, origins) {
                     generations.insert(value_register(ctx, establish.get_result(ctx))?, generation);
                 }
             }
@@ -93,7 +93,7 @@ impl InteriorFacts {
     }
 
     /// Apply `op`'s transfer to `state`.
-    pub(super) fn transfer(&self, state: &mut InteriorState, op: Ptr<Operation>) {
+    pub(super) fn transfer(&self, ctx: &Context, state: &mut InteriorState, op: Ptr<Operation>) {
         let generations = &self.generations;
         match self.ops.get(&op).and_then(|op| op.transfer.as_ref()) {
             Some(Transfer::End(var)) => state.end(*var),
@@ -111,7 +111,10 @@ impl InteriorFacts {
                 except,
                 include_base_generation,
                 at,
-            }) => state.invalidate((base, *include_base_generation), *except, at, generations),
+            }) => {
+                let base = (base, *include_base_generation);
+                state.invalidate(ctx, base, *except, at, generations);
+            }
             None => {}
         }
     }
@@ -261,7 +264,7 @@ impl OpReader<'_> {
                 _ => return body.shape(),
             };
             interior.transfer = Some(Transfer::Invalidate {
-                base: origin(ctx, body, root, &attr.path)?,
+                base: origin(body, root, &attr.path)?,
                 except,
                 include_base_generation: attr.include_base_generation,
                 at: body.span(invalidate.get_result(ctx))?,
@@ -332,19 +335,10 @@ fn read(interior: &mut InteriorOp, place: &LoanPlace, span: &SourceSpan) {
 }
 
 /// The interior origin at `path` below the slot `root`.
-fn origin(
-    ctx: &Context,
-    body: &Body<'_>,
-    root: Value,
-    path: &[PayloadSeg],
-) -> Result<InteriorOrigin> {
-    let params = body.reader.types.params();
+fn origin(body: &Body<'_>, root: Value, path: &[PayloadSeg]) -> Result<InteriorOrigin> {
     Ok(InteriorOrigin {
         root: body.slot(root)?,
-        path: path
-            .iter()
-            .map(|segment| segment.export(ctx, params))
-            .collect::<Result<_>>()?,
+        path: path.to_vec(),
     })
 }
 

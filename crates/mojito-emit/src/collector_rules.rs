@@ -379,8 +379,10 @@ mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
     use mojito_ast::call::CallLayout;
     use mojito_dialect::place::{Place, Proj};
+    use mojito_dialect::types::import_type;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
     use mojito_types::types::{DependentType, ParamDecl, Ty, TyArg, TyKind};
+    use pliron::context::Context;
     use std::borrow::Cow;
 
     use crate::call_defaults::DefaultBindings;
@@ -531,15 +533,17 @@ mod tests {
 
     #[test]
     fn whole_slots_are_kept_arguments_then_latest_first_once_and_parts_each_time() {
+        let ctx = Context::new();
+        let int = import_type(&ctx, &Ty::int()).expect("imports");
         let part = |root| {
-            let mut place = Place::root(root, Some(Ty::int()));
-            place.project(Proj::Field("x".into()), Ty::int());
+            let mut place = Place::root(root, Some(int));
+            place.project(Proj::Field("x".into()), int);
             place
         };
         let kept = vec![
-            Place::root(1, Some(Ty::int())),
+            Place::root(1, Some(int)),
             part(4),
-            Place::root(4, Some(Ty::int())),
+            Place::root(4, Some(int)),
             part(4),
         ];
         let order: Vec<(u32, bool)> = kept_order(kept, vec![7, 1, 0], 1)

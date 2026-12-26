@@ -7,11 +7,15 @@
 //! [`projections_agree`]).
 
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::{AddressSpaceSlot, FieldIndex, Ty, TyKind, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type};
+use pliron::context::Context;
 
 use crate::call_bindings::ParameterBinding;
+use crate::kgen::constant::{Constant, ConstantAttr};
+use crate::kgen::memory::GepIndex;
+use crate::kgen::param::order::same;
+use crate::kgen::param::value::PayloadValue;
 use crate::place::Proj;
-use crate::value::Const;
 
 /// How an entry register of type `entry_ty`, for a parameter of type
 /// `param` an instance binds as `binding`, is rebound.
@@ -84,35 +88,32 @@ pub fn field_index(
         .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))
 }
 
-/// The index attribute a register the constant `k` defines holds.
+/// The index attribute a register the constant `constant` defines holds.
 ///
 /// A place's subscript reads a non-negative `Int`'s position, a
 /// compile-time parameter's (a `comptime for` variable's) expression, or
 /// its position where it folds to one.
-pub fn index_constant(k: &Const) -> Option<FieldIndex> {
-    match k {
-        Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)) => {
-            usize::try_from(*value).ok().map(FieldIndex::Known)
-        }
-        Const::Param(expr) => Some(
-            expr.as_i64()
-                .and_then(|known| usize::try_from(known).ok())
-                .map_or_else(|| FieldIndex::Expr(expr.clone()), FieldIndex::Known),
-        ),
-        _ => None,
+pub fn index_constant(ctx: &Context, constant: &Constant) -> Option<GepIndex> {
+    let ConstantAttr::Param(attr) = &constant.value else {
+        return None;
+    };
+    match constant.closed(ctx) {
+        Some(PayloadValue::Int(value)) => u64::try_from(*value).ok().map(GepIndex::Known),
+        Some(_) => None,
+        None => Some(GepIndex::of(ctx, attr)),
     }
 }
 
 /// Whether a reference binding's projection `recorded` is the place step
 /// `used`.
 #[must_use]
-pub fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
+pub fn projections_agree(ctx: &Context, recorded: &Proj, used: &Proj) -> bool {
     match (recorded, used) {
         (Proj::Field(a), Proj::Field(b)) => a == b,
         (Proj::Index(_), Proj::Index(_)) => true,
         (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
         (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
-        (Proj::FieldAt(a), Proj::FieldAt(b)) => a == b,
+        (Proj::FieldAt(a), Proj::FieldAt(b)) => same(ctx, a.0, b.0),
         (Proj::Rebind, Proj::Rebind) => true,
         _ => false,
     }

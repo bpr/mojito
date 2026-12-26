@@ -39,7 +39,6 @@ use mojito_types::types::{
 };
 
 use crate::call_bindings::passes_receiver;
-use crate::place::Proj;
 use crate::slots::returns_out_self;
 use crate::splice::caller_scope;
 use crate::value::{CallParamArg, Const};
@@ -629,15 +628,6 @@ impl Instantiation<'_> {
 
     pub fn instantiate_field_index(&self, index: &mut FieldIndex) -> Result<(), ParamError> {
         *index = index.try_map_expr(|expr| self.context.replace(expr, &self.bindings))?;
-        Ok(())
-    }
-
-    /// A symbolic field step's index over the bound parameters; the
-    /// elaborator names the field once the base struct is closed.
-    pub fn instantiate_field_step(&self, step: &mut Proj) -> Result<(), ParamError> {
-        if let Proj::FieldAt(index) = step {
-            *index = self.context.replace(index, &self.bindings)?;
-        }
         Ok(())
     }
 

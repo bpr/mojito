@@ -209,7 +209,7 @@ impl Emitter<'_> {
                     ops.extend(this.block().deref(ctx).get_tail());
                     continue;
                 };
-                let referent = place.ty.clone().unwrap_or_else(Ty::none);
+                let referent = this.place_ty(ctx, &place)?.unwrap_or_else(Ty::none);
                 let ty = element_lit_ref_type(&referent, false);
                 let result = this.reserve_filled(span);
                 let (root, attr, steps) = this.place_operand(ctx, &place)?;
@@ -455,8 +455,13 @@ impl Emitter<'_> {
             register,
         };
         let slot = self.stored_in_slot(ctx, (moved, name), &found)?;
-        let mut place = Place::root(slot, Some(found.clone()));
-        place.project(Proj::Field("_value".to_string()), value_ty.clone());
+        let mut place = self.typed_root(ctx, slot, &found)?;
+        self.project(
+            ctx,
+            &mut place,
+            Proj::Field("_value".to_string()),
+            &value_ty,
+        )?;
         let references = self.reserve_filled(location);
         let (root, attr, steps) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, &value_ty).map_err(|error| self.failed(&error))?;
@@ -605,7 +610,7 @@ impl Emitter<'_> {
     /// type, whose value the collector took or its owner keeps.
     fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<(VarId, Ty)>) -> Result<(), EmitError> {
         for (slot, ty) in ended {
-            let place = Place::root(slot, Some(ty));
+            let place = self.typed_root(ctx, slot, &ty)?;
             let (reference, attr, steps) = self.place_operand(ctx, &place)?;
             let op = MarkDestroyedOp::new(ctx, reference, Some(attr)).get_operation();
             self.define_after_steps(ctx, steps, op, &[]);
@@ -643,7 +648,7 @@ impl Emitter<'_> {
     ) -> Result<(Value, VarId), EmitError> {
         let result = self.reserve_filled(location);
         let slot = self.stored_in_slot(ctx, (value, name), ty)?;
-        let place = Place::root(slot, Some(ty.clone()));
+        let place = self.typed_root(ctx, slot, ty)?;
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle = import_type(ctx, &reference_ty).map_err(|error| self.failed(&error))?;
         let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
@@ -694,7 +699,7 @@ impl Emitter<'_> {
                 && self
                     .value_places
                     .get(&value)
-                    .is_some_and(|place| place.ty.as_ref() == Some(element))
+                    .is_some_and(|place| self.lies_at(ctx, place, element))
             {
                 return self.refuse("collector.shared_load");
             }
@@ -716,7 +721,7 @@ impl Emitter<'_> {
         let op = defining_op(value)?;
         let unused = unused(ctx, value, ignoring);
         let place = self.value_places.get(&value);
-        let typed = place.is_some_and(|place| place.ty.as_ref() == Some(element));
+        let typed = place.is_some_and(|place| self.lies_at(ctx, place, element));
         if place_load(ctx, op) && typed && unused {
             return Some(Address::Load { op, value });
         }
@@ -726,7 +731,7 @@ impl Emitter<'_> {
         if Operation::is_op::<FieldGetOp>(op, ctx) {
             return self
                 .field_address(ctx, value, ignoring)
-                .filter(|(place, _)| place.ty.as_ref() == Some(element))
+                .filter(|(place, _)| self.lies_at(ctx, place, element))
                 .map(|(place, reads)| Address::Field { place, reads });
         }
         if Operation::is_op::<RefLoadOp>(op, ctx) && Access::carried(ctx, op).is_empty() {
@@ -780,10 +785,8 @@ impl Emitter<'_> {
         };
         let base = op.deref(ctx).get_operand(0);
         let (mut place, mut reads) = self.field_address(ctx, base, Some(op))?;
-        place.project(
-            Proj::Field(read.field(ctx)?),
-            self.value_tys.get(&value)?.clone(),
-        );
+        let ty = self.imported(ctx, self.value_tys.get(&value)?).ok()?;
+        place.project(Proj::Field(read.field(ctx)?), ty);
         reads.insert(0, value);
         Some((place, reads))
     }
@@ -853,8 +856,8 @@ impl Emitter<'_> {
                 })
             }
             Address::Slot { op, value, var } => {
-                let declared = self.slot_tys.get(&var).cloned();
-                let place = Place::root(var, declared.or_else(|| Some(element.clone())));
+                let ty = self.slot_tys.get(&var).unwrap_or(element);
+                let place = self.typed_root(ctx, var, ty)?;
                 let (reference, attr, _) = self.place_operand(ctx, &place)?;
                 let pointer = self.readdress(
                     ctx,
@@ -1030,23 +1033,23 @@ impl Emitter<'_> {
             return Ok(Vec::new());
         };
         let owned = |var: VarId| {
-            if self.released(ctx, op, var) {
+            Ok(if self.released(ctx, op, var) {
                 Vec::new()
             } else {
-                vec![Place::root(var, self.slot_tys.get(&var).cloned())]
-            }
+                vec![self.slot_root(ctx, var)?]
+            })
         };
         if place_load(ctx, op) || Operation::is_op::<RefMakeOp>(op, ctx) {
-            return Ok(match self.value_places.get(&value) {
+            return match self.value_places.get(&value) {
                 Some(place) if place.through.is_none() => owned(place.root),
-                _ => Vec::new(),
-            });
+                _ => Ok(Vec::new()),
+            };
         }
         if Operation::is_op::<RefLoadOp>(op, ctx) || Operation::is_op::<LoadConsumeOp>(op, ctx) {
             let read = op.deref(ctx).get_operand(0);
             return match &Access::carried(ctx, op)[..] {
                 [Access::Use(attr)] if attr.mode.export() != UseMode::Move => {
-                    Ok(self.slot_var(read).map_or_else(Vec::new, owned))
+                    self.slot_var(read).map_or_else(|| Ok(Vec::new()), owned)
                 }
                 [] if defining_op(read).is_some_and(|op| calls(ctx, op)) => {
                     self.refuse("collector.owner")
@@ -1108,7 +1111,7 @@ impl Emitter<'_> {
         let addressed = defining_op(value)
             .filter(|op| Operation::is_op::<RefMakeOp>(*op, ctx))
             .and_then(|_| self.value_places.get(&value))
-            .and_then(|place| place.ty.clone());
+            .and_then(|place| self.place_ty(ctx, place).ok().flatten());
         addressed.or_else(|| self.value_tys.get(&value).or(checked).map(default_literal))
     }
 }

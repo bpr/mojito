@@ -51,7 +51,7 @@ use mojito_dialect::mojito::{
 };
 use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
-use mojito_dialect::types::import_type;
+use mojito_dialect::types::{ExportContext, import_type};
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
@@ -80,6 +80,8 @@ pub struct EmitInput<'a> {
     pub checked: &'a CheckedProgram,
     pub declarations: &'a Declarations,
     pub locate: Locate<'a>,
+    /// Where the types the emitter reads back out of a place rebuild.
+    pub exports: &'a ExportContext,
 }
 
 /// Why a body was not emitted.
@@ -223,6 +225,7 @@ pub struct Emitter<'a> {
     pub n_params: usize,
     pub declarations: &'a Declarations,
     pub locate: Locate<'a>,
+    pub exports: &'a ExportContext,
     /// The program's overload sets, which tell a function's name read as
     /// a value from an unbound name.
     pub overloads: &'a ProgramOverloads,
@@ -1119,6 +1122,7 @@ impl Frame {
                 n_params: cfg.n_params - captures.locals(),
                 declarations: input.declarations,
                 locate: input.locate,
+                exports: input.exports,
                 overloads: input.checked.overloads(),
                 binders: scope.binders.clone(),
                 program: input.checked,

@@ -130,7 +130,7 @@ impl Emitter<'_> {
         let Some(ty) = self.slot_tys.get(&slot).cloned() else {
             return self.refuse("callee.untyped");
         };
-        let place = Place::root(slot, Some(ty.clone()));
+        let place = self.typed_root(ctx, slot, &ty)?;
         let value = if is_callable_bound(&ty) {
             self.bound_callee(ctx, &place, (&location, node))?
         } else if self.runtime_aliases.contains(&slot) {
@@ -207,8 +207,8 @@ impl Emitter<'_> {
             let Some(ty) = callee_node.ty.clone() else {
                 return self.refuse("callee.untyped");
             };
-            let mut place = self.place(object)?;
-            place.project(Proj::Field(field.clone()), ty.clone());
+            let mut place = self.place(ctx, object)?;
+            self.project(ctx, &mut place, Proj::Field(field.clone()), &ty)?;
             let callee = self.placed_callee(ctx, place, ty, (&location, node))?;
             return self.value_call(ctx, (expression, node), callee, result);
         }
@@ -222,7 +222,7 @@ impl Emitter<'_> {
         };
         let callee = if matches!(callee_node.op, CheckedOp::Lambda { .. }) {
             let slot = self.hold(ctx, value, &ty)?;
-            let place = Place::root(slot, Some(ty.clone()));
+            let place = self.typed_root(ctx, slot, &ty)?;
             self.placed_callee(ctx, place, ty, (&location, node))?
         } else {
             ValueCallee {
@@ -254,7 +254,7 @@ impl Emitter<'_> {
         };
         let at = factory_node.location();
         let bound = is_callable_bound(&ty)
-            .then(|| self.place(factory).ok())
+            .then(|| self.place(ctx, factory).ok())
             .flatten();
         let callee = match (bound, &factory_node.op) {
             (Some(place), _) => self.bound_callee(ctx, &place, (&at, factory_node))?,
@@ -404,7 +404,7 @@ impl Emitter<'_> {
             &vec![None; filled.built()],
         );
         let called_on = callee.place.map(|place| CalledOn::Root(place.root));
-        let roots = self.transfer_roots(expression, node, called_on, &placed)?;
+        let roots = self.transfer_roots(ctx, expression, node, called_on, &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let target = self.value_target(ctx, node, &callee.ty, filled.collector_position())?;

@@ -8,7 +8,6 @@
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_ast::ast::PrefixOp;
@@ -26,7 +25,6 @@ use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::constant::SourceSitesAttr;
 use mojito_dialect::move_lattice::owns_droppable_storage;
-use mojito_dialect::place::{Place, place_handle_ty};
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::memory::{ArrayGepOp, GlobalConstantOp, PointerBitcastOp};
@@ -35,7 +33,6 @@ use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
     SimdSelectOp, SplatOp, import_mask,
 };
-use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::CtValue;
@@ -193,11 +190,6 @@ impl Emitter<'_> {
             .iter()
             .map(|operand| self.value(ctx, operand))
             .collect()
-    }
-
-    /// The dialect's type of `ty`.
-    fn imported(&self, ctx: &Context, ty: &Ty) -> Result<TypeHandle, EmitError> {
-        import_type(ctx, ty).map_err(|error| self.failed(&error))
     }
 
     /// The `index` attribute `value` is.
@@ -546,7 +538,7 @@ impl Emitter<'_> {
             return self.value(ctx, operand);
         };
         if self.names_place(operand) && self.field_chain(operand) {
-            let place = self.place(operand)?;
+            let place = self.place(ctx, operand)?;
             let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
             self.value_tys.insert(value, ty);
             return Ok(value);
@@ -596,8 +588,8 @@ impl Emitter<'_> {
         slot: VarId,
         (location, ty): (&SourceSpan, &Ty),
     ) -> Result<Value, EmitError> {
-        let place = Place::root(slot, self.slot_tys.get(&slot).cloned());
-        let Some(handle) = place_handle_ty(&place, false, Some(Mutability::Immutable)) else {
+        let place = self.slot_root(ctx, slot)?;
+        let Some(handle) = self.handle_ty(ctx, &place, false, Some(&Mutability::Immutable))? else {
             return self.refuse("expr.untyped");
         };
         let handle = self.place_reference(ctx, &place, &handle, (location, slot))?;

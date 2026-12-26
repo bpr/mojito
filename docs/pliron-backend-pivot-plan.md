@@ -1252,7 +1252,7 @@ package's checked syntax.
 | W6.5b | R3707 (landed 2026-12-26) | A string, literal, target, dtype, or memory operator folds only as a `ParamExpr`. Landed as `kgen::param::{dtype, string, target, memory, list}`, with `simd_splat`, `cast`, and the attributes over one literal in `literal` and `rebind` in `operator`. `operator::{get, rebuild}` return no `Option`. `variadic_to_array` is typed by its list's length, so `list::length`, a constructor of W6.5c, landed here. | `mojito-dialect` no longer calls `ParamContext::rebuild`. What was measured is below. | W6.5a |
 | W6.5c | R3708 (landed 2026-12-26) | A parameter node that is no operator is built canonical only as a `ParamExpr`. Landed as `kgen::param::{list, proposition, type_value}`, with `current_target` and `layout_query` in `target` and `construction` in `struct_value`. Contrary to the entry: a read of a tabulation's element binds its index through types, and most fixtures have one, so `list_get` and `elements` export that element through one private function until W6.8; and `list_tabulate`, `list_pointer_map`, `list_pointer_remove`, `type_expr`, `bind_shape_origins`, and `bind_value_origins`, which no entry named, move in W6.8 too. | Each builds alike in both forms. What was measured is below. | W6.5b |
 | W6.6 | R3543 (landed 2026-12-26) | A constant an op holds is read back as a `CtValue`. Landed as `FoldResult::Constant` and `FoldAdaptor`'s constants over a `ParamAttr`, and `fold::rules`, `scalar_truth`, `type_facts::{integer_constant, llvm_index_finding}`, and the passes over its `PayloadValue`. A rule computes with the parameter folds of `kgen::param::scalar`. `Constant::{closed, folded, function, index}` answer what a pass asked of a `Const`. Contrary to the entry: `read_only_memory` reads only a type, so its caller moved and it did not; and `Const` stays for the emitter, the elaborator, and the VM. | No pass exports a constant to fold an op. What was measured is below. | W6.2, W6.5b |
-| W6.7 | R3544 | A place is read out of its op as a Rust `Place`, its types and origins exported. | The `place` module names no `Ty` and no `mojito_types::origin` type. | W6.2 |
+| W6.7 | R3544 (landed 2026-12-26) | A place is read out of its op as a Rust `Place`, its types and origins exported. Landed as `Place` over type handles, `Proj::{Variant, FieldAt}` over the index attribute their ops hold, and `InteriorOrigin` over `lit::origin::PayloadSeg`. `RefType::untracked`, `TypedOrigin::mutability`, and `PointerStruct::lent_mutability` answer what a place asked of a `Ty`, and `memory_rules::index_constant` reads a `Constant`. Contrary to the entry: `interior_lattice` and `pack_deaths` moved with it, since each holds only what a place does; and the emitter also exports, to read the type of a place it built, until W6.14. | The `place` module names no `Ty` and no `mojito_types::origin` type. What was measured is below. | W6.2 |
 | W6.8 | R3545 | A parameter is replaced in a type by exporting the type. | No pass substitutes through a `Ty`. | W6.5c, W6.6, W6.7 |
 | W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
@@ -1525,6 +1525,22 @@ package's checked syntax.
   - The run output, the modules of `emit-mir` and `emit-dialect`, and the LLVM
     text of 121 fixtures are byte-identical, as is what each of the 598 pass
     cases prints. One compile takes the same time before and after, 0.55 s.
+- What R3544 (W6.7) found, on 2026-12-26:
+  - `chain_place` exported a type for the root, each step, and the whole of
+    every place a pass read, and exports none now. Five exports of a type are
+    left where a pass asks a rule about a place or its slot:
+    `constructor_calls.rs` (2) and `destructor_calls.rs` (3).
+  - The emitter types a place at 72 sites. Each import and
+    export of a place's type is in a helper of `places.rs`, and
+    `EmitInput::exports` keeps each export.
+  - Interior paths are compared by `compare_paths` and not by their keys: two
+    keys may differ and be one parameter.
+  - The closure captures the elaborator collected (`ClosureCapture`) had no
+    reader and are gone.
+  - The module `emit-mir` prints for 310 fixtures and their run output are
+    byte-identical. Six fixtures take the same time in a release build, warm,
+    0.36 to 1.6 s, and a compile that checks the bundled library first still
+    takes 8.0 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -158,25 +158,30 @@ impl Emitter<'_> {
             let mut returned = None;
             if let Some(result) = result {
                 for (name, ty, step) in &body.fields {
-                    let place = |root| field_place(root, &result.ty, (name, ty));
+                    let mut field = this.typed_root(ctx, result.slot, &result.ty)?;
+                    this.project(ctx, &mut field, Proj::Field(name.clone()), ty)?;
+                    let source = Place {
+                        root: 0,
+                        ..field.clone()
+                    };
                     let value = match step {
                         FieldStep::Argument(slot, mode) => this.take_slot(ctx, *slot, ty, *mode)?,
                         FieldStep::Reference(slot, reference) => {
-                            let mut place = Place::root(*slot, Some(reference.referent.clone()));
+                            let mut place = this.typed_root(ctx, *slot, &reference.referent)?;
                             place.through = Some(*slot);
                             this.lend_place(ctx, &place, &TyKind::Ref(reference.clone()).into())?
                         }
                         FieldStep::Copied => {
-                            let read = this.take_place(ctx, &place(0), ty, UseMode::Copy)?;
+                            let read = this.take_place(ctx, &source, ty, UseMode::Copy)?;
                             if trivially_register_passable_leaf(ty.kind()) {
                                 read
                             } else {
                                 this.copy_field(ctx, read, ty)?
                             }
                         }
-                        FieldStep::Moved => this.take_place(ctx, &place(0), ty, UseMode::Move)?,
+                        FieldStep::Moved => this.take_place(ctx, &source, ty, UseMode::Move)?,
                     };
-                    this.store_into(ctx, &place(result.slot), value)?;
+                    this.store_into(ctx, &field, value)?;
                 }
                 if !result.in_memory {
                     let value = this.take_slot(ctx, result.slot, &result.ty, UseMode::Forward)?;
@@ -312,18 +317,5 @@ fn synthesized_frame(
             fields,
             location: owner.location.clone(),
         }),
-    }
-}
-
-/// The place of field `(name, ty)` of the value of type `owner` in slot
-/// `root`.
-fn field_place(root: VarId, owner: &Ty, (name, ty): (&str, &Ty)) -> Place {
-    Place {
-        root,
-        root_ty: Some(owner.clone()),
-        proj: vec![Proj::Field(name.to_string())],
-        projection_tys: vec![ty.clone()],
-        ty: Some(ty.clone()),
-        through: None,
     }
 }

@@ -5771,13 +5771,21 @@ described to a rule as a `mojito_dialect::place::Place`:
 ```rust
 pub struct Place {
     pub root: VarId,
-    pub root_ty: Option<Ty>,
+    pub root_ty: Option<TypeHandle>,
     pub proj: Vec<Proj>,
-    pub projection_tys: Vec<Ty>,
-    pub ty: Option<Ty>,
+    pub projection_tys: Vec<TypeHandle>,
+    pub ty: Option<TypeHandle>,
     pub through: Option<VarId>,
 }
 ```
+
+Its types are the ops' own handles, a parametric step's index
+(`Proj::Variant`, `Proj::FieldAt`) is the attribute the step's op holds, and an
+`InteriorOrigin`'s path is made of `lit::origin::PayloadSeg`s, so a pass reads
+a place out of its op (`export::chain_place`) with nothing exported. The
+emitter, which types its slots with a `Ty`, imports each type before it builds
+a place (`Emitter::typed_root`, `Emitter::project`) and exports the type of a
+place it reads (`Emitter::place_ty`).
 
 A place is something that can be read, written, moved from, or borrowed:
 
@@ -7103,8 +7111,9 @@ beside the passes: the move lattice (`Own`, `Key`, `Node`, `place_path`,
 `LoanGenerationState`, `reborrow_conflict`, `access_conflict`, `loan_conflict`)
 is `mojito_dialect::loan_lattice`, and the interior lattice (`InteriorState`,
 `InteriorGeneration`, `interior_origin_invalidated_by`,
-`interior_origin_display`, `first_use_per_reference`) is
-`mojito_dialect::interior_lattice`.
+`first_use_per_reference`) is `mojito_dialect::interior_lattice`, which orders
+two paths by `kgen::param::order::compare_paths` and spells one by
+`lit::origin::path_display`.
 
 `check_and_elaborate` runs over the emitted module, per function in order: the
 lifetime scan, then the check of loans, which reads the callee table the

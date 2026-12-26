@@ -86,6 +86,11 @@ pub fn same_template(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool
     order::compare(&templates, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
+/// The canonical order of two origin paths, step by step, a prefix first.
+pub fn compare_paths(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> Ordering {
+    order::compare_terms(&KeyOrder::new(ctx), &path_term(left), &path_term(right))
+}
+
 /// Both operands of a commutative operator, in canonical order.
 pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, ParamKey) {
     if compare(ctx, right, left).is_lt() {

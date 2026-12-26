@@ -12,9 +12,15 @@ use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallTransfer, CheckedExpr, CheckedOp, CheckedTransferDest,
 };
 use mojito_common::slot::VarId;
+use mojito_dialect::kgen::param::order::compare_paths;
+use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, import_path};
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
 use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{Ty, named_origins};
+use pliron::context::Context;
+use pliron::result::Result;
+
+use crate::places::slot_root;
 
 /// The places a construction's result type names, and whether it names a
 /// binder.
@@ -30,6 +36,41 @@ pub type ConstructionPlaces = (Vec<(OriginPlace, Option<bool>)>, bool);
 /// A whole destination's loans are its aggregate loans instead. Sibling
 /// domains of one root keep independent generations.
 pub type TransferDomains = HashMap<(VarId, Vec<OriginSeg>), Vec<PlaceLoan>>;
+
+/// The slots the loans are placed on: each owner's, and each slot's type.
+pub struct LoanSlots<'t> {
+    pub ctx: &'t Context,
+    pub owners: &'t mut HashMap<OwnerId, VarId>,
+    pub types: &'t HashMap<VarId, Ty>,
+}
+
+impl LoanSlots<'_> {
+    /// The interior origin `origin` names, rooted at its owner's slot.
+    ///
+    /// The slot is the owner's, else `fallback`, which the owner then names.
+    /// `None` when neither holds it.
+    ///
+    /// # Errors
+    ///
+    /// A path the dialects do not import.
+    pub fn interior_origin(
+        &mut self,
+        origin: &OriginPlace,
+        fallback: Option<VarId>,
+    ) -> Result<Option<InteriorOrigin>> {
+        let Some(root) = self.owners.get(&origin.root).copied().or(fallback) else {
+            return Ok(None);
+        };
+        self.owners.entry(origin.root).or_insert(root);
+        let path = import_path(self.ctx, &origin.path)?;
+        Ok(Some(InteriorOrigin { root, path }))
+    }
+
+    /// The whole of slot `slot`, typed as its slot is.
+    fn whole(&self, slot: VarId) -> Result<Place> {
+        slot_root(self.ctx, self.types, slot)
+    }
+}
 
 /// The `ref [origin]` arguments the check recorded the call `op` lending.
 ///
@@ -81,17 +122,20 @@ pub fn transfer_destinations<S: BuildHasher>(
 /// `transfer` adds.
 ///
 /// Each place its sources name ([`origin_places`]) resolves to its owner's
-/// slot in `owners` ([`interior_origin`]) and adds one loan, typed by
-/// `types`, unless the domain already lends that root whole or on the same
+/// slot in `slots` ([`LoanSlots::interior_origin`]) and adds one loan unless the domain already lends that root whole or on the same
 /// path: a second transfer (a loop iteration, another append) extends the
 /// domain's generation rather than replacing it. A path reaching into an
 /// owned interior becomes the loan's interior domain ([`interior_path`]).
 /// `None` when the transfer adds no loan.
-pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
-    (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
+///
+/// # Errors
+///
+/// A type or a path the dialects do not import.
+pub fn transferred_loans(
+    slots: &mut LoanSlots<'_>,
     transfer: &CheckedCallTransfer,
     held: Vec<PlaceLoan>,
-) -> Option<Vec<PlaceLoan>> {
+) -> Result<Option<Vec<PlaceLoan>>> {
     let mut places = Vec::new();
     for origin in &transfer.sources {
         origin_places(origin, &mut places);
@@ -99,7 +143,7 @@ pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
     let mut loans = held;
     let before = loans.len();
     for place in places {
-        let Some(canonical) = interior_origin(owners, &place, None) else {
+        let Some(canonical) = slots.interior_origin(&place, None)? else {
             continue;
         };
         if loans.iter().any(|loan| {
@@ -107,19 +151,19 @@ pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
                 && loan
                     .interior
                     .as_ref()
-                    .is_none_or(|interior| interior.path == canonical.path)
+                    .is_none_or(|interior| same_path(slots.ctx, interior, &canonical))
         }) {
             continue;
         }
         loans.push(PlaceLoan {
-            place: Place::root(canonical.root, types.get(&canonical.root).cloned()),
+            place: slots.whole(canonical.root)?,
             mutable: transfer.mutable,
             interior: interior_path(&canonical),
             shared: false,
             setup: false,
         });
     }
-    (loans.len() > before).then_some(loans)
+    Ok((loans.len() > before).then_some(loans))
 }
 
 /// Whether the call `op` builds a value.
@@ -215,23 +259,6 @@ pub fn construction_origin_places(ty: &Ty) -> Option<ConstructionPlaces> {
     (!named.is_empty() || binders).then_some((named, binders))
 }
 
-/// The interior origin `origin` names, rooted at its owner's slot.
-///
-/// The slot is the owner's in `owners`, else `fallback`, which the owner
-/// then names. `None` when neither holds it.
-pub fn interior_origin<S: BuildHasher>(
-    owners: &mut HashMap<OwnerId, VarId, S>,
-    origin: &OriginPlace,
-    fallback: Option<VarId>,
-) -> Option<InteriorOrigin> {
-    let root = owners.get(&origin.root).copied().or(fallback)?;
-    owners.entry(origin.root).or_insert(root);
-    Some(InteriorOrigin {
-        root,
-        path: origin.path.clone(),
-    })
-}
-
 /// The interior domain a view lends from a place receiver.
 ///
 /// `s.strip()` lends `s["bytes"]`, and `h.name.strip()` lends
@@ -246,7 +273,7 @@ pub fn field_interior(place: &Place, named: &[String]) -> Option<InteriorOrigin>
     let fields = place
         .steps()
         .map(|step| match step {
-            Proj::Field(name) => Some(OriginSeg::Field(name.clone())),
+            Proj::Field(name) => Some(PayloadSeg::Field(name.clone())),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -258,7 +285,7 @@ pub fn field_interior(place: &Place, named: &[String]) -> Option<InteriorOrigin>
                 named
                     .iter()
                     .cloned()
-                    .map(|tag| OriginSeg::Interior(tag.into())),
+                    .map(|tag| PayloadSeg::Interior(PayloadTag::Known(tag))),
             )
             .collect(),
     })
@@ -266,36 +293,42 @@ pub fn field_interior(place: &Place, named: &[String]) -> Option<InteriorOrigin>
 
 /// The loan an origin-bearing pointer's concrete place `place` induces.
 ///
-/// It is rooted at the owner's slot, typed by `types`, with a path into an
+/// It is rooted at the owner's slot in `slots`, with a path into an
 /// owned interior or a subtree becoming the loan's interior domain
 /// ([`interior_path`]: container mutation stales it without ordinary reads
 /// conflicting). A `source`
 /// place rooted at that owner (the `ref` binding the pointer was taken
 /// through) is the executable loan place, `through` link included. An
 /// owner no slot holds loans nothing.
-pub fn pointer_place_loan<S: BuildHasher, T: BuildHasher>(
-    (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
+///
+/// # Errors
+///
+/// A type or a path the dialects do not import.
+pub fn pointer_place_loan(
+    slots: &mut LoanSlots<'_>,
     place: &OriginPlace,
     mutable: bool,
     source: Option<Place>,
     shared: bool,
-) -> Vec<PlaceLoan> {
-    let Some(root) = owners.get(&place.root).copied() else {
-        return Vec::new();
+) -> Result<Option<PlaceLoan>> {
+    let Some(root) = slots.owners.get(&place.root).copied() else {
+        return Ok(None);
     };
-    let loan_place = source
-        .filter(|source| source.root == root)
-        .unwrap_or_else(|| Place::root(root, types.get(&root).cloned()));
-    let interior = interior_origin(owners, place, Some(root))
+    let loan_place = match source.filter(|source| source.root == root) {
+        Some(source) => source,
+        None => slots.whole(root)?,
+    };
+    let interior = slots
+        .interior_origin(place, Some(root))?
         .as_ref()
         .and_then(interior_path);
-    vec![PlaceLoan {
+    Ok(Some(PlaceLoan {
         place: loan_place,
         mutable,
         interior,
         shared,
         setup: false,
-    }]
+    }))
 }
 
 /// The shared loans a pointer under the origin argument `origin` holds on
@@ -303,17 +336,25 @@ pub fn pointer_place_loan<S: BuildHasher, T: BuildHasher>(
 ///
 /// Each is a [`pointer_place_loan`] of its place, or of each place member
 /// of its union. `None` for an origin naming neither.
-pub fn pointer_origin_loans<S: BuildHasher, T: BuildHasher>(
-    (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
+///
+/// # Errors
+///
+/// A type or a path the dialects do not import.
+pub fn pointer_origin_loans(
+    slots: &mut LoanSlots<'_>,
     origin: &Origin,
     mutable: bool,
-) -> Option<Vec<PlaceLoan>> {
-    matches!(origin.uncast(), Origin::Place(_) | Origin::Union(_)).then(|| {
-        origin
-            .places()
-            .flat_map(|place| pointer_place_loan((owners, types), place, mutable, None, true))
-            .collect()
-    })
+) -> Result<Option<Vec<PlaceLoan>>> {
+    matches!(origin.uncast(), Origin::Place(_) | Origin::Union(_))
+        .then(|| {
+            origin
+                .places()
+                .filter_map(|place| {
+                    pointer_place_loan(slots, place, mutable, None, true).transpose()
+                })
+                .collect()
+        })
+        .transpose()
 }
 
 /// The interior loans a value of type `ty` takes on the owned interiors
@@ -322,37 +363,47 @@ pub fn pointer_origin_loans<S: BuildHasher, T: BuildHasher>(
 /// Upstream's value carries every origin its type names. An origin whose
 /// owner no slot holds resolves to `receiver` (and takes no loan without
 /// one), and each interior is lent once.
-pub fn view_type_interior_loans<S: BuildHasher, T: BuildHasher>(
-    (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
+///
+/// # Errors
+///
+/// A type or a path the dialects do not import.
+pub fn view_type_interior_loans(
+    slots: &mut LoanSlots<'_>,
     ty: &Ty,
     receiver: Option<VarId>,
-) -> Vec<PlaceLoan> {
+) -> Result<Vec<PlaceLoan>> {
     let mut places = Vec::new();
     for origin in named_origins(ty) {
         origin_places(&origin, &mut places);
     }
-    places
+    places.retain(|place| {
+        place
+            .path
+            .iter()
+            .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
+    });
+    let mut interiors: Vec<InteriorOrigin> = Vec::new();
+    for place in &places {
+        let Some(interior) = slots.interior_origin(place, receiver)? else {
+            continue;
+        };
+        if !interiors
+            .iter()
+            .any(|lent| lent.root == interior.root && same_path(slots.ctx, lent, &interior))
+        {
+            interiors.push(interior);
+        }
+    }
+    interiors
         .into_iter()
-        .filter(|place| {
-            place
-                .path
-                .iter()
-                .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
-        })
-        .filter_map(|place| interior_origin(owners, &place, receiver))
-        .fold(Vec::new(), |mut interiors, interior| {
-            if !interiors.contains(&interior) {
-                interiors.push(interior);
-            }
-            interiors
-        })
-        .into_iter()
-        .map(|interior| PlaceLoan {
-            place: Place::root(interior.root, types.get(&interior.root).cloned()),
-            mutable: false,
-            interior: Some(interior),
-            shared: false,
-            setup: false,
+        .map(|interior| {
+            Ok(PlaceLoan {
+                place: slots.whole(interior.root)?,
+                mutable: false,
+                interior: Some(interior),
+                shared: false,
+                setup: false,
+            })
         })
         .collect()
 }
@@ -393,7 +444,7 @@ pub fn interior_path(canonical: &InteriorOrigin) -> Option<InteriorOrigin> {
     canonical
         .path
         .iter()
-        .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
+        .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
         .then(|| canonical.clone())
 }
 
@@ -423,6 +474,11 @@ pub fn reference_binding_loans(loans: &[PlaceLoan]) -> Vec<PlaceLoan> {
             ..loan
         })
         .collect()
+}
+
+/// Whether two interior origins of one root name the same path.
+fn same_path(ctx: &Context, left: &InteriorOrigin, right: &InteriorOrigin) -> bool {
+    compare_paths(ctx, &left.path, &right.path).is_eq()
 }
 
 /// Each place `origin` names, with a cast's mutability; `None` for an

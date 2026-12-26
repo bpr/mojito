@@ -37,15 +37,14 @@ use std::collections::{HashMap, HashSet};
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::OneOpdInterface;
 use pliron::context::{Context, Ptr};
-use pliron::input_err_noloc;
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
+use pliron::{input_err_noloc, input_error_noloc};
 
-use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, lit_lowered_type};
 
 use super::MODULE_INITIALIZER;
@@ -57,6 +56,7 @@ use crate::import::place_reference;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::lifecycle_rules::{constructor_call_arguments, use_constructor_member};
+use crate::lit::types::OriginMutSlot;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, VarDeclOp};
 use crate::location::set_result_origin;
 use crate::mojito::call::{CallMethodOp, name_of, optional_name, spread_position};
@@ -72,7 +72,6 @@ use crate::transforms::lifecycle_calls::{
 };
 use crate::transforms::spliced_lifecycles::name_constructors;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::import_type;
 use crate::value::Reg;
 
 /// Name the constructors of the generator `function`'s copies and moves,
@@ -99,11 +98,9 @@ pub(super) fn lower(
 }
 
 /// The type of the value the slot `slot` holds.
-fn slot_ty(ctx: &Context, types: &TrivialTypes, slot: Value) -> Result<Ty> {
-    let Some(ty) = referent(ctx, slot.get_type(ctx)) else {
-        return input_err_noloc!("a slot that is no reference");
-    };
-    types.export(ctx, ty)
+fn slot_storage(ctx: &Context, slot: Value) -> Result<TypeHandle> {
+    referent(ctx, slot.get_type(ctx))
+        .ok_or_else(|| input_error_noloc!("a slot that is no reference"))
 }
 
 /// The slot the op `op`, a slot's use, reads, with the use it carries:
@@ -139,7 +136,10 @@ fn name(
         if let Some((slot, _, mut attr)) = slot_use(ctx, slots, op) {
             let member = use_constructor_member(attr.mode.export());
             let named = match member {
-                Some(member) => types.struct_member(ctx, &slot_ty(ctx, types, slot)?, member),
+                Some(member) => {
+                    let ty = types.export(ctx, slot_storage(ctx, slot)?)?;
+                    types.struct_member(ctx, &ty, member)
+                }
                 None => None,
             };
             attr.constructor = optional_name(named.as_deref());
@@ -176,8 +176,8 @@ enum Site {
     UseCopy {
         op: Ptr<Operation>,
         var: VarId,
-        ty: Ty,
-        handle: Ty,
+        ty: TypeHandle,
+        handle: TypeHandle,
         callee: FuncSymbolAttr,
     },
     /// A slot's move, forwarding the slot.
@@ -205,7 +205,7 @@ enum Site {
         callee: FuncSymbolAttr,
         load: Ptr<Operation>,
         place: Place,
-        handle: Ty,
+        handle: TypeHandle,
         stored: bool,
     },
 }
@@ -286,15 +286,12 @@ fn apply(
                     &unindexed,
                     &mut steps,
                 )?;
-                let handle = import_type(ctx, &handle)?;
                 let made = RefMakeOp::new(ctx, reference, attr, handle).get_operation();
                 call_constructor(ctx, rewriter, op, (made, Some(var)), callee);
             }
             Site::UseMove { op, var, callee } => {
                 let reference = slot(var)?;
-                let Some(ty) = referent(ctx, reference.get_type(ctx)) else {
-                    return input_err_noloc!("a slot that is no reference");
-                };
+                let ty = slot_storage(ctx, reference)?;
                 let access = Access::Use(VarUseAttr {
                     mode: PayloadUseMode::import(UseMode::Forward),
                     constructor: optional_name(None),
@@ -347,7 +344,6 @@ fn apply(
                     rewriter.locate_own_unspanned(ctx, &own, step);
                     step.insert_before(ctx, site);
                 }
-                let handle = import_type(ctx, &handle)?;
                 let made = if stored {
                     RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle)
                         .get_operation()
@@ -496,7 +492,6 @@ impl Planner<'_> {
             let reference = op.deref(ctx).get_operand(0);
             let place = chain_place(
                 ctx,
-                self.types.params(),
                 |value| self.slots.values.get(&value).copied(),
                 &self.slots.symbol,
                 reference,
@@ -547,7 +542,8 @@ impl Planner<'_> {
             {
                 return Ok(());
             }
-            let ty = slot_ty(ctx, self.types, slot)?;
+            let storage = slot_storage(ctx, slot)?;
+            let ty = self.types.export(ctx, storage)?;
             let declaration = module.declaration(ctx, &constructor)?;
             let Some(arguments) =
                 constructor_call_arguments(&constructor, &|_| declaration, &ty, true)
@@ -560,16 +556,17 @@ impl Planner<'_> {
                 return Ok(());
             }
             let Some(handle) = place_handle_ty(
-                &Place::root(var, Some(ty.clone())),
+                ctx,
+                &Place::root(var, Some(storage)),
                 self.binds_reference(var),
-                Some(Mutability::Immutable),
+                Some(OriginMutSlot::Known(false)),
             ) else {
                 return Ok(());
             };
             self.sites.push(Site::UseCopy {
                 op,
                 var,
-                ty,
+                ty: storage,
                 handle,
                 callee,
             });
@@ -599,21 +596,21 @@ impl Planner<'_> {
             return Ok(());
         };
         if let Some(Loaded { load, place }) = loaded.get(&value)
-            && let Some(storage) = place.ty.clone()
+            && let Some(storage) = place.ty
         {
             let binds_root = self.binds_reference(place.root);
-            let stored = place_holds_reference(place, binds_root);
+            let stored = place_holds_reference(ctx, place, binds_root);
             let value_ty = if stored {
-                place_value_ty(place, binds_root)
+                place_value_ty(ctx, place, binds_root)
             } else {
-                Some(&storage)
+                Some(storage)
             };
-            if value_ty == Some(&ty) {
+            if value_ty == Some(value.get_type(ctx)) {
                 let handle = if stored {
                     storage
                 } else {
-                    let Some(handle) =
-                        place_handle_ty(place, binds_root, Some(Mutability::Immutable))
+                    let immutable = OriginMutSlot::Known(false);
+                    let Some(handle) = place_handle_ty(ctx, place, binds_root, Some(immutable))
                     else {
                         return Ok(());
                     };

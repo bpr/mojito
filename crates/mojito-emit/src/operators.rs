@@ -48,7 +48,7 @@ use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::scalar::{NotOp, ScalarTruthOp};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
-use mojito_dialect::place::{Place, UseMode, place_holds_reference};
+use mojito_dialect::place::{Place, UseMode};
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
@@ -235,7 +235,7 @@ impl<'a> Emitter<'a> {
         for (index, arm) in arms.into_iter().enumerate() {
             self.in_region(ctx, (op, index), |this, ctx| {
                 let mut place = this.lvalue(ctx, arm)?;
-                if place_holds_reference(&place, this.ref_bindings.contains(&place.root)) {
+                if this.holds_reference(ctx, &place) {
                     place.through = place.through.or(Some(place.root));
                 }
                 let origin = place.root;
@@ -587,7 +587,7 @@ impl<'a> Emitter<'a> {
         let (Some(ty), Some(copied)) = (node.ty.clone(), copied) else {
             return Ok(None);
         };
-        if self.place(copied).is_err() && self.read_reference(copied).is_none() {
+        if self.place(ctx, copied).is_err() && self.read_reference(copied).is_none() {
             return Ok(None);
         }
         Ok(Some((self.lvalue(ctx, copied)?, ty)))
@@ -650,14 +650,14 @@ impl<'a> Emitter<'a> {
         locations: &TestLocations,
     ) -> Result<Value, EmitError> {
         let place = match held {
-            HeldOperand::Slot(slot) => Place::root(*slot, Some(ty.clone())),
+            HeldOperand::Slot(slot) => self.typed_root(ctx, *slot, ty)?,
             HeldOperand::Lent(place) => place.clone(),
         };
         let at = (&locations.left, place.root);
         let read = if self.reads_by_value(tested.operand) {
             self.load_place(ctx, &place, ty, at)?
         } else {
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, at)?
         };
         match tested.truthiness {
@@ -832,7 +832,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
-        let (value, start) = match self.setup_reference(operand, None) {
+        let (value, start) = match self.setup_reference(ctx, operand, None) {
             Some(call) => self.awaiting_setup(call, |this| this.operator_operand(ctx, operand))?,
             None => (self.operator_operand(ctx, operand)?, AwaitedStart::Unbuilt),
         };
@@ -987,7 +987,7 @@ impl<'a> Emitter<'a> {
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        let loans = self.aggregate_borrows(expression)?;
+        let loans = self.aggregate_borrows(ctx, expression)?;
         if !loans.is_empty() {
             self.establish_loans(ctx, slot, &loans, location)?;
             self.aggregate_loans.insert(slot, loans);
@@ -1166,7 +1166,7 @@ impl<'a> Emitter<'a> {
             Some(ChainMiddle::Read(value, _)) => value,
             Some(ChainMiddle::Slot(slot, ty)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
-                self.chain_place(ctx, &Place::root(slot, Some(ty)), address, &location)?
+                self.chain_place(ctx, &self.typed_root(ctx, slot, &ty)?, address, &location)?
             }
             Some(ChainMiddle::Lent(place)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
@@ -1221,7 +1221,7 @@ impl<'a> Emitter<'a> {
                 && held.is_none()))
         .then(|| self.value_places.get(&right_value).cloned())
         .flatten()
-        .filter(|place| !place_holds_reference(place, self.ref_bindings.contains(&place.root)));
+        .filter(|place| !self.holds_reference(ctx, place));
         let argument_lent = if reflected {
             sides.left_lends
         } else {
@@ -1326,7 +1326,7 @@ impl<'a> Emitter<'a> {
             self.store_walrus_root(ctx, operand)?;
             let tail = self.block().deref(ctx).get_tail();
             let before = self.block().deref(ctx).iter(ctx).count();
-            let (value, start) = match self.setup_reference(operand, None) {
+            let (value, start) = match self.setup_reference(ctx, operand, None) {
                 Some(call) => self.awaiting_setup(call, |this| {
                     this.receiver(ctx, role.contract, operand, role.lends_immutably)
                 })?,
@@ -1425,15 +1425,15 @@ impl<'a> Emitter<'a> {
         address: Option<(Mutability, ChainRole<'_>)>,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let Some(ty) = place.ty.clone() else {
+        let Some(ty) = self.place_ty(ctx, place)? else {
             return self.refuse("expr.untyped");
         };
         if let Some((mutability, role)) = address {
-            if place_holds_reference(place, self.ref_bindings.contains(&place.root)) {
+            if self.holds_reference(ctx, place) {
                 return self.refuse("operator.compare_chain_reference");
             }
             let handle_ty = lent(
-                self.place_handle_ty(place, mutability)?,
+                self.place_handle_ty(ctx, place, mutability)?,
                 role.receiver && role.lends_immutably,
             );
             return self.place_reference(ctx, place, &handle_ty, (location, place.root));
@@ -1528,7 +1528,7 @@ impl<'a> Emitter<'a> {
                 ChainMiddle::Lent(place)
             });
         }
-        let Some(ty) = place.ty.clone() else {
+        let Some(ty) = self.place_ty(ctx, &place)? else {
             return Ok(ChainMiddle::Lent(place));
         };
         let Some(location) = self

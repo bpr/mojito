@@ -386,6 +386,7 @@ impl Emitter<'_> {
             checked: self.program,
             declarations: self.declarations,
             locate: self.locate,
+            exports: self.exports,
         };
         let sites = def
             .params

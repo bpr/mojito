@@ -12,13 +12,17 @@
 //! are source spans, with nothing of the IR they are read from. The dialects'
 //! check (`transforms::check_lifetimes`) reads them.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_types::origin::OriginSeg;
+use pliron::context::Context;
 
+use crate::kgen::param::order::compare_paths;
+use crate::lit::origin::{PayloadSeg, path_display};
 use crate::place::InteriorOrigin;
 use crate::slots::{ARG_LOAN_SLOT, CALL_REF_SLOT, CALL_RESULT_SLOT};
 
@@ -35,10 +39,10 @@ pub struct InteriorGeneration {
 impl InteriorGeneration {
     /// The generation designating `origins`, sorted and deduplicated;
     /// `None` when there are none.
-    pub fn of(origins: impl IntoIterator<Item = InteriorOrigin>) -> Option<Self> {
+    pub fn of(ctx: &Context, origins: impl IntoIterator<Item = InteriorOrigin>) -> Option<Self> {
         let mut origins: Vec<_> = origins.into_iter().collect();
-        origins.sort();
-        origins.dedup();
+        origins.sort_by(|left, right| compare(ctx, left, right));
+        origins.dedup_by(|right, left| compare(ctx, right, left).is_eq());
         (!origins.is_empty()).then_some(Self { origins })
     }
 }
@@ -127,6 +131,7 @@ impl InteriorState {
     /// anywhere below its base stales, its own included.
     pub fn invalidate(
         &mut self,
+        ctx: &Context,
         (base, include_base_generation): (&InteriorOrigin, bool),
         except: Option<VarId>,
         at: &SourceSpan,
@@ -140,10 +145,10 @@ impl InteriorState {
                     continue;
                 };
                 let Some(origin) = generation.origins.iter().find(|origin| {
-                    if excepted && !matches!(origin.path.last(), Some(OriginSeg::Subtree)) {
+                    if excepted && !matches!(origin.path.last(), Some(PayloadSeg::Subtree)) {
                         return false;
                     }
-                    interior_origin_invalidated_by(origin, base, include_base_generation)
+                    interior_origin_invalidated_by(ctx, origin, base, include_base_generation)
                 }) else {
                     continue;
                 };
@@ -173,6 +178,7 @@ impl InteriorState {
     /// destruction staled, or a use of an invalidated interior reference.
     pub fn check_uses<M>(
         &self,
+        ctx: &Context,
         uses: &[(VarId, M)],
         span: impl Fn(&M) -> SourceSpan,
         name: impl Fn(VarId) -> String,
@@ -191,8 +197,8 @@ impl InteriorState {
                     span: span(at),
                 });
             }
-            let origin =
-                interior_origin_display(&name(invalidation.origin.root), &invalidation.origin);
+            let InteriorOrigin { root, path } = &invalidation.origin;
+            let origin = path_display(ctx, &name(*root), path);
             let reference = name(*reference);
             let hidden = [CALL_REF_SLOT, CALL_RESULT_SLOT, ARG_LOAN_SLOT]
                 .iter()
@@ -211,7 +217,7 @@ impl InteriorState {
     /// carries on either, and a generation stale on either is stale, at the
     /// earlier invalidation.
     #[must_use]
-    pub fn join(mut self, other: &Self) -> Self {
+    pub fn join(mut self, ctx: &Context, other: &Self) -> Self {
         for (reference, generations) in &other.active {
             self.active
                 .entry(*reference)
@@ -224,7 +230,7 @@ impl InteriorState {
                     entry.insert(invalidation.clone());
                 }
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    if invalidation.precedes(entry.get()) {
+                    if invalidation.precedes(ctx, entry.get()) {
                         entry.insert(invalidation.clone());
                     }
                 }
@@ -244,6 +250,7 @@ impl InteriorState {
 /// it must share its root, and reach an interior segment of it below
 /// `base` (or `origin`'s own generation, with `include_base_generation`).
 pub fn interior_origin_invalidated_by(
+    ctx: &Context,
     origin: &InteriorOrigin,
     base: &InteriorOrigin,
     include_base_generation: bool,
@@ -255,23 +262,23 @@ pub fn interior_origin_invalidated_by(
     // mutation anywhere at, above, or below that base stales it, including
     // a write through the subtree reference itself (the base then carries
     // the subtree tail), which is the first-write self-invalidation rule.
-    let subtree = matches!(origin.path.last(), Some(OriginSeg::Subtree));
+    let subtree = matches!(origin.path.last(), Some(PayloadSeg::Subtree));
     if !subtree && base.path.len() > origin.path.len() {
         return false;
     }
     // An element projection is an access to its whole base, as upstream's
     // `CheckLifetimes` treats one, so it matches any segment.
-    let wildcard = |segment: &OriginSeg| {
+    let wildcard = |segment: &PayloadSeg| {
         matches!(
             segment,
-            OriginSeg::AnyIndex | OriginSeg::Element(_) | OriginSeg::Subtree
+            PayloadSeg::AnyIndex | PayloadSeg::Element(_) | PayloadSeg::Subtree
         )
     };
-    let prefix_matches = base
-        .path
-        .iter()
-        .zip(&origin.path)
-        .all(|(left, right)| left == right || wildcard(left) || wildcard(right));
+    let prefix_matches = base.path.iter().zip(&origin.path).all(|(left, right)| {
+        wildcard(left)
+            || wildcard(right)
+            || compare_paths(ctx, slice::from_ref(left), slice::from_ref(right)).is_eq()
+    });
     if !prefix_matches {
         return false;
     }
@@ -279,7 +286,7 @@ pub fn interior_origin_invalidated_by(
         || include_base_generation
         || origin.path[base.path.len()..]
             .iter()
-            .any(|segment| matches!(segment, OriginSeg::Interior(_)))
+            .any(|segment| matches!(segment, PayloadSeg::Interior(_)))
 }
 
 /// The interior of `origin` a mutation of `base` made stale, as the pin
@@ -287,12 +294,12 @@ pub fn interior_origin_invalidated_by(
 /// reference further in (`xs["element"].name`) went stale with. A subtree
 /// is named whole.
 fn stale_interior(origin: &InteriorOrigin, base: &InteriorOrigin) -> InteriorOrigin {
-    let subtree = matches!(origin.path.last(), Some(OriginSeg::Subtree));
+    let subtree = matches!(origin.path.last(), Some(PayloadSeg::Subtree));
     let interior = origin
         .path
         .iter()
         .skip(base.path.len())
-        .position(|segment| matches!(segment, OriginSeg::Interior(_)))
+        .position(|segment| matches!(segment, PayloadSeg::Interior(_)))
         .filter(|_| !subtree)
         .map_or(origin.path.len(), |below| base.path.len() + below + 1);
     InteriorOrigin {
@@ -301,41 +308,19 @@ fn stale_interior(origin: &InteriorOrigin, base: &InteriorOrigin) -> InteriorOri
     }
 }
 
-/// An interior origin as a diagnostic names it, its root slot named
-/// `root`: `values["element"]`, `p.items[…]`, `origin_of(t).subtree`.
-pub fn interior_origin_display(root: &str, origin: &InteriorOrigin) -> String {
-    let mut display = root.to_string();
-    for segment in &origin.path {
-        match segment {
-            OriginSeg::Field(field) => {
-                display.push('.');
-                display.push_str(field);
-            }
-            OriginSeg::AnyIndex => display.push_str("[…]"),
-            OriginSeg::Interior(tag) => {
-                display.push('[');
-                display.push_str(&tag.subscript());
-                display.push(']');
-            }
-            OriginSeg::Element(index) => {
-                display.push_str(".[");
-                display.push_str(&index.subscript());
-                display.push(']');
-            }
-            // Upstream names a subtree origin `origin_of(base).subtree`.
-            OriginSeg::Subtree => {
-                display = format!("origin_of({display}).subtree");
-            }
-        }
-    }
-    display
-}
-
 /// Keep, in slot order, the first use of each reference slot among `uses`,
 /// an op's uses in its reading order.
 pub fn first_use_per_reference<M>(uses: &mut Vec<(VarId, M)>) {
     uses.sort_by_key(|(reference, _)| *reference);
     uses.dedup_by_key(|(reference, _)| *reference);
+}
+
+/// The canonical order of two interior origins: their roots, then their
+/// paths.
+fn compare(ctx: &Context, left: &InteriorOrigin, right: &InteriorOrigin) -> Ordering {
+    left.root
+        .cmp(&right.root)
+        .then_with(|| compare_paths(ctx, &left.path, &right.path))
 }
 
 /// Where and why a generation went stale.
@@ -352,12 +337,12 @@ struct InteriorInvalidation {
 impl InteriorInvalidation {
     /// Whether `self` comes before `current` in source order, which a join
     /// keeps.
-    fn precedes(&self, current: &Self) -> bool {
+    fn precedes(&self, ctx: &Context, current: &Self) -> bool {
         self.at
             .source
             .cmp(&current.at.source)
             .then_with(|| self.at.span.cmp(&current.at.span))
-            .then_with(|| self.origin.cmp(&current.origin))
+            .then_with(|| compare(ctx, &self.origin, &current.origin))
             .is_lt()
     }
 }
@@ -365,59 +350,74 @@ impl InteriorInvalidation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lit::origin::PayloadTag;
 
-    fn origin(path: Vec<OriginSeg>) -> InteriorOrigin {
+    fn origin(path: Vec<PayloadSeg>) -> InteriorOrigin {
         InteriorOrigin { root: 0, path }
     }
 
     fn element_origin() -> InteriorOrigin {
-        origin(vec![OriginSeg::Interior("element".into())])
+        origin(vec![PayloadSeg::Interior(PayloadTag::Known(
+            "element".into(),
+        ))])
     }
 
     #[test]
     fn invalidation_is_field_sensitive_and_targets_nested_interiors() {
+        let ctx = Context::new();
         let left = origin(vec![
-            OriginSeg::Field("left".into()),
-            OriginSeg::Interior("element".into()),
+            PayloadSeg::Field("left".into()),
+            PayloadSeg::Interior(PayloadTag::Known("element".into())),
         ]);
         let right = origin(vec![
-            OriginSeg::Field("right".into()),
-            OriginSeg::Interior("element".into()),
+            PayloadSeg::Field("right".into()),
+            PayloadSeg::Interior(PayloadTag::Known("element".into())),
         ]);
-        let left_base = origin(vec![OriginSeg::Field("left".into())]);
-        assert!(interior_origin_invalidated_by(&left, &left_base, false));
-        assert!(!interior_origin_invalidated_by(&right, &left_base, false));
+        let left_base = origin(vec![PayloadSeg::Field("left".into())]);
+        assert!(interior_origin_invalidated_by(
+            &ctx, &left, &left_base, false
+        ));
+        assert!(!interior_origin_invalidated_by(
+            &ctx, &right, &left_base, false
+        ));
 
         let nested = origin(vec![
-            OriginSeg::Interior("element".into()),
-            OriginSeg::Interior("element".into()),
+            PayloadSeg::Interior(PayloadTag::Known("element".into())),
+            PayloadSeg::Interior(PayloadTag::Known("element".into())),
         ]);
         assert!(!interior_origin_invalidated_by(
+            &ctx,
             &element_origin(),
             &element_origin(),
             false,
         ));
         assert!(interior_origin_invalidated_by(
+            &ctx,
             &element_origin(),
             &element_origin(),
             true,
         ));
         let projected = origin(vec![
-            OriginSeg::Interior("element".into()),
-            OriginSeg::Field("value".into()),
+            PayloadSeg::Interior(PayloadTag::Known("element".into())),
+            PayloadSeg::Field("value".into()),
         ]);
         assert!(interior_origin_invalidated_by(
+            &ctx,
             &projected,
             &element_origin(),
             true,
         ));
         assert!(interior_origin_invalidated_by(
+            &ctx,
             &nested,
             &element_origin(),
             false,
         ));
-        let sibling = origin(vec![OriginSeg::Interior("value".into())]);
+        let sibling = origin(vec![PayloadSeg::Interior(PayloadTag::Known(
+            "value".into(),
+        ))]);
         assert!(!interior_origin_invalidated_by(
+            &ctx,
             &sibling,
             &element_origin(),
             true,

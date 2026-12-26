@@ -28,6 +28,7 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
 };
 use mojito_common::slot::VarId;
+use mojito_dialect::kgen::param::import_param;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
@@ -43,7 +44,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
 use crate::loans::positional_then_keyword;
 use crate::origin_loans::{
-    interior_origin, interior_path, origin_place_roots, origin_places, reference_binding_loans,
+    interior_path, origin_place_roots, origin_places, reference_binding_loans,
     reference_loan_mutable, reference_origin_places,
 };
 
@@ -150,19 +151,21 @@ impl<'a> Emitter<'a> {
         };
         let step = match step {
             ReflectedFieldStep::Named(name) => Proj::Field(name.clone()),
-            ReflectedFieldStep::At(index) => Proj::FieldAt(index.clone()),
+            ReflectedFieldStep::At(index) => {
+                Proj::FieldAt(import_param(ctx, index).map_err(|error| self.failed(&error))?)
+            }
         };
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
-        place.project(step, ty);
+        self.project(ctx, &mut place, step, &ty)?;
         Ok(place)
     }
 
     /// Whether the read of the reference the accessor chain `call` returns may
     /// be its consumer's setup's: no object it reads through is a temporary
     /// the check materialized, and its root, when it has one, is a place.
-    pub fn chain_root_reads_place(&mut self, call: &HirExpr) -> bool {
+    pub fn chain_root_reads_place(&mut self, ctx: &Context, call: &HirExpr) -> bool {
         if self
             .chain_objects(call)
             .any(|object| self.uses_materialized(object))
@@ -170,7 +173,7 @@ impl<'a> Emitter<'a> {
             return false;
         }
         let root = self.place_chain(call).last().copied();
-        root.is_none_or(|root| self.place(root).is_ok())
+        root.is_none_or(|root| self.place(ctx, root).is_ok())
     }
 
     /// The place of the referent of the reference `expression` reads
@@ -243,11 +246,12 @@ impl<'a> Emitter<'a> {
             .is_some_and(Ty::is_pointer);
         let mut loans = Vec::new();
         for origin in origins {
-            let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, None) else {
+            let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, None))?;
+            let Some(canonical) = named else {
                 continue;
             };
             loans.push(PlaceLoan {
-                place: Place::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
+                place: self.slot_root(ctx, canonical.root)?,
                 mutable: reference_loan_mutable(&reference.mutability, written),
                 interior: interior_path(&canonical),
                 shared,
@@ -256,7 +260,7 @@ impl<'a> Emitter<'a> {
         }
         let receiver = self.place_chain(call).into_iter().find_map(|object| {
             (!self.rooted_at_held(object))
-                .then(|| self.place(object).ok())
+                .then(|| self.place(ctx, object).ok())
                 .flatten()
         });
         if let Some(receiver) = &receiver
@@ -284,8 +288,8 @@ impl<'a> Emitter<'a> {
         if awaited {
             self.begin_awaited_setup_read(ctx, node.id);
         }
-        let mut place = Place::root(slot, Some(storage_ty));
-        place.ty = Some(reference.referent.clone());
+        let mut place = self.typed_root(ctx, slot, &storage_ty)?;
+        place.ty = Some(self.imported(ctx, &reference.referent)?);
         place.through = Some(slot);
         Ok(place)
     }
@@ -369,7 +373,7 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         let written = self.used(expression, "expr")?.1 == Some(true);
         let place = self.reference_result_place(ctx, expression, (setup, written))?;
-        let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.place_ty(ctx, &place)?.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let read = self.load_place(ctx, &place, &ty, (&location, place.root))?;
@@ -416,7 +420,7 @@ impl<'a> Emitter<'a> {
         };
         for argument in arguments {
             let owner = self.place_owner(argument);
-            if let Ok(place) = self.place(argument) {
+            if let Ok(place) = self.place(ctx, argument) {
                 candidates.push((owner, place));
             }
         }
@@ -430,16 +434,17 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .find(|(owner, _)| *owner == Some(origin.root))
                 .map(|(_, place)| place.root);
-            let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, fallback) else {
+            let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, fallback))?;
+            let Some(canonical) = named else {
                 continue;
             };
-            let place = candidates
+            let place = match candidates
                 .iter()
                 .find(|(_, place)| place.root == canonical.root)
-                .map_or_else(
-                    || Place::root(canonical.root, self.slot_tys.get(&canonical.root).cloned()),
-                    |(_, place)| place.clone(),
-                );
+            {
+                Some((_, place)) => place.clone(),
+                None => self.slot_root(ctx, canonical.root)?,
+            };
             loans.push(PlaceLoan {
                 place,
                 mutable,

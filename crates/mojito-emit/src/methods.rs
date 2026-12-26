@@ -63,9 +63,7 @@ use mojito_dialect::mojito::call::{
     CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
 };
 use mojito_dialect::move_lattice::owns_droppable_storage;
-use mojito_dialect::place::{
-    Place, PlaceLoan, StoredHandle, place_holds_reference, place_value_ty, stored_handle,
-};
+use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::pop::scalar::CastToBuiltinOp;
 use mojito_dialect::slots::VIEW_RECEIVER_SLOT;
 use mojito_dialect::types::{import_ty_args, import_type};
@@ -368,8 +366,13 @@ impl<'a> Emitter<'a> {
             .collect();
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
-        let roots =
-            self.transfer_roots(expression, node, Some(CalledOn::Operand(receiver)), &placed)?;
+        let roots = self.transfer_roots(
+            ctx,
+            expression,
+            node,
+            Some(CalledOn::Operand(receiver)),
+            &placed,
+        )?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
@@ -596,7 +599,7 @@ impl<'a> Emitter<'a> {
         let tail = self.block().deref(ctx).get_tail();
         let awaited = self.written_back(receiver).or_else(|| {
             by_value
-                .then(|| self.setup_reference(receiver, None))
+                .then(|| self.setup_reference(ctx, receiver, None))
                 .flatten()
         });
         let (value, start) = match awaited {
@@ -709,7 +712,7 @@ impl<'a> Emitter<'a> {
                     let value = self.value(ctx, core)?;
                     return self.addressed_value(ctx, core, value, wanted);
                 }
-                let place = self.place(core)?;
+                let place = self.place(ctx, core)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Implicit {
@@ -720,7 +723,7 @@ impl<'a> Emitter<'a> {
                 if let Some(reference) = reference {
                     return Ok(reference);
                 }
-                let place = self.hidden_place(slot)?;
+                let place = self.hidden_place(ctx, slot)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Implicit {
@@ -905,8 +908,8 @@ impl<'a> Emitter<'a> {
             .map_or_else(|| node.location(), CheckedExpr::location);
         let by_address = receiver_by_address(contract, by_value);
         let named = match by_address {
-            None => self.value_name(operand),
-            Some(Mutability::Immutable) => self.reached_name(operand),
+            None => self.value_name(ctx, operand),
+            Some(Mutability::Immutable) => self.reached_name(ctx, operand),
             Some(_) => None,
         };
         let receiver = match named {
@@ -1215,7 +1218,7 @@ impl<'a> Emitter<'a> {
         if constant || self.comptime_name(node) || (placed && self.names_place(core)) {
             return Ok(());
         }
-        if placed && fresh_temporary(node) && self.aggregate_borrows(receiver)?.is_empty() {
+        if placed && fresh_temporary(node) && self.aggregate_borrows(ctx, receiver)?.is_empty() {
             self.value(ctx, core)?;
             return Ok(());
         }
@@ -1249,11 +1252,12 @@ impl<'a> Emitter<'a> {
             lend_immutably,
         }) = wanted
         else {
-            let Some(ty) = place_value_ty(place, binds_root)
+            let held = self.place_value_ty(ctx, place)?;
+            let Some(ty) = held
+                .clone()
                 .filter(|ty| !ty.is_pointer())
-                .or(node.ty.as_ref())
-                .or_else(|| place_value_ty(place, binds_root))
-                .cloned()
+                .or_else(|| node.ty.clone())
+                .or(held)
             else {
                 return self.refuse("expr.untyped");
             };
@@ -1261,18 +1265,16 @@ impl<'a> Emitter<'a> {
             self.value_tys.insert(value, ty);
             return Ok(value);
         };
-        if place_holds_reference(place, binds_root) {
-            let Some(StoredHandle {
-                place: handle_place,
-                handle,
-            }) = stored_handle(place, binds_root, wanted)
+        if self.holds_reference(ctx, place) {
+            let Some((handle_place, handle)) =
+                self.stored_handle(ctx, place, binds_root, &wanted)?
             else {
                 return self.refuse("arg.untyped_place");
             };
             let handle = lent(handle, lend_immutably);
             return self.place_reference(ctx, &handle_place, &handle, (location, place.root));
         }
-        let handle_ty = lent(self.place_handle_ty(place, wanted)?, lend_immutably);
+        let handle_ty = lent(self.place_handle_ty(ctx, place, wanted)?, lend_immutably);
         self.place_reference(ctx, place, &handle_ty, (location, place.root))
     }
 
@@ -1302,12 +1304,12 @@ impl<'a> Emitter<'a> {
         let location = core_node.location();
         if let Some(slot) = self.own_result_slot(ctx, core)? {
             let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-            let place = Place::root(slot, Some(ty));
+            let place = self.typed_root(ctx, slot, &ty)?;
             return self.place_receiver(ctx, &place, (&location, core_node), wanted);
         }
         let value = self.value(ctx, core)?;
         let loans = if anchored {
-            self.aggregate_borrows(receiver)?
+            self.aggregate_borrows(ctx, receiver)?
         } else {
             Vec::new()
         };
@@ -1319,7 +1321,7 @@ impl<'a> Emitter<'a> {
         match slot {
             Some(slot) => {
                 let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-                let place = Place::root(slot, Some(ty));
+                let place = self.typed_root(ctx, slot, &ty)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             None => self.addressed_value(ctx, core, value, wanted),
@@ -1389,18 +1391,18 @@ impl<'a> Emitter<'a> {
             } => {
                 let place = self
                     .reference_result_place(ctx, core, (false, written))?
-                    .rebound(dest);
+                    .rebound(self.imported(ctx, dest)?);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Index { .. } if core_node.op.selected_call().is_none() => {
-                let place = self.lvalue(ctx, core)?.rebound(dest);
+                let place = self.lvalue(ctx, core)?.rebound(self.imported(ctx, dest)?);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
                 if self.reaches_reference_result(core) || self.rooted_at_temporary(core) {
                     return self.refuse("receiver.rebind");
                 }
-                let place = self.place(core)?.rebound(dest);
+                let place = self.place(ctx, core)?.rebound(self.imported(ctx, dest)?);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Call { name, .. } => {
@@ -1410,7 +1412,7 @@ impl<'a> Emitter<'a> {
                 match self.result_storage(ctx, core, value)? {
                     Some(slot) => {
                         let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-                        let place = Place::root(slot, Some(ty));
+                        let place = self.typed_root(ctx, slot, &ty)?;
                         self.place_receiver(ctx, &place, (&location, core_node), wanted)
                     }
                     None => self.addressed_value(ctx, core, value, wanted),
@@ -1498,7 +1500,7 @@ impl<'a> Emitter<'a> {
         ) {
             if by_value {
                 let value = self.value(ctx, expression)?;
-                let loans = self.aggregate_borrows(receiver)?;
+                let loans = self.aggregate_borrows(ctx, receiver)?;
                 let slot = if loans.is_empty() {
                     self.result_storage(ctx, expression, value)?
                 } else {
@@ -1522,7 +1524,7 @@ impl<'a> Emitter<'a> {
         if self.rooted_at_temporary(expression) {
             return self.refuse("receiver.consumed_temporary_field");
         }
-        let place = self.place(expression)?;
+        let place = self.place(ctx, expression)?;
         if !by_value {
             return self.place_receiver(
                 ctx,
@@ -1570,7 +1572,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
-        let place = Place::root(slot, Some(ty));
+        let place = self.typed_root(ctx, slot, &ty)?;
         self.place_receiver(ctx, &place, (&location, copy_node), Some(Address::MUTABLE))
     }
 
@@ -1595,9 +1597,9 @@ impl<'a> Emitter<'a> {
         copy_node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let location = copy_node.location();
-        let place = self.place(source)?;
-        let Some(ty) = place_value_ty(&place, self.ref_bindings.contains(&place.root))
-            .cloned()
+        let place = self.place(ctx, source)?;
+        let Some(ty) = self
+            .place_value_ty(ctx, &place)?
             .or_else(|| copy_node.ty.clone())
         else {
             return self.refuse("expr.untyped");

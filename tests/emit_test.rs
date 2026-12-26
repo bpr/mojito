@@ -9004,10 +9004,12 @@ fn library_bodies_emit() {
 /// which is among them.
 fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
     let unit = package.unit(row)?;
+    let exports = mojito::dialect::types::ExportContext::default();
     let input = EmitInput {
         checked: unit.program.program(),
         declarations: &unit.declarations,
         locate: &mojito::locations::package_locate,
+        exports: &exports,
     };
     let lowering = unit
         .program

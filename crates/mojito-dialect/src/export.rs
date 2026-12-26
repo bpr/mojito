@@ -42,7 +42,6 @@ use crate::kgen::decl::export_declaration;
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
-use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
 use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
@@ -63,7 +62,7 @@ use crate::pop::scalar::{
     RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, StringAddressOp,
     StringSizeOp, SubOp, TruncOp,
 };
-use crate::types::{ExportContext, export_type};
+use crate::types::ExportContext;
 use crate::value::Reg;
 
 /// The packages a module's link dependencies name, by symbol.
@@ -316,11 +315,9 @@ pub fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
 ///
 /// # Errors
 ///
-/// A reference no chain of steps leads to from a slot, or a type that
-/// does not export.
+/// A reference no chain of steps leads to from a slot.
 pub(crate) fn chain_place(
     ctx: &Context,
-    params: &ExportContext,
     slot_of: impl Fn(Value) -> Option<u32>,
     name: &str,
     reference: Value,
@@ -341,9 +338,7 @@ pub(crate) fn chain_place(
             match ger.element(ctx).ok_or_else(shape)? {
                 GerElement::Field(name) => Proj::Field(name),
                 GerElement::Index(GepIndex::Known(index)) => Proj::ConstIndex(index as usize),
-                GerElement::Index(GepIndex::Expr(expr)) => {
-                    Proj::FieldAt(export_param(ctx, params, &expr)?)
-                }
+                GerElement::Index(GepIndex::Expr(index)) => Proj::FieldAt(index),
             }
         } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
             match project.step(ctx).ok_or_else(shape)? {
@@ -353,27 +348,27 @@ pub(crate) fn chain_place(
                 }
                 PayloadProject::Variant => {
                     let alternative = gep_index(ctx, op).ok_or_else(shape)?;
-                    Proj::Variant(alternative.export(ctx, params)?)
+                    Proj::Variant(alternative)
                 }
                 PayloadProject::Rebind => Proj::Rebind,
             }
         } else {
             return Err(shape());
         };
-        steps.push((step, export_type(ctx, params, ty)?));
+        steps.push((step, ty));
         at = op.deref(ctx).get_operand(0);
     };
     let optional = |ty: &OptionalType| match ty {
-        OptionalType::Some(ty) => export_type(ctx, params, *ty).map(Some),
-        OptionalType::Absent => Ok(None),
+        OptionalType::Some(ty) => Some(*ty),
+        OptionalType::Absent => None,
     };
     let (proj, projection_tys) = steps.into_iter().rev().unzip();
     Ok(Place {
         root,
-        root_ty: optional(&place.root_ty)?,
+        root_ty: optional(&place.root_ty),
         proj,
         projection_tys,
-        ty: optional(&place.ty)?,
+        ty: optional(&place.ty),
         through: match place.through {
             OptionalNumber::Some(slot) => Some(slot),
             OptionalNumber::Absent => None,

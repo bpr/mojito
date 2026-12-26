@@ -25,16 +25,15 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{FieldIndex, Ty, TyKind, storage_ty};
+use mojito_types::types::{Ty, TyKind, storage_ty};
 
 use super::{Walk, kgen_pointer};
 use crate::export::value_register;
 use crate::import::builtin_cast;
 use crate::kgen::comptime::RebindOp;
-use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::ParamAttr;
-use crate::kgen::param::export_param;
 use crate::kgen::param::value::PayloadValue;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
@@ -123,7 +122,7 @@ impl Walk<'_, '_> {
                         .proj
                         .iter()
                         .zip(&place.proj)
-                        .all(|(a, b)| projections_agree(a, b)))
+                        .all(|(a, b)| projections_agree(ctx, a, b)))
                 .then(|| (ty.clone(), recorded.proj.len()))
             });
         if let Some((ty, projected)) = recorded {
@@ -213,12 +212,7 @@ impl Walk<'_, '_> {
                     self.element_address(ctx, op, address, &ty, index)
                 }
                 Some(GerElement::Index(GepIndex::Expr(attr))) => {
-                    let expr = export_param(ctx, self.types.params(), &attr)?;
-                    let index = expr
-                        .as_i64()
-                        .and_then(|known| usize::try_from(known).ok())
-                        .map_or_else(|| FieldIndex::Expr(expr), FieldIndex::Known);
-                    let index = GepIndex::import(ctx, &index)?;
+                    let index = GepIndex::of(ctx, &attr);
                     let address = self.struct_gep(ctx, op, address, index, &recorded)?;
                     Ok((address, recorded))
                 }
@@ -290,16 +284,19 @@ impl Walk<'_, '_> {
     ) -> Result<(Value, Ty)> {
         if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
             let open = spreads_open_pack(elements);
-            match self.index_attr(ctx, index)? {
-                Some(FieldIndex::Known(element)) if !open && element < elements.len() => {
+            match index_attr(ctx, index) {
+                Some(attr)
+                    if !open
+                        && let Some(element) = attr.known()
+                        && element < elements.len() =>
+                {
                     return self.element_address(ctx, op, address, &ty, element);
                 }
                 // An element at a parameter index, or of a pack whose
                 // length is still open, is the type the place records, at
                 // the index the elaborator closes, as upstream's
                 // `lit.ref.pack.get`.
-                Some(attr) if open || attr.is_symbolic() => {
-                    let attr = GepIndex::import(ctx, &attr)?;
+                Some(attr) if open || matches!(attr, GepIndex::Expr(_)) => {
                     let address = self.struct_gep(ctx, op, address, attr, &recorded)?;
                     return Ok((address, recorded));
                 }
@@ -460,21 +457,6 @@ impl Walk<'_, '_> {
         Ok(self.define(ctx, op, made))
     }
 
-    /// The index attribute the subscript `index` holds, a known position or a
-    /// parameter the elaborator closes, as upstream's `lit.ref.pack.get` takes
-    /// its index: the constant defining it, read by [`index_constant`].
-    fn index_attr(&self, ctx: &Context, index: Value) -> Result<Option<FieldIndex>> {
-        let Some(constant) = index
-            .defining_op()
-            .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
-            .and_then(|constant| constant.constant(ctx))
-        else {
-            return Ok(None);
-        };
-        let k = export_constant(ctx, self.types.params(), &constant)?;
-        Ok(index_constant(&k))
-    }
-
     /// Put `made` before `op`, located at it with no span, naming its one
     /// result, which it returns.
     pub(super) fn define(
@@ -487,6 +469,17 @@ impl Walk<'_, '_> {
         made.insert_before(ctx, op);
         value
     }
+}
+
+/// The index attribute the subscript `index` holds, a known position or a
+/// parameter the elaborator closes, as upstream's `lit.ref.pack.get` takes
+/// its index: the constant defining it, read by [`index_constant`].
+fn index_attr(ctx: &Context, index: Value) -> Option<GepIndex> {
+    let constant = index
+        .defining_op()
+        .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))?
+        .constant(ctx)?;
+    index_constant(ctx, &constant)
 }
 
 /// `lower-memory`'s refusal of `op`, an access, a destroy, or a reference, for

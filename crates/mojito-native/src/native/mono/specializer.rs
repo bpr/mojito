@@ -85,7 +85,6 @@ impl<'a> Specializer<'a> {
             conformance_answers: RefCell::default(),
             layout_structs: Rc::default(),
             callable_targets: HashMap::new(),
-            closure_captures: HashMap::new(),
             enclosing: Bindings::default(),
             nested_generators: HashMap::new(),
             blocked: None,
@@ -1810,14 +1809,12 @@ impl<'a> Specializer<'a> {
     pub(super) fn take_frame(&mut self) -> FunctionFrame {
         FunctionFrame {
             callable_targets: std::mem::take(&mut self.callable_targets),
-            closure_captures: std::mem::take(&mut self.closure_captures),
             enclosing: std::mem::take(&mut self.enclosing),
         }
     }
 
     pub(super) fn restore_frame(&mut self, frame: FunctionFrame) {
         self.callable_targets = frame.callable_targets;
-        self.closure_captures = frame.closure_captures;
         self.enclosing = frame.enclosing;
     }
 

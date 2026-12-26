@@ -56,7 +56,7 @@ use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::loan::{InteriorsInvalidateOp, InvalidateAttr};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
+use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode};
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
@@ -68,7 +68,7 @@ use mojito_types::types::{Ty, TyKind, default_literal};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
-use crate::origin_loans::{interior_origin, interior_path, reference_binding_loans};
+use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
 use crate::walruses::Stored;
 
@@ -118,7 +118,8 @@ impl Emitter<'_> {
         if place.proj.is_empty() && place.through.is_none() {
             return self.keep_alive(ctx, place.root);
         }
-        let handle = element_lit_ref_type(&place.ty.clone().unwrap_or_else(Ty::none), false);
+        let handle =
+            element_lit_ref_type(&self.place_ty(ctx, place)?.unwrap_or_else(Ty::none), false);
         self.place_reference(ctx, place, &handle, (location, place.root))
             .map(drop)
     }
@@ -1053,9 +1054,9 @@ impl Emitter<'_> {
                 && let Some(slot_ty) = self.slot_tys.get(&slot).cloned()
             {
                 let location = node.location();
-                let mut place = Place::root(slot, Some(slot_ty.clone()));
+                let mut place = self.typed_root(ctx, slot, &slot_ty)?;
                 place.through = Some(slot);
-                let Some(handle_ty) = place_handle_ty(&place, true, None) else {
+                let Some(handle_ty) = self.handle_ty(ctx, &place, true, None)? else {
                     return self.refuse("ref.untyped");
                 };
                 let handle = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
@@ -1086,7 +1087,7 @@ impl Emitter<'_> {
         let place = if self.reaches_reference_result(value) || self.rooted_at_temporary(value) {
             self.lvalue(ctx, value)?
         } else {
-            let place = self.place(value)?;
+            let place = self.place(ctx, value)?;
             let invalidations = core.effects.invalidations.clone();
             self.invalidate(ctx, &invalidations, &core.location(), None)?;
             place
@@ -1114,7 +1115,7 @@ impl Emitter<'_> {
         };
         self.stored_temporary(ctx, value, temporary)?;
         let (_, borrow) = self.used(value, "ref")?;
-        let place = self.place(value)?;
+        let place = self.place(ctx, value)?;
         let invalidations = core.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &core.location(), None)?;
         self.bind_place(
@@ -1152,19 +1153,17 @@ impl Emitter<'_> {
         } else {
             Mutability::Immutable
         };
-        let Some(handle_ty) = self
+        let bound = self
             .slot_tys
             .get(&reference)
             .filter(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-            .cloned()
-            .or_else(|| {
-                place_handle_ty(
-                    &place,
-                    self.ref_bindings.contains(&place.root),
-                    Some(mutability),
-                )
-            })
-        else {
+            .cloned();
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let handle_ty = match bound {
+            Some(ty) => Some(ty),
+            None => self.handle_ty(ctx, &place, binds_root, Some(&mutability))?,
+        };
+        let Some(handle_ty) = handle_ty else {
             return self.refuse("ref.untyped");
         };
         self.slot_tys
@@ -1190,8 +1189,8 @@ impl Emitter<'_> {
         };
         let mut loans = Vec::new();
         for origin in self.reference_places(value) {
-            let Some(canonical) = interior_origin(&mut self.owner_slots, &origin, Some(root))
-            else {
+            let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, Some(root)))?;
+            let Some(canonical) = named else {
                 continue;
             };
             let interior = interior_path(&canonical);
@@ -1335,7 +1334,11 @@ impl Emitter<'_> {
         self.at(Some(location.clone()), |this| {
             let mut place = this.lvalue(ctx, used)?;
             if place.ty.is_none() {
-                place.ty.clone_from(&node.ty);
+                place.ty = node
+                    .ty
+                    .as_ref()
+                    .map(|ty| this.imported(ctx, ty))
+                    .transpose()?;
             }
             this.use_place(ctx, &place, &location)
         })?;
@@ -1398,7 +1401,7 @@ impl Emitter<'_> {
         if self.write_through_binding(ctx, dest, value, &location)? {
             return Ok(());
         }
-        let loans = self.aggregate_borrows(expression)?;
+        let loans = self.aggregate_borrows(ctx, expression)?;
         let slot = self.slot(dest)?;
         let in_place = binding_ty.is_some() && self.produced_in_place(ctx, value);
         let binding_ty = binding_ty
@@ -1450,12 +1453,11 @@ impl Emitter<'_> {
                 Some(TyKind::Ref(reference)) => Some(reference.referent.clone()),
                 _ => None,
             };
-            let mut place = Place::root(dest, slot_ty);
-            let Some(handle_ty) = place_handle_ty(
-                &place,
-                self.ref_bindings.contains(&dest),
-                Some(Mutability::Mutable),
-            ) else {
+            let mut place = self.slot_root(ctx, dest)?;
+            let binds_root = self.ref_bindings.contains(&dest);
+            let Some(handle_ty) =
+                self.handle_ty(ctx, &place, binds_root, Some(&Mutability::Mutable))?
+            else {
                 return self.refuse("bind.reference");
             };
             place.through = Some(dest);
