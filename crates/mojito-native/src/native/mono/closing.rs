@@ -32,7 +32,9 @@ use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, is_pack_value,
 };
 use mojito_dialect::kgen::pog::DeclExtra;
-use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, PointerType};
+use mojito_dialect::kgen::types::{
+    FuncType, GeneratorType, NoneType, ParamType, ParamTypeBody, PointerType,
+};
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, static_mutability};
@@ -109,7 +111,7 @@ pub(super) fn close_field(
 ) -> Result<TypeHandle, MonoError> {
     let to_none = |ty: TypeHandle| -> Option<TypeHandle> {
         let held = dyn_cast::<StructType>(ctx, ty)?;
-        let none: TypeHandle = mojito_dialect::kgen::param::domain::closed_type(ctx, &Ty::none());
+        let none = NoneType::get(ctx).into();
         let mut args = held.args.clone();
         let pointee = args
             .iter_mut()

@@ -569,7 +569,7 @@ mod tests {
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind};
 
-    use crate::import::fragment_module;
+    use crate::import::GeneratorModule;
     use crate::types::{import_ty_args, import_type};
 
     fn value_decl(owner: &str, name: &str) -> ParamDecl {
@@ -719,7 +719,9 @@ mod tests {
         fn of(declarations: &Declarations) -> Self {
             let mut ctx = Context::new();
             crate::register(&mut ctx).expect("registers");
-            let module = fragment_module(&mut ctx, declarations).expect("declares");
+            let module = GeneratorModule::declaring(&mut ctx, declarations)
+                .expect("declares")
+                .module();
             let module = KgenModule::of(&ctx, module).expect("reads");
             Self { ctx, module }
         }

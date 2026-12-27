@@ -222,10 +222,11 @@ use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_ge
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
-use mojito_dialect::kgen::param::domain::spelled_type;
+use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{DeferredType, NoneType, VariantType};
+use mojito_dialect::kgen::utils::{function, signature_types};
 use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::location::{SourcePoint, locate_unlocated};
@@ -287,7 +288,7 @@ use mojito_dialect::value::Const;
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
-use mojito_types::types::{LaneMask, Ty, laneless_simd_dtype, laneless_simd_message};
+use mojito_types::types::{LaneMask, laneless_simd_message};
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, ConstantDisplay, DirectBinding,
@@ -1012,20 +1013,17 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             }
         }
         let mut seen = std::collections::HashSet::new();
+        handles.retain(|handle| seen.insert(*handle));
         // A destroy's element seeds discovery, as the element its storage
         // intrinsic names does (`push_instruction_types`).
-        let destroyed: Vec<Ty> = self
-            .lifecycle
-            .iter()
-            .filter_map(|&site| self.destroyed_element(site))
-            .collect();
-        let types: Vec<Ty> = handles
-            .into_iter()
-            .filter(|handle| seen.insert(*handle))
-            .filter_map(|handle| export_type(self.ctx, self.params, handle).ok())
-            .chain(destroyed)
-            .collect();
-        if let Some(dtype) = types.iter().find_map(laneless_simd_dtype) {
+        handles.extend(
+            self.lifecycle
+                .iter()
+                .filter_map(|&site| self.destroy_witness(site))
+                .map(|witness| witness.type_value),
+        );
+        let types = handles;
+        if let Some(dtype) = types.iter().find_map(|ty| laneless_dtype(self.ctx, *ty)) {
             return Err(MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: Some(self.template.clone()),
@@ -1034,8 +1032,10 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         self.specializer.declare_instance(&self.name, declaration);
         let (template, name) = (self.template.clone(), self.name.clone());
-        let discovered = self.answered(|ctx, specializer| {
-            specializer.discover_instance_structs(ctx, &template, &name, &types)
+        let mut reached = declared_signature(self.ctx, instance);
+        reached.extend(&types);
+        let discovered = self.answered_building(|ctx, specializer| {
+            specializer.discover_instance_structs(ctx, &template, &name, &reached)
         })?;
         if let Err((construct, detail)) = discovered {
             self.refuse(construct, format!("a struct its types reach: {detail}"));
@@ -1061,9 +1061,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             };
             into.push(value.get_type(self.ctx));
         }
-        let demanded = self.answered_over(|specializer, held| {
+        let demanded = self.answered(|ctx, specializer| {
             let runs = [&torn_down, &copied, &moved];
-            specializer.demand_lifecycle_members(held, &template, runs, &types)
+            specializer.demand_lifecycle_members(ctx, &template, runs, &types)
         })?;
         if let Err((construct, detail)) = demanded {
             self.refuse(construct, format!("a lifecycle member it runs: {detail}"));
@@ -1095,8 +1095,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             let Some((ty, member)) = self.lifecycle_site(site) else {
                 continue;
             };
-            let instance = self.answered_over(|specializer, held| {
-                specializer.lifecycle_member(held, &template, ty, member)
+            let instance = self.answered(|ctx, specializer| {
+                specializer.lifecycle_member(ctx, &template, ty, member)
             })?;
             match instance {
                 Ok(instance) => named.push((site, ty, instance)),
@@ -1435,13 +1435,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             Err((construct, detail)) => self.refuse(construct, detail),
         }
         Ok(())
-    }
-
-    /// The element the destroy `site` destroys, as its witness names it;
-    /// `None` for any other site.
-    fn destroyed_element(&self, site: Ptr<Operation>) -> Option<Ty> {
-        let witness = self.destroy_witness(site)?;
-        export_type(self.ctx, self.params, witness.type_value).ok()
     }
 
     /// The witness the destroy `site` calls; `None` for any other site.
@@ -2551,7 +2544,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         mut close: impl FnMut(&Context, &mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
-        self.answered_over(|specializer, held| close(held.0, specializer))
+        self.answered_building(|ctx, specializer| close(ctx, specializer))
     }
 
     /// [`Self::answered`], for a `close` that reads the types the instance's
@@ -2560,8 +2553,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         mut close: impl FnMut(&mut Specializer<'a>, HeldTypes<'_>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
+        let params = self.params;
+        self.answered_building(|ctx, specializer| close(specializer, (ctx, params)))
+    }
+
+    /// [`Self::answered`], for a `close` that builds ops, as the discovery of a
+    /// struct instance clones its struct's.
+    fn answered_building<T>(
+        &mut self,
+        mut close: impl FnMut(&mut Context, &mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
+    ) -> Result<Result<T, (Construct, String)>, MonoError> {
         loop {
-            match close(self.specializer, (self.ctx, self.params))? {
+            match close(self.ctx, self.specializer)? {
                 Closed::Value(value) => return Ok(Ok(value)),
                 Closed::Blocked(blocker) => {
                     if let Some(refusal) = self.answer(blocker)? {
@@ -2615,6 +2618,20 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             detail,
         });
     }
+}
+
+/// The types of the signature the instance `instance` declares
+/// (`mojito_declaration`), its arguments' first; none for one without a
+/// declaration.
+fn declared_signature(ctx: &Context, instance: Ptr<Operation>) -> Vec<TypeHandle> {
+    let declared = instance
+        .deref(ctx)
+        .attributes
+        .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
+        .map(|declared| declared.get_type(ctx));
+    declared
+        .and_then(|declared| function(ctx, declared))
+        .map_or_default(|func| signature_types(ctx, &func))
 }
 
 /// Rebuild `module`'s body as upstream's elaborator does: every op that

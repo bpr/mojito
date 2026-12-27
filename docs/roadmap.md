@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3731**.
+Next free ID: **R3732**.
 
 ## Ordered Work
 
@@ -1359,32 +1359,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3727 A struct instance is discovered and torn down as a `Ty`**
-
-  Slice W6.22a of `docs/pliron-backend-pivot-plan.md`. The elaborator exports
-  each type an instance holds to find the structs it reaches and the lifecycle
-  members it runs.
-  - The worklists hold a `Ty`: `discovered_types`, `DiscoveryWork`,
-    `instance_types`, and `LifecycleDemand::structs`.
-  - Discovery reads one: `discover_struct_stack`, `discover_struct_type`,
-    `struct_bindings`, `collect_nested_types`, `laneless_simd_dtype`, and
-    `Instantiation::destroyed_element`.
-  - So do the lifecycle demands: `demand_lifecycle_members`, `lifecycle_member`,
-    `enqueue_lifecycle_demands`, `lifecycle_instance`,
-    `keeps_an_erased_parameter`, and `InstanceParts::member`.
-  - `declare_simd_instance`, `declare_string_literal_instance`,
-    `instance_declaration`, `erased_layout`, and `declare_output_struct` make a
-    Rust declaration, which `import::declare_structs` turns into the op.
-    Upstream's elaborator makes the op itself.
-  - `InstanceParts::fields` gives a destroyed field the type the template
-    declares, whose origin is the struct's own parameter.
-    `TypeDeclInfo::field_types` applies the argument. An instance's op declares
-    no parameters, so the ones to replace are the template's.
-  - Done when discovery and teardown name no `Ty`, and no destroyed field's type
-    names a parameter of its struct.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3728 The elaborator evaluates a compile-time value as a `CtValue`**
 
   Slice W6.22b of `docs/pliron-backend-pivot-plan.md`.
@@ -1420,12 +1394,12 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - `unify.rs`, `infer.rs`, and `specializer.rs` walk `ParamDecl` lists. They
     walk `DeclaredParams`.
   - `function_instance_declaration`, `instantiate_constructed_defaults`, and
-    `fragment_declarations` close a Rust declaration. They close the generator's
+    `fragment_functions` close a Rust declaration. They close the generator's
     own type, and `Specializer::output_function_decls` goes.
   - `GeneratorHeader::receiver` (`crates/mojito-dialect/src/header.rs`) is a
     `Ty` because a package's header is read in the package's own context. Its
     handle has to be cloned into the program's.
-  - `load_fragment` takes the module.
+  - `load_fragment` takes the module alone, not its functions' declarations too.
   - Delete `mono/bridge.rs`, `Bindings::exports`, and `ct_bindings`.
   - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
     asks for a native layout (R3561 (W6.24)).
@@ -12551,6 +12525,30 @@ Track: `divergences`.
   - Done when an instance's symbol in `mojito emit-dialect` has upstream's form.
   - Found while landing R3556 (2026-12-27).
   - Depends on R3559 (W6.22).
+  - Model: Opus, Planned.
+
+- [ ] **R3731 An origin stays in a type after `lower-lit`, where Mojo erases it**
+
+  Upstream's `LowerLIT` replaces every origin with an empty struct
+  (`LowerLIT.cpp:1826`), so nothing below it sees one. Mojito's `lower-lit`
+  leaves each origin in the types that name it.
+  - Example: the field `_data` of the struct instance `StringSpan$mono$Vfalse`
+    is a `Pointer` at the origin parameter of the template, which the instance
+    does not declare. One instance serves every origin, so its op cannot name
+    the argument.
+  - The instance also keeps the origins of the type it was discovered from. For
+    `Span[Pointer[Int, o]]` that is whichever `o` a body named first.
+  - A teardown therefore reads a type's fields from its struct's declaration
+    (`Specializer`'s `StructTable::declared_fields`), not from the instance.
+  - The two addresses of one field that R3730 describes have the same cause.
+    So do the origin differences R3094 and R3096 count.
+  - Several rules erase origins to compare two types
+    (`type_facts::erase_origins`, `hlcf::interfaces::alike_along_edge`). They
+    go once the types hold none.
+  - Find first which readers below `lower-lit` still need an origin.
+  - Done when no type of a module past `lower-lit` holds one.
+  - Found while landing R3727 (2026-12-27).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape

@@ -58,8 +58,8 @@ impl Instantiation<'_, '_, '_, '_> {
                 );
                 continue;
             }
-            let destruction = match self.answered_over(|specializer, held| {
-                specializer.storage_destruction(held, &template, storage)
+            let destruction = match self.answered(|ctx, specializer| {
+                specializer.storage_destruction(ctx, &template, storage)
             })? {
                 Ok(Some(destruction)) => destruction,
                 Ok(None) => {
@@ -108,8 +108,8 @@ impl Instantiation<'_, '_, '_, '_> {
                 .deref(self.ctx)
                 .get_result(0)
                 .get_type(self.ctx);
-            let constructors = match self.answered_over(|specializer, held| {
-                specializer.payload_constructors(held, &template, storage)
+            let constructors = match self.answered(|ctx, specializer| {
+                specializer.payload_constructors(ctx, &template, storage)
             })? {
                 Ok(Some(constructors)) => constructors,
                 Ok(None) => continue,

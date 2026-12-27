@@ -158,9 +158,14 @@ pub const fn use_constructor_member(mode: UseMode) -> Option<&'static str> {
 
 /// A program's structs, as a walk of the types a value reaches asks of them.
 pub trait StructTable {
-    /// The types the struct `name` declares its fields of; `None` for a struct
-    /// the table does not hold.
-    fn declared_fields(&self, ctx: &Context, name: &str) -> Option<Vec<TypeHandle>>;
+    /// The types of the fields of a value of the struct type `ty`; `None` for a
+    /// struct the table does not hold.
+    ///
+    /// The table of an elaboration's struct instances applies the arguments of
+    /// `ty`. One read off a module's declarations by name answers them as
+    /// declared, over the struct's own parameters: a pass before the elaborator
+    /// asks it which structs a generic body may reach.
+    fn declared_fields(&self, ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>>;
 
     /// Whether the member table of the struct `name` records the lifecycle
     /// member `member`.
@@ -168,8 +173,8 @@ pub trait StructTable {
 }
 
 impl<F: Fn(&str) -> Option<StructDeclOp>> StructTable for F {
-    fn declared_fields(&self, ctx: &Context, name: &str) -> Option<Vec<TypeHandle>> {
-        let fields = self(name)?.fields(ctx);
+    fn declared_fields(&self, ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+        let fields = self(&declared_struct(ctx, ty)?.symbol)?.fields(ctx);
         Some(fields.into_iter().map(|(_, field)| field).collect())
     }
 
@@ -199,12 +204,7 @@ pub fn relocated_types(
         }
         if let Some(applied) = declared_struct(ctx, ty) {
             if !structs.records_member(ctx, &applied.symbol, member) {
-                pending.extend(
-                    structs
-                        .declared_fields(ctx, &applied.symbol)
-                        .into_iter()
-                        .flatten(),
-                );
+                pending.extend(structs.declared_fields(ctx, ty).into_iter().flatten());
             }
             reached.push(ty);
         } else if let Some(elements) = elements(ctx, ty) {
@@ -244,9 +244,9 @@ pub fn close_over_fields(
         if !seen.insert(ty) {
             continue;
         }
-        let reached = if let Some(applied) = declared_struct(ctx, ty) {
+        let reached = if declared_struct(ctx, ty).is_some() {
             destroyed.structs.push(ty);
-            structs.declared_fields(ctx, &applied.symbol)
+            structs.declared_fields(ctx, ty)
         } else {
             elements(ctx, ty)
         };

@@ -16,6 +16,7 @@ use pliron::r#type::TypeHandle;
 
 use super::declared_params::is_open;
 use super::param::boolean::as_bool;
+use super::param::domain::declared_struct;
 use super::param::generator::is_closed_application;
 use super::param::value::{PayloadValue, is_symbolic};
 use super::param::{ParamKey, PayloadNode};
@@ -185,6 +186,24 @@ pub fn elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
             .or_else(|| Some(dyn_cast::<ComptimeListType>(ctx, ty)?.0))?;
         Some(vec![element])
     })
+}
+
+/// Each type directly within `ty`: a struct's type arguments, an aggregate's
+/// elements, or a pointee. A `SIMD` holds none.
+pub fn nested_types(ctx: &Context, ty: TypeHandle) -> Vec<TypeHandle> {
+    if let Some(applied) = declared_struct(ctx, ty) {
+        let types = applied.args.iter().filter_map(|argument| match argument {
+            PayloadTyArg::Ty(held) => Some(*held),
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+        });
+        return types.collect();
+    }
+    elements(ctx, ty)
+        .or_else(|| Some(dyn_cast::<RefPackType>(ctx, ty)?.elements.clone()))
+        .or_else(|| Some(vec![dyn_cast::<ParamListType>(ctx, ty)?.0]))
+        .or_else(|| Some(vec![dyn_cast::<PointerType>(ctx, ty)?.element]))
+        .or_else(|| Some(vec![dyn_cast::<RefType>(ctx, ty)?.referent]))
+        .unwrap_or_default()
 }
 
 /// The parameter expression of a symbolic address space.

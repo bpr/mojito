@@ -14,7 +14,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::InfixOp;
-use mojito_checked::checked::StructConformance;
 use mojito_dialect::conformance::{leaf_conforms, modeled_declares};
 use mojito_dialect::kgen::param::domain::{declared_struct, vector};
 use mojito_dialect::kgen::param::list::known_types;
@@ -66,31 +65,17 @@ impl Specializer<'_> {
         verdict
     }
 
-    /// `rows`, a template's conformance rows or declared conformances, for
-    /// the instance `bindings` describe, each decided. A row these bindings
-    /// do not decide is left out.
-    pub(super) fn instance_conformances(
+    /// Whether one of the conditions of a struct's conformance row holds in the
+    /// instance `bindings` describe; `None` where these do not decide it.
+    pub(super) fn conditions_hold(
         &self,
         ctx: &Context,
-        rows: &[StructConformance],
+        conditions: &[ConstraintKey],
         bindings: &Bindings,
-    ) -> Vec<StructConformance> {
-        rows.iter()
-            .filter_map(|row| {
-                let holds = some(
-                    row.conditions
-                        .iter()
-                        .map(|condition| self.declared_holds(ctx, condition, bindings)),
-                )?;
-                Some(StructConformance {
-                    trait_name: row.trait_name.clone(),
-                    conditions: holds
-                        .then_some(GenericConstraint::Bool(true))
-                        .into_iter()
-                        .collect(),
-                })
-            })
-            .collect()
+    ) -> Option<bool> {
+        some(conditions.iter().map(|condition| {
+            self.constraint_holds(ctx, *condition, bindings, &Visiting::default())
+        }))
     }
 
     /// Whether the declared clause `constraint` holds under `bindings`.

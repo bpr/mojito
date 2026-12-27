@@ -87,8 +87,12 @@ with the one `ParameterReplacer` and `ParameterEvaluator`
 reflection, a member, and a conformance from the declaration ops, as
 upstream's `IREvaluatorContext` does. An instance is keyed by its parameter
 attributes (`native::mono::InstanceKey`, R3559), as a node of upstream's
-elaborator is by its `ParameterExprArrayAttr`. What the elaborator discovers,
-evaluates, and declares holds a `Ty` or a `CtValue` still, until R3727 to R3729.
+elaborator is by its `ParameterExprArrayAttr`. It finds the struct instances a
+body reaches, and the lifecycle members it runs, by the handles the body holds,
+and makes each instance by cloning the struct's own op
+(`StructDeclOp::instantiate`, R3727), as upstream makes a `StructInstanceOp` of a
+`StructGeneratorOp`. What the elaborator evaluates and declares holds a `Ty` or a
+`CtValue` still, until R3728 and R3729.
 The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
@@ -212,7 +216,7 @@ the driver the lowering through the dialects shares, and the module run by
 fragment runs the elaborator's own instances, as upstream's `compileIfNecessary`
 compiles a concrete function for its interpreter: once every member is built
 (`mono::Blocker::Fragment`), `native::elaborate::fragments` clones them into a
-module of the fragment's declarations
+module of the source's traits and clones of the struct instances made so far
 (`mojito_dialect::import::fragment_module`), types each call by its instance,
 runs upstream's interpreter passes over the clones at `-O0` alone
 (`ElaboratorOptions::optimize_interpreter`), and the VM loads them before
@@ -9640,11 +9644,11 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`SIMD$mono$VDType$int32$VSIMDLength$4$`), as upstream's `SIMD[dt, n]` is a
   struct instance whose witness tables name its members: the elaborator
   declares it when a member is first demanded from the type
-  (`Specializer::declare_simd_instance`, display today), and files the `SIMD`
+  (`Specializer::declare_table_instance`, display today), and files the `SIMD`
   member instances it demanded before under its name
   (`Specializer::table_owner`). A string literal of known text has one too
   (`StringLiteral$mono$V$22hi$22`), field-less, declared for every literal type
-  a discovered body holds (`Specializer::declare_string_literal_instance`), so
+  a discovered body holds (`Specializer::declare_table_instance`), so
   each text's member instances fill its own table as upstream's
   `StringLiteral[value]` instance holds them. `mangling::member_table_name` is
   the one mapping from a type to the declaration whose table a backend reads, a
@@ -9913,7 +9917,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   reads an erased parameter fails the instance explicitly
   (`Specializer::erased_layout`, `substitute::removed_parameter_read`). A
   pointer field whose pointee names a removed parameter or erases an argument
-  points to `None` instead (`substitute::substitute_field`), as `LowerLIT`
+  points to `None` instead (`mono::closing::close_field`), as `LowerLIT`
   lowers every pointer field's pointee, so `PtrBox[_REMOVED_ARG]` and
   `List[Box[_REMOVED_ARG]]` lay out their addresses alone. Its destructor is
   the drops' to demand: the elaborator names, at each `mojito.destroy`, the

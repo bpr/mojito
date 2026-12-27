@@ -50,6 +50,9 @@ use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;
+use pliron::irbuild::cloning::{IrMapping, clone_operation};
+use pliron::irbuild::listener::DummyListener;
+use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -58,7 +61,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
 use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::removed_argument_symbol;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
@@ -319,19 +322,16 @@ impl<'a> GeneratorModule<'a> {
         self.legalizer.legalise(name)
     }
 
-    /// Declare `structs` in place of the module's `lit.struct_decl` ops,
-    /// each at the end of its body in order, as upstream's elaborator
-    /// leaves the struct instances a program reaches beside its function
-    /// instances and drops the generators they were made of.
+    /// Place the struct instances `structs`, each unlinked
+    /// ([`StructDeclOp::instantiate`]), in place of the module's
+    /// `lit.struct_decl` ops, at the end of its body in order, as upstream's
+    /// elaborator leaves the struct instances a program reaches beside its
+    /// function instances and drops the generators they were made of.
     ///
     /// # Errors
     ///
-    /// Every refusal of a struct declaration's import.
-    pub fn declare_structs(
-        &mut self,
-        ctx: &mut Context,
-        structs: &[StructDeclaration],
-    ) -> Result<()> {
+    /// An op that names no symbol.
+    pub fn declare_structs(&mut self, ctx: &mut Context, structs: &[StructDeclOp]) -> Result<()> {
         let block = self.module.get_body(ctx, 0);
         let templates: Vec<Ptr<Operation>> = block
             .deref(ctx)
@@ -341,9 +341,8 @@ impl<'a> GeneratorModule<'a> {
         for op in templates {
             Operation::erase(op, ctx);
         }
-        for declaration in structs {
-            let op = import_struct(ctx, &mut self.legalizer, declaration)?;
-            op.get_operation().insert_at_back(block, ctx);
+        for structure in structs {
+            place_struct(ctx, block, &mut self.legalizer, *structure)?;
         }
         self.symbols = Rc::new(KgenModule::of(ctx, self.module)?);
         Ok(())
@@ -439,7 +438,9 @@ impl<'a> GeneratorModule<'a> {
     }
 }
 
-/// A module holding `declarations`' traits and structs alone.
+/// A module holding the declarations of `traits` and a clone of each struct
+/// instance of `structs`, whose member table names the functions `is_member`
+/// answers for alone.
 ///
 /// A compile-time application's fragment clones its members into it, as
 /// upstream's interpreter compiles a concrete function beside the
@@ -449,11 +450,28 @@ impl<'a> GeneratorModule<'a> {
 ///
 /// # Errors
 ///
-/// A declaration that does not import.
-pub fn fragment_module(ctx: &mut Context, declarations: &Declarations) -> Result<ModuleOp> {
+/// A trait that does not import, and a struct that names no symbol.
+pub fn fragment_module(
+    ctx: &mut Context,
+    traits: &[TraitDeclaration],
+    structs: &[StructDeclOp],
+    is_member: impl Fn(&str) -> bool,
+) -> Result<ModuleOp> {
     let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
     let block = module.get_body(ctx, 0);
-    declare_types(ctx, block, &mut Legaliser::default(), declarations)?;
+    let mut legalizer = Legaliser::default();
+    declare_traits(ctx, block, &mut legalizer, traits)?;
+    for structure in structs {
+        let clone = clone_operation(
+            structure.get_operation(),
+            ctx,
+            &mut IRRewriter::<DummyListener>::default(),
+            &mut IrMapping::new(),
+        );
+        let clone = StructDeclOp::from_operation(clone);
+        clone.retain_members(ctx, &is_member);
+        place_struct(ctx, block, &mut legalizer, clone)?;
+    }
     Ok(module)
 }
 
@@ -860,14 +878,41 @@ fn declare_types(
     legalizer: &mut Legaliser,
     declarations: &Declarations,
 ) -> Result<()> {
-    for declaration in &declarations.traits {
-        let op = import_trait(ctx, legalizer, declaration)?;
-        op.get_operation().insert_at_back(block, ctx);
-    }
+    declare_traits(ctx, block, legalizer, &declarations.traits)?;
     for declaration in &declarations.structs {
         let op = import_struct(ctx, legalizer, declaration)?;
         op.get_operation().insert_at_back(block, ctx);
     }
+    Ok(())
+}
+
+/// Declare each of `traits` at the back of `block`.
+fn declare_traits(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    legalizer: &mut Legaliser,
+    traits: &[TraitDeclaration],
+) -> Result<()> {
+    for declaration in traits {
+        let op = import_trait(ctx, legalizer, declaration)?;
+        op.get_operation().insert_at_back(block, ctx);
+    }
+    Ok(())
+}
+
+/// Place the unlinked struct instance `structure` at the back of `block`, its
+/// symbol legalized by `legalizer`.
+fn place_struct(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    legalizer: &mut Legaliser,
+    structure: StructDeclOp,
+) -> Result<()> {
+    let Some(name) = structure.symbol(ctx) else {
+        return input_err_noloc!("a struct instance carries its symbol");
+    };
+    structure.set_symbol_name(ctx, legalizer.legalise(&name));
+    structure.get_operation().insert_at_back(block, ctx);
     Ok(())
 }
 

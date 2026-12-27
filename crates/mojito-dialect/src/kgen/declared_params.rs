@@ -124,10 +124,7 @@ impl<'g> DeclaredParams<'g> {
         ctx: &Context,
         arguments: &[PayloadTyArg],
     ) -> Option<ParameterEvaluator<'c>> {
-        let mut evaluator = ParameterEvaluator::new();
-        for (id, origin) in self.origins(arguments) {
-            evaluator.set_origin_binding(id, origin);
-        }
+        let mut evaluator = self.origin_bindings(arguments);
         let erased = !arguments.iter().any(is_origin);
         if arguments.is_empty() && !self.0.is_empty()
             || erased && self.0.iter().any(DeclaredParam::is_origin)
@@ -157,6 +154,20 @@ impl<'g> DeclaredParams<'g> {
         Some(evaluator)
     }
 
+    /// The bindings an application to `arguments` makes of the list's own
+    /// origins alone.
+    ///
+    /// A type of the declaration is replaced by them before its other parameters
+    /// are bound. An origin inside another argument is not the declaration's, and
+    /// may have the number of one of its own.
+    pub fn origin_bindings<'c>(&self, arguments: &[PayloadTyArg]) -> ParameterEvaluator<'c> {
+        let mut evaluator = ParameterEvaluator::new();
+        for (id, origin) in self.origins(arguments) {
+            evaluator.set_origin_binding(id, origin);
+        }
+        evaluator
+    }
+
     /// The bindings an application of the struct `name` to `arguments` makes for
     /// the types its declaration holds.
     ///
@@ -171,10 +182,7 @@ impl<'g> DeclaredParams<'g> {
         name: &str,
         arguments: &[PayloadTyArg],
     ) -> Application<'c> {
-        let mut evaluator = ParameterEvaluator::new();
-        for (id, origin) in self.origins(arguments) {
-            evaluator.set_origin_binding(id, origin);
-        }
+        let mut evaluator = self.origin_bindings(arguments);
         if arguments.len() == self.0.len() {
             for (param, argument) in self.0.iter().zip(arguments) {
                 if param.is_mutability
@@ -319,7 +327,7 @@ impl<'g> DeclaredParams<'g> {
 
     /// Each origin parameter's number beside the origin `arguments` binds it
     /// to, wherever the origins sit among them.
-    pub fn origins<'a>(
+    pub(crate) fn origins<'a>(
         &'a self,
         arguments: &'a [PayloadTyArg],
     ) -> impl Iterator<Item = (u32, OriginKey)> + 'a {

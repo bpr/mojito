@@ -8,6 +8,7 @@ use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
+use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
@@ -21,8 +22,9 @@ use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
 use mojito_dialect::types::{ExportContext, export_type};
+use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
+use mojito_types::types::{AddressSpaceSlot, OriginKind, TyKind};
 use std::path::Path;
 
 /// A module of function ops and what it declares: a program's generators,
@@ -2271,6 +2273,69 @@ fn an_erased_pointer_field_points_to_none() {
         "the pointer field points to `None`: {:?}",
         declared.fields
     );
+}
+
+/// One instance serves every origin its struct is applied to, and the fields a
+/// teardown reads of a type have the origins that type gives, wherever its
+/// arguments hold them.
+#[test]
+fn a_type_s_fields_have_its_own_origins() {
+    let source = "struct View[mut: Bool, //, T: Copyable & Deinitable, o: Origin[mut=mut]](Copyable):\n\
+         \x20   var p: Pointer[Self.T, Self.o]\n\
+         \x20   def __init__(out self, p: Pointer[Self.T, Self.o]):\n\
+         \x20       self.p = p\n\
+         def main():\n\
+         \x20   var x = 3\n\
+         \x20   print(View(Pointer(to=x)).p[])\n";
+    let Program {
+        mut ctx,
+        module,
+        declarations,
+        ..
+    } = Program::generators(&compiled(source));
+    let generators =
+        GeneratorModule::of_module(&ctx, module, &declarations, None).expect("the module reads");
+    let mut specializer =
+        Specializer::new(&ctx, &generators, None, None).expect("each header reads");
+    let pointer = |origin: u32, pointee: Ty| {
+        Ty::pointer(
+            pointee,
+            Origin::Param(OriginParamId(origin)),
+            &Mutability::Immutable,
+            AddressSpaceSlot::GENERIC,
+        )
+    };
+    // `View[Pointer[Int, inner], outer]`, and the type of its field.
+    let [first, second] = [(3, 7), (7, 3)].map(|(inner, outer)| {
+        let argument = pointer(inner, Ty::int());
+        // `o`, and the MLIR origin declared beside it.
+        let origin = TyArg::Origin(Origin::Param(OriginParamId(outer)), OriginKind::Origin);
+        let arguments = vec![
+            TyArg::value(CtValue::Bool(false)),
+            origin.clone(),
+            TyArg::Ty(argument.clone()),
+            origin,
+        ];
+        let view = Ty::from(TyKind::Struct(
+            SymbolRef::new("View$mono$TPointer$Vfalse$Int"),
+            arguments,
+        ));
+        [view, pointer(outer, argument)].map(|ty| held(&ctx, &ty))
+    });
+    specializer
+        .discover_struct_stack(&mut ctx, "main", vec![(first[0], true)])
+        .map_err(|(error, _)| error)
+        .expect("the instance is declared");
+    for [view, field] in [first, second] {
+        let fields = specializer.declared_fields(&ctx, view).expect("closed");
+        assert_eq!(
+            fields
+                .iter()
+                .map(|ty| ty.disp(&ctx).to_string())
+                .collect::<Vec<_>>(),
+            [field.disp(&ctx).to_string()]
+        );
+    }
 }
 
 #[test]

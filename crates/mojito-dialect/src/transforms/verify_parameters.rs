@@ -1156,10 +1156,7 @@ struct ArgumentTypes<'g> {
 impl<'g> ArgumentTypes<'g> {
     fn new(ctx: &Context, generator: &'g GeneratorType, args: &[PayloadTyArg]) -> Self {
         let declared = DeclaredParams::new(ctx, generator);
-        let mut evaluator = ParameterEvaluator::new();
-        for (id, origin) in declared.origins(args) {
-            evaluator.set_origin_binding(id, origin);
-        }
+        let mut evaluator = declared.origin_bindings(args);
         for (param, argument) in declared.aligned(args) {
             param.bind(ctx, argument, &mut evaluator);
         }

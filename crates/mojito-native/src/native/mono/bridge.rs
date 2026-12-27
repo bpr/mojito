@@ -20,19 +20,6 @@ pub(super) fn substitute_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Resu
     )
 }
 
-/// The struct field's type `ty` at the instance ([`close_field`]).
-pub(super) fn substitute_field(
-    ctx: &Context,
-    ty: &Ty,
-    bindings: &Bindings,
-) -> Result<Ty, MonoError> {
-    exported_type(
-        ctx,
-        close_field(ctx, imported(ctx, ty)?, bindings)?,
-        bindings,
-    )
-}
-
 /// The parameter argument `argument` at the instance ([`close_argument`]).
 pub(super) fn substitute_arg(
     ctx: &Context,

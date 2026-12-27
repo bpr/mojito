@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The elaborator finds the struct instances a body reaches, and the lifecycle
+  members it runs, by the dialects' own type handles (R3727), and makes each
+  instance by cloning the struct's own op, as upstream's elaborator does. Each
+  went through a Rust declaration of the check. A field a value's teardown
+  reaches now has the origins its type gives it, not its struct's own
+  parameters. No program's output changes.
+
 - The elaborator keys an instance by the dialects' own type handles and parameter
   attributes (R3559), as upstream's elaborator does, and asks the module's own
   declarations how a value is passed, copied, and dropped. Each was a Rust value

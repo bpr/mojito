@@ -20,7 +20,7 @@ use mojito_types::types::{
 };
 
 use super::*;
-use crate::import::fragment_module;
+use crate::import::GeneratorModule;
 use crate::type_facts::signature_type;
 use crate::types::import_type;
 
@@ -159,7 +159,9 @@ impl Asked {
             traits,
             ..Declarations::default()
         };
-        let module = fragment_module(&mut ctx, &declarations).expect("declares");
+        let module = GeneratorModule::declaring(&mut ctx, &declarations)
+            .expect("declares")
+            .module();
         let info = TypeDeclInfo::of(&ctx, module).expect("reads");
         Self {
             ctx,

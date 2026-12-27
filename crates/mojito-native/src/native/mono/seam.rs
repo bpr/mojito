@@ -27,6 +27,7 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::call_contract::owned_register;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
@@ -40,11 +41,13 @@ use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_dialect::types::{export_type, import_type};
+use mojito_dialect::types::export_type;
 use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM};
+use mojito_types::types::{
+    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TrivialLifecycle,
+};
 
 /// The context whose types an instance's ops hold, and what exporting one
 /// reads.
@@ -54,7 +57,7 @@ pub(in crate::native) type HeldTypes<'c> = (&'c Context, &'c ExportContext);
 /// naming it, and whether it runs one of a type no walk of its types resolves.
 pub(super) struct LifecycleDemand {
     pub(super) member: &'static str,
-    pub(super) structs: Vec<Ty>,
+    pub(super) structs: Vec<TypeHandle>,
     pub(super) symbolic: bool,
 }
 
@@ -97,9 +100,12 @@ pub(in crate::native) struct FragmentRequest {
     pub(in crate::native) template: String,
     /// Each member instance, in closure order.
     pub(in crate::native) members: Vec<String>,
-    /// The struct, trait, and member function declarations the fragment
-    /// lays its values out and binds its calls by.
-    pub(in crate::native) declarations: Declarations,
+    /// The function declaration of each member, which the fragment binds its
+    /// calls by.
+    pub(in crate::native) functions: Vec<FunctionDeclaration>,
+    /// Every struct instance declared so far, unlinked, which the fragment
+    /// lays its values out by.
+    pub(in crate::native) structs: Vec<StructDeclOp>,
 }
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
@@ -221,9 +227,9 @@ impl<'a> Specializer<'a> {
         self.recorded_fragment = Some(key);
     }
 
-    /// The fragment of `module`'s `kgen.func` ops in `ctx`, declared by
-    /// `declarations`, as the engine loads it for the application of
-    /// `name`, which a use of an instance of `template` applies.
+    /// The fragment of `module`'s `kgen.func` ops in `ctx`, the `functions`
+    /// declared, as the engine loads it for the application of `name`, which a
+    /// use of an instance of `template` applies.
     ///
     /// # Errors
     ///
@@ -233,10 +239,10 @@ impl<'a> Specializer<'a> {
         ctx: &mojito_dialect::pliron::context::Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
         (template, name): (&str, &str),
-        declarations: &Declarations,
+        functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, MonoError> {
         self.vm
-            .load_fragment(ctx, module, declarations)
+            .load_fragment(ctx, module, functions)
             .map_err(|error| {
                 self.error(
                     Some(template),
@@ -317,8 +323,8 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Declare each struct instance the signature of the instance `name` of
-    /// `owner` and `types`, the types its body holds, reach
+    /// Declare each struct instance `types`, the types the signature of the
+    /// instance `name` of `owner` and its body hold, reach
     /// ([`Self::discover_struct_stack`]). A discovery a blocker stopped
     /// resumes where it stopped when it is closed again. The types are
     /// the instance's for the lifecycle members a fragment holding it
@@ -329,24 +335,17 @@ impl<'a> Specializer<'a> {
     /// A struct instance whose layout fails.
     pub(in crate::native) fn discover_instance_structs(
         &mut self,
-        ctx: &Context,
+        ctx: &mut Context,
         owner: &str,
         name: &str,
-        types: &[Ty],
+        types: &[TypeHandle],
     ) -> Result<Closed<()>, MonoError> {
-        self.closing(ctx, |this| {
-            let signature = this.instance_signature(name);
-            let listed: Vec<Ty> = (0..signature.slot_count())
-                .filter_map(|slot| signature.param_ty_with(slot, |_| None))
-                .chain(signature.declaration().map(|_| signature.ret_ty()))
-                .chain(signature.error_ty().cloned())
-                .chain(types.iter().cloned())
-                .collect();
+        self.closing(|this| {
             let work = this
                 .discoveries
                 .remove(name)
-                .unwrap_or_else(|| listed.iter().map(|ty| (ty.clone(), true)).collect());
-            this.instance_types.insert(name.to_string(), listed);
+                .unwrap_or_else(|| types.iter().map(|ty| (*ty, true)).collect());
+            this.instance_types.insert(name.to_string(), types.to_vec());
             this.discover_struct_stack(ctx, owner, work)
                 .map_err(|(error, left)| {
                     // The type the blocker stopped is discovered again.
@@ -374,14 +373,14 @@ impl<'a> Specializer<'a> {
     /// A member's binding failure.
     pub(in crate::native) fn demand_lifecycle_members(
         &mut self,
-        held: HeldTypes<'_>,
+        ctx: &Context,
         owner: &str,
         runs: [&Vec<TypeHandle>; 3],
-        types: &[Ty],
+        types: &[TypeHandle],
     ) -> Result<Closed<()>, MonoError> {
-        self.closing(held.0, |this| {
-            let demands = this.lifecycle_demands(held, runs.map(Clone::clone));
-            this.enqueue_lifecycle_demands(held.0, owner, demands, types.to_vec())
+        self.closing(|this| {
+            let demands = this.lifecycle_demands(ctx, runs.map(Clone::clone));
+            this.enqueue_lifecycle_demands(ctx, owner, demands, types.to_vec())
         })
     }
 
@@ -389,7 +388,7 @@ impl<'a> Specializer<'a> {
     /// moved]` demand.
     fn lifecycle_demands(
         &self,
-        (ctx, params): HeldTypes<'_>,
+        ctx: &Context,
         [torn_down, copied, moved]: [Vec<TypeHandle>; 3],
     ) -> [LifecycleDemand; 3] {
         let destroyed = close_over_fields(ctx, torn_down, self);
@@ -403,16 +402,13 @@ impl<'a> Specializer<'a> {
         ]
         .map(|(member, structs, symbolic)| LifecycleDemand {
             member,
-            structs: structs
-                .into_iter()
-                .filter_map(|ty| export_type(ctx, params, ty).ok())
-                .collect(),
+            structs,
             symbolic,
         })
     }
 
     /// The struct instances declared so far, in declaration order.
-    pub(in crate::native) fn output_structs(&self) -> &[StructDeclaration] {
+    pub(in crate::native) fn output_structs(&self) -> &[StructDeclOp] {
         &self.output_structs
     }
 
@@ -425,13 +421,12 @@ impl<'a> Specializer<'a> {
     /// The member's binding failure.
     pub(in crate::native) fn lifecycle_member(
         &mut self,
-        (ctx, params): HeldTypes<'_>,
+        ctx: &Context,
         owner: &str,
         ty: TypeHandle,
         member: &'static str,
     ) -> Result<Closed<Option<String>>, MonoError> {
-        let ty = export_type(ctx, params, ty).map_err(|error| unread(ctx, &error))?;
-        self.closing(ctx, |this| this.lifecycle_instance(ctx, owner, &ty, member))
+        self.closing(|this| this.lifecycle_instance(ctx, owner, ty, member))
     }
 
     /// Whether copying a value of `ty` runs no code in an instance, so a
@@ -543,7 +538,7 @@ impl<'a> Specializer<'a> {
             Some((template, bindings)) => (template.clone(), bindings.clone()),
             None => (callee.to_string(), self.enclosing.clone()),
         };
-        let closed = self.closing(ctx, |this| {
+        let closed = self.closing(|this| {
             let (target, bindings, arguments) = this.answering(ctx, owner, |this| {
                 this.infer_call(
                     ctx,
@@ -586,7 +581,7 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
         iteration: &Bindings,
     ) -> Result<Option<DirectBinding>, MonoError> {
-        let named = self.closing(ctx, |this| {
+        let named = self.closing(|this| {
             let mut target = SymbolRef::new(callee);
             let reduced = this.region_reference(ctx, owner, &mut target, true, iteration)?;
             Ok(reduced.map(|reduced| (target.to_string(), reduced)))
@@ -627,7 +622,7 @@ impl<'a> Specializer<'a> {
         callee: &str,
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
-        let applied = self.closing(ctx, |this| {
+        let applied = self.closing(|this| {
             let mut instantiated = export_ty_args(ctx, &this.exports, &facts.instantiated)
                 .map_err(|error| MonoError {
                     kind: MonoErrorKind::Unsupported,
@@ -677,7 +672,7 @@ impl<'a> Specializer<'a> {
         ty: Option<&Ty>,
         iteration: &Bindings,
     ) -> Result<Closed<NamedValue<Const>>, MonoError> {
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             let mut named = k.clone();
             if let Const::Function(target) = &mut named {
                 this.region_reference(ctx, owner, target, false, iteration)?;
@@ -723,7 +718,7 @@ impl<'a> Specializer<'a> {
         callee: &FuncSymbolRef,
         iteration: &Bindings,
     ) -> Result<Closed<NamedValue<FuncSymbolRef>>, MonoError> {
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             let mut named = callee.clone();
             this.region_reference(ctx, owner, &mut named.symbol, false, iteration)?;
             this.name_nested_callee(ctx, owner, &mut named)?;
@@ -752,7 +747,7 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<Closed<KnownCallee>, MonoError> {
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             this.bind_known_callee(
                 ctx,
                 owner,
@@ -794,7 +789,7 @@ impl<'a> Specializer<'a> {
         let Some(receiver) = facts.receiver.clone() else {
             return Ok(Closed::Value(None));
         };
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             let mut param_args = facts.param_args.clone();
             this.resolve_method_call(
                 ctx,
@@ -851,7 +846,7 @@ impl<'a> Specializer<'a> {
             Closed::Value(ty) => export_type(held.0, held.1, ty).ok(),
         };
         let bindings = self.instance_bindings(bindings);
-        self.closing(held.0, |this| {
+        self.closing(|this| {
             this.answer_conformance_subjects(held.0, template, value, &bindings)?;
             this.judge_param_rebinds(held.0, template, value, &bindings)?;
             let value = this.applied(held.0, template, value, &bindings)?;
@@ -874,7 +869,7 @@ impl<'a> Specializer<'a> {
         name: &str,
     ) -> Result<Closed<FunctionDeclaration>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             this.function_instance_declaration(ctx, template, declaration.clone(), &bindings, name)
         })
     }
@@ -894,7 +889,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<Closed<Const>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             let mut closed = constant.clone();
             this.close_property(ctx, template, &mut closed, &bindings)?;
             Ok(closed)
@@ -1114,13 +1109,13 @@ impl<'a> Specializer<'a> {
     /// A destructor's binding failure.
     pub(in crate::native) fn storage_destruction(
         &mut self,
-        held: HeldTypes<'_>,
+        ctx: &Context,
         owner: &str,
         element: TypeHandle,
     ) -> Result<Closed<Option<Destruction>>, MonoError> {
-        self.closing(held.0, |this| {
-            let mut parts = InstanceParts::new(this, held, owner);
-            let destruction = destruction(held.0, element, &mut parts);
+        self.closing(|this| {
+            let mut parts = InstanceParts::new(this, ctx, owner);
+            let destruction = destruction(ctx, element, &mut parts);
             parts.finish(destruction)
         })
     }
@@ -1135,13 +1130,13 @@ impl<'a> Specializer<'a> {
     /// A copy constructor's binding failure.
     pub(in crate::native) fn payload_constructors(
         &mut self,
-        held: HeldTypes<'_>,
+        ctx: &Context,
         owner: &str,
         ty: TypeHandle,
     ) -> Result<Closed<Option<Vec<Option<SymbolRef>>>>, MonoError> {
-        self.closing(held.0, |this| {
-            let mut parts = InstanceParts::new(this, held, owner);
-            let constructors = payload_constructors(held.0, ty, &mut parts);
+        self.closing(|this| {
+            let mut parts = InstanceParts::new(this, ctx, owner);
+            let constructors = payload_constructors(ctx, ty, &mut parts);
             parts.finish(constructors)
         })
     }
@@ -1172,7 +1167,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let holds = self.closing(ctx, |this| {
+        let holds = self.closing(|this| {
             if this.decide_comptime_test(ctx, template, cond, &bindings)? {
                 return Ok(None);
             }
@@ -1212,7 +1207,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             for (arm, cond) in conds.iter().enumerate() {
                 if this.decide_comptime_test(ctx, template, cond, &bindings)? {
                     return Ok(Some(arm));
@@ -1245,9 +1240,8 @@ impl<'a> Specializer<'a> {
     ) -> Result<Closed<Vec<CtValue>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         let spent = self.unroll_spent;
-        let iterators = self.closing(ctx, |this| {
-            this.trip_elements(ctx, template, binder, source, &bindings)
-        })?;
+        let iterators =
+            self.closing(|this| this.trip_elements(ctx, template, binder, source, &bindings))?;
         if matches!(iterators, Closed::Blocked(_)) {
             self.fuel += self.unroll_spent - spent;
             self.unroll_spent = spent;
@@ -1285,9 +1279,7 @@ impl<'a> Specializer<'a> {
         iteration: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let iteration = self.instance_bindings(iteration);
-        self.closing(ctx, |this| {
-            this.answer_element(ctx, template, element, &iteration)
-        })
+        self.closing(|this| this.answer_element(ctx, template, element, &iteration))
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
@@ -1416,7 +1408,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
         close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
-        self.closing_answering(ctx, Some((template, bindings)), close)
+        self.closing_answering(Some((ctx, template, bindings)), close)
     }
 
     /// `value`, a function value naming `symbols`, with the instances among
@@ -1447,18 +1439,16 @@ impl<'a> Specializer<'a> {
     /// `close`'s failure.
     fn closing<T>(
         &mut self,
-        ctx: &Context,
         close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
-        self.closing_answering(ctx, None, close)
+        self.closing_answering(None, close)
     }
 
     /// [`Self::substituting`] when `answer` names the template and the
     /// bindings to demand what is left under, [`Self::closing`] otherwise.
     fn closing_answering<T>(
         &mut self,
-        ctx: &Context,
-        answer: Option<(&str, &Bindings)>,
+        answer: Option<(&Context, &str, &Bindings)>,
         mut close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
         let outer_pending = std::mem::take(&mut *self.applications.pending.borrow_mut());
@@ -1469,7 +1459,7 @@ impl<'a> Specializer<'a> {
             if let Some(blocker) = self.blocked.take() {
                 break Ok(Closed::Blocked(blocker));
             }
-            let Some((template, bindings)) = answer else {
+            let Some((ctx, template, bindings)) = answer else {
                 break closed.map(Closed::Value);
             };
             let answered = self.answer_pending(ctx, template, bindings);
@@ -1540,7 +1530,7 @@ impl Specializer<'_> {
         };
         // A call's compile-time arguments are closed past the body's
         // substitution, as `answer_param_constants` closes them.
-        self.closing(ctx, |this| {
+        self.closing(|this| {
             let mut param_args = facts.param_args.clone();
             for argument in &mut param_args {
                 if let Some(expr) = &argument.expr {
@@ -1668,16 +1658,30 @@ fn unconstructed_error(witness: &GetWitness) -> MonoError {
 }
 
 impl StructTable for Specializer<'_> {
-    fn declared_fields(&self, ctx: &Context, name: &str) -> Option<Vec<TypeHandle>> {
-        let fields = self.output_struct(name)?.fields.iter();
-        fields
-            .map(|(_, field)| import_type(ctx, field).ok())
+    /// The struct's own fields closed at the arguments of `ty`, its origins
+    /// first ([`DeclaredParams::origin_bindings`]). The instance's op does not
+    /// answer: one serves every origin its arguments name, and it holds those of
+    /// the type it was discovered from.
+    fn declared_fields(&self, ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+        let applied = declared_struct(ctx, ty)?;
+        self.output_struct(&applied.symbol)?;
+        let bindings = self.struct_bindings(ctx, &applied.symbol, ty).ok()??;
+        let template = self.struct_catalog.op(nominal_template(&applied.symbol))?;
+        let generator = template.generator(ctx)?;
+        let origins = DeclaredParams::new(ctx, &generator).origin_bindings(&applied.args);
+        template
+            .fields(ctx)
+            .into_iter()
+            .map(|(_, field)| {
+                let field = origins.rebound_type(ctx, field).ok()?;
+                close_field(ctx, field, &bindings).ok()
+            })
             .collect()
     }
 
-    fn records_member(&self, _: &Context, name: &str, member: &str) -> bool {
+    fn records_member(&self, ctx: &Context, name: &str, member: &str) -> bool {
         self.output_struct(name)
-            .is_some_and(|declaration| declaration.member(member).is_some())
+            .is_some_and(|instance| instance.member(ctx, member).is_some())
     }
 }
 
@@ -1686,20 +1690,16 @@ impl StructTable for Specializer<'_> {
 /// error a demand raised kept.
 struct InstanceParts<'s, 'a> {
     specializer: &'s mut Specializer<'a>,
-    held: HeldTypes<'s>,
+    ctx: &'s Context,
     owner: &'s str,
     error: Option<MonoError>,
 }
 
 impl<'s, 'a> InstanceParts<'s, 'a> {
-    const fn new(
-        specializer: &'s mut Specializer<'a>,
-        held: HeldTypes<'s>,
-        owner: &'s str,
-    ) -> Self {
+    const fn new(specializer: &'s mut Specializer<'a>, ctx: &'s Context, owner: &'s str) -> Self {
         Self {
             specializer,
-            held,
+            ctx,
             owner,
             error: None,
         }
@@ -1720,9 +1720,8 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
 
     /// The one `member` instance of `ty`, demanded.
     fn member(&mut self, ty: TypeHandle, member: &str) -> Option<SymbolRef> {
-        let ty = export_type(self.held.0, self.held.1, ty).ok()?;
         self.specializer
-            .lifecycle_instance(self.held.0, self.owner, &ty, member)
+            .lifecycle_instance(self.ctx, self.owner, ty, member)
             .unwrap_or_else(|error| {
                 self.error.get_or_insert(error);
                 None
@@ -1733,14 +1732,8 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
 
 impl DropParts for InstanceParts<'_, '_> {
     fn trivially_deinitable(&mut self, ty: TypeHandle) -> bool {
-        declared_struct(self.held.0, ty)
-            .and_then(|applied| self.specializer.output_struct(&applied.symbol))
-            .is_some_and(|declaration| {
-                declaration.conformances.iter().any(|row| {
-                    row.trait_name == "IsTriviallyDeinitable"
-                        && row.conditions == [GenericConstraint::Bool(true)]
-                })
-            })
+        self.specializer
+            .is_declared_trivial(self.ctx, ty, TrivialLifecycle::Deinitable)
     }
 
     fn destructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {
@@ -1748,20 +1741,18 @@ impl DropParts for InstanceParts<'_, '_> {
     }
 
     fn fields(&mut self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
-        let ctx = self.held.0;
-        self.specializer
-            .declared_fields(ctx, &declared_struct(ctx, ty)?.symbol)
+        self.specializer.declared_fields(self.ctx, ty)
     }
 
     fn passes_in_register(&mut self, ty: TypeHandle) -> bool {
-        let passes = self.specializer.register_passable(self.held.0, ty);
+        let passes = self.specializer.register_passable(self.ctx, ty);
         self.answered(passes)
     }
 }
 
 impl CopyParts for InstanceParts<'_, '_> {
     fn copy_runs_no_code(&mut self, ty: TypeHandle) -> bool {
-        let ctx = self.held.0;
+        let ctx = self.ctx;
         let copies = self.specializer.struct_catalog.info();
         let copies = copies.copy_runs_no_code(ctx, ty);
         self.answered(copies.map_err(|error| unread(ctx, &error)))

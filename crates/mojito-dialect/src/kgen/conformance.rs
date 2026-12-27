@@ -97,6 +97,16 @@ impl ConformanceOp {
             .cloned()
     }
 
+    /// Make the table the decided answer `conditions` alone, its witnesses
+    /// dropped, as a struct instance holds one.
+    pub(crate) fn decide(self, ctx: &mut Context, conditions: ConditionsAttr) {
+        for witness in self.witnesses(ctx) {
+            Operation::erase(witness.get_operation(), ctx);
+        }
+        let attributes = &mut self.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_CONSTRAINT.clone(), conditions);
+    }
+
     /// The table's witnesses, in order.
     pub fn witnesses(&self, ctx: &Context) -> Vec<WitnessOp> {
         let block = self.get_body(ctx, 0);

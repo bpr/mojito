@@ -10,8 +10,7 @@
 
 use bridge::{
     closed_expr, ct_bindings, eval_ct, eval_reached_ct, exported_constant, exported_type,
-    is_symbolic, substitute_arg, substitute_declaration, substitute_field, substitute_func_ref,
-    substitute_ty,
+    is_symbolic, substitute_arg, substitute_declaration, substitute_func_ref, substitute_ty,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use closing::*;
@@ -46,6 +45,7 @@ use mojito_dialect::kgen::param::value::{
     PayloadValue, elaborated_argument, elaborated_constant, import_value,
 };
 use mojito_dialect::kgen::param::{ParamAttr, ParamKey, export_param, import_param};
+use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
@@ -439,7 +439,7 @@ pub(in crate::native) struct Specializer<'a> {
     /// The types each instance the elaborator built holds, its signature's
     /// first, by its name: where a fragment finds the lifecycle members
     /// its values run.
-    instance_types: HashMap<String, Vec<Ty>>,
+    instance_types: HashMap<String, Vec<TypeHandle>>,
     /// The applications the instances' types and parameter arguments carry
     /// ([`Bindings::applications`]).
     applications: Rc<Applications>,
@@ -451,13 +451,16 @@ pub(in crate::native) struct Specializer<'a> {
     vm: Backend,
     /// The struct types [`Specializer::discover_struct_stack`] has walked: a
     /// type met again in a later body has nothing left to discover.
-    discovered_types: HashSet<Ty>,
+    discovered_types: HashSet<TypeHandle>,
     output_function_decls: Vec<FunctionDeclaration>,
     /// Each output function declaration's position in
     /// `output_function_decls`, by name, until the finished program sorts
     /// them.
     output_decl_positions: HashMap<String, usize>,
-    output_structs: Vec<StructDeclaration>,
+    /// The op of each struct instance, in the order they were discovered: the
+    /// struct's own cloned and closed, unlinked until the module is rebuilt
+    /// (`GeneratorModule::declare_structs`).
+    output_structs: Vec<StructDeclOp>,
     /// Each output struct's position in `output_structs`, by name.
     output_struct_positions: HashMap<String, usize>,
     /// The member instances demanded of a struct not yet declared, by its
@@ -507,7 +510,7 @@ pub(in crate::native) struct Specializer<'a> {
 
 /// The work a struct discovery has left: each type beside whether a value
 /// of it is held, the last first ([`Specializer::discover_struct_stack`]).
-type DiscoveryWork = Vec<(Ty, bool)>;
+type DiscoveryWork = Vec<(TypeHandle, bool)>;
 
 /// The most instances one elaboration demands. It is the elaborator's only
 /// bound — there is no instantiation-depth limit, as upstream — and it stops

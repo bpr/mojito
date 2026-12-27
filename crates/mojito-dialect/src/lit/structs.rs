@@ -48,11 +48,15 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::identifier::Legaliser;
+use pliron::irbuild::cloning::{IrMapping, clone_operation};
+use pliron::irbuild::listener::DummyListener;
+use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 use pliron::{input_err, input_err_noloc, verify_err};
 
 use mojito_checked::checked::StructConformance;
@@ -74,7 +78,7 @@ use crate::kgen::param::{
 };
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
-use crate::kgen::pog::{ConstraintKey, export_constraint, import_constraint};
+use crate::kgen::pog::{ConstraintKey, ConstraintPayload, export_constraint, import_constraint};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
     ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
@@ -405,6 +409,126 @@ impl StructDeclOp {
             .attributes
             .get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION)
             .is_some_and(|convention| convention.0 == TypeConvention::RegisterPassable)
+    }
+
+    /// The instance `name` of this declaration, its fields of the closed types
+    /// `fields`, as upstream's elaborator makes a `StructInstanceOp` of a
+    /// `StructGeneratorOp` and clones its body (`Elaborator.cpp:1979`).
+    ///
+    /// The clone declares no parameter, no associated member, no witness, and an
+    /// empty member table. `holds` decides each conformance's conditions, any of
+    /// which suffices: one it decides holds under a true condition or under none,
+    /// and a synthesized answer it does not decide is left out. A declared trait
+    /// it does not decide is left out too.
+    ///
+    /// The op is unlinked, and keeps this one's `sym_name`, which whoever places
+    /// it legalizes ([`SymbolOpInterface::set_symbol_name`]).
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not carry its slots, which its verifier refuses.
+    pub fn instantiate(
+        self,
+        ctx: &mut Context,
+        name: &str,
+        fields: &[TypeHandle],
+        holds: &dyn Fn(&Context, &[ConstraintKey]) -> Option<bool>,
+    ) -> Result<Self> {
+        let decided = |ctx: &Context, conditions: &[ConstraintKey]| {
+            let held = holds(ctx, conditions)?;
+            Some(
+                held.then(|| Uniqued::new(ctx, ConstraintPayload::Bool(true)))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (traits, declared): (Vec<String>, Vec<Conditions>) = self
+            .declared_conformances(ctx)
+            .into_iter()
+            .filter_map(|(trait_name, conditions)| {
+                let conditions = decided(ctx, &conditions)?;
+                Some((trait_name, Conditions { conditions }))
+            })
+            .unzip();
+        let params = import_generator(ctx, &[], NoneType::get(ctx).into())?;
+        let canonical = TraitType::get(ctx, traits).into();
+        let extra = StructDeclAttr {
+            declared,
+            members: Vec::new(),
+            parameterized_associated_types: Vec::new(),
+            parameterized_associated_values: Vec::new(),
+            ..struct_decl(&self.get_operation().deref(ctx), name)?.clone()
+        };
+        let instance = Self::from_operation(clone_operation(
+            self.get_operation(),
+            ctx,
+            &mut IRRewriter::<DummyListener>::default(),
+            &mut IrMapping::new(),
+        ));
+        {
+            let attributes = &mut instance.get_operation().deref_mut(ctx).attributes;
+            let symbol = StringAttr::new(name.to_string());
+            attributes.set(ATTR_KEY_MOJITO_SYMBOL.clone(), symbol);
+            attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(params));
+            attributes.set(ATTR_KEY_CANONICAL_TRAIT.clone(), TypeAttr::new(canonical));
+            attributes.set(ATTR_KEY_MOJITO_STRUCT_DECL.clone(), extra);
+        }
+        let mut fields = fields.iter();
+        let body: Vec<Ptr<Operation>> = instance.body(ctx).deref(ctx).iter(ctx).collect();
+        for inner in body {
+            if let Some(conformance) = Operation::get_op::<ConformanceOp>(inner, ctx) {
+                let conditions = conformance
+                    .conditions(ctx)
+                    .and_then(|ConditionsAttr(conditions)| decided(ctx, &conditions));
+                if let Some(conditions) = conditions {
+                    conformance.decide(ctx, ConditionsAttr(conditions));
+                } else {
+                    Operation::erase(inner, ctx);
+                }
+            } else if Operation::is_op::<StructFieldOp>(inner, ctx) {
+                if let Some(ty) = fields.next() {
+                    let attributes = &mut inner.deref_mut(ctx).attributes;
+                    attributes.set(ATTR_KEY_TYPE.clone(), TypeAttr::new(*ty));
+                }
+            } else {
+                Operation::erase(inner, ctx);
+            }
+        }
+        Ok(instance)
+    }
+
+    /// Record `symbol` under the key `member` in the struct's member table,
+    /// kept sorted by key, then symbol; an entry already there stays.
+    pub fn record_member(&self, ctx: &Context, member: &str, symbol: &str) {
+        self.edit_members(ctx, |members| {
+            if let Err(position) = members.binary_search_by(|entry| {
+                (entry.member.as_str(), entry.symbol.as_str()).cmp(&(member, symbol))
+            }) {
+                members.insert(
+                    position,
+                    PayloadMember {
+                        member: member.to_string(),
+                        symbol: symbol.to_string(),
+                    },
+                );
+            }
+        });
+    }
+
+    /// Drop each entry of the struct's member table whose symbol `keeps` does
+    /// not answer for.
+    pub fn retain_members(&self, ctx: &Context, keeps: impl Fn(&str) -> bool) {
+        self.edit_members(ctx, |members| members.retain(|entry| keeps(&entry.symbol)));
+    }
+
+    fn edit_members(self, ctx: &Context, edit: impl FnOnce(&mut Vec<PayloadMember>)) {
+        let mut operation = self.get_operation().deref_mut(ctx);
+        if let Some(extra) = operation
+            .attributes
+            .get_mut::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+        {
+            edit(&mut extra.members);
+        }
     }
 
     /// The type the struct's `lit.alias_decl` `name` declares.

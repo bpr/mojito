@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_bindings::entry_parameter_bindings_of;
 use mojito_dialect::call_contract::CalleeSignature;
@@ -131,9 +132,9 @@ impl super::VmBackend {
 
     /// Load the `kgen.func` ops of `module` in `ctx`, the members of a
     /// compile-time application's fragment as the elaborator built them,
-    /// whose struct, trait, and function declarations are `declarations`,
-    /// as upstream's interpreter compiles a concrete function before it runs
-    /// it (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the
+    /// each declared by one of `functions` and laid out by the struct and trait
+    /// declarations the module holds, as upstream's interpreter compiles a
+    /// concrete function before it runs it (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the
     /// pin's parameter-context placeholder.
     ///
     /// # Errors
@@ -143,23 +144,27 @@ impl super::VmBackend {
         &self,
         ctx: &Context,
         module: ModuleOp,
-        declarations: &Declarations,
+        functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, RuntimeError> {
         let target = self.native_target()?;
-        let structs = mojito_ir::struct_field_index(declarations);
+        let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
+        let types = export_type_declarations(ctx, &ExportContext::default(), module)
+            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
+        let declarations = Declarations { functions, ..types };
+        let structs = mojito_ir::struct_field_index(&declarations);
         let program = LoadedProgram::load_module(
             ctx,
             module,
-            declarations,
+            &declarations,
             LayoutCx {
                 target: &target,
                 structs: &structs,
             },
             SourceLocations::Placeholder,
         )
-        .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))?;
+        .map_err(unreadable)?;
         Ok(ConcreteProgram::loaded_from(
-            declarations,
+            &declarations,
             LoadedFragment::new(program, structs),
         ))
     }

@@ -229,12 +229,11 @@ impl StructInstance<'_> {
         use mojito_dialect::mojito::PayloadAssociatedParameter as Parameter;
         let op = self.op?;
         let (params, template) = op.associated_member(ctx, name, args.len())?;
-        let mut origins = ParameterEvaluator::new();
-        if let Some(generator) = op.generator(ctx) {
-            for (id, origin) in DeclaredParams::new(ctx, &generator).origins(arguments) {
-                origins.set_origin_binding(id, origin);
-            }
-        }
+        let mut origins = op
+            .generator(ctx)
+            .map_or_else(ParameterEvaluator::new, |generator| {
+                DeclaredParams::new(ctx, &generator).origin_bindings(arguments)
+            });
         let mut bindings = self.bindings.clone();
         for (param, argument) in params.iter().zip(args) {
             match (param, argument) {

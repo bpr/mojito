@@ -89,7 +89,10 @@ impl Instantiation<'_, '_, '_, '_> {
             });
         }
         let _span = mojito_common::timing::span("compile_bytecode");
-        let module = match fragment_module(self.ctx, &request.declarations) {
+        let traits = &self.shared.generators.declarations().traits;
+        let names: HashSet<&str> = request.members.iter().map(String::as_str).collect();
+        let is_member = |symbol: &str| names.contains(symbol);
+        let module = match fragment_module(self.ctx, traits, &request.structs, is_member) {
             Ok(module) => module,
             Err(error) => {
                 return Ok(Some((
@@ -109,7 +112,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     self.ctx,
                     module,
                     (&request.template, &request.application),
-                    &request.declarations,
+                    request.functions,
                 )
                 .map(|fragment| {
                     self.specializer.record_fragment(request.key, fragment);

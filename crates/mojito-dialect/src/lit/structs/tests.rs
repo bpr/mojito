@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use pliron::builtin::ops::ModuleOp;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
+use mojito_types::types::{GenericConstraint, Ty};
+
 use super::*;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
@@ -49,6 +51,71 @@ fn a_declaration_crosses_with_every_field() {
             "`{}`",
             declaration.name
         );
+    }
+}
+
+/// The instance of a struct is the op its closed declaration crosses into: its
+/// fields closed, its parameters and its members gone, and each conformance
+/// decided, or left out where it is not.
+#[test]
+fn an_instance_is_the_op_of_its_closed_declaration() {
+    let (mut ctx, _module, structs) = declared();
+    let template = structs[0];
+    let params = ExportContext::default();
+    let whole = export_struct(&ctx, &params, template).unwrap();
+    assert!(!whole.param_decls.is_empty() && !whole.members.is_empty());
+    assert!(!whole.associated_types.is_empty() && !whole.witness_tables.is_empty());
+    let closed = import_type(&ctx, &Ty::int()).unwrap();
+    let fields = vec![closed; whole.fields.len()];
+    for verdict in [Some(true), Some(false), None] {
+        let decided = |rows: &[StructConformance]| -> Vec<StructConformance> {
+            rows.iter()
+                .filter_map(|row| {
+                    let holds = verdict?;
+                    Some(StructConformance {
+                        trait_name: row.trait_name.clone(),
+                        conditions: holds
+                            .then_some(GenericConstraint::Bool(true))
+                            .into_iter()
+                            .collect(),
+                    })
+                })
+                .collect()
+        };
+        let mut declaration = StructDeclaration {
+            name: "S$mono$TInt".to_string(),
+            fields: whole
+                .fields
+                .iter()
+                .map(|(name, _)| (name.clone(), Ty::int()))
+                .collect(),
+            param_decls: Vec::new(),
+            conformances: decided(&whole.conformances),
+            declared: decided(&whole.declared),
+            associated_types: Vec::new(),
+            parameterized_associated_types: Vec::new(),
+            associated_values: Vec::new(),
+            parameterized_associated_values: Vec::new(),
+            members: Vec::new(),
+            witness_tables: Vec::new(),
+            ..whole.clone()
+        };
+        let made = template
+            .instantiate(&mut ctx, &declaration.name, &fields, &|_, _| verdict)
+            .unwrap();
+        for (member, symbol) in [("b", "S.b"), ("a", "S.a$2"), ("a", "S.a$1"), ("b", "S.b")] {
+            declaration.record_member(member, symbol);
+            made.record_member(&ctx, member, symbol);
+        }
+        let name = Legaliser::default().legalise(&declaration.name);
+        made.set_symbol_name(&mut ctx, name);
+        let expected = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
+        assert_eq!(
+            operation_hash(&ctx, made.get_operation(), &IGNORE_LOC_NAMES),
+            operation_hash(&ctx, expected.get_operation(), &IGNORE_LOC_NAMES)
+        );
+        made.retain_members(&ctx, |symbol| symbol == "S.a$1");
+        assert_eq!(made.members(&ctx), [("a".to_string(), "S.a$1".to_string())]);
     }
 }
 

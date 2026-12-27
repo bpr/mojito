@@ -204,6 +204,35 @@ impl StructCatalog {
         }
     }
 
+    /// Join to `index` the struct instance `name` of the closed `fields`, unless
+    /// a non-generic source struct already answers its name.
+    ///
+    /// A layout is computed over a [`Ty`] (R3561), so this exports each field
+    /// with its expressions into `exports`.
+    ///
+    /// # Errors
+    ///
+    /// A field that does not export.
+    pub(super) fn index_layout(
+        &self,
+        ctx: &Context,
+        exports: &ExportContext,
+        index: &RefCell<StructFieldIndex>,
+        (name, fields): (&str, &[TypeHandle]),
+    ) -> mojito_dialect::pliron::result::Result<()> {
+        let shadowed = self
+            .declaration(name)
+            .is_some_and(|source| source.argument_binders().next().is_none());
+        if !shadowed {
+            let fields = fields
+                .iter()
+                .map(|field| export_type(ctx, exports, *field))
+                .collect::<Result<_, _>>()?;
+            index.borrow_mut().insert(name.to_string(), fields);
+        }
+        Ok(())
+    }
+
     /// `arguments`, an instance of the struct `name`, with each origin's
     /// `mut=` argument closed: a known `Bool` stays, and any other slot is
     /// what `close` answers from the slot and the origin argument it

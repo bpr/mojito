@@ -10,18 +10,24 @@ use super::seam::LifecycleDemand;
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadNode;
-use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal};
+use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal, known, vector};
+use mojito_dialect::kgen::parameter_evaluator::parameter_references;
+use mojito_dialect::kgen::pog::ConstraintPayload;
+use mojito_dialect::kgen::types::SimdType;
+use mojito_dialect::kgen::utils::{is_elaborated_parametric, nested_types};
+use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::type_decl_info::is_string_literal;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mangling::{instance_symbol, member_table_name};
 use mojito_dialect::pop::memory::holds_reference;
-use mojito_dialect::type_facts::signature_type;
+use mojito_dialect::type_facts::{erases_an_argument, signature_type};
 use mojito_dialect::types::isa;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
+use mojito_types::types::{TrivialLifecycle, TyKind, trivial_predicate_spelling};
 use mojito_vm::runtime::RuntimeError;
 use std::collections::BTreeMap;
 
@@ -477,7 +483,7 @@ impl<'a> Specializer<'a> {
         };
         if let Some(&index) = self.instance_index.get(&key) {
             let name = self.instances[index].1.clone();
-            self.record_struct_member(member.as_ref(), &name);
+            self.record_struct_member(ctx, member.as_ref(), &name);
             self.note_reference(&name);
             return Ok(name);
         }
@@ -539,7 +545,7 @@ impl<'a> Specializer<'a> {
                 && known.template == key.template
                 && known.reduced == key.reduced
         }) {
-            self.record_struct_member(member.as_ref(), &name);
+            self.record_struct_member(ctx, member.as_ref(), &name);
             self.note_reference(&name);
             return Ok(name);
         }
@@ -571,7 +577,7 @@ impl<'a> Specializer<'a> {
         self.states.push(InstanceState::Pending);
         self.references.push(Vec::new());
         self.queue.push_back((key, bindings));
-        self.record_struct_member(member.as_ref(), &name);
+        self.record_struct_member(ctx, member.as_ref(), &name);
         self.note_reference(&name);
         Ok(name)
     }
@@ -673,12 +679,17 @@ impl<'a> Specializer<'a> {
     /// declared, as upstream's struct nests the member instances it owns:
     /// a full instance, never the generator a call names without its
     /// unused arguments.
-    fn record_struct_member(&mut self, member: Option<&(String, String)>, instance: &str) {
+    fn record_struct_member(
+        &mut self,
+        ctx: &Context,
+        member: Option<&(String, String)>,
+        instance: &str,
+    ) {
         let Some((name, key)) = member else {
             return;
         };
         if let Some(&position) = self.output_struct_positions.get(name) {
-            self.output_structs[position].record_member(key, instance);
+            self.output_structs[position].record_member(ctx, key, instance);
             return;
         }
         let pending = self.pending_struct_members.entry(name.clone()).or_default();
@@ -705,7 +716,11 @@ impl<'a> Specializer<'a> {
     /// the closure stays queued for the outer drain, so a failure there is
     /// not this demand's. A path into an instance being built is a cycle in
     /// the parameter domain.
-    fn materialize_closure(&mut self, roots: &[usize]) -> Result<Vec<usize>, MonoError> {
+    fn materialize_closure(
+        &mut self,
+        ctx: &Context,
+        roots: &[usize],
+    ) -> Result<Vec<usize>, MonoError> {
         // Each member beside whether a call reaches it, rather than only a
         // value of its struct.
         let mut pending: Vec<_> = roots.iter().rev().map(|&root| (root, true)).collect();
@@ -774,7 +789,7 @@ impl<'a> Specializer<'a> {
             }
             if self.states[index] == InstanceState::Completed {
                 closure.push(index);
-                let lifecycle = self.lifecycle_references(index, &mut structs);
+                let lifecycle = self.lifecycle_references(ctx, index, &mut structs);
                 pending.extend(lifecycle.into_iter().map(|member| (member, false)));
             }
             pending.extend(
@@ -793,36 +808,30 @@ impl<'a> Specializer<'a> {
     /// `index` names in its types, fields of fields included, that no
     /// earlier member named (`structs`): those the elaborator listed of the
     /// instance it built.
-    fn lifecycle_references(&self, index: usize, structs: &mut HashSet<String>) -> Vec<usize> {
+    fn lifecycle_references(
+        &self,
+        ctx: &Context,
+        index: usize,
+        structs: &mut HashSet<String>,
+    ) -> Vec<usize> {
         let instance = &self.instances[index].1;
-        let mut types: Vec<Ty> = self
+        let mut types = self
             .instance_types
             .get(instance)
             .cloned()
             .unwrap_or_default();
         let mut references = Vec::new();
         while let Some(ty) = types.pop() {
-            collect_nested_types(&ty, &mut types);
-            let Some((name, _)) = ty.kind().as_non_simd_struct() else {
+            types.extend(nested_types(ctx, ty));
+            let Some(applied) = declared_struct(ctx, ty) else {
                 continue;
             };
+            let name = applied.symbol.as_str();
             if !structs.insert(name.to_string()) {
                 continue;
             }
-            if let Some(&declared) = self.output_struct_positions.get(name.as_str()) {
-                types.extend(
-                    self.output_structs[declared]
-                        .fields
-                        .iter()
-                        .map(|(_, ty)| ty.clone()),
-                );
-            }
-            references.extend(
-                self.lifecycle_instances
-                    .get(name.as_str())
-                    .into_iter()
-                    .flatten(),
-            );
+            types.extend(self.declared_fields(ctx, ty).into_iter().flatten());
+            references.extend(self.lifecycle_instances.get(name).into_iter().flatten());
         }
         references
     }
@@ -1495,7 +1504,7 @@ impl<'a> Specializer<'a> {
             // The elaborator loads the fragment from its own instances, as
             // upstream's interpreter compiles the concrete functions the
             // elaborator built.
-            let closure = self.fragment_closure(template, &name, &function_values)?;
+            let closure = self.fragment_closure(ctx, template, &name, &function_values)?;
             let request = seam::FragmentRequest {
                 key: fragment_key,
                 application: name.clone(),
@@ -1504,7 +1513,8 @@ impl<'a> Specializer<'a> {
                     .iter()
                     .map(|&member| self.instances[member].1.clone())
                     .collect(),
-                declarations: self.fragment_declarations(&closure),
+                functions: self.fragment_functions(&closure),
+                structs: self.output_structs.clone(),
             };
             return Err(self.block_on(&name, seam::Blocker::Fragment(Box::new(request))));
         };
@@ -1680,6 +1690,7 @@ impl<'a> Specializer<'a> {
     /// domain.
     fn fragment_closure(
         &mut self,
+        ctx: &Context,
         template: &str,
         name: &str,
         function_values: &[String],
@@ -1723,7 +1734,7 @@ impl<'a> Specializer<'a> {
                             .filter_map(|value| self.instance_names.get(value).copied()),
                     )
                     .collect();
-                let closure = self.materialize_closure(&roots);
+                let closure = self.materialize_closure(ctx, &roots);
                 self.demand_stack.pop();
                 self.restore_frame(frame);
                 closure.map_err(|mut error| {
@@ -1734,38 +1745,17 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// The declarations of the fragment whose members are at `closure`:
-    /// every struct instance, its member table cut to the members, each
-    /// member's function declaration, and the source's traits.
-    fn fragment_declarations(&self, closure: &[usize]) -> Declarations {
+    /// The function declaration of each member of the fragment at `closure`.
+    fn fragment_functions(&self, closure: &[usize]) -> Vec<FunctionDeclaration> {
         let names: HashSet<&str> = closure
             .iter()
             .map(|&member| self.instances[member].1.as_str())
             .collect();
-        Declarations {
-            // A member table names only the instances the fragment
-            // holds.
-            structs: self
-                .output_structs
-                .iter()
-                .map(|declaration| {
-                    let mut declaration = declaration.clone();
-                    declaration
-                        .members
-                        .retain(|entry| names.contains(entry.symbol.as_str()));
-                    declaration
-                })
-                .collect(),
-            functions: self
-                .output_function_decls
-                .iter()
-                .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
-                .cloned()
-                .collect(),
-            traits: self.source.traits.clone(),
-            imported: None,
-            collectors: mojito_checked::declarations::CollectorParams::default(),
-        }
+        self.output_function_decls
+            .iter()
+            .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
+            .cloned()
+            .collect()
     }
 
     /// `query`'s answer for the concrete `ty` under the `!kgen.target`
@@ -1825,34 +1815,39 @@ impl<'a> Specializer<'a> {
         }))
     }
 
-    /// Add `declaration` to the output structs and, unless a non-generic
-    /// source struct already answers its name, to the layout field index.
-    fn declare_output_struct(&mut self, mut declaration: StructDeclaration) {
-        for (member, instance) in self
+    /// Declare the instance `name` of the struct `template` under `bindings`,
+    /// its fields closed to `fields`: the template's op cloned and closed
+    /// ([`StructDeclOp::instantiate`]), holding the member instances already
+    /// filed under its name, and its fields joined to the layout index.
+    fn declare_output_struct(
+        &mut self,
+        ctx: &mut Context,
+        template: StructDeclOp,
+        name: &str,
+        fields: &[(String, TypeHandle)],
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        let types: Vec<TypeHandle> = fields.iter().map(|(_, ty)| *ty).collect();
+        let instance = template
+            .instantiate(ctx, name, &types, &|ctx, conditions| {
+                self.conditions_hold(ctx, conditions, bindings)
+            })
+            .map_err(|error| unread(ctx, &error))?;
+        self.struct_catalog
+            .index_layout(ctx, &self.exports, &self.layout_structs, (name, &types))
+            .map_err(|error| unread(ctx, &error))?;
+        for (member, symbol) in self
             .pending_struct_members
-            .remove(&declaration.name)
+            .remove(name)
             .into_iter()
             .flatten()
         {
-            declaration.record_member(&member, &instance);
-        }
-        let shadowed = self
-            .structs
-            .get(declaration.name.as_str())
-            .is_some_and(|source| source.argument_binders().next().is_none());
-        if !shadowed {
-            self.layout_structs.borrow_mut().insert(
-                declaration.name.clone(),
-                declaration
-                    .fields
-                    .iter()
-                    .map(|(_, ty)| ty.clone())
-                    .collect(),
-            );
+            instance.record_member(ctx, &member, &symbol);
         }
         self.output_struct_positions
-            .insert(declaration.name.clone(), self.output_structs.len());
-        self.output_structs.push(declaration);
+            .insert(name.to_string(), self.output_structs.len());
+        self.output_structs.push(instance);
+        Ok(())
     }
 
     pub(super) fn take_frame(&mut self) -> FunctionFrame {
@@ -2812,29 +2807,19 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The signature of the output instance `name`, read from the
-    /// declaration recorded for it ([`Self::declare_instance`]).
-    pub(super) fn instance_signature(&self, name: &str) -> Signature<'_> {
-        Signature::of(
-            self.output_decl_positions
-                .get(name)
-                .map(|&position| &self.output_function_decls[position]),
-        )
-    }
-
     /// Declare each struct instance the work `types` holds reaches, each
     /// type beside whether a value of it is held, the last first. A failure
     /// answers the work left beside it, the failing type on top, for a
     /// retry a blocker forced (the seam's `closing`) to resume from.
     pub(super) fn discover_struct_stack(
         &mut self,
-        ctx: &Context,
+        ctx: &mut Context,
         owner: &str,
         mut types: DiscoveryWork,
     ) -> Result<(), (MonoError, DiscoveryWork)> {
         while let Some((ty, held)) = types.pop() {
             let depth = types.len();
-            if let Err(error) = self.discover_struct_type(ctx, owner, &ty, held, &mut types) {
+            if let Err(error) = self.discover_struct_type(ctx, owner, ty, held, &mut types) {
                 types.truncate(depth);
                 types.push((ty, held));
                 return Err((error, types));
@@ -2847,32 +2832,35 @@ impl<'a> Specializer<'a> {
     /// `held`, pushing the types it reaches onto `types`.
     fn discover_struct_type(
         &mut self,
-        ctx: &Context,
+        ctx: &mut Context,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
         held: bool,
-        types: &mut Vec<(Ty, bool)>,
+        types: &mut DiscoveryWork,
     ) -> Result<(), MonoError> {
-        if ty.kind().is_non_simd_struct() && !self.discovered_types.insert(ty.clone()) {
+        let name = declared_struct(ctx, ty).map(|applied| applied.symbol.clone());
+        if name.is_some() && !self.discovered_types.insert(ty) {
             return Ok(());
         }
-        let mut nested = Vec::new();
-        collect_nested_types(ty, &mut nested);
-        let opaque = ty.is_non_simd_struct();
-        types.extend(nested.into_iter().map(|nested| (nested, held && !opaque)));
-        if ty.kind().known_simd().is_some() {
-            self.declare_simd_instance(ctx, owner, ty)?;
+        let holds_nested = held && name.is_none();
+        types.extend(
+            nested_types(ctx, ty)
+                .into_iter()
+                .map(|nested| (nested, holds_nested)),
+        );
+        if is_string_literal(ctx, ty)
+            || vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
+        {
+            self.declare_table_instance(ctx, owner, ty)?;
         }
-        if ty.is_string_literal() {
-            self.declare_string_literal_instance(ctx, owner, ty)?;
-        }
-        let Some((name, _)) = ty.kind().as_non_simd_struct() else {
-            return Ok(());
-        };
-        let template_name = name.split("$mono").next().unwrap_or(name).to_string();
-        let Some(template) = self.structs.get(template_name.as_str()) else {
+        let Some(name) = name else {
             return Ok(());
         };
+        let template_name = nominal_template(&name);
+        let Some(template) = self.struct_catalog.op(template_name) else {
+            return Ok(());
+        };
+        let declared = template.fields(ctx);
         // A static method being run at compile time may be what a field
         // type of its own struct applies (`SIMD[dt, Self.width()]`): the
         // struct is declared by the body that uses it, once the method
@@ -2881,7 +2869,9 @@ impl<'a> Specializer<'a> {
         // struct's parameters is named off the template. An `__init__`
         // being run constructs the struct, which is declared for it, and
         // a method taking `self` reads a value of it, which is laid out.
-        if template.fields.iter().any(|(_, ty)| is_symbolic(ctx, ty))
+        if declared
+            .iter()
+            .any(|(_, ty)| is_elaborated_parametric(ctx, *ty))
             && self.demand_stack.iter().any(|demanded| {
                 !mojito_symbol::symbol::is_initializer_symbol(demanded)
                     && !self.takes_receiver(demanded)
@@ -2889,7 +2879,7 @@ impl<'a> Specializer<'a> {
                         .is_some_and(|(instance, _)| instance == name || instance == template_name)
             })
         {
-            self.discovered_types.remove(ty);
+            self.discovered_types.remove(&ty);
             return Ok(());
         }
         let Some(bindings) = self.struct_bindings(ctx, owner, ty)? else {
@@ -2897,32 +2887,33 @@ impl<'a> Specializer<'a> {
         };
         // A field type may apply a function to the struct's parameters
         // (`SIMD[dt, h(Self.n)]`): the application is demanded as a
-        // body's is, and the fields are substituted again.
+        // body's is, and the fields are closed again.
         let fields = loop {
             self.applications.pending.borrow_mut().clear();
-            let fields = template
-                .fields
+            let fields = declared
                 .iter()
-                .map(|(field, ty)| Ok((field.clone(), substitute_field(ctx, ty, &bindings)?)))
+                .map(|(field, ty)| Ok((field.clone(), close_field(ctx, *ty, &bindings)?)))
                 .collect::<Result<Vec<_>, MonoError>>();
             if !self.answer_pending(ctx, owner, &bindings)? {
-                break self.erased_layout(ctx, owner, template, &bindings, fields);
+                break self.erased_layout(
+                    ctx,
+                    owner,
+                    (template_name, &declared),
+                    &bindings,
+                    fields,
+                );
             }
         };
         // An erased instance no value holds needs no layout, as upstream
         // lays out no pointee; one a value reaches later lays out then.
         let fields = match fields {
             Err(_) if !held => {
-                self.discovered_types.remove(ty);
+                self.discovered_types.remove(&ty);
                 return Ok(());
             }
             fields => fields?,
         };
-        if let Some(existing) = self
-            .output_struct_positions
-            .get(name.as_str())
-            .map(|&position| &self.output_structs[position])
-        {
+        if let Some(existing) = self.output_struct(&name) {
             // Output declarations dedupe by name, but a checker-concrete
             // generic application keeps its template name — two distinct
             // instantiations would silently share whichever declaration
@@ -2934,186 +2925,120 @@ impl<'a> Specializer<'a> {
             // instance. Renaming concrete applications to instance
             // symbols is the Collections slice's canonicalization
             // prerequisite.
-            let handles = |fields: &[(String, Ty)]| {
-                fields
-                    .iter()
-                    .map(|(name, ty)| Ok((name.clone(), imported(ctx, ty)?)))
-                    .collect::<Result<Vec<_>, MonoError>>()
-            };
-            if !fields_equivalent(ctx, &handles(&existing.fields)?, &handles(&fields)?) {
+            let existing = existing.fields(ctx);
+            if !fields_equivalent(ctx, &existing, &fields) {
                 return Err(self.error(
                     Some(owner),
                     format!(
                         "struct instance `{name}` has conflicting field \
-                         substitutions (instance identity collision): {:?} versus {fields:?}",
-                        existing.fields
+                         substitutions (instance identity collision): {} versus {}",
+                        spelled_fields(ctx, &existing),
+                        spelled_fields(ctx, &fields)
                     ),
                 ));
             }
             return Ok(());
         }
-        types.extend(fields.iter().map(|(_, ty)| (ty.clone(), true)));
-        let declaration = self.instance_declaration(ctx, template, name, fields, &bindings);
-        self.declare_output_struct(declaration);
-        Ok(())
+        types.extend(fields.iter().map(|(_, ty)| (*ty, true)));
+        self.declare_output_struct(ctx, template, &name, &fields, &bindings)
     }
 
-    /// Declare the `SIMD` instance the closed `SIMD` type `ty` names
-    /// ([`member_table_name`]), unless it is
-    /// declared: upstream's `SIMD[dt, n]` is a struct instance whose
-    /// fields and witness tables a backend reads from a value's type. It is
-    /// declared for every closed `SIMD` a discovered body holds, and for a
-    /// member demanded from a type no body holds; the member instances
-    /// already filed under its name join its table then.
-    pub(super) fn declare_simd_instance(
+    /// Declare the instance the closed `SIMD` type or the literal type of
+    /// known text `ty` names ([`member_table_name`]), unless it is declared:
+    /// upstream's `SIMD[dt, n]` and `StringLiteral[value]` are struct
+    /// instances, whose fields and witness tables a backend reads from a
+    /// value's type. The member instances already filed under its name join
+    /// its table then, each text's its own.
+    fn declare_table_instance(
         &mut self,
-        ctx: &Context,
+        ctx: &mut Context,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<(), MonoError> {
-        let Some(name) = member_table_name(ctx, imported(ctx, ty)?) else {
+        let Some(name) = member_table_name(ctx, ty) else {
             return Ok(());
         };
         if self.output_struct_positions.contains_key(name.as_str()) {
             return Ok(());
         }
-        let (Some(template), Some((_, arguments)), Some((dtype, width))) = (
-            self.structs.get(LangItem::Simd.linked()),
-            mojito_types::types::nominal_parts(ty),
-            ty.kind().known_simd(),
-        ) else {
+        let Some((symbol, arguments)) = dyn_cast::<StructType>(ctx, ty)
+            .map(|applied| (applied.symbol.clone(), applied.args.clone()))
+        else {
+            return Ok(());
+        };
+        let (Some(declaration), Some(template)) =
+            (self.structs.get(&symbol), self.struct_catalog.op(&symbol))
+        else {
             return Ok(());
         };
         let mut bindings = self.base_bindings();
-        let arguments = imported_args(ctx, &arguments)?;
-        bind_application(ctx, template, &arguments, &mut bindings).map_err(|e| {
+        bind_application(ctx, declaration, &arguments, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
-                format!("monomorphizing struct `{}`: {e}", template.name),
+                format!("monomorphizing struct `{symbol}`: {e}"),
             )
         })?;
-        // The storage is upstream's `!pop.simd<width, dtype>`, which
+        // A `SIMD`'s storage is upstream's `!pop.simd<width, dtype>`, which
         // `Self._mlir_type` denotes.
+        let storage = vector(ctx, ty)
+            .map(|SimdType { width, dtype }| SimdType::get(ctx, width, dtype).into());
         let fields = template
-            .fields
-            .iter()
-            .map(|(field, field_ty)| {
-                let substituted = substitute_field(ctx, field_ty, &bindings)
-                    .ok()
-                    .filter(|substituted| !is_symbolic(ctx, substituted))
-                    .unwrap_or_else(|| mojito_types::types::kgen_simd_ty(dtype, width));
-                (field.clone(), substituted)
-            })
-            .collect();
-        let declaration = self.instance_declaration(ctx, template, &name, fields, &bindings);
-        self.declare_output_struct(declaration);
-        Ok(())
-    }
-
-    /// Declare the `StringLiteral` instance the literal type `ty` of known
-    /// text names ([`member_table_name`]), unless it
-    /// is declared: upstream's `StringLiteral[value]` is a struct instance,
-    /// field-less, whose witness tables a backend reads from a value's
-    /// type, so each text's member instances join its own table.
-    fn declare_string_literal_instance(
-        &mut self,
-        ctx: &Context,
-        owner: &str,
-        ty: &Ty,
-    ) -> Result<(), MonoError> {
-        let Some(name) = member_table_name(ctx, imported(ctx, ty)?) else {
-            return Ok(());
-        };
-        if self.output_struct_positions.contains_key(name.as_str()) {
-            return Ok(());
-        }
-        let (Some(template), Some((_, arguments))) = (
-            self.structs.get(LangItem::StringLiteral.linked()),
-            mojito_types::types::nominal_parts(ty),
-        ) else {
-            return Ok(());
-        };
-        let mut bindings = self.base_bindings();
-        let arguments = imported_args(ctx, &arguments)?;
-        bind_application(ctx, template, &arguments, &mut bindings).map_err(|e| {
-            self.error(
-                Some(owner),
-                format!("monomorphizing struct `{}`: {e}", template.name),
-            )
-        })?;
-        let fields = template
-            .fields
-            .iter()
-            .map(|(field, field_ty)| {
-                Ok((field.clone(), substitute_field(ctx, field_ty, &bindings)?))
+            .fields(ctx)
+            .into_iter()
+            .map(|(field, ty)| {
+                let closed = close_field(ctx, ty, &bindings);
+                let closed = match storage {
+                    Some(storage) => closed
+                        .ok()
+                        .filter(|closed| !is_elaborated_parametric(ctx, *closed))
+                        .unwrap_or(storage),
+                    None => closed?,
+                };
+                Ok((field, closed))
             })
             .collect::<Result<Vec<_>, MonoError>>()?;
-        let declaration = self.instance_declaration(ctx, template, &name, fields, &bindings);
-        self.declare_output_struct(declaration);
-        Ok(())
+        self.declare_output_struct(ctx, template, &name, &fields, &bindings)
     }
 
-    /// The concrete declaration `name` of the struct instance `template`
-    /// under `bindings` lays out as `fields`: the template's, with its
-    /// parameters, associated members, and tables cleared and its
-    /// conformances decided under `bindings`.
-    fn instance_declaration(
-        &self,
-        ctx: &Context,
-        template: &StructDeclaration,
-        name: &str,
-        fields: Vec<(String, Ty)>,
-        bindings: &Bindings,
-    ) -> StructDeclaration {
-        let mut declaration = template.clone();
-        declaration.fields = fields;
-        declaration.name = name.to_string();
-        declaration.param_decls.clear();
-        declaration.associated_types.clear();
-        declaration.parameterized_associated_types.clear();
-        declaration.associated_values.clear();
-        declaration.parameterized_associated_values.clear();
-        declaration.members.clear();
-        declaration.witness_tables.clear();
-        declaration.conformances =
-            self.instance_conformances(ctx, &template.conformances, bindings);
-        declaration.declared = self.instance_conformances(ctx, &template.declared, bindings);
-        declaration
-    }
-
-    /// The substituted `fields` of a struct instance under `bindings`. An
-    /// erased instance (`Box[_REMOVED_ARG]`) lays out only where no field
-    /// reads an erased argument; one that does fails explicitly, since the
-    /// instance taking it removed a parameter its layout needs.
+    /// The `fields` of an instance of the struct `template` under `bindings`,
+    /// closed from the `declared` ones. An erased instance
+    /// (`Box[_REMOVED_ARG]`) lays out only where no field reads an erased
+    /// argument; one that does fails explicitly, since the instance taking it
+    /// removed a parameter its layout needs.
     fn erased_layout(
         &self,
         ctx: &Context,
         owner: &str,
-        template: &StructDeclaration,
+        (template, declared): (&str, &[(String, TypeHandle)]),
         bindings: &Bindings,
-        fields: Result<Vec<(String, Ty)>, MonoError>,
-    ) -> Result<Vec<(String, Ty)>, MonoError> {
+        fields: Result<Vec<(String, TypeHandle)>, MonoError>,
+    ) -> Result<Vec<(String, TypeHandle)>, MonoError> {
         if bindings.removed.is_empty() {
             return fields;
         }
-        if fields
-            .as_ref()
-            .is_ok_and(|fields| !fields.iter().any(|(_, ty)| is_symbolic(ctx, ty)))
-        {
+        if fields.as_ref().is_ok_and(|fields| {
+            !fields
+                .iter()
+                .any(|(_, ty)| is_elaborated_parametric(ctx, *ty))
+        }) {
             return fields;
         }
-        let read = bindings.removed.iter().find(|binder| {
-            template
-                .fields
-                .iter()
-                .any(|(_, ty)| mojito_types::types::names_binder(ty, binder))
-        });
-        match read {
+        let named: HashSet<ParamRef> = declared
+            .iter()
+            .filter_map(|(_, ty)| parameter_references(ctx, &PayloadTyArg::Ty(*ty)).ok())
+            .flatten()
+            .filter_map(|binder| binder.reference().ok())
+            .collect();
+        match bindings
+            .removed
+            .iter()
+            .find(|binder| named.contains(binder))
+        {
             Some(binder) => Err(self.error(
                 Some(owner),
                 format!(
-                    "`{}` lays out parameter `{}`, which `{owner}` removed",
-                    template.name, binder.name
+                    "`{template}` lays out parameter `{}`, which `{owner}` removed",
+                    binder.name
                 ),
             )),
             None => fields,
@@ -3130,13 +3055,13 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         demands: [LifecycleDemand; 3],
-        mut types: Vec<Ty>,
+        mut types: Vec<TypeHandle>,
     ) -> Result<(), MonoError> {
         let mut named = Vec::new();
         if demands.iter().any(|demand| demand.symbolic) {
             while let Some(ty) = types.pop() {
-                collect_nested_types(&ty, &mut types);
-                if ty.kind().is_non_simd_struct() {
+                types.extend(nested_types(ctx, ty));
+                if declared_struct(ctx, ty).is_some() {
                     named.push(ty);
                 }
             }
@@ -3148,26 +3073,26 @@ impl<'a> Specializer<'a> {
                 symbolic,
             } = demand;
             if symbolic {
-                structs.extend(named.iter().cloned());
+                structs.extend(&named);
             }
             let mut seen = HashSet::new();
             for ty in structs {
-                if !seen.insert(ty.clone()) {
+                if !seen.insert(ty) {
                     continue;
                 }
-                let Some((name, _)) = ty.kind().as_non_simd_struct() else {
+                let Some(applied) = declared_struct(ctx, ty) else {
                     continue;
                 };
-                let template_name = name.split("$mono").next().unwrap_or(name).to_string();
-                let Some(bindings) = self.struct_bindings(ctx, owner, &ty)? else {
+                let template = nominal_template(&applied.symbol);
+                let Some(bindings) = self.struct_bindings(ctx, owner, ty)? else {
                     continue;
                 };
                 if method != "__deinit__"
-                    && self.keeps_an_erased_parameter(&template_name, &ty, &bindings, method)
+                    && self.keeps_an_erased_parameter(ctx, &applied, &bindings, method)
                 {
                     continue;
                 }
-                self.enqueue_struct_members(ctx, &template_name, &bindings, method)?;
+                self.enqueue_struct_members(ctx, template, &bindings, method)?;
             }
         }
         Ok(())
@@ -3197,21 +3122,33 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         ty: TypeHandle,
     ) -> mojito_dialect::pliron::result::Result<bool> {
-        let declared = declared_struct(ctx, ty)
-            .and_then(|applied| self.output_struct(&applied.symbol))
-            .is_some_and(|declaration| {
-                declaration.conformances.iter().any(|row| {
-                    row.trait_name == "IsTriviallyCopyable"
-                        && row.conditions == [GenericConstraint::Bool(true)]
-                })
-            });
-        Ok(declared || self.struct_catalog.info().copy_runs_no_code(ctx, ty)?)
+        Ok(
+            self.is_declared_trivial(ctx, ty, TrivialLifecycle::Copyable)
+                || self.struct_catalog.info().copy_runs_no_code(ctx, ty)?,
+        )
     }
 
-    /// The declaration of the struct instance `name`, when one is declared.
-    pub(super) fn output_struct(&self, name: &str) -> Option<&StructDeclaration> {
+    /// Whether the declared struct instance `ty` names answers the predicate of
+    /// `lifecycle` (`IsTriviallyCopyable`) yes.
+    pub(super) fn is_declared_trivial(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        lifecycle: TrivialLifecycle,
+    ) -> bool {
+        declared_struct(ctx, ty)
+            .and_then(|applied| self.output_struct(&applied.symbol))
+            .and_then(|instance| instance.conformance(ctx, trivial_predicate_spelling(lifecycle)))
+            .is_some_and(|conditions| {
+                matches!(conditions.as_slice(), [condition]
+                    if *condition.get(ctx) == ConstraintPayload::Bool(true))
+            })
+    }
+
+    /// The op of the struct instance `name`, when one is declared.
+    pub(super) fn output_struct(&self, name: &str) -> Option<StructDeclOp> {
         let position = *self.output_struct_positions.get(name)?;
-        Some(&self.output_structs[position])
+        Some(self.output_structs[position])
     }
 
     /// The one `member` instance of the struct instance `ty`, `None` when it
@@ -3222,17 +3159,18 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
         member: &str,
     ) -> Result<Option<String>, MonoError> {
-        let Some((name, _)) = ty.kind().as_non_simd_struct() else {
+        let Some(applied) = declared_struct(ctx, ty) else {
             return Ok(None);
         };
         let Some(bindings) = self.struct_bindings(ctx, owner, ty)? else {
             return Ok(None);
         };
-        let template = nominal_template(name);
-        if member != "__deinit__" && self.keeps_an_erased_parameter(template, ty, &bindings, member)
+        let template = nominal_template(&applied.symbol);
+        if member != "__deinit__"
+            && self.keeps_an_erased_parameter(ctx, &applied, &bindings, member)
         {
             return Ok(None);
         }
@@ -3244,35 +3182,30 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// Whether an overload of `{template_name}.{method}` keeps a parameter
-    /// of its struct that the instance `ty`, bound by `bindings`, erased or
-    /// binds to a type erasing an argument.
+    /// Whether an overload of `method` of the struct instance `applied` keeps
+    /// a parameter of its struct that the instance, bound by `bindings`, erased
+    /// or binds to a type erasing an argument.
     fn keeps_an_erased_parameter(
         &self,
-        template_name: &str,
-        ty: &Ty,
+        ctx: &Context,
+        applied: &StructType,
         bindings: &Bindings,
         method: &str,
     ) -> bool {
+        let template_name = nominal_template(&applied.symbol);
         let Some(template) = self.structs.get(template_name) else {
             return false;
         };
-        let arguments = match ty.kind() {
-            struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => {
-                arguments.as_slice()
-            }
-            _ => &[],
-        };
         let erased: Vec<&mojito_types::param_expr::ParamId> =
-            ParamDecl::aligned_pairs(&template.param_decls, arguments)
+            ParamDecl::aligned_pairs(&template.param_decls, &applied.args)
                 .filter(|(decl, argument)| {
                     !decl.is_origin()
                         && (bindings
                             .removed
                             .iter()
                             .any(|binder| binder.id == *decl.id())
-                            || matches!(argument, TyArg::Ty(argument)
-                                if mojito_types::types::erases_an_argument(argument)))
+                            || matches!(argument, PayloadTyArg::Ty(argument)
+                                if erases_an_argument(ctx, *argument)))
                 })
                 .map(|(decl, _)| decl.id())
                 .collect();
@@ -3289,16 +3222,17 @@ impl<'a> Specializer<'a> {
 
     /// The bindings of the struct instance `ty`, `None` when it names no
     /// struct template or applies too few of its parameters.
-    fn struct_bindings(
+    pub(super) fn struct_bindings(
         &self,
         ctx: &Context,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Option<Bindings>, MonoError> {
-        let Some((name, arguments)) = ty.kind().as_non_simd_struct() else {
+        let Some(applied) = declared_struct(ctx, ty) else {
             return Ok(None);
         };
-        let template_name = name.split("$mono").next().unwrap_or(name);
+        let (name, arguments) = (applied.symbol.as_str(), &applied.args);
+        let template_name = nominal_template(name);
         let Some(template) = self.structs.get(template_name) else {
             return Ok(None);
         };
@@ -3310,15 +3244,14 @@ impl<'a> Specializer<'a> {
             return Ok(None);
         }
         let mut bindings = self.base_bindings();
-        let applied = imported_args(ctx, arguments)?;
-        bind_application(ctx, template, &applied, &mut bindings).map_err(|e| {
+        bind_application(ctx, template, arguments, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing struct `{template_name}`: {e}"),
             )
         })?;
         if name != template_name {
-            bindings.self_instance = Some((template_name.to_string(), imported(ctx, ty)?));
+            bindings.self_instance = Some((template_name.to_string(), ty));
         }
         Ok(Some(bindings))
     }
@@ -3639,34 +3572,10 @@ fn instance_struct(ctx: &Context, ty: TypeHandle) -> Option<String> {
         .filter(|name| *name != LangItem::Simd.linked())
 }
 
-/// Add each type directly within `ty` to `output`: a struct's type arguments,
-/// an aggregate's elements, or a pointee.
-fn collect_nested_types(ty: &Ty, output: &mut Vec<Ty>) {
-    match ty.kind() {
-        struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {
-            output.extend(args.iter().filter_map(|a| {
-                if let TyArg::Ty(t) = a {
-                    Some(t.clone())
-                } else {
-                    None
-                }
-            }));
-        }
-        TyKind::Tuple(v)
-        | TyKind::RuntimePack(v)
-        | TyKind::Variant(v)
-        | TyKind::Overload(v)
-        | TyKind::LitRefPack { elements: v, .. } => {
-            output.extend(v.iter().cloned());
-        }
-        TyKind::ComptimeList(v)
-        | TyKind::ParamList(v)
-        | TyKind::VariadicPack(v)
-        | TyKind::PopArray { element: v, .. }
-        | TyKind::KgenPointer { element: v, .. }
-        | TyKind::Ref(mojito_types::origin::RefTy { referent: v, .. }) => {
-            output.push((*v).clone());
-        }
-        _ => {}
-    }
+/// The names and types of `fields`, as a diagnostic spells them.
+fn spelled_fields(ctx: &Context, fields: &[(String, TypeHandle)]) -> String {
+    let spelled = fields
+        .iter()
+        .map(|(name, ty)| format!("{name}: {}", source(ctx, *ty)));
+    format!("({})", spelled.collect::<Vec<_>>().join(", "))
 }

@@ -1272,7 +1272,7 @@ package's checked syntax.
 | W6.20 | R3557 (landed 2026-12-27) | The elaborator matches and infers parameters over `Ty`. Landed over type handles and parameter attributes: an instance's solutions (`Bindings`) are those, a call's facts (`CallFacts`, `CallReceiver`) hold them, and `equiv`, `unify`, `infer`, and `indirect` bind and compare them. `ParamDecl::aligned_pairs` pairs a declared list with either form's arguments (`types::ApplicationArgument`). Its substitution still read a `Ty`, until W6.21. | The four files name no `TyKind`. What was measured is below. | W6.12, W6.19 |
 | W6.21 | R3558 (landed 2026-12-27) | The elaborator substitutes an instance's parameters over `Ty`. Landed as calls of the one `ParameterEvaluator`: `mono/evaluator.rs` is the instance's `ParameterEvaluationContext`, upstream's `IREvaluatorContext`, which answers a reflection and a compile-time member from the `lit.struct_decl` op; `mono/closing.rs` closes a type by it and erases what the bindings leave open; and `mono/{availability, symbolic}.rs` ask over handles. `mono/bridge.rs` holds the adapters a declaration or a key still needs (R3559). | `substitute.rs` is deleted and the other two name no `TyKind`. What was measured is below. | W6.8c, W6.20 |
 | W6.22 | R3559 (landed 2026-12-27) | An instance is keyed by its parameters as Rust values. Landed as a key of parameter attributes, which names the instance too, and the elaborator asks the source module's `TypeDeclInfo` how a value is passed, copied, dropped, and translated. Its other uses of a Rust value are three slices of their own, W6.22a to W6.22c. | `InstanceKey` holds `PayloadTyArg`s, `mono/{method_call,instances}.rs` name no `Ty`, and `call_contract::owned_register` has no copy. What was measured is below. | W6.13, W6.21 |
-| W6.22a | R3727 | A struct instance is discovered and torn down as a `Ty`. | Discovery and teardown name no `Ty`, and no destroyed field's type names a parameter of its struct. | W6.22 |
+| W6.22a | R3727 (landed 2026-12-27) | A struct instance is discovered and torn down as a `Ty`. Landed as worklists of type handles, and as an instance made the way upstream's elaborator makes a `StructInstanceOp`: the struct's own `lit.struct_decl` cloned and closed (`StructDeclOp::instantiate`), where a Rust declaration was built and then imported. A fragment's module clones those ops, and the VM reads its structs from them. The one export left is the layout index's (R3561). What was measured is below. | Discovery and teardown name no `Ty`, and no destroyed field's type names a parameter of its struct. | W6.22 |
 | W6.22b | R3728 | The elaborator evaluates a compile-time value as a `CtValue`. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`. | W6.22a |
 | W6.22c | R3729 | The elaborator reads a declaration as the check's. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
 | W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
@@ -1934,6 +1934,31 @@ package's checked syntax.
     105.
   - `mojito run` takes 240 ms for `hello_world` and 1.75 s for
     `writable_trait_library` in a release build, warm, as before.
+- What R3727 (W6.22a) found, on 2026-12-27:
+  - The entry blamed `InstanceParts::fields` for a destroyed field whose type
+    names a parameter of its struct. No fixture reaches it. The walks that do are
+    `lifecycle_rules::{close_over_fields, relocated_types}`, which asked a
+    struct's fields by its name, so nothing could apply the type's arguments.
+    They ask by the type now.
+  - An instance's own op cannot answer them. One instance serves every origin, so
+    its fields name the template's origin parameter, and hold the origins of
+    whichever type it was discovered from: `Span[Pointer[Int, o]]` had another
+    body's `o`. The cause is that `lower-lit` leaves origins where upstream's
+    erases them (R3731).
+  - A teardown reads the struct's declaration instead, closed at the arguments of
+    the type. The struct's own origins are replaced first
+    (`DeclaredParams::origin_bindings`), since an origin inside an argument may
+    have the number of one of them.
+  - A pass before the elaborator still gets the fields as declared. It asks which
+    structs a generic body may reach.
+  - Of 334 fixtures' 244,584 fields a teardown or a fragment reads, none names an
+    origin parameter that its type does not. Read from the instance's op, 58,478
+    did, in 324 fixtures.
+  - The elaborated module is the same for the 2,296 fixtures that reach the
+    elaborator, but for the numbers Pliron gives its blocks, and so is what
+    `mojito run` prints.
+  - `mojito run` takes 1.75 s for `writable_trait_library` in a release build,
+    warm, as before, though the VM now reads a fragment's structs from its module.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has
