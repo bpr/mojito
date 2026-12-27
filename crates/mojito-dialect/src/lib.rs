@@ -55,6 +55,8 @@
 //! [`aggregate_parts`]), and what inlining, instantiating, and folding a call
 //! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
+//! [`display`] is what a type or an attribute reads as in source, and
+//! [`mangling`] the symbols one names.
 //! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
 //! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]), read a
 //! struct's fields and deaths ([`struct_reads`], [`destructor_rules`],
@@ -80,6 +82,7 @@ pub mod construction;
 pub mod consumes;
 pub mod destructor_rules;
 pub mod dialect_legality;
+pub mod display;
 pub mod effects;
 pub mod export;
 pub mod fold;
@@ -133,6 +136,7 @@ pub use rewriter::{
 
 pub mod attr_type_replacer;
 mod attr_type_walker;
+pub mod mangling;
 mod rewriter;
 mod spelled;
 

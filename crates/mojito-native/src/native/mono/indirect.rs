@@ -10,6 +10,8 @@
 //! first where upstream never makes it indirect (R3327).
 
 use mojito_ast::ast::ArgConvention;
+use mojito_dialect::mangling::contract_target;
+use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_types::types::TyKind;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -46,16 +48,16 @@ pub(in crate::native) struct KeptIndirect {
 /// of origins alone is cleared, and a callable contract's dispatch symbol
 /// names the instance's concrete parameter types.
 pub(in crate::native) fn kept_indirect_call(
+    ctx: &Context,
     contract: &[ParamDecl],
     resolved: Option<&str>,
-    callee: Option<&Ty>,
+    callee: TypeHandle,
 ) -> KeptIndirect {
     KeptIndirect {
         clears_contract: contract.iter().all(ParamDecl::is_origin),
         resolved: resolved
             .filter(|target| target.starts_with("__trait_dispatch."))
-            .zip(callee)
-            .and_then(|(_, callee)| mojito_symbol::symbol::callable_contract_target(callee)),
+            .and_then(|_| contract_target(ctx, callee)),
     }
 }
 
@@ -77,6 +79,7 @@ impl Specializer<'_> {
     /// A receiver `receiver` cannot type, or a binding that fails.
     pub(in crate::native) fn bind_known_callee(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callable: &str,
         contract: &[ParamDecl],
@@ -113,6 +116,7 @@ impl Specializer<'_> {
             .transpose()?
             .flatten();
         let (template, bindings, arguments) = self.infer_call(
+            ctx,
             owner,
             &target,
             receiver.as_ref(),
@@ -122,7 +126,7 @@ impl Specializer<'_> {
             None,
         )?;
         let reduced = bindings.reduced;
-        let instance = self.enqueue(&template, bindings, arguments)?;
+        let instance = self.enqueue(ctx, &template, bindings, arguments)?;
         Ok(KnownCallee::Bound {
             template,
             instance,

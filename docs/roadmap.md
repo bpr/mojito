@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3725**.
+Next free ID: **R3727**.
 
 ## Ordered Work
 
@@ -1343,24 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3556 A symbol is mangled from a `Ty` and a `CtValue`**
-
-  Slice W6.19 of `docs/pliron-backend-pivot-plan.md`.
-  - Mangle from the type and attribute handles below the check. The checker
-    keeps the `Ty` entry points of `crates/mojito-symbol/src/symbol.rs` until
-    `waist-w7c`.
-  - `mojito-dialect` depends on `mojito-symbol`, so the handle form lives in
-    the dialects and spells through `mojito-symbol`. The spelling stays one
-    policy (invariant 6).
-  - `TypeDeclInfo::struct_instance` exports a closed `SIMD` and a known
-    `StringLiteral` to name its instance. It asks the handle form.
-  - `call_contract::{bound_requirement, contract_target}` export a function type
-    to name the `__call__` a call through it runs. They ask it too.
-  - Done when every symbol of the corpus's modules mangles alike both ways,
-    and the elaborator calls only the handle form.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3557 The elaborator matches and infers parameters over `Ty`**
 
   Slice W6.20 of `docs/pliron-backend-pivot-plan.md`.
@@ -1381,6 +1363,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - Give one node one answer: the elaborator leaves an application it has not
     reached yet and answers it later, so a parameter that repeats it could take
     both (found by R3718's replay).
+  - `reflection_answer` spells a reflected name from a `Ty`
+    (`symbol::{reflected_type_name, unqualified_instance_name}`). Give both a
+    form over handles, beside `mojito_dialect::mangling`.
   - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
   - Depends on R3557 (W6.20).
   - Model: Opus, Not Planned.
@@ -1412,6 +1397,32 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     the other files of `elaborate/`.
   - Done when `mojito-native` calls no `export_*`, but for a native layout.
   - Depends on R3559 (W6.22).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3726 Two unit tests of the parameter folds fail: a generator type is
+  open to the dialects and closed to the check**
+
+  `a_type_is_read_as_a_parameter_as_the_checks_are` and
+  `lists_are_tabulated_reversed_and_mapped_as_the_checks_are`
+  (`crates/mojito-dialect/src/kgen/param/tests/replacement.rs`) compare how the
+  two forms read a type as a parameter. No program is known to reach the
+  difference.
+  - Cause: `has_free_parameters` is one rule kept in two places,
+    `mojito-types/src/types.rs` and `mojito-dialect/src/kgen/utils.rs`. The
+    check reads only the types of a generator's value parameters and its result.
+    The dialects read all of each declaration: its trait bound, its
+    constraints, and its defaults.
+  - The sample the tests fail on names three parameters it does not declare
+    (slots 6 to 8 of `decls` in `kgen/func/tests.rs`), so the dialects' answer
+    is right for it.
+  - Declaring the three is not enough. A generic function type whose own
+    declaration holds a `!kgen.param` expression is then still open to the
+    dialects and closed to the check.
+  - Upstream's generator binds the parameters it declares wherever its own type
+    names them, so make both forms answer that.
+  - Done when the two tests pass on a sample that declares what it names.
+  - Found while landing R3556 (2026-12-27).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Dialect Types Below The Check: The Backends
@@ -1504,7 +1515,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - A reader found on deletion moves here, not to a new entry.
   - `verify-parameters` words its refusal of an operator that is not canonical
     by exporting the operator (`kgen::param::canonical_operator`). Spell it from
-    its own node.
+    its own node with `mojito_dialect::display`, as `spelled_type`,
+    `spelled_param`, and `spelled_value` spell theirs.
   - Record the compile time of `benchmarks/compile/hello.mojo` against the
     plan's 0.306 s.
   - Done when no function of the workspace builds a `Ty` from a handle.
@@ -12474,6 +12486,27 @@ Track: `divergences`.
   - Depends on R3547 (W6.10).
   - Model: Opus, Planned.
 
+- [ ] **R3725 An instance's symbol is not spelled as Mojo spells it**
+
+  Upstream names an instance by its generator and each parameter it binds, as in
+  `f,T=…,n=3`, and escapes `@`, `"`, and `~`. Mojito writes `f$mono$T…$V3`: no
+  parameter's name, and its own escapes.
+  - Upstream: `mangleParameterValues`
+    (`Mojo/lib/TransformUtils/ManglingUtils.cpp`).
+  - Mojito: `mojito_symbol::type_key::{type_key, instance_name}`, the one walk
+    both the check and the dialects spell through. An instance spelled in more
+    than 96 characters is named by a digest there.
+  - The names show in a native object, in its debug information, and in some
+    diagnostics. No program's output depends on them.
+  - Readers that take a symbol apart move with it: `specialization_template`,
+    `demangle_specialization`, `split_method_symbol`, and
+    `removed_argument_generator` (`crates/mojito-symbol/src/symbol.rs`), and the
+    `mj_` escapes of `native/mangle.rs`.
+  - Done when an instance's symbol in `mojito emit-dialect` has upstream's form.
+  - Found while landing R3556 (2026-12-27).
+  - Depends on R3559 (W6.22).
+  - Model: Opus, Planned.
+
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 
 Track: `mojo-shape`.
@@ -13497,7 +13530,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `write_callable` (`mojito-types/types.rs`) prints `-> {ret}` and ignores
   `FuncTy::ref_return`, where upstream's function type carries its result
   convention.
-  - `ty_raw_in` (`symbol.rs`) keys a callable bound through that display,
+  - `mojito_dialect::display` prints it alike from its handle.
+  - `type_key` (`mojito-symbol`) keys a callable bound through that display,
     so `def(ref a: Int) -> ref[a] Int` and `def(ref a: Int) -> Int` bounds
     key alike (`apply$ov$F$Callable$def$Int$$$$$Int…`).
   - The declaration side keeps it as `FunctionTypeExpr::ret_reference`

@@ -168,9 +168,9 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         };
         let template = self.template.clone();
-        let facts = match self
-            .answered(|specializer| specializer.close_indirect_facts(&template, &facts, bindings))?
-        {
+        let facts = match self.answered(|ctx, specializer| {
+            specializer.close_indirect_facts(ctx, &template, &facts, bindings)
+        })? {
             Ok(facts) => facts,
             Err((construct, refused)) => {
                 self.refuse(construct, format!("{detail}: {refused}"));
@@ -189,8 +189,8 @@ impl Instantiation<'_, '_, '_, '_> {
                 }),
             })
         };
-        let bound = self.answered(|specializer| {
-            specializer.bind_indirect_call(&template, callable, contract, &facts, &receiver)
+        let bound = self.answered(|ctx, specializer| {
+            specializer.bind_indirect_call(ctx, &template, callable, contract, &facts, &receiver)
         })?;
         let (instance, reduced) = match bound {
             Err((construct, refused)) => {
@@ -290,12 +290,8 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        let callee_ty = export_type(ctx, self.params, callee_type).ok();
-        let kept = kept_indirect_call(
-            contract,
-            name_of(&gap.resolved).as_deref(),
-            callee_ty.as_ref(),
-        );
+        let resolved = name_of(&gap.resolved);
+        let kept = kept_indirect_call(ctx, contract, resolved.as_deref(), callee_type);
         if !kept.clears_contract {
             self.refuse(
                 Construct::CallIndirect,

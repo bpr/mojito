@@ -29,28 +29,29 @@ pub(super) fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
 }
 
 pub(super) fn substitute_declaration(
+    ctx: &Context,
     decl: &mut FunctionDeclaration,
     bindings: &Bindings,
 ) -> Result<(), MonoError> {
     for ty in &mut decl.param_types {
-        *ty = substitute_ty(ty, bindings)?;
+        *ty = substitute_ty(ctx, ty, bindings)?;
     }
     // The receiver's `!lit.ref` is over `Self`, which its instance
     // stays: only its mutability and address space close.
     if let Some(reference) = &mut decl.receiver_ref {
         reference.mutability =
             substitute_reference_mutability(&reference.origin, &reference.mutability, bindings);
-        reference.address_space = substitute_address_space(&reference.address_space, bindings);
+        reference.address_space = substitute_address_space(ctx, &reference.address_space, bindings);
     }
     if let Some(ty) = &mut decl.variadic {
-        *ty = substitute_ty(ty, bindings)?;
+        *ty = substitute_ty(ctx, ty, bindings)?;
     }
     if let Some(ty) = &mut decl.kw_variadic {
-        *ty = substitute_ty(ty, bindings)?;
+        *ty = substitute_ty(ctx, ty, bindings)?;
     }
-    decl.ret_ty = substitute_ty(&decl.ret_ty, bindings)?;
+    decl.ret_ty = substitute_ty(ctx, &decl.ret_ty, bindings)?;
     if let Some(ty) = &mut decl.error_ty {
-        *ty = substitute_ty(ty, bindings)?;
+        *ty = substitute_ty(ctx, ty, bindings)?;
     }
     for default in decl.defaults.iter_mut().flatten() {
         if let CheckedConst::Construct {
@@ -60,10 +61,10 @@ pub(super) fn substitute_declaration(
         } = default
         {
             if let Some(ty) = parameter {
-                *ty = substitute_ty(ty, bindings)?;
+                *ty = substitute_ty(ctx, ty, bindings)?;
             }
             for argument in instantiated_args {
-                *argument = substitute_arg(argument, bindings)?;
+                *argument = substitute_arg(ctx, argument, bindings)?;
             }
         }
     }
@@ -88,19 +89,21 @@ pub(super) struct StructInstance<'b> {
 /// the compiler's own rules (R1575); reflection and field projection read
 /// [`declared_struct_instance`] instead.
 pub(super) fn struct_instance<'b>(
+    ctx: &Context,
     ty: &'b Ty,
     bindings: &'b Bindings,
 ) -> Result<Option<StructInstance<'b>>, MonoError> {
     if ty.is_simd() {
         return Ok(None);
     }
-    declared_struct_instance(ty, bindings)
+    declared_struct_instance(ctx, ty, bindings)
 }
 
 /// The source struct `ty` instantiates, `SIMD` included: a scalar's fields
 /// are `SIMD`'s declared `_mlir_value`, as upstream's reflection reads
 /// them. `None` where `ty` is no struct the source declares.
 pub(super) fn declared_struct_instance<'b>(
+    ctx: &Context,
     ty: &'b Ty,
     bindings: &'b Bindings,
 ) -> Result<Option<StructInstance<'b>>, MonoError> {
@@ -130,7 +133,7 @@ pub(super) fn declared_struct_instance<'b>(
         function: None,
         construct,
     })?;
-    apply_defaults(&declaration.argument_view(), &[], &mut instance)?;
+    apply_defaults(ctx, &declaration.argument_view(), &[], &mut instance)?;
     Ok(Some(StructInstance {
         template,
         declaration,
@@ -138,7 +141,7 @@ pub(super) fn declared_struct_instance<'b>(
     }))
 }
 
-pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
+pub(super) fn substitute_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
     let unsupported = |what: String| MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
@@ -169,7 +172,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             .string_literal_value()
             .or_else(|| kind.numeric_literal_slot()) =>
         {
-            closed_literal(ty, value, bindings)
+            closed_literal(ctx, ty, value, bindings)
         }
         // A pointer's provenance substitutes by its own arm below: its
         // origin binding is still the compiler's rule (R2501).
@@ -184,14 +187,14 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                     && bindings.structs.is_generic(name)
                 {
                     return Ok(TyKind::Struct(
-                        SymbolRef::new(mojito_symbol::symbol::instance_symbol(name, &[])),
+                        SymbolRef::new(instance_name(ctx, name, &[])?),
                         Vec::new(),
                     )
                     .into());
                 }
                 return Ok(TyKind::Struct(name.clone(), Vec::new()).into());
             }
-            let slotted = closed_mutability_arguments(name, original, bindings);
+            let slotted = closed_mutability_arguments(ctx, name, original, bindings);
             let original: &[TyArg] = &slotted;
             // An argument that names a parameter the instance removed is
             // erased whole, as upstream's generator spells `_REMOVED_ARG`;
@@ -218,7 +221,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             // computed from packs is that list's elements under the
             // instance's bindings. The list sits beside its visible binder's
             // zero-sized `TypeList`, which an elementwise spelling drops.
-            let args = substituted_struct_arguments(name, original, bindings)?;
+            let args = substituted_struct_arguments(ctx, name, original, bindings)?;
             // A literal type argument (`Tuple[IntLiteral, String]`, the type
             // of `(1, "a")`) names the instance its materialized form names.
             let args: Vec<TyArg> = args
@@ -251,31 +254,31 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                         && nominal_template(name) == name
                         && bindings.structs.is_generic(name) =>
                 {
-                    SymbolRef::new(mojito_symbol::symbol::instance_symbol(name, &keys))
+                    SymbolRef::new(instance_name(ctx, name, &keys)?)
                 }
                 _ => name.clone(),
             };
             ty.reusing(TyKind::Struct(concrete_name, args))
         }
-        TyKind::Tuple(v) => TyKind::Tuple(sub_spread_types(v, bindings)?).into(),
+        TyKind::Tuple(v) => TyKind::Tuple(sub_spread_types(ctx, v, bindings)?).into(),
         // A symbolic size the bindings close becomes the known slot; one
         // they do not close stays as spelled, for the concreteness check.
         TyKind::PopArray { size, element } => TyKind::PopArray {
             size: match size {
-                ArraySize::Expr(expr) => match eval_ct(expr, bindings) {
+                ArraySize::Expr(expr) => match eval_ct(ctx, expr, bindings) {
                     Ok(CtValue::Index(known)) if known >= 0 => ArraySize::Known(known as u64),
                     _ => size.clone(),
                 },
                 ArraySize::Known(_) => size.clone(),
             },
-            element: substitute_ty(element, bindings)?,
+            element: substitute_ty(ctx, element, bindings)?,
         }
         .into(),
-        TyKind::RuntimePack(v) => TyKind::RuntimePack(sub_spread_types(v, bindings)?).into(),
-        TyKind::Variant(v) => TyKind::Variant(sub_spread_types(v, bindings)?).into(),
-        TyKind::Overload(v) => TyKind::Overload(sub_types(v, bindings)?).into(),
-        TyKind::ComptimeList(v) => TyKind::ComptimeList(substitute_ty(v, bindings)?).into(),
-        TyKind::ParamList(v) => TyKind::ParamList(substitute_ty(v, bindings)?).into(),
+        TyKind::RuntimePack(v) => TyKind::RuntimePack(sub_spread_types(ctx, v, bindings)?).into(),
+        TyKind::Variant(v) => TyKind::Variant(sub_spread_types(ctx, v, bindings)?).into(),
+        TyKind::Overload(v) => TyKind::Overload(sub_types(ctx, v, bindings)?).into(),
+        TyKind::ComptimeList(v) => TyKind::ComptimeList(substitute_ty(ctx, v, bindings)?).into(),
+        TyKind::ParamList(v) => TyKind::ParamList(substitute_ty(ctx, v, bindings)?).into(),
         // A collector over a bound type pack is the tuple of its elements.
         TyKind::VariadicPack(v)
             if let Some(TyKind::Param { binder, .. }) =
@@ -283,13 +286,13 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 && let Some(TyKind::RuntimePack(elements)) =
                     bindings.types.get(binder).map(Ty::kind) =>
         {
-            TyKind::Tuple(sub_types(elements, bindings)?).into()
+            TyKind::Tuple(sub_types(ctx, elements, bindings)?).into()
         }
-        TyKind::VariadicPack(v) => TyKind::VariadicPack(substitute_ty(v, bindings)?).into(),
+        TyKind::VariadicPack(v) => TyKind::VariadicPack(substitute_ty(ctx, v, bindings)?).into(),
         kind if let Some(reference) = kind.pointer_lit_ref() => {
             Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
-                referent: substitute_ty(&reference.referent, bindings)?,
-                address_space: substitute_address_space(&reference.address_space, bindings),
+                referent: substitute_ty(ctx, &reference.referent, bindings)?,
+                address_space: substitute_address_space(ctx, &reference.address_space, bindings),
                 mutability: substitute_mutability(
                     &reference.origin,
                     &reference.mutability,
@@ -302,13 +305,14 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             element,
             address_space,
         } => Ty::kgen_pointer(
-            substitute_ty(element, bindings)?,
-            substitute_address_space(address_space, bindings),
+            substitute_ty(ctx, element, bindings)?,
+            substitute_address_space(ctx, address_space, bindings),
         ),
         TyKind::Ref(reference) => {
             let mut reference = reference.clone();
-            reference.referent = substitute_ty(&reference.referent, bindings)?;
-            reference.address_space = substitute_address_space(&reference.address_space, bindings);
+            reference.referent = substitute_ty(ctx, &reference.referent, bindings)?;
+            reference.address_space =
+                substitute_address_space(ctx, &reference.address_space, bindings);
             reference.mutability =
                 substitute_reference_mutability(&reference.origin, &reference.mutability, bindings);
             Ty::lit_ref(reference)
@@ -318,7 +322,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             origin,
             mutability,
         } => TyKind::LitRefPack {
-            elements: sub_spread_types(elements, bindings)?,
+            elements: sub_spread_types(ctx, elements, bindings)?,
             origin: origin.clone(),
             mutability: substitute_reference_mutability(origin, mutability, bindings),
         }
@@ -327,7 +331,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
         // concatenation) is the pack of its elements once they close, as a
         // pack parameter's binding is.
         TyKind::Dependent(_) if let Some(list) = mojito_types::types::list_spread(ty) => {
-            concatenated_pack(list, bindings)?
+            concatenated_pack(ctx, list, bindings)?
         }
         TyKind::Dependent(dependent) => {
             let Some((elements, index)) = dependent.selection() else {
@@ -341,19 +345,19 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 )
                 .map_err(|error| unsupported(error.to_string()))?;
                 if !matches!(closed.kind(), TyKind::Dependent(_)) {
-                    return substitute_ty(&closed, bindings);
+                    return substitute_ty(ctx, &closed, bindings);
                 }
                 // An element of a reflected field-type list
                 // (`reflect[T].field_types()[i]`) closes once the instance
                 // answers the query.
-                return match eval_ct(dependent.expr(), bindings) {
-                    Ok(CtValue::Type(element)) => substitute_ty(&element, bindings),
+                return match eval_ct(ctx, dependent.expr(), bindings) {
+                    Ok(CtValue::Type(element)) => substitute_ty(ctx, &element, bindings),
                     _ => Err(unsupported(format!(
                         "dependent type `{ty}` has no concrete declaration fact"
                     ))),
                 };
             };
-            let value = eval_ct(index, bindings)?;
+            let value = eval_ct(ctx, index, bindings)?;
             let index = match value {
                 CtValue::Int(v) | CtValue::Index(v) => usize::try_from(v).ok(),
                 CtValue::UInt(v) => usize::try_from(v).ok(),
@@ -363,23 +367,26 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 unsupported("dependent type index is not a non-negative integer".to_string())
             })?;
             substitute_ty(
+                ctx,
                 elements.get(index).ok_or_else(|| {
                     unsupported(format!("dependent type index {index} is out of range"))
                 })?,
                 bindings,
             )?
         }
-        TyKind::Assoc { base, name, args } => declared_associated_type(base, name, args, bindings)?
-            .ok_or_else(|| {
+        TyKind::Assoc { base, name, args } => {
+            declared_associated_type(ctx, base, name, args, bindings)?.ok_or_else(|| {
                 unsupported(format!(
                     "associated type `{ty}` has no concrete declaration fact"
                 ))
-            })?,
+            })?
+        }
         // A generic callable remains as a transient storage type until its
         // statically named producer and dependent call sites are rewritten.
         // A generator over origin binders alone is a runtime closure's type,
         // and its origins erase: the instance holds its signature.
         TyKind::GenericFunc(generic) if generic.binds_only_origins() => substitute_ty(
+            ctx,
             &TyKind::Func(Box::new(generic.func.clone())).into(),
             bindings,
         )?,
@@ -388,66 +395,14 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             return Err(unsupported(format!("unresolved type `{ty}`")));
         }
         TyKind::Func(func) => {
-            let FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                variadic_convention,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                transfers,
-                defaults,
-            } = &**func;
-            TyKind::Func(Box::new(FuncTy {
-                environment: environment.clone(),
-                params: sub_types(params, bindings)?,
-                names: names.clone(),
-                ret: substitute_ty(ret, bindings)?,
-                required: required.clone(),
-                variadic: variadic
-                    .as_ref()
-                    .map(|t| substitute_ty(t, bindings))
-                    .transpose()?,
-                variadic_convention: *variadic_convention,
-                kw_variadic: kw_variadic
-                    .as_ref()
-                    .map(|t| substitute_ty(t, bindings))
-                    .transpose()?,
-                positional_only: *positional_only,
-                keyword_only: *keyword_only,
-                raises: *raises,
-                error: error
-                    .as_ref()
-                    .map(|t| substitute_ty(t, bindings))
-                    .transpose()?,
-                conventions: conventions.clone(),
-                ref_params: ref_params
-                    .iter()
-                    .map(|sig| sig.as_ref().map(|sig| substitute_ref_sig(sig, bindings)))
-                    .collect(),
-                ref_return: ref_return
-                    .as_deref()
-                    .map(|sig| Box::new(substitute_ref_sig(sig, bindings))),
-                transfers: transfers.clone(),
-                defaults: defaults.clone(),
-            }))
-            .into()
+            TyKind::Func(Box::new(substituted_signature(ctx, func, bindings)?)).into()
         }
         // A symbolic lane or width the bindings close — a layout application
         // the instance's oracle answers — becomes the known slot; one they do
         // not close stays as spelled, for the concreteness check to name.
         kind if let Some((dtype, width)) = kind.as_simd() => Ty::simd(
             match &dtype {
-                SimdDtype::Expr(expr) => match eval_ct(expr, bindings) {
+                SimdDtype::Expr(expr) => match eval_ct(ctx, expr, bindings) {
                     Ok(value) if let Some(known) = mojito_types::types::dtype_of_value(&value) => {
                         SimdDtype::Known(known)
                     }
@@ -458,7 +413,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             match width {
                 SimdWidth::Expr(_) => match width
                     .lanes(&ParamContext::detached())
-                    .map(|lanes| eval_ct(&lanes, bindings))
+                    .map(|lanes| eval_ct(ctx, &lanes, bindings))
                 {
                     Ok(Ok(CtValue::Int(known))) => SimdWidth::Known(known),
                     _ => width,
@@ -468,13 +423,14 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
         ),
         // A vector's storage closes as the vector it stores.
         TyKind::KgenSimd { dtype, width } => {
-            let vector = substitute_ty(&Ty::simd(dtype.clone(), width.clone()), bindings)?;
+            let vector = substitute_ty(ctx, &Ty::simd(dtype.clone(), width.clone()), bindings)?;
 
             mojito_types::types::simd_storage(&vector).unwrap_or(vector)
         }
         // A vector of addresses closes its width as an `int` vector would.
         TyKind::KgenAddressSimd { width } => {
             let vector = substitute_ty(
+                ctx,
                 &Ty::simd(SimdDtype::Known(mojito_ast::ast::Dtype::Int), width.clone()),
                 bindings,
             )?;
@@ -493,11 +449,11 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
 /// The literal type `ty` (`StringLiteral[v]`, `IntLiteral[v]`,
 /// `FloatLiteral[v]`) at its `value` closed under `bindings`, through the
 /// [`Ty::new`] bridge; `ty` itself while the value stays symbolic.
-fn closed_literal(ty: &Ty, value: &TyArg, bindings: &Bindings) -> Ty {
+fn closed_literal(ctx: &Context, ty: &Ty, value: &TyArg, bindings: &Bindings) -> Ty {
     let Some(expr) = value.as_residual() else {
         return ty.clone();
     };
-    eval_ct(expr, bindings)
+    eval_ct(ctx, expr, bindings)
         .ok()
         .and_then(|closed| {
             let (name, _) = mojito_types::types::nominal_parts(ty)?;
@@ -512,6 +468,7 @@ fn closed_literal(ty: &Ty, value: &TyArg, bindings: &Bindings) -> Ty {
 
 /// The arguments `original` of the struct `name` under `bindings`.
 fn substituted_struct_arguments(
+    ctx: &Context,
     name: &str,
     original: &[TyArg],
     bindings: &Bindings,
@@ -531,7 +488,7 @@ fn substituted_struct_arguments(
         {
             return Ok(match bindings.types.get(binder).map(Ty::kind) {
                 Some(TyKind::RuntimePack(elements)) => {
-                    let elements = sub_types(elements, bindings)?;
+                    let elements = sub_types(ctx, elements, bindings)?;
                     Some(if elementwise {
                         elements.into_iter().map(TyArg::Ty).collect()
                     } else {
@@ -555,7 +512,7 @@ fn substituted_struct_arguments(
         }
         closed
             .iter()
-            .map(|arg| substitute_arg(arg, bindings))
+            .map(|arg| substitute_arg(ctx, arg, bindings))
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
     };
@@ -564,18 +521,22 @@ fn substituted_struct_arguments(
         match spread_arguments(argument)? {
             Some(spread) => args.extend(spread),
             None if elementwise && argument.is_pack_value() => {}
-            None => args.push(substitute_arg(argument, bindings)?),
+            None => args.push(substitute_arg(ctx, argument, bindings)?),
         }
     }
     Ok(args)
 }
 
-fn sub_spread_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoError> {
+fn sub_spread_types(
+    ctx: &Context,
+    types: &[Ty],
+    bindings: &Bindings,
+) -> Result<Vec<Ty>, MonoError> {
     if let Some(TyKind::Param { binder, .. }) =
         mojito_types::types::pack_spread(types).map(Ty::kind)
         && let Some(TyKind::RuntimePack(elements)) = bindings.types.get(binder).map(Ty::kind)
     {
-        return sub_types(elements, bindings);
+        return sub_types(ctx, elements, bindings);
     }
     // A spread of a computed list (`variadic_ptr_map` of a pack) is its
     // elements once the bindings close it.
@@ -590,21 +551,25 @@ fn sub_spread_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoEr
                 function: None,
                 construct: error.to_string(),
             })?;
-        return sub_types(&elements, bindings);
+        return sub_types(ctx, &elements, bindings);
     }
-    sub_types(types, bindings)
+    sub_types(ctx, types, bindings)
 }
 
-pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, MonoError> {
+pub(super) fn substitute_arg(
+    ctx: &Context,
+    arg: &TyArg,
+    bindings: &Bindings,
+) -> Result<TyArg, MonoError> {
     Ok(match arg {
-        TyArg::Ty(ty) => TyArg::Ty(substitute_ty(ty, bindings)?),
+        TyArg::Ty(ty) => TyArg::Ty(substitute_ty(ctx, ty, bindings)?),
         // A pack bound as one list of types, open or not, closes type by
         // type, each materialized as an elementwise argument is.
         value @ TyArg::Val(_) if let Some(types) = value.type_list_elements() => TyArg::type_list(
             types
                 .iter()
                 .map(|ty| {
-                    substitute_ty(ty, bindings).map(|ty| mojito_types::types::default_literal(&ty))
+                    substitute_ty(ctx, ty, bindings).map(|ty| mojito_types::types::default_literal(&ty))
                 })
                 .collect::<Result<_, _>>()?,
         ),
@@ -617,7 +582,7 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
             if value.as_residual().is_some()
                 && let Some(ty) = value.as_type_value() =>
         {
-            TyArg::value(CtValue::Type(substitute_ty(ty, bindings)?))
+            TyArg::value(CtValue::Type(substitute_ty(ctx, ty, bindings)?))
         }
         // A `Bool` binder's read the instance leaves unbound (an origin's
         // `mut=` binder its key erases) stays the read, as the unbound
@@ -632,12 +597,12 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
             value.clone()
         }
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
-            TyArg::expr(closed_argument(expr, bindings)?)
+            TyArg::expr(closed_argument(ctx, expr, bindings)?)
         }
         // A specialization's arguments close under the instance too
         // (`twice[k]`).
         value @ TyArg::Val(_) if let Some(CtValue::FuncSymbol(function)) = value.as_value() => {
-            TyArg::value(CtValue::FuncSymbol(substitute_func_ref(
+            TyArg::value(CtValue::FuncSymbol(substitute_func_ref(ctx,
                 function, bindings,
             )?))
         }
@@ -646,13 +611,14 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         // upstream keeps an instance's origin parameters unspecialized, and
         // the bindings carry none ([`Bindings::erase_origins`]). Only a
         // cast's mutability, a value, closes.
-        TyArg::Origin(origin, kind) => TyArg::Origin(closed_cast_origin(origin, bindings)?, *kind),
+        TyArg::Origin(origin, kind) => TyArg::Origin(closed_cast_origin(ctx, origin, bindings)?, *kind),
     })
 }
 
 /// A function reference with its applied arguments under `bindings`: a
 /// specialization over a binder (`twice[k]`) closes under the instance.
 pub(super) fn substitute_func_ref(
+    ctx: &Context,
     function: &mojito_types::ct::FuncSymbolRef,
     bindings: &Bindings,
 ) -> Result<mojito_types::ct::FuncSymbolRef, MonoError> {
@@ -661,7 +627,7 @@ pub(super) fn substitute_func_ref(
         arguments: function
             .arguments
             .iter()
-            .map(|argument| substitute_arg(argument, bindings))
+            .map(|argument| substitute_arg(ctx, argument, bindings))
             .collect::<Result<_, _>>()?,
     })
 }
@@ -702,7 +668,11 @@ fn substitute_mutability(
 /// (`Optional[Entry[_REMOVED_ARG]]`), points to `None`, as `LowerLIT`
 /// lowers a pointer field's pointee: the instance's layout holds its
 /// address alone, and no layout of the pointee is needed.
-pub(super) fn substitute_field(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
+pub(super) fn substitute_field(
+    ctx: &Context,
+    ty: &Ty,
+    bindings: &Bindings,
+) -> Result<Ty, MonoError> {
     let to_none = |reference| {
         Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
             referent: Ty::none(),
@@ -710,16 +680,16 @@ pub(super) fn substitute_field(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoE
         })
     };
     let Some(reference) = ty.kind().pointer_lit_ref() else {
-        return substitute_ty(ty, bindings);
+        return substitute_ty(ctx, ty, bindings);
     };
     if bindings
         .removed
         .iter()
         .any(|binder| mojito_types::types::names_binder(&reference.referent, binder))
     {
-        return substitute_ty(&to_none(reference), bindings);
+        return substitute_ty(ctx, &to_none(reference), bindings);
     }
-    let substituted = substitute_ty(ty, bindings)?;
+    let substituted = substitute_ty(ctx, ty, bindings)?;
     match substituted.kind().pointer_lit_ref() {
         Some(reference) if mojito_types::types::erases_an_argument(&reference.referent) => {
             Ok(to_none(reference))
@@ -728,8 +698,15 @@ pub(super) fn substitute_field(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoE
     }
 }
 
-pub(super) fn sub_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoError> {
-    types.iter().map(|ty| substitute_ty(ty, bindings)).collect()
+pub(super) fn sub_types(
+    ctx: &Context,
+    types: &[Ty],
+    bindings: &Bindings,
+) -> Result<Vec<Ty>, MonoError> {
+    types
+        .iter()
+        .map(|ty| substitute_ty(ctx, ty, bindings))
+        .collect()
 }
 
 /// The explicit failure of a read of a parameter an erased struct instance
@@ -746,20 +723,25 @@ pub(super) fn removed_parameter_read(binder: &ParamRef) -> String {
 /// A callable `ref` contract at the instance's bindings: its address
 /// space closes as a pointer's does.
 fn substitute_ref_sig(
+    ctx: &Context,
     sig: &mojito_types::origin::RefSig,
     bindings: &Bindings,
 ) -> mojito_types::origin::RefSig {
     mojito_types::origin::RefSig {
-        address_space: substitute_address_space(&sig.address_space, bindings),
+        address_space: substitute_address_space(ctx, &sig.address_space, bindings),
         ..sig.clone()
     }
 }
 
 /// A pointer's address-space slot at the instance's bindings: a binder
 /// slot closes to the space its bound `AddressSpace` value is.
-fn substitute_address_space(slot: &AddressSpaceSlot, bindings: &Bindings) -> AddressSpaceSlot {
+fn substitute_address_space(
+    ctx: &Context,
+    slot: &AddressSpaceSlot,
+    bindings: &Bindings,
+) -> AddressSpaceSlot {
     slot.expr()
-        .and_then(|expr| eval_ct(expr, bindings).ok())
+        .and_then(|expr| eval_ct(ctx, expr, bindings).ok())
         .and_then(|value| AddressSpaceSlot::of_argument(&TyArg::value(value)))
         .unwrap_or_else(|| slot.clone())
 }
@@ -771,7 +753,12 @@ fn substitute_address_space(slot: &AddressSpaceSlot, bindings: &Bindings) -> Add
 /// a declaration's own `mut=` binder beside an origin it erased) takes the
 /// bound value, and one no binder decides (an unbound origin's) erases
 /// ([`StructCatalog::closed_mutability`]).
-fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindings) -> Vec<TyArg> {
+fn closed_mutability_arguments(
+    ctx: &Context,
+    name: &str,
+    original: &[TyArg],
+    bindings: &Bindings,
+) -> Vec<TyArg> {
     bindings
         .structs
         .closed_mutability(name, original, |argument, origin| {
@@ -796,7 +783,7 @@ fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindin
                             .unwrap_or_else(|_| binding.clone()),
                     )
                 }),
-                (_, Some(expr)) => closed_argument(expr, bindings).ok().map(TyArg::expr),
+                (_, Some(expr)) => closed_argument(ctx, expr, bindings).ok().map(TyArg::expr),
                 _ => None,
             }
         })
@@ -908,9 +895,9 @@ pub(super) fn unconstructed_error(witness: &mojito_dialect::value::GetWitness) -
 
 /// Close a template's lane-mask attribute to its constant once the
 /// instance binds it; one the bindings leave open stays.
-pub(super) fn close_lane_mask(mask: &mut LaneMask, bindings: &Bindings) {
+pub(super) fn close_lane_mask(ctx: &Context, mask: &mut LaneMask, bindings: &Bindings) {
     if let LaneMask::Attribute(value) = mask
-        && let Some(constant) = eval_ct(value, bindings)
+        && let Some(constant) = eval_ct(ctx, value, bindings)
             .ok()
             .and_then(|constant| ParamContext::detached().constant(constant).ok())
     {
@@ -922,9 +909,9 @@ pub(super) fn close_lane_mask(mask: &mut LaneMask, bindings: &Bindings) {
 /// as upstream's elaborator folds the parameter attribute. An index the
 /// bindings leave open stays for the concreteness check to name, and one
 /// out of the struct's range for the verifier.
-pub(super) fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
+pub(super) fn close_field_index(ctx: &Context, index: &mut FieldIndex, bindings: &Bindings) {
     if let FieldIndex::Expr(expr) = &*index
-        && let Some(position) = eval_ct(expr, bindings)
+        && let Some(position) = eval_ct(ctx, expr, bindings)
             .ok()
             .and_then(|value| mojito_types::param_expr::fold::integer_value(&value))
             .and_then(|value| value.to_u64())
@@ -940,6 +927,7 @@ pub(super) fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
 /// lacks fails the instance, as upstream's `Variant._check[T]()` does; an
 /// index the bindings leave open stays for the concreteness check to name.
 pub(super) fn close_variant_index(
+    ctx: &Context,
     index: &mut VariantIndex,
     bindings: &Bindings,
 ) -> Result<(), MonoError> {
@@ -951,7 +939,7 @@ pub(super) fn close_variant_index(
         query: PackQuery::IndexOf(element),
     } = expr.kind()
     else {
-        if let Ok(value) = eval_ct(expr, bindings)
+        if let Ok(value) = eval_ct(ctx, expr, bindings)
             && let Some(case) = mojito_types::param_expr::fold::integer_value(&value)
                 .and_then(|case| case.to_u64())
                 .and_then(|case| usize::try_from(case).ok())
@@ -982,9 +970,9 @@ pub(super) fn close_variant_index(
         }
         _ => return Ok(()),
     };
-    let alternatives = sub_types(&alternatives, bindings)?;
+    let alternatives = sub_types(ctx, &alternatives, bindings)?;
     let selected = match element.kind() {
-        ParamKind::TypeShape(ty) => substitute_ty(ty, bindings)?,
+        ParamKind::TypeShape(ty) => substitute_ty(ctx, ty, bindings)?,
         ParamKind::Constant(CtValue::Type(ty)) => ty.clone(),
         _ => return Ok(()),
     };
@@ -1019,21 +1007,22 @@ pub(super) fn close_variant_index(
 ///
 /// [`StructDeclaration::associated_member`]: mojito_checked::declaration::StructDeclaration::associated_member
 fn declared_associated_type(
+    ctx: &Context,
     base: &Ty,
     name: &str,
     args: &[TyArg],
     bindings: &Bindings,
 ) -> Result<Option<Ty>, MonoError> {
-    let base = substitute_ty(base, bindings)?;
+    let base = substitute_ty(ctx, base, bindings)?;
     let instance_ty = peel_refs(&base);
-    let Some(instance) = struct_instance(instance_ty, bindings)? else {
+    let Some(instance) = struct_instance(ctx, instance_ty, bindings)? else {
         return Ok(None);
     };
     let arguments =
         mojito_types::types::nominal_parts(instance_ty).map_or_default(|(_, arguments)| arguments);
     let args = args
         .iter()
-        .map(|arg| substitute_arg(arg, bindings))
+        .map(|arg| substitute_arg(ctx, arg, bindings))
         .collect::<Result<Vec<_>, _>>()?;
     let member = match instance
         .declaration
@@ -1071,7 +1060,7 @@ fn declared_associated_type(
             .map(|declaration| declaration.param_decls.as_slice())
     };
     let template = mojito_types::types::defer_mutability_reads(&member.template, &open, &decls_of);
-    substitute_ty(&template, &member_bindings).map(Some)
+    substitute_ty(ctx, &template, &member_bindings).map(Some)
 }
 
 /// The element type and length of an `Array` instance, a mono-named one
@@ -1101,7 +1090,11 @@ pub(super) fn unsupported_param(error: &mojito_types::param_expr::ParamError) ->
 
 /// The pack of the elements a computed list (a call's concatenation) closes
 /// to under `bindings`.
-fn concatenated_pack(list: &ParamExpr, bindings: &Bindings) -> Result<Ty, MonoError> {
+fn concatenated_pack(
+    ctx: &Context,
+    list: &ParamExpr,
+    bindings: &Bindings,
+) -> Result<Ty, MonoError> {
     let elements = ParamContext::detached()
         .replace(list, &ct_bindings(bindings))
         .and_then(|list| mojito_types::types::list_spread_elements(&list))
@@ -1116,5 +1109,68 @@ fn concatenated_pack(list: &ParamExpr, bindings: &Bindings) -> Result<Ty, MonoEr
             construct: format!("spread list `{list}` has no concrete elements"),
         });
     }
-    Ok(TyKind::RuntimePack(sub_types(&elements, bindings)?).into())
+    Ok(TyKind::RuntimePack(sub_types(ctx, &elements, bindings)?).into())
+}
+
+/// `func` at the instance `bindings` names, its origins as they are.
+fn substituted_signature(
+    ctx: &Context,
+    func: &FuncTy,
+    bindings: &Bindings,
+) -> Result<FuncTy, MonoError> {
+    let FuncTy {
+        environment,
+        params,
+        names,
+        ret,
+        required,
+        variadic,
+        variadic_convention,
+        kw_variadic,
+        positional_only,
+        keyword_only,
+        raises,
+        error,
+        conventions,
+        ref_params,
+        ref_return,
+        transfers,
+        defaults,
+    } = func;
+    Ok(FuncTy {
+        environment: environment.clone(),
+        params: sub_types(ctx, params, bindings)?,
+        names: names.clone(),
+        ret: substitute_ty(ctx, ret, bindings)?,
+        required: required.clone(),
+        variadic: variadic
+            .as_ref()
+            .map(|t| substitute_ty(ctx, t, bindings))
+            .transpose()?,
+        variadic_convention: *variadic_convention,
+        kw_variadic: kw_variadic
+            .as_ref()
+            .map(|t| substitute_ty(ctx, t, bindings))
+            .transpose()?,
+        positional_only: *positional_only,
+        keyword_only: *keyword_only,
+        raises: *raises,
+        error: error
+            .as_ref()
+            .map(|t| substitute_ty(ctx, t, bindings))
+            .transpose()?,
+        conventions: conventions.clone(),
+        ref_params: ref_params
+            .iter()
+            .map(|sig| {
+                sig.as_ref()
+                    .map(|sig| substitute_ref_sig(ctx, sig, bindings))
+            })
+            .collect(),
+        ref_return: ref_return
+            .as_deref()
+            .map(|sig| Box::new(substitute_ref_sig(ctx, sig, bindings))),
+        transfers: transfers.clone(),
+        defaults: defaults.clone(),
+    })
 }

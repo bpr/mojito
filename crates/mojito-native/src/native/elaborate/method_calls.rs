@@ -17,6 +17,7 @@
 //!
 //! [`Specializer::resolve_method_call`]: crate::native::mono::Specializer::resolve_method_call
 
+use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::export::{binary_operator, ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
@@ -105,7 +106,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 .resolved
                 .as_deref()
                 .is_some_and(mojito_symbol::symbol::is_callable_contract_dispatch)
-            && mojito_symbol::symbol::inflated_callee(&receiver_ty).is_some();
+            && inflated_callee(self.ctx, read.receiver.get_type(self.ctx)).is_some();
         if inflated {
             self.bind_inflated_call(op, read, receiver_ty, bindings)?;
             return Ok(true);
@@ -411,8 +412,8 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         let template = self.template.clone();
         // A binding reads the call's facts as the instance closes them.
-        let facts = match self.answered(|specializer| {
-            specializer.close_method_facts(&template, site, facts.clone(), bindings)
+        let facts = match self.answered(|ctx, specializer| {
+            specializer.close_method_facts(ctx, &template, site, facts.clone(), bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, refused)) => {
@@ -420,8 +421,9 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        let bound =
-            self.answered(|specializer| specializer.bind_method_call(&template, site, &facts))?;
+        let bound = self.answered(|ctx, specializer| {
+            specializer.bind_method_call(ctx, &template, site, &facts)
+        })?;
         let bound = match bound {
             Err((construct, refused)) => {
                 self.refuse(construct, format!("{detail}: {refused}"));
@@ -510,8 +512,8 @@ impl Instantiation<'_, '_, '_, '_> {
             param_decls: &param_decls,
         };
         let template = self.template.clone();
-        let facts = match self.answered(|specializer| {
-            specializer.close_method_facts(&template, site, facts.clone(), bindings)
+        let facts = match self.answered(|ctx, specializer| {
+            specializer.close_method_facts(ctx, &template, site, facts.clone(), bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, refused)) => {
@@ -587,11 +589,11 @@ impl Instantiation<'_, '_, '_, '_> {
         // A nested callee's leading arguments apply its generator to the
         // instance it is declared in, which the call then binds.
         let nested = self.specializer.is_nested(&symbol);
-        let binding = self.answered(|specializer| {
+        let binding = self.answered(|ctx, specializer| {
             let binding = if nested {
-                specializer.bind_nested_bound_call(&template, &symbol, &facts)?
+                specializer.bind_nested_bound_call(ctx, &template, &symbol, &facts)?
             } else {
-                specializer.bind_direct_call(&template, &symbol, &facts)?
+                specializer.bind_direct_call(ctx, &template, &symbol, &facts)?
             };
             Ok(match binding {
                 DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),

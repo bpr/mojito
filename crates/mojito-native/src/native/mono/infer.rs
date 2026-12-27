@@ -45,6 +45,7 @@ impl Specializer<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::native) fn infer_call(
         &self,
+        ctx: &Context,
         owner: &str,
         target: &str,
         receiver: Option<&CallReceiver>,
@@ -73,7 +74,7 @@ impl Specializer<'_> {
         let inherited_arguments = match scope {
             Some(scope) if declaration.enclosing.is_some() => {
                 let (inherited, arguments) =
-                    self.nested_bindings(target, scope, bindings.reduced)?;
+                    self.nested_bindings(ctx, target, scope, bindings.reduced)?;
                 inherit_bindings(&mut bindings, inherited);
                 arguments
             }
@@ -82,7 +83,7 @@ impl Specializer<'_> {
         // A static call's spelled owner (`W[S].make`) binds the struct's
         // parameters, which no record restates for a static.
         if let Some(spelled) = static_receiver {
-            self.bind_static_receiver(owner, target, spelled, &mut bindings)?;
+            self.bind_static_receiver(ctx, owner, target, spelled, &mut bindings)?;
             // A trait member's clone without its receiver binds `Self`
             // from the receiver its call spells, as the receiver did.
             if receiver.is_none()
@@ -122,6 +123,7 @@ impl Specializer<'_> {
             declared_start
         };
         self.bind_instantiated_arguments(
+            ctx,
             owner,
             target,
             &declaration.param_decls[instantiated_start..],
@@ -143,6 +145,7 @@ impl Specializer<'_> {
         };
         let removed = self.removed_params(target, bindings.reduced);
         bind_explicit_value_arguments(
+            ctx,
             &declaration.param_decls,
             &removed,
             param_args,
@@ -150,7 +153,7 @@ impl Specializer<'_> {
             target,
             &self.enclosing,
         )?;
-        apply_defaults(&declaration.argument_view(), &removed, &mut bindings)?;
+        apply_defaults(ctx, &declaration.argument_view(), &removed, &mut bindings)?;
         if bindings.self_instance.is_none()
             && let Some(receiver_pattern) = receiver_pattern_for_instance.as_ref()
             && !carries_instance_in_slots(peel_refs(receiver_pattern))
@@ -158,7 +161,7 @@ impl Specializer<'_> {
                 peel_refs(receiver_pattern).kind().as_non_simd_struct()
             && !arguments.is_empty()
         {
-            let concrete = substitute_ty(peel_refs(receiver_pattern), &bindings)?;
+            let concrete = substitute_ty(ctx, peel_refs(receiver_pattern), &bindings)?;
             bindings.self_instance = Some((nominal_template(template).to_string(), concrete));
             if let Some(struct_decl) = self.structs.get(nominal_template(template)) {
                 owner_covered = owner_covered_prefix(
@@ -200,6 +203,7 @@ impl Specializer<'_> {
     /// owner: no runtime argument need carry them.
     pub(super) fn bind_static_receiver(
         &self,
+        ctx: &Context,
         owner: &str,
         target: &str,
         receiver: &Ty,
@@ -258,7 +262,7 @@ impl Specializer<'_> {
                     InstanceArg::Value(value) => TyArg::expr(value.clone()),
                 })
                 .collect();
-            let instance = mojito_symbol::symbol::instance_symbol(template, &owner_arguments);
+            let instance = instance_name(ctx, template, &owner_arguments)?;
             bindings.self_instance = Some((
                 template.to_string(),
                 TyKind::Struct(SymbolRef::new(instance), ty_arguments).into(),
@@ -274,6 +278,7 @@ impl Specializer<'_> {
     /// method's own, and a trait member's receiver its `Self`.
     pub(super) fn infer_receiver_call(
         &self,
+        ctx: &Context,
         owner: &str,
         target: &str,
         receiver: &Ty,
@@ -299,6 +304,7 @@ impl Specializer<'_> {
         }
         let declared_start = self.owner_declared_prefix(target, receiver);
         self.bind_instantiated_arguments(
+            ctx,
             owner,
             target,
             &declaration.param_decls[declared_start..],
@@ -307,6 +313,7 @@ impl Specializer<'_> {
         )?;
         let mut owner_covered = self.bind_call_receiver(owner, target, receiver, &mut bindings)?;
         apply_defaults(
+            ctx,
             &declaration.argument_view(),
             &self.removed_params(target, bindings.reduced),
             &mut bindings,
@@ -317,7 +324,7 @@ impl Specializer<'_> {
                 peel_refs(&receiver_pattern).kind().as_non_simd_struct()
             && !arguments.is_empty()
         {
-            let concrete = substitute_ty(peel_refs(&receiver_pattern), &bindings)?;
+            let concrete = substitute_ty(ctx, peel_refs(&receiver_pattern), &bindings)?;
             bindings.self_instance = Some((nominal_template(template).to_string(), concrete));
             if let Some(struct_decl) = self.structs.get(nominal_template(template)) {
                 owner_covered = owner_covered_prefix(
@@ -338,7 +345,7 @@ impl Specializer<'_> {
             owner_covered,
         )?);
         arguments.extend(self.mutability_arguments(declaration, &mut bindings, target)?);
-        let result = substitute_ty(&declaration.ret_ty, &bindings).map_err(|e| {
+        let result = substitute_ty(ctx, &declaration.ret_ty, &bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing `{target}` result: {}", e.construct),
@@ -354,6 +361,7 @@ impl Specializer<'_> {
     /// argument still symbolic here binds nothing.
     pub(super) fn bind_instantiated_arguments(
         &self,
+        ctx: &Context,
         owner: &str,
         target: &str,
         decls: &[ParamDecl],
@@ -397,9 +405,9 @@ impl Specializer<'_> {
                             })) =>
                 {
                     let list = match argument.as_residual() {
-                        Some(expr) => eval_ct(expr, &self.enclosing)
+                        Some(expr) => eval_ct(ctx, expr, &self.enclosing)
                             .ok()
-                            .or_else(|| elementwise_list(expr, &self.enclosing)),
+                            .or_else(|| elementwise_list(ctx, expr, &self.enclosing)),
                         None => argument
                             .as_value()
                             .filter(|list| !mojito_types::types::ct_value_is_symbolic(list))
@@ -423,7 +431,7 @@ impl Specializer<'_> {
                     && !argument.is_removed() =>
                 {
                     let closed = match argument.as_residual() {
-                        Some(expr) => match closed_argument(expr, &self.enclosing) {
+                        Some(expr) => match closed_argument(ctx, expr, &self.enclosing) {
                             Ok(value) => TyArg::expr(value),
                             Err(_) => continue,
                         },
@@ -445,7 +453,7 @@ impl Specializer<'_> {
                         .iter()
                         .map(|ty| {
                             (!is_symbolic(ty))
-                                .then(|| substitute_ty(ty, bindings).ok())
+                                .then(|| substitute_ty(ctx, ty, bindings).ok())
                                 .flatten()
                         })
                         .collect::<Option<Vec<Ty>>>();
@@ -512,12 +520,12 @@ fn inherit_bindings(bindings: &mut Bindings, inherited: Bindings) {
 /// closes to under `enclosing`, each element evaluated alone, a
 /// construction freezing to its struct constant. `None` when an element
 /// stays open.
-fn elementwise_list(expr: &ParamExpr, enclosing: &Bindings) -> Option<CtValue> {
-    closed_argument(expr, enclosing)
+fn elementwise_list(ctx: &Context, expr: &ParamExpr, enclosing: &Bindings) -> Option<CtValue> {
+    closed_argument(ctx, expr, enclosing)
         .ok()?
         .value_list_elements()?
         .iter()
-        .map(|element| eval_ct(element, enclosing).ok())
+        .map(|element| eval_ct(ctx, element, enclosing).ok())
         .collect::<Option<Vec<_>>>()
         .map(CtValue::Tuple)
 }

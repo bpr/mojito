@@ -40,6 +40,7 @@ use crate::kgen::types::{
     DTypeType, DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType,
     ParamTypeBody, PointerType, SimdType, StringType, TargetType, TypeType, VariantType,
 };
+use crate::mangling::member_table_name;
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{ArrayType, FloatLiteralType, IntLiteralType};
@@ -691,10 +692,7 @@ pub(crate) fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let closed = vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
         || matches!(literal_slot(ctx, ty), Some((LiteralKind::String, text))
             if text.get(ctx).node.as_constant().is_some());
-    let ty = closed
-        .then(|| export_type(ctx, &ExportContext::default(), ty).ok())
-        .flatten()?;
-    mojito_symbol::symbol::member_table_name(&ty).map(std::borrow::Cow::into_owned)
+    closed.then(|| member_table_name(ctx, ty)).flatten()
 }
 
 /// Whether the one condition of `conditions` always holds.

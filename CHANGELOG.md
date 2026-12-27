@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Below the check, a symbol is spelled from the dialects' own type handles
+  (R3556), as upstream's elaborator mangles its parameter attributes, and so is a
+  type, a parameter, or a value a diagnostic names. Each was exported to a Rust
+  value first. One walk still spells every symbol, for the check and for the
+  dialects. No program's output changes.
+
 - Every pass over the dialects reads and rewrites types as the dialects' own type
   handles (R3555), as upstream's passes do: the lowering of memory and lifetimes,
   witness folding, inlining, and the checks of the parameters a body names. Each

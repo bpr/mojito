@@ -1,0 +1,336 @@
+use mojito_types::ct::CtValue;
+use mojito_types::origin::{Mutability, RefTy};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
+use mojito_types::types::{
+    AddressSpaceSlot, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    address_space_ty, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
+};
+
+use super::*;
+use crate::types::{import_ty_args, import_type};
+
+fn context() -> Context {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).expect("registers");
+    ctx
+}
+
+fn binder(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
+    params.decl_ref(ParamId::new("f", slot), name, meta)
+}
+
+/// Each type but an overload set, which has no handle, shows as its `Ty` does.
+fn assert_types(ctx: &Context, tys: impl IntoIterator<Item = Ty>) {
+    for ty in tys {
+        if matches!(ty.kind(), TyKind::Overload(_)) {
+            continue;
+        }
+        let handle =
+            import_type(ctx, &ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
+        assert_eq!(source(ctx, handle).to_string(), ty.to_string());
+    }
+}
+
+/// Each parameter shows as its `ParamExpr` does, and its type as its meta-type.
+fn assert_parameters(ctx: &Context, exprs: impl IntoIterator<Item = ParamExpr>) {
+    for expr in exprs {
+        let [PayloadTyArg::Val(key)] = import_ty_args(ctx, &[TyArg::Val(expr.clone())])
+            .unwrap_or_else(|error| panic!("imports `{expr}`: {error}"))[..]
+        else {
+            panic!("`{expr}` is a value");
+        };
+        assert_eq!(source(ctx, key).to_string(), expr.to_string());
+        let argument = PayloadTyArg::Val(key);
+        assert_eq!(
+            source(ctx, &argument).to_string(),
+            TyArg::Val(expr.clone()).to_string()
+        );
+        assert_eq!(
+            source(ctx, ParameterType(key.get(ctx).ty)).to_string(),
+            expr.meta().to_string()
+        );
+    }
+}
+
+/// One operand of each type an operator's spelling turns on.
+fn operands(params: &ParamContext) -> Vec<ParamExpr> {
+    let storage = |base: &ParamExpr, dtype| {
+        let base = base.clone();
+        let name = MLIR_VALUE_FIELD.to_string();
+        let ty = MetaTy::value(kgen_simd_ty(dtype, 1));
+        params.decode(ty, ParamKind::Field { base, name })
+    };
+    let n = binder(params, 0, "n", MetaTy::int());
+    let b = binder(params, 1, "b", MetaTy::bool());
+    let i = binder(params, 2, "i", MetaTy::value(Ty::index()));
+    let held = storage(&n, Dtype::Int);
+    let cast = |held: &ParamExpr| {
+        let kind = ParamKind::Op {
+            op: ParamOp::CastToBuiltin,
+            operands: vec![held.clone()],
+        };
+        params.decode(MetaTy::value(Ty::index()), kind)
+    };
+    vec![
+        storage(&b, Dtype::Bool),
+        cast(&held),
+        held,
+        n,
+        b,
+        i,
+        binder(params, 3, "bit", MetaTy::value(Ty::i1())),
+        binder(params, 4, "byte", MetaTy::value(Ty::ui8())),
+        binder(params, 5, "s", MetaTy::value(kgen_simd_ty(Dtype::UInt8, 1))),
+        params.boolean(true),
+        params.constant(CtValue::Int(-3)).expect("a constant"),
+    ]
+}
+
+#[test]
+fn every_type_shows_as_the_check_shows_it() {
+    let params = ParamContext::new();
+    let ctx = context();
+    assert_types(&ctx, crate::types::tests::samples(&params));
+    assert_types(&ctx, crate::kgen::func::tests::samples(&params));
+}
+
+#[test]
+fn every_parameter_shows_as_the_check_shows_it() {
+    let params = ParamContext::new();
+    let ctx = context();
+    assert_parameters(&ctx, crate::kgen::param::tests::samples(&params));
+    let values = crate::kgen::param::tests::samples(&params);
+    let nested = values
+        .iter()
+        .filter_map(ParamExpr::as_constant)
+        .map(|value| {
+            let value = CtValue::StoreToMem(Box::new(CtValue::Tuple(vec![value.clone()])));
+            params.decode(MetaTy::Type, ParamKind::Constant(value))
+        });
+    assert_parameters(&ctx, nested);
+}
+
+/// Every operator over every operand, canonical or not, alone and as the
+/// operand of another.
+#[test]
+fn every_operator_shows_as_the_check_shows_it() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let operands = operands(&params);
+    let node = |op, meta: &MetaTy, operands: Vec<ParamExpr>| {
+        params.decode(meta.clone(), ParamKind::Op { op, operands })
+    };
+    for op in ParamOp::ALL.iter().copied() {
+        let accepted = |count| op.accepts_arity(count);
+        for (position, first) in operands.iter().enumerate() {
+            let second = &operands[(position + 3) % operands.len()];
+            let mut nodes = Vec::new();
+            if accepted(1) {
+                nodes.push(node(op, first.meta(), vec![first.clone()]));
+            }
+            if accepted(2) {
+                nodes.push(node(op, first.meta(), vec![first.clone(), second.clone()]));
+                nodes.push(node(op, first.meta(), vec![second.clone(), first.clone()]));
+            }
+            if accepted(3) {
+                for third in [first, second, &operands[0]] {
+                    let each = vec![first.clone(), second.clone(), third.clone()];
+                    nodes.push(node(op, first.meta(), each));
+                }
+            }
+            for inner in nodes {
+                let within = [ParamOp::Add, ParamOp::Mul, ParamOp::Neg, ParamOp::BoolAnd]
+                    .into_iter()
+                    .map(|outer| {
+                        let each = match outer {
+                            ParamOp::Neg => vec![inner.clone()],
+                            _ => vec![first.clone(), inner.clone()],
+                        };
+                        node(outer, inner.meta(), each)
+                    });
+                assert_parameters(&ctx, within.chain([inner.clone()]));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_application_shows_the_source_that_spells_it() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let n = binder(&params, 0, "n", MetaTy::int());
+    let k = binder(&params, 1, "k", MetaTy::int());
+    let t = binder(&params, 2, "T", MetaTy::Type);
+    let mutable = binder(&params, 3, "$self_is_mut", MetaTy::bool());
+    let space = params.value_argument(mojito_types::types::address_space_value(3));
+    let list = params.value_argument(ParamDecl::type_list_value());
+    let int = params.type_shape(Ty::int());
+    let functions = [
+        "S.__add__$ov$Int",
+        "S.__radd__",
+        "S.__neg__",
+        "S.__invert__",
+        "S.__getitem__",
+        "S.__getitem_param__$ov$1",
+        "S.__init__$2",
+        "$comptime$S.__init__$c0",
+        "f",
+        SCALAR_FROM_STORAGE_FUNCTION,
+    ];
+    let arguments = [
+        vec![],
+        vec![n.clone()],
+        vec![n.clone(), k.clone()],
+        vec![mutable.clone(), n.clone(), k.clone()],
+        vec![params.boolean(false), space, n.clone(), k.clone()],
+        vec![int, t, n.clone(), list, k],
+    ];
+    for function in functions {
+        for arguments in &arguments {
+            let applied = params.apply(function, arguments, MetaTy::int());
+            let storage = MetaTy::value(kgen_simd_ty(Dtype::Int, 1));
+            let held = params.decode(
+                MetaTy::int(),
+                ParamKind::StructValue {
+                    fields: vec![(
+                        MLIR_VALUE_FIELD.to_string(),
+                        binder(&params, 5, "s", storage),
+                    )],
+                    spelling: mojito_types::param_expr::Spelling(applied.clone()),
+                },
+            );
+            assert_parameters(&ctx, [applied, held]);
+        }
+    }
+    let of_index = params
+        .int_of_index(&binder(&params, 6, "i", MetaTy::value(Ty::index())))
+        .expect("an Int");
+    assert_eq!(of_index.to_string(), "Int(mlir_value=i)");
+    assert_parameters(&ctx, [of_index]);
+}
+
+#[test]
+fn a_vector_and_a_pack_show_their_arguments() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let n = binder(&params, 0, "n", MetaTy::int());
+    let width = binder(&params, 1, "w", MetaTy::value(simd_length_ty()));
+    let dtype = binder(
+        &params,
+        2,
+        "dt",
+        MetaTy::of_value(&mojito_types::types::dtype_value(Dtype::Int)),
+    );
+    let converted = mojito_types::types::simd_length_converted(&params, "SIMDLength.__init__", &n)
+        .expect("a length");
+    let dtypes = [
+        SimdDtype::Known(Dtype::Int),
+        SimdDtype::Known(Dtype::Bool),
+        SimdDtype::Known(Dtype::Float32),
+        SimdDtype::Expr(dtype),
+    ];
+    for dtype in dtypes {
+        for width in [
+            SimdWidth::Known(1),
+            SimdWidth::Known(4),
+            SimdWidth::Expr(width.clone()),
+            SimdWidth::Expr(converted.clone()),
+        ] {
+            let vector = simd_ty_from_slots(dtype.clone(), width.clone()).expect("a vector");
+            let storage = TyKind::KgenSimd {
+                dtype: dtype.clone(),
+                width: width.clone(),
+            };
+            let address = TyKind::KgenAddressSimd { width };
+            assert_types(&ctx, [vector, storage.into(), address.into()]);
+        }
+    }
+    let types = [CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())];
+    let list = TyArg::value(CtValue::Tuple(types.to_vec()));
+    let visible = TyArg::value(ParamDecl::type_list_value());
+    let literal = TyArg::value(CtValue::PopFloatLiteral(
+        mojito_common::literal::FloatLiteral::parse_exact("1/3").expect("a rational"),
+    ));
+    let applied = |name: &str, args: &[&TyArg]| -> Ty {
+        let args = args.iter().map(|arg| (*arg).clone()).collect();
+        TyKind::Struct(mojito_types::symbol_ref::SymbolRef::new(name), args).into()
+    };
+    assert_types(
+        &ctx,
+        [
+            applied("P", &[&list, &visible, &TyArg::Ty(Ty::int())]),
+            applied("P", &[&visible]),
+            applied(LangItem::FloatLiteral.linked(), &[&literal]),
+            applied(LangItem::String.linked(), &[]),
+            Ty::string_literal_of("a\"b"),
+        ],
+    );
+}
+
+/// Every origin alone, held by a pointer and a reference at each mutability
+/// and address space, and captured.
+#[test]
+fn every_origin_shows_as_the_check_shows_it() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let id = ParamId::new("f", 7);
+    let deciding = ParamRef {
+        id,
+        name: "m".into(),
+    };
+    let space = binder(&params, 8, "a", MetaTy::value(address_space_ty()));
+    for origin in crate::lit::origin::tests::samples(&params) {
+        let argument = [TyArg::Origin(origin.clone(), OriginKind::Origin)];
+        let imported = import_ty_args(&ctx, &argument).expect("imports");
+        assert_eq!(source(&ctx, &imported[0]).to_string(), origin.to_string());
+        for mutability in [
+            Mutability::Mutable,
+            Mutability::Immutable,
+            Mutability::param(deciding.clone()),
+        ] {
+            for address_space in [
+                AddressSpaceSlot::Known(0),
+                AddressSpaceSlot::Known(3),
+                AddressSpaceSlot::Known(9),
+                AddressSpaceSlot::Expr(space.clone()),
+            ] {
+                let pack = TyKind::LitRefPack {
+                    elements: vec![Ty::int(), Ty::bool()],
+                    origin: origin.clone(),
+                    mutability: mutability.clone(),
+                };
+                let raw = TyKind::KgenPointer {
+                    element: Ty::int(),
+                    address_space: address_space.clone(),
+                };
+                let reference = RefTy {
+                    referent: Ty::int(),
+                    origin: origin.clone(),
+                    mutability: mutability.clone(),
+                    address_space: address_space.clone(),
+                };
+                let pointer = Ty::pointer(Ty::int(), origin.clone(), &mutability, address_space);
+                assert_types(
+                    &ctx,
+                    [
+                        pointer,
+                        pack.into(),
+                        raw.into(),
+                        TyKind::Ref(reference).into(),
+                    ],
+                );
+            }
+        }
+    }
+}
+
+/// A node the check has no text for shows as Pliron prints it.
+#[test]
+fn a_type_outside_the_vocabulary_shows_as_pliron_prints_it() {
+    let ctx = context();
+    let foreign: TypeHandle = IntegerType::get(&ctx, 7, Signedness::Signless).into();
+    assert_eq!(
+        source(&ctx, foreign).to_string(),
+        foreign.disp(&ctx).to_string()
+    );
+}

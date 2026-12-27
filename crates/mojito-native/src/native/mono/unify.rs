@@ -80,6 +80,7 @@ pub(super) fn bound_argument(
 /// (`Tuple`), and as one list for any other. `decls` is the struct's whole
 /// declared list, whose [`ParamDecl::instance_binders`] the instance holds.
 pub(super) fn owner_instance_ty(
+    ctx: &Context,
     template: &str,
     decls: &[ParamDecl],
     bindings: &Bindings,
@@ -116,7 +117,7 @@ pub(super) fn owner_instance_ty(
             (_, argument) => arguments.push(argument),
         }
     }
-    let name = mojito_symbol::symbol::instance_symbol(template, &arguments);
+    let name = instance_name(ctx, template, &arguments)?;
     let ty_arguments: Vec<TyArg> = arguments
         .into_iter()
         .map(|argument| match argument {
@@ -133,6 +134,7 @@ pub(super) fn owner_instance_ty(
 /// ([`Specializer::bind_instantiated_arguments`]); only a subscript's
 /// index keeps one, which is also the subscript's index operand.
 pub(super) fn bind_explicit_value_arguments(
+    ctx: &Context,
     decls: &[ParamDecl],
     removed: &[mojito_types::param_expr::ParamId],
     arguments: &[mojito_dialect::value::CallParamArg],
@@ -172,7 +174,7 @@ pub(super) fn bind_explicit_value_arguments(
                     .expr
                     .as_ref()
                     .filter(|_| !variadic)
-                    .and_then(|expr| closed_argument(expr, enclosing).ok())
+                    .and_then(|expr| closed_argument(ctx, expr, enclosing).ok())
                     .filter(is_closed_residual);
                 let not_constant = || MonoError {
                     kind: MonoErrorKind::Unsupported,
@@ -182,14 +184,14 @@ pub(super) fn bind_explicit_value_arguments(
                 let value = match (residual, &argument.expr) {
                     (Some(residual), _) => residual,
                     (None, Some(expr)) if variadic => {
-                        value_binding(eval_ct(expr, enclosing).map_err(|mut error| {
+                        value_binding(eval_ct(ctx, expr, enclosing).map_err(|mut error| {
                             error.function.get_or_insert_with(|| target.to_string());
                             error
                         })?)
                         .ok_or_else(not_constant)?
                     }
                     (None, Some(expr)) => {
-                        closed_argument(expr, enclosing).map_err(|mut error| {
+                        closed_argument(ctx, expr, enclosing).map_err(|mut error| {
                             error.function.get_or_insert_with(|| target.to_string());
                             error
                         })?
@@ -261,6 +263,7 @@ pub(super) fn bind_explicit_value_arguments(
 /// generator removed, takes none: upstream's call passes `_REMOVED_ARG`, so
 /// nothing evaluates its default (`_constraint: NoneType = _c[dtype]()`).
 pub(super) fn apply_defaults(
+    ctx: &Context,
     decls: &[ParamDecl],
     removed: &[mojito_types::param_expr::ParamId],
     bindings: &mut Bindings,
@@ -276,7 +279,7 @@ pub(super) fn apply_defaults(
             } if !bindings.types.contains_key(&decl.binder()) => {
                 bindings
                     .types
-                    .insert(decl.binder(), substitute_ty(default, bindings)?);
+                    .insert(decl.binder(), substitute_ty(ctx, default, bindings)?);
             }
             ParamDecl::Value {
                 default: Some(default),
@@ -285,7 +288,7 @@ pub(super) fn apply_defaults(
             } if !bindings.values.contains_key(&decl.binder()) => {
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
-                let closed = closed_argument(default, bindings)?;
+                let closed = closed_argument(ctx, default, bindings)?;
                 match closed.as_constant() {
                     Some(CtValue::IntLiteral(literal)) if !ty.is_int_literal() => {
                         let narrowed = literal
@@ -302,7 +305,7 @@ pub(super) fn apply_defaults(
                 callable_default: Some(default),
                 ..
             } if !bindings.values.contains_key(&decl.binder()) => {
-                if let Some(callable) = resolve_callable_default(default, bindings)? {
+                if let Some(callable) = resolve_callable_default(ctx, default, bindings)? {
                     bindings.values.insert(decl.binder(), callable);
                 }
             }
@@ -540,6 +543,7 @@ pub(super) fn bind_value(
 /// function symbol, an earlier callable parameter's binding, or the arm a
 /// compile-time condition selects. `None` leaves the slot unresolved.
 fn resolve_callable_default(
+    ctx: &Context,
     default: &CallableDefault,
     bindings: &Bindings,
 ) -> Result<Option<ParamExpr>, MonoError> {
@@ -547,16 +551,16 @@ fn resolve_callable_default(
         // A specialization's arguments may read an earlier binder
         // (`twice[k]`), which closes under the instance's bindings.
         CallableDefault::Symbol(symbol) => Ok(value_binding(CtValue::FuncSymbol(
-            substitute_func_ref(symbol, bindings)?,
+            substitute_func_ref(ctx, symbol, bindings)?,
         ))),
         CallableDefault::Parameter(parameter) => Ok(bindings.values.get(parameter).cloned()),
         CallableDefault::If {
             condition,
             then_value,
             else_value,
-        } => match eval_ct(condition, bindings)? {
-            CtValue::Bool(true) => resolve_callable_default(then_value, bindings),
-            CtValue::Bool(false) => resolve_callable_default(else_value, bindings),
+        } => match eval_ct(ctx, condition, bindings)? {
+            CtValue::Bool(true) => resolve_callable_default(ctx, then_value, bindings),
+            CtValue::Bool(false) => resolve_callable_default(ctx, else_value, bindings),
             _ => Ok(None),
         },
     }

@@ -47,8 +47,7 @@ impl Program {
 
     /// The generators `text`, a module importing no package, spells.
     fn parsed(text: &str) -> Self {
-        let mut ctx = Context::new();
-        mojito_dialect::register(&mut ctx).expect("register the dialects");
+        let mut ctx = registered();
         let module = mojito_dialect::print::parse_module(&mut ctx, text)
             .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
         Self::read(ctx, module)
@@ -329,6 +328,13 @@ impl Program {
     }
 }
 
+/// A context the dialects are registered in.
+fn registered() -> Context {
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).expect("register the dialects");
+    ctx
+}
+
 /// `source`, a snippet, compiled.
 fn compiled(source: &str) -> CompiledProgram {
     mojito::Compiler::default()
@@ -519,14 +525,14 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
     bind_type(&binder("outer"), &Ty::int(), &mut bindings).unwrap();
     bind_type(&binder("contract"), &Ty::bool(), &mut bindings).unwrap();
     assert_eq!(
-        substitute_ty(&parameter("outer"), &bindings).unwrap(),
+        substitute_ty(&registered(), &parameter("outer"), &bindings).unwrap(),
         Ty::int()
     );
     assert_eq!(
-        substitute_ty(&parameter("contract"), &bindings).unwrap(),
+        substitute_ty(&registered(), &parameter("contract"), &bindings).unwrap(),
         Ty::bool().kind().clone()
     );
-    assert!(substitute_ty(&parameter("unbound"), &bindings).is_err());
+    assert!(substitute_ty(&registered(), &parameter("unbound"), &bindings).is_err());
 }
 
 #[test]
@@ -811,7 +817,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
             )),
         ],
     ));
-    let substituted = substitute_ty(&ty, &bindings).unwrap();
+    let substituted = substitute_ty(&registered(), &ty, &bindings).unwrap();
     let TyKind::Struct(name, args) = substituted.kind() else {
         panic!()
     };
@@ -845,7 +851,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         SymbolRef::new("Grid"),
         vec![reference("Grid.resize"), reference("Grid")],
     ));
-    let substituted = substitute_ty(&ty, &bindings).unwrap();
+    let substituted = substitute_ty(&registered(), &ty, &bindings).unwrap();
     let TyKind::Struct(_, args) = substituted.kind() else {
         panic!()
     };
@@ -1141,14 +1147,14 @@ fn demanded_member_its_instance_disproves_is_an_error() {
     let mut specializer = program.specializer(&generators, None);
     let available = slot_bindings(&specializer, Ty::int());
     specializer
-        .enqueue(&nullary_slot_init(), available, Vec::new())
+        .enqueue(&program.ctx, &nullary_slot_init(), available, Vec::new())
         .expect("`Int` is `Defaultable`");
     let unavailable = slot_bindings(
         &specializer,
         TyKind::Struct(SymbolRef::new("NoDefault"), Vec::new()).into(),
     );
     let error = specializer
-        .enqueue(&nullary_slot_init(), unavailable, Vec::new())
+        .enqueue(&program.ctx, &nullary_slot_init(), unavailable, Vec::new())
         .unwrap_err();
     assert!(error.construct.contains("unavailable"), "{error}");
 }
@@ -1204,9 +1210,11 @@ fn trivial_value_and_pack_clauses_are_decided() {
         bind_ty_args(&template.param_decls, &arguments, &mut bindings).unwrap();
         bindings
     };
-    let proven = |member: &str, bindings: &Bindings| match specializer
-        .availability(&specializer.declarations[member], bindings)
-    {
+    let proven = |member: &str, bindings: &Bindings| match specializer.availability(
+        &program.ctx,
+        &specializer.declarations[member],
+        bindings,
+    ) {
         Availability::Proven => true,
         Availability::Disproven(_) => false,
         Availability::Undecided => panic!("`{member}` stays undecided"),
@@ -1249,7 +1257,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let mut declaration = specializer.declarations["Cell.bits"].clone();
     let mut decide = |clause: GenericConstraint| {
         declaration.availability = vec![clause];
-        match specializer.availability(&declaration, &bindings) {
+        match specializer.availability(&program.ctx, &declaration, &bindings) {
             Availability::Proven => true,
             Availability::Disproven(_) => false,
             Availability::Undecided => panic!("a pack clause stays undecided"),
@@ -1339,8 +1347,9 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
         vec![TyArg::Ty(Ty::int())],
     ));
     let book = Ty::new(TyKind::Struct(SymbolRef::new("Book"), Vec::new()));
-    let conforms =
-        |ty: &Ty, trait_name: &str| specializer.type_conforms(ty, trait_name, &mut HashSet::new());
+    let conforms = |ty: &Ty, trait_name: &str| {
+        specializer.type_conforms(&program.ctx, ty, trait_name, &mut HashSet::new())
+    };
     // The package answered no clause ahead of use: `List` decides
     // `Iterable` from its declared conformances.
     // `Iterable` is the bundled `std.iter` module's trait.
@@ -2573,7 +2582,9 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
         ),
     ] {
         let ty = mojito_types::types::canonical_simd_ty(dtype, width);
-        let name = mojito_symbol::symbol::member_table_name(&ty).expect("a closed SIMD names one");
+        let name = table_name(&specialized.ctx, &ty)
+            .expect("names a table")
+            .expect("a closed SIMD names one");
         let table: Vec<&str> = specialized
             .structure(&name)
             .members_of(member)
@@ -2611,7 +2622,9 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
     let mut instances = HashSet::new();
     for text in ["hi", "a(b", "a)b"] {
         let ty = Ty::string_literal_of(text);
-        let name = mojito_symbol::symbol::member_table_name(&ty).expect("a known text names one");
+        let name = table_name(&specialized.ctx, &ty)
+            .expect("names a table")
+            .expect("a known text names one");
         // The field-less receiver is an unused argument, so each call names
         // its member's reduced generator under the text's own instance.
         let member = format!("{name}.write_repr_to");
@@ -2645,7 +2658,9 @@ fn an_undisplayed_simd_type_declares_its_instance() {
          \x20   _ = x\n";
     let specialized = specialized_main(source);
     let ty = mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::Int32, 1);
-    let name = mojito_symbol::symbol::member_table_name(&ty).expect("a closed SIMD names one");
+    let name = table_name(&specialized.ctx, &ty)
+        .expect("names a table")
+        .expect("a closed SIMD names one");
     assert_eq!(
         specialized.structure(&name).fields,
         [(

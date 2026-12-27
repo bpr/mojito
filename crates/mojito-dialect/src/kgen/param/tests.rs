@@ -231,7 +231,7 @@ fn values(params: &ParamContext, n: &ParamExpr) -> Vec<CtValue> {
 /// built by the canonical constructors over symbolic binders so nothing
 /// folds. A kind whose constructor needs more setup than the node's shape
 /// (a generator-typed binder, a pack's element list) is built raw.
-fn samples(params: &ParamContext) -> Vec<ParamExpr> {
+pub(crate) fn samples(params: &ParamContext) -> Vec<ParamExpr> {
     let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
     let renamed = params.decl_ref(ParamId::new("f", 0), "m", MetaTy::int());
     let k = params.register(ParamId::new("f", 1), "k", MetaTy::int());

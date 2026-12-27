@@ -9,7 +9,6 @@ use std::cell::{Cell, Ref};
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
-use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
@@ -20,6 +19,7 @@ use mojito_types::types::{Ty, is_stdlib_string_struct, laneless_simd_message, st
 
 use super::value::PayloadValue;
 use super::{ParamKey, PayloadNode, export_meta};
+use crate::display::{ParameterType, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdType, SimdWidthSlot, StringType, TypeType,
@@ -30,7 +30,7 @@ use crate::mojito::{
     IndexType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
 };
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, import_type, isa};
 
 /// The kinds of literal whose type carries its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,15 +51,13 @@ pub fn closed_type(ctx: &Context, ty: &Ty) -> TypeHandle {
 
 /// `ty` as a diagnostic spells it.
 pub fn spelled(ctx: &Context, ty: TypeHandle) -> String {
-    export_meta(ctx, &ExportContext::default(), ty)
-        .map_or_else(|_| ty.disp(ctx).to_string(), |meta| meta.to_string())
+    source(ctx, ParameterType(ty)).to_string()
 }
 
 /// The type `ty` as a diagnostic spells it, where [`spelled`] spells the
 /// meta-type of its values.
 pub fn spelled_type(ctx: &Context, ty: TypeHandle) -> String {
-    export_type(ctx, &ExportContext::default(), ty)
-        .map_or_else(|_| ty.disp(ctx).to_string(), |ty| ty.to_string())
+    source(ctx, ty).to_string()
 }
 
 /// The type `result`, an operand of `op`, names.
@@ -423,7 +421,7 @@ pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
 }
 
 /// The lane count a closed `SIMDLength` value is.
-fn length_value(value: &PayloadValue) -> Option<i64> {
+pub(crate) fn length_value(value: &PayloadValue) -> Option<i64> {
     match struct_field(value, LangItem::SimdLength)? {
         PayloadValue::Index(lanes) => Some(*lanes),
         _ => None,

@@ -15,15 +15,23 @@ use mojito_types::types::TyKind;
 /// arithmetic of its own. A query with no answer at the instance
 /// (`field_index["z"]()` of a struct lacking `z`) fails the instantiation,
 /// as at the pin, as does a `DType` float query at a non-float dtype.
-pub(super) fn eval_ct(expr: &ParamExpr, bindings: &Bindings) -> Result<CtValue, MonoError> {
-    eval_ct_at(expr, bindings, false)
+pub(super) fn eval_ct(
+    ctx: &Context,
+    expr: &ParamExpr,
+    bindings: &Bindings,
+) -> Result<CtValue, MonoError> {
+    eval_ct_at(ctx, expr, bindings, false)
 }
 
 /// [`eval_ct`] of a value the instance reaches: one it cannot compute (an
 /// index past its list) fails the instantiation too, as at the pin. A
 /// substitution still meets the reads of arms the instance never takes.
-pub(super) fn eval_reached_ct(expr: &ParamExpr, bindings: &Bindings) -> Result<CtValue, MonoError> {
-    eval_ct_at(expr, bindings, true)
+pub(super) fn eval_reached_ct(
+    ctx: &Context,
+    expr: &ParamExpr,
+    bindings: &Bindings,
+) -> Result<CtValue, MonoError> {
+    eval_ct_at(ctx, expr, bindings, true)
 }
 
 /// The argument a parameter expression keys an instance by under the mono
@@ -33,11 +41,12 @@ pub(super) fn eval_reached_ct(expr: &ParamExpr, bindings: &Bindings) -> Result<C
 /// the binder materializes it. Nothing is run or recorded to run. Any other
 /// expression is [`eval_ct`]'s.
 pub(super) fn closed_argument(
+    ctx: &Context,
     expr: &ParamExpr,
     bindings: &Bindings,
 ) -> Result<ParamExpr, MonoError> {
     if let Some(applications) = &bindings.applications
-        && let Ok(folded) = fold_ct(expr, bindings, false, None)
+        && let Ok(folded) = fold_ct(ctx, expr, bindings, false, None)
         && folded.as_constant().is_none()
         && folded.frozen_struct().is_none()
         && folded.is_closed()
@@ -48,7 +57,7 @@ pub(super) fn closed_argument(
     // A binder's read closes to the attribute the instance binds, its
     // declared type kept, as upstream's substitution replaces a
     // `#kgen.param.decl.ref` with the bound attribute.
-    let value = eval_ct(expr, bindings)?;
+    let value = eval_ct(ctx, expr, bindings)?;
     if let Some(binding) = expr
         .as_decl_ref()
         .and_then(|binder| bindings.values.get(binder))
@@ -71,11 +80,12 @@ pub(super) fn closed_argument(
 /// environment, as [`closed_argument`] closes a value argument; the origin
 /// itself stays as the template names it ([`Bindings::erase_origins`]).
 pub(super) fn closed_cast_origin(
+    ctx: &Context,
     origin: &mojito_types::origin::Origin,
     bindings: &Bindings,
 ) -> Result<mojito_types::origin::Origin, MonoError> {
     let mut failure = None;
-    let closed = origin.try_map_symbolic_exprs(&mut |slot| match eval_ct(slot, bindings) {
+    let closed = origin.try_map_symbolic_exprs(&mut |slot| match eval_ct(ctx, slot, bindings) {
         Ok(value) => ParamContext::detached().constant(value),
         Err(error) => {
             failure = Some(error);
@@ -157,13 +167,14 @@ pub(super) fn ct_bindings(bindings: &Bindings) -> ParamBindings {
 /// [`type_member_answer`]'s. Any other read, one the bindings leave
 /// symbolic or one [`member_body`] rejects, is kept for that answer.
 pub(super) fn type_member_application(
+    ctx: &Context,
     subject: &ParamExpr,
     name: &str,
     args: &[ParamExpr],
     bindings: &Bindings,
     runs: &dyn Fn(&str) -> bool,
 ) -> Result<Option<ParamExpr>, ParamError> {
-    let Ok(Some((body, member_bindings))) = member_body(subject, name, args, bindings) else {
+    let Ok(Some((body, member_bindings))) = member_body(ctx, subject, name, args, bindings) else {
         return Ok(None);
     };
     let mut applies = false;
@@ -184,12 +195,13 @@ pub(super) fn type_member_application(
 /// a closed subject. A subject the bindings leave symbolic, or a
 /// struct the source does not declare, keeps the query.
 fn reflection_answer(
+    ctx: &Context,
     subject: &ParamExpr,
     query: &ReflectQuery,
     bindings: &Bindings,
 ) -> Result<Option<CtValue>, ParamError> {
     let subject = match subject.kind() {
-        ParamKind::TypeShape(ty) => match substitute_ty(ty, bindings) {
+        ParamKind::TypeShape(ty) => match substitute_ty(ctx, ty, bindings) {
             Ok(ty) => ty,
             Err(_) => return Ok(None),
         },
@@ -213,7 +225,7 @@ fn reflection_answer(
         // arguments as they stand.
         TyKind::Struct(_, args) if !matches!(query, ReflectQuery::TypeName(_)) => {
             let Some(instance) =
-                declared_struct_instance(&subject, bindings).map_err(unsupported)?
+                declared_struct_instance(ctx, &subject, bindings).map_err(unsupported)?
             else {
                 return Ok(None);
             };
@@ -222,7 +234,7 @@ fn reflection_answer(
                 .fields
                 .iter()
                 .map(|(name, ty)| {
-                    substitute_ty(ty, &instance.bindings).map(|ty| (name.clone(), ty))
+                    substitute_ty(ctx, ty, &instance.bindings).map(|ty| (name.clone(), ty))
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(unsupported)?;
@@ -243,15 +255,16 @@ fn reflection_answer(
 /// `S[4, 5]` is `4`. A subject or type argument the bindings leave
 /// symbolic keeps the read.
 fn type_member_answer(
+    ctx: &Context,
     subject: &ParamExpr,
     name: &str,
     args: &[ParamExpr],
     bindings: &Bindings,
 ) -> Result<Option<CtValue>, ParamError> {
-    let Some((body, member_bindings)) = member_body(subject, name, args, bindings)? else {
+    let Some((body, member_bindings)) = member_body(ctx, subject, name, args, bindings)? else {
         return Ok(None);
     };
-    eval_ct(&body, &member_bindings)
+    eval_ct(ctx, &body, &member_bindings)
         .map(Some)
         .map_err(|error| ParamError::Unsupported(error.construct))
 }
@@ -264,13 +277,14 @@ fn type_member_answer(
 /// leave symbolic keeps the read; an absent member, or an arity mismatch,
 /// is an error.
 fn member_body(
+    ctx: &Context,
     subject: &ParamExpr,
     name: &str,
     args: &[ParamExpr],
     bindings: &Bindings,
 ) -> Result<Option<(ParamExpr, Bindings)>, ParamError> {
     let subject = match subject.kind() {
-        ParamKind::TypeShape(ty) => match substitute_ty(ty, bindings) {
+        ParamKind::TypeShape(ty) => match substitute_ty(ctx, ty, bindings) {
             Ok(ty) => ty,
             Err(_) => return Ok(None),
         },
@@ -281,7 +295,7 @@ fn member_body(
         return Ok(None);
     }
     let unsupported = |error: MonoError| ParamError::Unsupported(error.construct);
-    let Some(instance) = struct_instance(&subject, bindings).map_err(unsupported)? else {
+    let Some(instance) = struct_instance(ctx, &subject, bindings).map_err(unsupported)? else {
         return Ok(None);
     };
     let absent =
@@ -311,7 +325,7 @@ fn member_body(
                     .iter()
                     .find(|(member, _)| member == name)
                     .ok_or_else(absent)?;
-                match eval_ct(value, &instance.bindings).map_err(unsupported)? {
+                match eval_ct(ctx, value, &instance.bindings).map_err(unsupported)? {
                     CtValue::Generator(generator) => Ok((generator.params, generator.body)),
                     _ => Err(absent()),
                 }
@@ -329,7 +343,7 @@ fn member_body(
     for arg in args {
         let argument = match arg.kind() {
             ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
-                let ty = substitute_ty(ty, bindings).map_err(unsupported)?;
+                let ty = substitute_ty(ctx, ty, bindings).map_err(unsupported)?;
                 if is_symbolic(&ty) {
                     return Ok(None);
                 }
@@ -337,7 +351,7 @@ fn member_body(
             }
             // An origin binder's attribute erases from the instance.
             ParamKind::Origin(origin) => TyArg::origin(origin.clone()),
-            _ => TyArg::value(eval_ct(arg, bindings).map_err(unsupported)?),
+            _ => TyArg::value(eval_ct(ctx, arg, bindings).map_err(unsupported)?),
         };
         arguments.push(argument);
     }
@@ -452,8 +466,19 @@ pub(super) fn nominal_template(name: &str) -> &str {
     name.split("$mono").next().unwrap_or(name)
 }
 
-fn eval_ct_at(expr: &ParamExpr, bindings: &Bindings, reached: bool) -> Result<CtValue, MonoError> {
-    let replaced = fold_ct(expr, bindings, reached, bindings.applications.as_deref())?;
+fn eval_ct_at(
+    ctx: &Context,
+    expr: &ParamExpr,
+    bindings: &Bindings,
+    reached: bool,
+) -> Result<CtValue, MonoError> {
+    let replaced = fold_ct(
+        ctx,
+        expr,
+        bindings,
+        reached,
+        bindings.applications.as_deref(),
+    )?;
     constant_of(&replaced, bindings)
 }
 
@@ -461,6 +486,7 @@ fn eval_ct_at(expr: &ParamExpr, bindings: &Bindings, reached: bool) -> Result<Ct
 /// it, answering the applications of lowered functions only from
 /// `applications`: with none, each stays as it is applied.
 fn fold_ct(
+    ctx: &Context,
     expr: &ParamExpr,
     bindings: &Bindings,
     reached: bool,
@@ -474,12 +500,12 @@ fn fold_ct(
         .replace(expr, &ct_bindings(bindings))
         .and_then(|replaced| {
             context.answer_reflections(&replaced, &mut |subject, query| {
-                reflection_answer(subject, query, bindings)
+                reflection_answer(ctx, subject, query, bindings)
             })
         })
         .and_then(|answered| {
             context.answer_type_members(&answered, &mut |subject, name, args| {
-                type_member_answer(subject, name, args, bindings)?
+                type_member_answer(ctx, subject, name, args, bindings)?
                     .map(|value| context.constant(value))
                     .transpose()
             })
@@ -504,10 +530,12 @@ fn fold_ct(
                             .get(binder)
                             .filter(|ty| !is_symbolic(ty))
                             .and_then(|ty| context.constant(CtValue::Type(ty.clone())).ok()),
-                        ParamKind::TypeShape(ty) if is_symbolic(ty) => substitute_ty(ty, bindings)
-                            .ok()
-                            .filter(|ty| !is_symbolic(ty))
-                            .and_then(|ty| context.constant(CtValue::Type(ty)).ok()),
+                        ParamKind::TypeShape(ty) if is_symbolic(ty) => {
+                            substitute_ty(ctx, ty, bindings)
+                                .ok()
+                                .filter(|ty| !is_symbolic(ty))
+                                .and_then(|ty| context.constant(CtValue::Type(ty)).ok())
+                        }
                         _ => Some(arg.clone()),
                     })
                     .collect();
@@ -528,7 +556,7 @@ fn fold_ct(
                 if layout_failure.is_some() {
                     return Ok(None);
                 }
-                match layout_answer(oracle, query, args, bindings) {
+                match layout_answer(ctx, oracle, query, args, bindings) {
                     Ok(answer) => Ok(answer.map(CtValue::Index)),
                     Err(error) => {
                         layout_failure = Some(error);
@@ -603,6 +631,7 @@ fn constant_of(replaced: &ParamExpr, bindings: &Bindings) -> Result<CtValue, Mon
 /// `args` name, under the target they name, once `bindings` close both;
 /// `None` while either is still symbolic.
 fn layout_answer(
+    ctx: &Context,
     oracle: &LayoutOracle,
     query: LayoutQuery,
     args: &[ParamExpr],
@@ -615,12 +644,12 @@ fn layout_answer(
         return Ok(None);
     };
     let ty = match subject.kind() {
-        ParamKind::TypeShape(ty) => substitute_ty(ty, bindings)?,
+        ParamKind::TypeShape(ty) => substitute_ty(ctx, ty, bindings)?,
         ParamKind::Constant(CtValue::Type(ty)) => ty.clone(),
         _ => return Ok(None),
     };
     if is_symbolic(&ty) {
         return Ok(None);
     }
-    oracle.answer(query, &ty, target).map(Some)
+    oracle.answer(ctx, query, &ty, target).map(Some)
 }

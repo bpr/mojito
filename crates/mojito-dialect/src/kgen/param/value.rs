@@ -26,6 +26,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal_instance};
 
 use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
+use crate::display::source;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
 use crate::kgen::utils::{is_parametric_argument, parametric_in};
 use crate::lit::types::{MetaType, StructType, TraitType};
@@ -856,6 +857,5 @@ pub(super) fn typed_constant(
 
 /// `value` as a diagnostic spells it.
 pub(crate) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
-    export_value(ctx, &ExportContext::default(), value)
-        .map_or_else(|_| value.disp(ctx).to_string(), |value| value.to_string())
+    source(ctx, value).to_string()
 }

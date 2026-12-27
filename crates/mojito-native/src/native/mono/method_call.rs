@@ -79,6 +79,7 @@ impl Specializer<'_> {
     /// a binding that fails.
     pub(in crate::native) fn resolve_method_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         receiver: &CallReceiver,
         site: MethodCallSite<'_>,
@@ -131,6 +132,7 @@ impl Specializer<'_> {
         let returns_reference =
             declaration.is_some_and(|declaration| declaration.returns_reference);
         let (target, bindings, arguments) = self.infer_call(
+            ctx,
             owner,
             &target,
             Some(receiver),
@@ -140,7 +142,7 @@ impl Specializer<'_> {
             None,
         )?;
         let reduced = bindings.reduced;
-        let instance = self.enqueue(&target, bindings, arguments)?;
+        let instance = self.enqueue(ctx, &target, bindings, arguments)?;
         Ok(Some(ResolvedMethod {
             target,
             instance,

@@ -25,7 +25,7 @@ use super::domain::{
 use super::operator::{closed_value, get, node};
 use super::proposition::conforms;
 use super::scalar::integer_value;
-use super::struct_value::{apply, create, field};
+use super::struct_value::{apply, field, int_of_index};
 use super::type_value::{resolve, type_expr, type_shape};
 use super::value::{PayloadValue, constant, constant_of, type_of};
 use super::{
@@ -550,9 +550,10 @@ pub fn pack_query(
 
 /// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
 pub(crate) fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
-    let count = field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?;
-    let storage = get(ctx, ParamOp::CastFromBuiltin, &[count])?;
-    create(ctx, IntDomain::Int, storage, None)
+    int_of_index(
+        ctx,
+        field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?,
+    )
 }
 
 /// The size slot of a `!pop.array` holding the `index` `size`: a count once

@@ -35,12 +35,13 @@ pub(super) enum Availability {
 impl Specializer<'_> {
     pub(super) fn availability(
         &self,
+        ctx: &Context,
         declaration: &FunctionDeclaration,
         bindings: &Bindings,
     ) -> Availability {
         let mut verdict = Availability::Proven;
         for clause in &declaration.availability {
-            match self.constraint_holds(clause, bindings, &mut HashSet::new()) {
+            match self.constraint_holds(ctx, clause, bindings, &mut HashSet::new()) {
                 Some(true) => {}
                 Some(false) => return Availability::Disproven(clause_message(clause)),
                 None => verdict = Availability::Undecided,
@@ -54,12 +55,13 @@ impl Specializer<'_> {
     /// do not decide is left out.
     pub(super) fn instance_conformances(
         &self,
+        ctx: &Context,
         rows: &[StructConformance],
         bindings: &Bindings,
     ) -> Vec<StructConformance> {
         rows.iter()
             .filter_map(|row| {
-                let holds = self.any_holds(&row.conditions, bindings, &mut HashSet::new())?;
+                let holds = self.any_holds(ctx, &row.conditions, bindings, &mut HashSet::new())?;
                 Some(StructConformance {
                     trait_name: row.trait_name.clone(),
                     conditions: holds
@@ -73,6 +75,7 @@ impl Specializer<'_> {
 
     pub(super) fn constraint_holds(
         &self,
+        ctx: &Context,
         constraint: &GenericConstraint,
         bindings: &Bindings,
         visiting: &mut HashSet<(String, String)>,
@@ -82,32 +85,32 @@ impl Specializer<'_> {
             Trivial, WithMessage,
         };
         match constraint {
-            WithMessage(condition, _) => self.constraint_holds(condition, bindings, visiting),
+            WithMessage(condition, _) => self.constraint_holds(ctx, condition, bindings, visiting),
             Bool(value) => Some(*value),
             Not(condition) => self
-                .constraint_holds(condition, bindings, visiting)
+                .constraint_holds(ctx, condition, bindings, visiting)
                 .map(|holds| !holds),
             And(left, right) => every([
-                self.constraint_holds(left, bindings, visiting),
-                self.constraint_holds(right, bindings, visiting),
+                self.constraint_holds(ctx, left, bindings, visiting),
+                self.constraint_holds(ctx, right, bindings, visiting),
             ]),
             Or(left, right) => some([
-                self.constraint_holds(left, bindings, visiting),
-                self.constraint_holds(right, bindings, visiting),
+                self.constraint_holds(ctx, left, bindings, visiting),
+                self.constraint_holds(ctx, right, bindings, visiting),
             ]),
             Conforms {
                 operand: ConstraintOperand::Values(list),
                 trait_name,
             } => every(
-                pack_operand_types(list, bindings)?
+                pack_operand_types(ctx, list, bindings)?
                     .iter()
-                    .map(|ty| self.type_conforms(ty, trait_name, visiting)),
+                    .map(|ty| self.type_conforms(ctx, ty, trait_name, visiting)),
             ),
             Conforms {
                 operand,
                 trait_name,
-            } => match operand_value(operand, bindings)? {
-                TyArg::Ty(ty) => self.type_conforms(&ty, trait_name, visiting),
+            } => match operand_value(ctx, operand, bindings)? {
+                TyArg::Ty(ty) => self.type_conforms(ctx, &ty, trait_name, visiting),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
             // A predicate alias's body is the checker's; it does not reach the
@@ -117,10 +120,10 @@ impl Specializer<'_> {
                 predicate: PackPredicateRef::Trivial(kind),
                 all,
             } => {
-                let elements = pack_operand_types(operand, bindings)?;
+                let elements = pack_operand_types(ctx, operand, bindings)?;
                 let verdicts = elements
                     .iter()
-                    .map(|ty| self.trivially(*kind, ty, visiting));
+                    .map(|ty| self.trivially(ctx, *kind, ty, visiting));
                 if *all {
                     every(verdicts)
                 } else {
@@ -128,16 +131,16 @@ impl Specializer<'_> {
                 }
             }
             PackPredicate { .. } => None,
-            PackContains { operand, element } => match operand_value(element, bindings)? {
+            PackContains { operand, element } => match operand_value(ctx, element, bindings)? {
                 TyArg::Ty(needle) => Some(
-                    pack_operand_types(operand, bindings)?
+                    pack_operand_types(ctx, operand, bindings)?
                         .iter()
                         .any(|ty| same_type_modulo_origins(ty, &needle)),
                 ),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
-            Trivial(kind, operand) => match operand_value(operand, bindings)? {
-                TyArg::Ty(ty) => self.trivially(*kind, &ty, visiting),
+            Trivial(kind, operand) => match operand_value(ctx, operand, bindings)? {
+                TyArg::Ty(ty) => self.trivially(ctx, *kind, &ty, visiting),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
             Eq(left, right) | Ne(left, right) => {
@@ -147,12 +150,12 @@ impl Specializer<'_> {
                 // constraint it states.
                 if let Some((proposition, expected)) = bool_proposition(left, right) {
                     return self
-                        .constraint_holds(&proposition, bindings, visiting)
+                        .constraint_holds(ctx, &proposition, bindings, visiting)
                         .map(|holds| (holds == expected) == matches!(constraint, Eq(..)));
                 }
                 let equal = match (
-                    operand_value(left, bindings)?,
-                    operand_value(right, bindings)?,
+                    operand_value(ctx, left, bindings)?,
+                    operand_value(ctx, right, bindings)?,
                 ) {
                     // A value the folder does not compare (a tuple, a frozen
                     // struct) compares structurally.
@@ -171,8 +174,8 @@ impl Specializer<'_> {
             }
             Lt(left, right) | Le(left, right) | Gt(left, right) | Ge(left, right) => {
                 let (left @ TyArg::Val(_), right @ TyArg::Val(_)) = (
-                    operand_value(left, bindings)?,
-                    operand_value(right, bindings)?,
+                    operand_value(ctx, left, bindings)?,
+                    operand_value(ctx, right, bindings)?,
                 ) else {
                     return Some(false);
                 };
@@ -195,6 +198,7 @@ impl Specializer<'_> {
     /// elements, and any other type by its shape.
     pub(super) fn trivially(
         &self,
+        ctx: &Context,
         kind: TrivialLifecycle,
         ty: &Ty,
         visiting: &mut HashSet<(String, String)>,
@@ -206,24 +210,25 @@ impl Specializer<'_> {
         };
         match ty.kind() {
             struct_ty if let Some(_) = struct_ty.as_non_simd_struct() => {
-                self.type_conforms(ty, trivial_predicate_spelling(kind), visiting)
+                self.type_conforms(ctx, ty, trivial_predicate_spelling(kind), visiting)
             }
             TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
                 every(
                     elements
                         .iter()
-                        .map(|element| self.trivially(kind, element, visiting)),
+                        .map(|element| self.trivially(ctx, kind, element, visiting)),
                 )
             }
-            TyKind::ComptimeList(element) => self.trivially(kind, element, visiting),
+            TyKind::ComptimeList(element) => self.trivially(ctx, kind, element, visiting),
             _ if is_symbolic(ty) => None,
-            _ => self.type_conforms(ty, capability, visiting),
+            _ => self.type_conforms(ctx, ty, capability, visiting),
         }
     }
 
     /// Whether any of a conformance row's conditions holds.
     fn any_holds<'c>(
         &self,
+        ctx: &Context,
         conditions: impl IntoIterator<Item = &'c GenericConstraint>,
         bindings: &Bindings,
         visiting: &mut HashSet<(String, String)>,
@@ -231,7 +236,7 @@ impl Specializer<'_> {
         some(
             conditions
                 .into_iter()
-                .map(|condition| self.constraint_holds(condition, bindings, visiting)),
+                .map(|condition| self.constraint_holds(ctx, condition, bindings, visiting)),
         )
     }
 
@@ -241,6 +246,7 @@ impl Specializer<'_> {
     /// shape.
     pub(super) fn type_conforms(
         &self,
+        ctx: &Context,
         ty: &Ty,
         trait_name: &str,
         visiting: &mut HashSet<(String, String)>,
@@ -252,7 +258,7 @@ impl Specializer<'_> {
         // Only an answer no enclosing conformance's cycle cut shaped is
         // every asker's answer.
         let unconditional = visiting.is_empty();
-        let answer = self.decide_type_conforms(ty, trait_name, visiting);
+        let answer = self.decide_type_conforms(ctx, ty, trait_name, visiting);
         if unconditional {
             self.conformance_answers.borrow_mut().insert(key, answer);
         }
@@ -263,6 +269,7 @@ impl Specializer<'_> {
     /// afresh; see [`Specializer::type_conforms`].
     fn decide_type_conforms(
         &self,
+        ctx: &Context,
         ty: &Ty,
         trait_name: &str,
         visiting: &mut HashSet<(String, String)>,
@@ -293,7 +300,7 @@ impl Specializer<'_> {
         else {
             let mut undecided = false;
             let mut element = |element: &Ty, required: &str| {
-                self.type_conforms(element, required, visiting)
+                self.type_conforms(ctx, element, required, visiting)
                     .unwrap_or_else(|| {
                         undecided = true;
                         true
@@ -343,7 +350,7 @@ impl Specializer<'_> {
         if !visiting.insert(key.clone()) {
             return Some(false);
         }
-        let holds = self.any_holds(conditions, &bindings, visiting);
+        let holds = self.any_holds(ctx, conditions, &bindings, visiting);
         visiting.remove(&key);
         holds
     }
@@ -372,7 +379,7 @@ fn same_type_modulo_origins(left: &Ty, right: &Ty) -> bool {
 /// The concrete type or value a clause operand denotes under `bindings`, or
 /// `None` while it stays symbolic. A type keeps its template spelling, so two
 /// operands compare as the checker compares them.
-fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyArg> {
+fn operand_value(ctx: &Context, operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyArg> {
     match operand {
         ConstraintOperand::Param(param) => bindings
             .types
@@ -380,7 +387,9 @@ fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyA
             .cloned()
             .map(TyArg::Ty)
             .or_else(|| bindings.values.get(param).cloned().map(TyArg::expr)),
-        ConstraintOperand::Expr(expression) => eval_ct(expression, bindings).ok().map(TyArg::value),
+        ConstraintOperand::Expr(expression) => {
+            eval_ct(ctx, expression, bindings).ok().map(TyArg::value)
+        }
         ConstraintOperand::Value(value) => Some(TyArg::value(value.clone())),
         ConstraintOperand::Type(ty) if !is_symbolic(ty) => Some(TyArg::Ty(ty.clone())),
         ConstraintOperand::Type(ty) => {
@@ -391,18 +400,18 @@ fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyA
                 applications: bindings.applications.clone(),
                 ..Bindings::default()
             };
-            substitute_ty(ty, &spelled)
+            substitute_ty(ctx, ty, &spelled)
                 .ok()
                 .filter(|ty| !is_symbolic(ty))
                 .map(TyArg::Ty)
         }
         ConstraintOperand::PackLength(list) => {
-            let length = i64::try_from(pack_operand_types(list, bindings)?.len()).ok()?;
+            let length = i64::try_from(pack_operand_types(ctx, list, bindings)?.len()).ok()?;
             Some(TyArg::value(CtValue::Int(length)))
         }
         ConstraintOperand::Values(list) => match list.as_ref() {
             ConstraintOperand::Param(param) => bindings.values.get(param).cloned().map(TyArg::expr),
-            list => operand_value(list, bindings),
+            list => operand_value(ctx, list, bindings),
         },
     }
 }
@@ -415,10 +424,14 @@ fn pack_types(param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
 /// The element types of a pack operand: a pack binder's bound list (its
 /// value binding, not the runtime pack its type binding is), or a list the
 /// operand itself holds.
-fn pack_operand_types(operand: &ConstraintOperand, bindings: &Bindings) -> Option<Vec<Ty>> {
+fn pack_operand_types(
+    ctx: &Context,
+    operand: &ConstraintOperand,
+    bindings: &Bindings,
+) -> Option<Vec<Ty>> {
     match operand {
         ConstraintOperand::Param(param) => pack_types(param, bindings),
-        operand => operand_value(operand, bindings)?.type_list_elements(),
+        operand => operand_value(ctx, operand, bindings)?.type_list_elements(),
     }
 }
 

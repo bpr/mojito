@@ -625,7 +625,7 @@ fn elaborate_generators(
     let mut specializer = Specializer::new(ctx, generators, package, options.target)?;
     let mut entry_map = HashMap::new();
     for entry in entries {
-        entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
+        entry_map.insert(entry.clone(), specializer.demand_entry(ctx, entry)?);
     }
     let params = ExportContext::from(ParamContext::new());
     let mut shared = Shared {
@@ -930,8 +930,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let declaration = match declaration {
             Some(declaration) => {
                 let (template, name) = (self.template.clone(), self.name.clone());
-                let closed = self.answered(|specializer| {
-                    specializer.close_declaration(&template, &declaration, bindings, &name)
+                let closed = self.answered(|ctx, specializer| {
+                    specializer.close_declaration(ctx, &template, &declaration, bindings, &name)
                 })?;
                 match closed {
                     Ok(declaration) => Some(declaration),
@@ -1032,8 +1032,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         self.specializer.declare_instance(&self.name, declaration);
         let (template, name) = (self.template.clone(), self.name.clone());
-        let discovered = self.answered(|specializer| {
-            specializer.discover_instance_structs(&template, &name, &types)
+        let discovered = self.answered(|ctx, specializer| {
+            specializer.discover_instance_structs(ctx, &template, &name, &types)
         })?;
         if let Err((construct, detail)) = discovered {
             self.refuse(construct, format!("a struct its types reach: {detail}"));
@@ -1093,8 +1093,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             let Some((ty, member)) = self.lifecycle_site(site) else {
                 continue;
             };
-            let instance =
-                self.answered(|specializer| specializer.lifecycle_member(&template, &ty, member))?;
+            let instance = self.answered(|ctx, specializer| {
+                specializer.lifecycle_member(ctx, &template, &ty, member)
+            })?;
             match instance {
                 Ok(instance) => named.push((site, ty, instance)),
                 Err((construct, detail)) => {
@@ -1684,9 +1685,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             return Ok(undecided(self));
         };
         let template = self.template.clone();
-        let arm = match self
-            .answered(|specializer| specializer.decide_comptime_if(&template, &conds, bindings))?
-        {
+        let arm = match self.answered(|ctx, specializer| {
+            specializer.decide_comptime_if(ctx, &template, &conds, bindings)
+        })? {
             Ok(arm) => arm.unwrap_or(conds.len()),
             Err((construct, detail)) => {
                 self.refuse(construct, format!("`hlcf.comptime_if`: {detail}"));
@@ -1770,12 +1771,14 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 let template = self.template.clone();
                 // A substitution's failure is the type's refusal; only a
                 // fragment member's build failing ends the run.
-                let closed = self.answered(|specializer| {
-                    Ok(match specializer.close_type(&template, &ty, bindings) {
-                        Ok(Closed::Value(closed)) => Closed::Value(Ok(closed)),
-                        Ok(Closed::Blocked(blocker)) => Closed::Blocked(blocker),
-                        Err(error) => Closed::Value(Err(error)),
-                    })
+                let closed = self.answered(|ctx, specializer| {
+                    Ok(
+                        match specializer.close_type(ctx, &template, &ty, bindings) {
+                            Ok(Closed::Value(closed)) => Closed::Value(Ok(closed)),
+                            Ok(Closed::Blocked(blocker)) => Closed::Blocked(blocker),
+                            Err(error) => Closed::Value(Err(error)),
+                        },
+                    )
                 })?;
                 match closed {
                     Ok(Err(error)) => Err((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
@@ -1976,7 +1979,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         let template = self.template.clone();
         let lanes = match self
-            .answered(|specializer| specializer.close_mask(&template, &expr, bindings))?
+            .answered(|ctx, specializer| specializer.close_mask(ctx, &template, &expr, bindings))?
         {
             Ok(Some(lanes)) => lanes,
             Ok(None) => {
@@ -2032,8 +2035,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             return Ok(());
         };
         let template = self.template.clone();
-        match self.answered(|specializer| {
-            specializer.decide_assertion(&template, &cond, message.as_ref(), bindings)
+        match self.answered(|ctx, specializer| {
+            specializer.decide_assertion(ctx, &template, &cond, message.as_ref(), bindings)
         })? {
             Ok(()) => Operation::erase(assert.get_operation(), self.ctx),
             Err((construct, detail)) => {
@@ -2220,8 +2223,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         // A binding reads the call's facts as the instance closes them.
         let template = self.template.clone();
-        let facts = match self.answered(|specializer| {
-            specializer.close_call_facts(&template, &callee.symbol, facts.clone(), bindings)
+        let facts = match self.answered(|ctx, specializer| {
+            specializer.close_call_facts(ctx, &template, &callee.symbol, facts.clone(), bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, detail)) => {
@@ -2235,12 +2238,17 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         // A body nested in a `comptime for`'s region is named under the
         // clone's iteration; any other callee, a body nested in this one
         // among them, binds under the instance.
-        let binding = self.answered(|specializer| {
-            let binding =
-                match specializer.bind_region_call(&template, &callee.symbol, &facts, bindings)? {
-                    Some(binding) => binding,
-                    None => specializer.bind_direct_call(&template, &callee.symbol, &facts)?,
-                };
+        let binding = self.answered(|ctx, specializer| {
+            let binding = match specializer.bind_region_call(
+                ctx,
+                &template,
+                &callee.symbol,
+                &facts,
+                bindings,
+            )? {
+                Some(binding) => binding,
+                None => specializer.bind_direct_call(ctx, &template, &callee.symbol, &facts)?,
+            };
             Ok(match binding {
                 DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
                 bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
@@ -2376,11 +2384,11 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 continue;
             }
             if (field_indexed || variant_indexed) && key == ATTR_KEY_INDEX {
-                let closed = self.answered(|specializer| {
+                let closed = self.answered(|ctx, specializer| {
                     if field_indexed {
-                        specializer.close_index(&template, &expr, bindings)
+                        specializer.close_index(ctx, &template, &expr, bindings)
                     } else {
-                        specializer.close_variant_index(&template, &expr, bindings)
+                        specializer.close_variant_index(ctx, &template, &expr, bindings)
                     }
                 })?;
                 match closed {
@@ -2398,8 +2406,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 continue;
             }
             let expr = Const::Param(expr);
-            let closed = self
-                .answered(|specializer| specializer.close_attribute(&template, &expr, bindings))?;
+            let closed = self.answered(|ctx, specializer| {
+                specializer.close_attribute(ctx, &template, &expr, bindings)
+            })?;
             let refusal = match closed {
                 Err((construct, detail)) => {
                     Some((construct, format!("`{name}`'s `{key}`: {detail}")))
@@ -2509,8 +2518,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let name = Operation::get_opid(op, ctx).to_string();
         let template = self.template.clone();
         let expr = Const::Param(expr);
-        let closed =
-            self.answered(|specializer| specializer.close_attribute(&template, &expr, bindings))?;
+        let closed = self.answered(|ctx, specializer| {
+            specializer.close_attribute(ctx, &template, &expr, bindings)
+        })?;
         let k = match closed {
             Err((construct, detail)) => {
                 self.refuse(construct, format!("`{name}`'s `{key}`: {detail}"));
@@ -2582,9 +2592,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// of a use whose fragment reaches an instance that was refused.
     fn answered<T>(
         &mut self,
-        mut close: impl FnMut(&mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
+        mut close: impl FnMut(&Context, &mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
-        self.answered_over(|specializer, _| close(specializer))
+        self.answered_over(|specializer, held| close(held.0, specializer))
     }
 
     /// [`Self::answered`], for a `close` that reads the types the instance's

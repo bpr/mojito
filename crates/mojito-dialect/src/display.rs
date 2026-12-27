@@ -1,0 +1,1566 @@
+//! What a type, a parameter, an origin, and a constraint read as in source,
+//! upstream's `getTypeAsString` and `getParamAsString`.
+//!
+//! [`source`] pairs a handle with its context for `format!`. Diagnostics show
+//! the text, and a symbol holds that of each part its spelling gives no form
+//! of its own ([`mangling`](crate::mangling)). A type or an attribute outside
+//! the vocabulary shows as Pliron prints it.
+//!
+//! `mojito-types` has the check's copies, the `Display` of a `Ty`, a
+//! `CtValue`, a `ParamExpr`, and an `Origin`, and a change to one goes in both.
+
+use std::fmt::{self, Display, Formatter};
+
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
+use pliron::context::Context;
+use pliron::printable::Printable;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::{Dtype, InfixOp, PrefixOp, ref_binder_display};
+use mojito_ast::lang_items::LangItem;
+use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
+use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
+use mojito_types::param_expr::{ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
+use mojito_types::symbol_ref::member_owner;
+use mojito_types::types::{
+    KGEN_DEFERRED_TYPE_SPELLING, KGEN_DTYPE_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING,
+    KGEN_TARGET_TYPE_SPELLING, MLIR_I1_TYPE_SPELLING, MLIR_INDEX_TYPE_SPELLING,
+    MLIR_UI8_TYPE_SPELLING, POP_FLOAT_LITERAL_TYPE_SPELLING, POP_INT_LITERAL_TYPE_SPELLING,
+    PackPredicateRef, TYPE_OF_ALL_TYPES, trivial_predicate_spelling,
+};
+
+use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
+use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::boolean::read_binder;
+use crate::kgen::param::domain::{
+    LiteralKind, bool_domain, dtype_value, int_domain, is_simd_length, is_string, is_type, known,
+    length_value, literal_slot, storage, vector,
+};
+use crate::kgen::param::list::{known_types, lane_count};
+use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
+use crate::kgen::param::struct_value::{int_of_index, one_field};
+use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
+use crate::kgen::param::{
+    ParamKey, PayloadHole, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadSlot, order,
+};
+use crate::kgen::parameter_replacer::is_pack_value;
+use crate::kgen::pog::{
+    ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PayloadOperand,
+    VariadicKind,
+};
+use crate::kgen::types as kgen;
+use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
+use crate::lit::application::address_space_slot;
+use crate::lit::origin::{
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_static,
+    pointer_parts, root_and_path,
+};
+use crate::lit::signature::PayloadEnvironment;
+use crate::lit::types as lit;
+use crate::lit::types::{OriginMutSlot, OriginType};
+use crate::pop::memory::pointer_struct;
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
+use crate::{mojito, pop::types as pop};
+
+/// `part`, of `ctx`, as source spells it.
+pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
+    Source { ctx, part }
+}
+
+/// A part of a type or an attribute with its context, displayed as source
+/// spells it.
+#[derive(Clone, Copy)]
+pub struct Source<'c, T> {
+    ctx: &'c Context,
+    part: T,
+}
+
+/// The type of a parameter, whose own spelling a type of types and a
+/// compile-time aggregate have.
+#[derive(Clone, Copy)]
+pub struct ParameterType(pub TypeHandle);
+
+/// The address space `space` is known to be.
+pub fn known_space(ctx: &Context, space: &PayloadAddressSpace) -> Option<u32> {
+    let slot = match space {
+        PayloadAddressSpace::Known(known) => return Some(*known),
+        PayloadAddressSpace::Expr(key) => address_space_slot(ctx, *key).ok()?,
+    };
+    match slot {
+        PayloadAddressSpace::Known(known) => Some(known),
+        PayloadAddressSpace::Expr(_) => None,
+    }
+}
+
+impl Display for Source<'_, TypeHandle> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (ctx, ty) = (self.ctx, self.part);
+        let show = |ty: TypeHandle| source(ctx, ty);
+        if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
+            write_struct(f, ctx, ty, &applied)
+        } else if let Some(parameter) = dyn_cast::<kgen::ParamType>(ctx, ty) {
+            write_parameter_type(f, ctx, &parameter.0)
+        } else if let Some(spelling) = dataless_spelling(ctx, ty) {
+            f.write_str(spelling)
+        } else if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, ty) {
+            write_callable(f, ctx, None, &func)
+        } else if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, ty) {
+            if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, generator.body) {
+                return write_callable(f, ctx, Some(&generator), &func);
+            }
+            f.write_str("__generator_type")?;
+            if !generator.inputs.is_empty() {
+                write_declarations(f, ctx, &generator)?;
+            }
+            write!(f, " {}", show(generator.body))
+        } else if let Some(pointer) = dyn_cast::<kgen::PointerType>(ctx, ty) {
+            write!(f, "__mlir_type.`!kgen.pointer<{}", show(pointer.element))?;
+            match known_space(ctx, &pointer.address_space) {
+                Some(0) => {}
+                Some(space) => write!(f, ", {space}")?,
+                None => write!(f, ", {}", source(ctx, &pointer.address_space))?,
+            }
+            f.write_str(">`")
+        } else if let Some(reference) = dyn_cast::<lit::RefType>(ctx, ty) {
+            f.write_str("ref[")?;
+            write_held_origin(f, ctx, &reference.origin)?;
+            if known_space(ctx, &reference.address_space) != Some(0) {
+                write!(f, ", {}", source(ctx, &reference.address_space))?;
+            }
+            write!(f, "] {}", show(reference.referent))
+        } else if let Some(pack) = dyn_cast::<lit::RefPackType>(ctx, ty) {
+            f.write_str("__mlir_type.`!lit.ref.pack<[")?;
+            write_types(f, ctx, &pack.elements)?;
+            f.write_str("], ")?;
+            write_held_origin(f, ctx, &pack.origin)?;
+            f.write_str(">`")
+        } else if let Some(vector) = dyn_cast::<kgen::SimdType>(ctx, ty) {
+            let dtype = match &vector.dtype {
+                SimdDtypeSlot::Known(dtype) => dtype.0.kgen_mnemonic().to_string(),
+                SimdDtypeSlot::Address => "address".to_string(),
+                SimdDtypeSlot::Expr(key) => source(ctx, *key).to_string(),
+            };
+            let address = vector.dtype == SimdDtypeSlot::Address;
+            match &vector.width {
+                SimdWidthSlot::Known(1) if !address => {
+                    write!(f, "__mlir_type.`!kgen.scalar<{dtype}>`")
+                }
+                width => {
+                    let width = source(ctx, width);
+                    write!(f, "__mlir_type.`!kgen.simd<{width}, {dtype}>`")
+                }
+            }
+        } else if let Some(array) = dyn_cast::<pop::ArrayType>(ctx, ty) {
+            f.write_str("!pop.array<")?;
+            match &array.size {
+                pop::ArraySizeSlot::Known(size) => write!(f, "{size}")?,
+                pop::ArraySizeSlot::Expr(size) => write!(f, "{}", source(ctx, *size))?,
+            }
+            write!(f, ", {}>", show(array.element))
+        } else if let Some(elements) = dyn_cast::<kgen::StructType>(ctx, ty) {
+            write_applied(f, ctx, LangItem::Tuple.name(), &elements.0)
+        } else if let Some(alternatives) = dyn_cast::<kgen::VariantType>(ctx, ty) {
+            write_applied(f, ctx, LangItem::Variant.name(), &alternatives.0)
+        } else if let Some(elements) = dyn_cast::<mojito::RuntimePackType>(ctx, ty) {
+            write_applied(f, ctx, "$pack", &elements.0)
+        } else if let Some(element) = dyn_cast::<mojito::VariadicPackType>(ctx, ty) {
+            write!(f, "$variadic[{}]", show(element.0))
+        } else if let Some(element) = dyn_cast::<mojito::ComptimeListType>(ctx, ty) {
+            write!(f, "<comptime-list[{}]>", show(element.0))
+        } else if let Some(element) = dyn_cast::<kgen::ParamListType>(ctx, ty) {
+            write!(f, "KGENParamList[{}]", show(element.0))
+        } else if let Some(traits) = dyn_cast::<lit::TraitType>(ctx, ty) {
+            f.write_str(&traits.0.join(" & "))
+        } else if let Some(held) = dyn_cast::<lit::MetaType>(ctx, ty) {
+            match dyn_cast::<lit::TraitType>(ctx, held.0) {
+                Some(traits) => write!(f, "AnyTrait[{}]", traits.0.join(" & ")),
+                None => write!(f, "AnyStruct[{}]", show(held.0)),
+            }
+        } else if let Some(origin) = dyn_cast::<OriginType>(ctx, ty) {
+            match &origin.0 {
+                OriginMutSlot::Known(mutable) => f.write_str(raw_origin_spelling(*mutable)),
+                OriginMutSlot::Expr(key) => write!(f, "LITOrigin[{}]", source(ctx, *key)),
+            }
+        } else {
+            write!(f, "{}", ty.disp(ctx))
+        }
+    }
+}
+
+impl Display for Source<'_, ParameterType> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (ctx, ParameterType(ty)) = (self.ctx, self.part);
+        let show = |ty: TypeHandle| source(ctx, ParameterType(ty));
+        let applied = |f: &mut Formatter<'_>, name: &str, members: &[TypeHandle]| {
+            write!(f, "{name}[")?;
+            write_list(f, members.iter().map(|member| show(*member)))?;
+            f.write_str("]")
+        };
+        if isa::<kgen::TypeType>(ctx, ty) {
+            f.write_str("Type")
+        } else if let Some(list) = dyn_cast::<kgen::ParamListType>(ctx, ty) {
+            write!(f, "ParamList[{}]", show(list.0))
+        } else if let Some(members) = dyn_cast::<mojito::MetaTupleType>(ctx, ty) {
+            applied(f, "ComptimeTuple", &members.0)
+        } else if let Some(members) = dyn_cast::<mojito::MetaListType>(ctx, ty) {
+            applied(f, "ComptimeList", &members.0)
+        } else if let Some(members) = dyn_cast::<mojito::MetaSetType>(ctx, ty) {
+            applied(f, "ComptimeSet", &members.0)
+        } else if let Some(members) = dyn_cast::<mojito::MetaDictType>(ctx, ty) {
+            f.write_str("ComptimeDict[")?;
+            write_list(
+                f,
+                members
+                    .0
+                    .iter()
+                    .map(|entry| Pair(show(entry.key), show(entry.value))),
+            )?;
+            f.write_str("]")
+        } else {
+            write!(f, "{}", source(ctx, ty))
+        }
+    }
+}
+
+/// The vector a `!kgen.simd` stores. It shows as its scalar alias (`Int`,
+/// `Float32`), as `Scalar[dtype]` at width one, and otherwise as
+/// `SIMD[dtype, width]`.
+impl Display for Source<'_, &kgen::SimdType> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (ctx, vector) = (self.ctx, self.part);
+        let dtype = match &vector.dtype {
+            SimdDtypeSlot::Known(dtype) => {
+                if vector.width == SimdWidthSlot::Known(1) {
+                    return match dtype.0.repr_alias() {
+                        Some(alias) => f.write_str(alias),
+                        None => write!(f, "{}[{}, 1]", LangItem::Simd.name(), Member(dtype.0)),
+                    };
+                }
+                Member(dtype.0).to_string()
+            }
+            SimdDtypeSlot::Address => "address".to_string(),
+            SimdDtypeSlot::Expr(key) => source(ctx, *key).to_string(),
+        };
+        match &vector.width {
+            SimdWidthSlot::Known(1) => write!(f, "{}[{dtype}]", LangItem::Scalar.name()),
+            width => {
+                let width = source(ctx, width);
+                write!(f, "{}[{dtype}, {width}]", LangItem::Simd.name())
+            }
+        }
+    }
+}
+
+/// An open list of types shows its elements, as the closed one does.
+impl Display for Source<'_, &PayloadTyArg> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let ctx = self.ctx;
+        match self.part {
+            PayloadTyArg::Ty(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadTyArg::Val(key) => match key.get(ctx).node.as_constant() {
+                Some(value) => write!(f, "{}", source(ctx, value)),
+                None => match known_types(ctx, *key, None) {
+                    Some(types) => {
+                        f.write_str("(")?;
+                        write_types(f, ctx, &types)?;
+                        f.write_str(")")
+                    }
+                    None => write!(f, "{}", source(ctx, *key)),
+                },
+            },
+            PayloadTyArg::Origin { origin, .. } => write!(f, "{}", source(ctx, *origin)),
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadAddressSpace> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let owner = LangItem::AddressSpace.name();
+        let space = match (known_space(self.ctx, self.part), self.part) {
+            (Some(space), _) => space,
+            (None, PayloadAddressSpace::Known(space)) => *space,
+            (None, PayloadAddressSpace::Expr(key)) => {
+                return write!(f, "{}", source(self.ctx, *key));
+            }
+        };
+        let name = match space {
+            0 => "generic",
+            1 => "global",
+            3 => "shared",
+            4 => "constant",
+            5 => "local",
+            7 => "shared_cluster",
+            space => return write!(f, "{owner}({space})"),
+        };
+        write!(f, "{owner}.{name}")
+    }
+}
+
+/// A symbolic width shows as its lane count.
+impl Display for Source<'_, &SimdWidthSlot> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.part {
+            SimdWidthSlot::Known(width) => write!(f, "{width}"),
+            SimdWidthSlot::Expr(length) => {
+                let lanes = lane_count(self.ctx, *length).unwrap_or(*length);
+                write!(f, "{}", source(self.ctx, lanes))
+            }
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadValue> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let ctx = self.ctx;
+        let delimited =
+            |f: &mut Formatter<'_>, open: &str, values: &[PayloadValue], close: &str| {
+                f.write_str(open)?;
+                write_list(f, values.iter().map(|value| source(ctx, value)))?;
+                f.write_str(close)
+            };
+        match self.part {
+            PayloadValue::Int(value) | PayloadValue::Index(value) => write!(f, "{value}"),
+            PayloadValue::UInt(value) => write!(f, "{value}u"),
+            PayloadValue::Float(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
+            PayloadValue::IntLiteral(text)
+            | PayloadValue::FloatLiteral(text)
+            | PayloadValue::PopIntLiteral(text)
+            | PayloadValue::PopFloatLiteral(text)
+            | PayloadValue::MlirAttr(text) => f.write_str(text),
+            PayloadValue::Bool(value) => write!(f, "{value}"),
+            PayloadValue::None => f.write_str("None"),
+            PayloadValue::Str(text) | PayloadValue::KgenString(text) => write!(f, "{text:?}"),
+            PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
+            PayloadValue::List(values) => delimited(f, "[", values, "]"),
+            PayloadValue::Set { elements, .. } => delimited(f, "{", elements, "}"),
+            PayloadValue::PopArray { elements, .. } => delimited(f, "#pop.array<", elements, ">"),
+            PayloadValue::StoreToMem(referent) => delimited(f, "store_to_mem(", referent, ")"),
+            PayloadValue::Dict { entries, .. } => {
+                let entries = entries
+                    .iter()
+                    .map(|entry| Pair(source(ctx, &entry.key), source(ctx, &entry.value)));
+                f.write_str("{")?;
+                write_list(f, entries)?;
+                f.write_str("}")
+            }
+            PayloadValue::Dtype(dtype) => {
+                let mnemonic = dtype.0.kgen_mnemonic();
+                write!(f, "#kgen.dtype.constant<{mnemonic}> : !kgen.dtype")
+            }
+            PayloadValue::Simd { dtype, lanes } => {
+                f.write_str("[")?;
+                write_list(f, lanes.iter().map(|lane| Lane(lane.lane())))?;
+                let dtype = dtype.0.name();
+                write!(f, "] : SIMD[DType.{dtype}, {}]", lanes.len())
+            }
+            value @ PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(value) => {
+                write!(f, "{}", Member(dtype))
+            }
+            PayloadValue::Struct { name, fields } => {
+                write!(f, "{name}(")?;
+                write_list(f, fields.iter().map(|field| source(ctx, &field.value)))?;
+                f.write_str(")")
+            }
+            PayloadValue::Variant { index, payload, .. } => {
+                write!(f, "variant[{index}]")?;
+                match payload.as_slice() {
+                    [] => Ok(()),
+                    payload => delimited(f, "(", payload, ")"),
+                }
+            }
+            PayloadValue::Pointer { memory, offset } => {
+                write!(f, "ptr({offset}, ")?;
+                match memory {
+                    PayloadMemory::Dangling => f.write_str("dangling")?,
+                    PayloadMemory::Slots(cells) => {
+                        f.write_str("[")?;
+                        write_list(f, cells.iter().map(|cell| source(ctx, cell)))?;
+                        f.write_str("]")?;
+                    }
+                }
+                f.write_str(")")
+            }
+            PayloadValue::Type(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadValue::Trait(traits) => f.write_str(&traits.join(" & ")),
+            PayloadValue::KgenTarget(target) => write!(f, "{}", target.target()),
+            PayloadValue::Generator { ty, body } => {
+                f.write_str("__gen")?;
+                if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, *ty) {
+                    write_declarations(f, ctx, &generator)?;
+                }
+                write!(f, " {}", source(ctx, *body))
+            }
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                f.write_str(symbol)?;
+                write_brackets(f, arguments.iter().map(|argument| source(ctx, argument)))
+            }
+            PayloadValue::RemovedArg => f.write_str("_REMOVED_ARG"),
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadCell> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.part {
+            PayloadCell::Written(value) => write!(f, "{}", source(self.ctx, value)),
+            PayloadCell::Empty => f.write_str("_"),
+        }
+    }
+}
+
+impl Display for Source<'_, ParamKey> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write_parameter(f, self.ctx, self.part, 0)
+    }
+}
+
+impl Display for Source<'_, OriginKey> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let ctx = self.ctx;
+        let (root, path) = root_and_path(ctx, self.part);
+        if let OriginPayload::Local(owner) = root.get(ctx) {
+            write!(f, "origin_of(#{owner}")?;
+            for segment in &path {
+                match segment {
+                    PayloadSeg::Field(name) => write!(f, ".{name}")?,
+                    PayloadSeg::AnyIndex => f.write_str("[_]")?,
+                    PayloadSeg::Interior(tag) => write!(f, ".<{}>", source(ctx, tag))?,
+                    PayloadSeg::Element(index) => write!(f, ".[{}]", source(ctx, index))?,
+                    PayloadSeg::Subtree => f.write_str("~")?,
+                }
+            }
+            return f.write_str(")");
+        }
+        if !path.is_empty() {
+            write!(f, "{}", source(ctx, root))?;
+            for segment in &path {
+                match segment {
+                    PayloadSeg::Interior(PayloadTag::Known(tag)) => {
+                        write!(f, "._get_owned_interior[\"{tag}\"]")?;
+                    }
+                    segment => write_projection(f, ctx, segment)?,
+                }
+            }
+            return Ok(());
+        }
+        let access = |ty| match origin_mutability(ctx, ty) {
+            Some(OriginMutSlot::Known(true)) => "Mut",
+            _ => "Imm",
+        };
+        match root.get(ctx) {
+            OriginPayload::Binder(id) => write!(f, "origin#{id}"),
+            OriginPayload::OriginOf(id) => write!(f, "origin_of(origin#{id})"),
+            OriginPayload::SelfRef => f.write_str("origin_of(self)"),
+            OriginPayload::Unbound => f.write_str("_"),
+            OriginPayload::Union(members) => {
+                write_separated(f, " | ", members.iter().map(|member| source(ctx, *member)))
+            }
+            OriginPayload::Untracked(ty) => write!(f, "{}UntrackedOrigin", access(*ty)),
+            OriginPayload::Any(ty) => write!(f, "{}UnsafeAnyOrigin", access(*ty)),
+            OriginPayload::MutCast { operand, ty } => {
+                let operand = source(ctx, *operand);
+                match origin_mutability(ctx, *ty) {
+                    Some(OriginMutSlot::Known(false)) => {
+                        write!(f, "{}({operand})", LangItem::ImmOrigin.name())
+                    }
+                    Some(OriginMutSlot::Known(true)) => {
+                        write!(f, "{operand}.unsafe_mut_cast[True]()")
+                    }
+                    Some(OriginMutSlot::Expr(key)) => {
+                        write!(f, "{operand}.unsafe_mut_cast[{}]()", source(ctx, key))
+                    }
+                    None => write!(f, "{operand}"),
+                }
+            }
+            _ if is_static(ctx, root) => f.write_str(LangItem::ImmStaticOrigin.name()),
+            _ => f.write_str("#lit.static.origin"),
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadIndex> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.part {
+            PayloadIndex::Known(index) => write!(f, "{index}"),
+            PayloadIndex::Expr(key) => write!(f, "{}", source(self.ctx, *key)),
+            PayloadIndex::Binder(slot) => write!(f, "param#{slot}"),
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadTag> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.part {
+            PayloadTag::Known(tag) => f.write_str(tag),
+            PayloadTag::Expr(key) => write!(f, "{}", source(self.ctx, *key)),
+            PayloadTag::Binder(slot) => write!(f, "param#{slot}"),
+        }
+    }
+}
+
+impl Display for Source<'_, ConstraintKey> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let ctx = self.ctx;
+        let child = |key: &ConstraintKey| source(ctx, *key);
+        let compared = |f: &mut Formatter<'_>, left, op: &str, right| {
+            write!(f, "{} {op} {}", source(ctx, left), source(ctx, right))
+        };
+        match self.part.get(ctx) {
+            ConstraintPayload::WithMessage { condition, message } => {
+                write!(f, "({}, {message:?})", child(condition))
+            }
+            ConstraintPayload::Conforms {
+                operand,
+                trait_name,
+            } => write!(f, "conforms_to({}, {trait_name})", source(ctx, operand)),
+            ConstraintPayload::PackPredicate {
+                operand,
+                predicate,
+                all,
+            } => {
+                let list = LangItem::TypeList.name();
+                write!(f, "{list}[{}.values]()", source(ctx, operand))?;
+                write_reduction(f, predicate, *all)
+            }
+            ConstraintPayload::PackContains { operand, element } => {
+                let list = LangItem::TypeList.name();
+                let (operand, element) = (source(ctx, operand), source(ctx, element));
+                write!(f, "{list}[{operand}.values]().contains[{element}]()")
+            }
+            ConstraintPayload::Trivial { lifecycle, operand } => {
+                let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+                write!(f, "{predicate}[{}]", source(ctx, operand))
+            }
+            ConstraintPayload::Eq(left, right) => compared(f, left, "==", right),
+            ConstraintPayload::Ne(left, right) => compared(f, left, "!=", right),
+            ConstraintPayload::Lt(left, right) => compared(f, left, "<", right),
+            ConstraintPayload::Le(left, right) => compared(f, left, "<=", right),
+            ConstraintPayload::Gt(left, right) => compared(f, left, ">", right),
+            ConstraintPayload::Ge(left, right) => compared(f, left, ">=", right),
+            ConstraintPayload::And(left, right) => {
+                write!(f, "{} and {}", child(left), child(right))
+            }
+            ConstraintPayload::Or(left, right) => write!(f, "{} or {}", child(left), child(right)),
+            ConstraintPayload::Not(inner) => write!(f, "not {}", child(inner)),
+            ConstraintPayload::Bool(value) => f.write_str(truth_spelling(*value)),
+        }
+    }
+}
+
+impl Display for Source<'_, &PayloadOperand> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let ctx = self.ctx;
+        let nested = |f: &mut Formatter<'_>, operands: &[PayloadOperand]| {
+            write_list(f, operands.iter().map(|operand| source(ctx, operand)))
+        };
+        match self.part {
+            PayloadOperand::Param(binder) => f.write_str(&binder.name),
+            PayloadOperand::Value(value) => write!(f, "{}", source(ctx, value)),
+            PayloadOperand::Type(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadOperand::PackLength(list) => {
+                write!(f, "{}[", LangItem::TypeList.name())?;
+                nested(f, list)?;
+                f.write_str(".values]().length")
+            }
+            PayloadOperand::Values(list) => {
+                nested(f, list)?;
+                f.write_str(".values")
+            }
+            PayloadOperand::Expr(key) => write!(f, "{}", source(ctx, *key)),
+        }
+    }
+}
+
+/// `key: value`.
+struct Pair<K, V>(K, V);
+
+impl<K: Display, V: Display> Display for Pair<K, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+/// One lane of a vector constant.
+struct Lane(CtLane);
+
+impl Display for Lane {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            CtLane::Int(value) => write!(f, "{value}"),
+            CtLane::Float(bits) => write!(f, "{:?}", f64::from_bits(bits)),
+            CtLane::Bool(value) => f.write_str(truth_spelling(value)),
+        }
+    }
+}
+
+/// The member of `DType` that names a dtype.
+struct Member(Dtype);
+
+impl Display for Member {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", LangItem::DType.name(), self.0.name())
+    }
+}
+
+/// A pack query's pack as upstream spells its list: a binder's `Ts.values`,
+/// or a bound list's elements.
+struct PackList<'c>(&'c Context, ParamKey);
+
+impl Display for PackList<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match &self.1.get(self.0).node {
+            PayloadNode::DeclRef(binder) => write!(f, "{}.values", binder.name),
+            _ => write_pack_elements(f, self.0, self.1),
+        }
+    }
+}
+
+fn write_separated(
+    f: &mut Formatter<'_>,
+    separator: &str,
+    items: impl IntoIterator<Item = impl Display>,
+) -> fmt::Result {
+    for (position, item) in items.into_iter().enumerate() {
+        if position > 0 {
+            f.write_str(separator)?;
+        }
+        write!(f, "{item}")?;
+    }
+    Ok(())
+}
+
+fn write_list(f: &mut Formatter<'_>, items: impl IntoIterator<Item = impl Display>) -> fmt::Result {
+    write_separated(f, ", ", items)
+}
+
+fn write_types(f: &mut Formatter<'_>, ctx: &Context, types: &[TypeHandle]) -> fmt::Result {
+    write_list(f, types.iter().map(|ty| source(ctx, *ty)))
+}
+
+fn write_parameters(f: &mut Formatter<'_>, ctx: &Context, keys: &[ParamKey]) -> fmt::Result {
+    write_list(f, keys.iter().map(|key| source(ctx, *key)))
+}
+
+/// `items` in brackets, or nothing for none.
+fn write_brackets(
+    f: &mut Formatter<'_>,
+    items: impl IntoIterator<Item = impl Display>,
+) -> fmt::Result {
+    let mut items = items.into_iter().peekable();
+    if items.peek().is_none() {
+        return Ok(());
+    }
+    f.write_str("[")?;
+    write_list(f, items)?;
+    f.write_str("]")
+}
+
+/// `name[…]` over `types`, its brackets there for none.
+fn write_applied(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    name: &str,
+    types: &[TypeHandle],
+) -> fmt::Result {
+    write!(f, "{name}[")?;
+    write_types(f, ctx, types)?;
+    f.write_str("]")
+}
+
+const fn truth_spelling(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+/// The pin's display of a raw `!lit.origin<mutable>`.
+const fn raw_origin_spelling(mutable: bool) -> &'static str {
+    if mutable {
+        "LITMutOrigin"
+    } else {
+        "LITImmOrigin"
+    }
+}
+
+/// The mutability slot of an origin's type.
+fn origin_mutability(ctx: &Context, ty: TypeHandle) -> Option<OriginMutSlot> {
+    dyn_cast::<OriginType>(ctx, ty).map(|ty| ty.0.clone())
+}
+
+fn dataless_spelling(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
+    if let Some(integer) = dyn_cast::<IntegerType>(ctx, ty) {
+        return match (integer.width(), integer.signedness()) {
+            (1, Signedness::Signless) => Some(MLIR_I1_TYPE_SPELLING),
+            (8, Signedness::Unsigned) => Some(MLIR_UI8_TYPE_SPELLING),
+            _ => None,
+        };
+    }
+    let ty = ty.deref(ctx);
+    Some(if ty.is::<kgen::NoneType>() {
+        "None"
+    } else if ty.is::<kgen::NeverType>() {
+        "Never"
+    } else if ty.is::<kgen::StringType>() {
+        KGEN_STRING_TYPE_SPELLING
+    } else if ty.is::<kgen::DTypeType>() {
+        KGEN_DTYPE_TYPE_SPELLING
+    } else if ty.is::<kgen::DeferredType>() {
+        KGEN_DEFERRED_TYPE_SPELLING
+    } else if ty.is::<kgen::TargetType>() {
+        KGEN_TARGET_TYPE_SPELLING
+    } else if ty.is::<kgen::TypeType>() {
+        TYPE_OF_ALL_TYPES
+    } else if ty.is::<pop::IntLiteralType>() {
+        POP_INT_LITERAL_TYPE_SPELLING
+    } else if ty.is::<pop::FloatLiteralType>() {
+        POP_FLOAT_LITERAL_TYPE_SPELLING
+    } else if ty.is::<lit::OriginSetType>() {
+        "LITOriginSet"
+    } else if ty.is::<mojito::IndexType>() {
+        MLIR_INDEX_TYPE_SPELLING
+    } else if ty.is::<mojito::InferType>() {
+        "_"
+    } else {
+        return None;
+    })
+}
+
+/// The struct application `applied`, the type `ty`.
+///
+/// The origins of any but a pointer are checked identity, and no part of the
+/// spelling.
+fn write_struct(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    ty: TypeHandle,
+    applied: &lit::StructType,
+) -> fmt::Result {
+    if let Some(vector) = vector(ctx, ty) {
+        return write!(f, "{}", source(ctx, &vector));
+    }
+    if let Some((LiteralKind::Float, slot)) = literal_slot(ctx, ty)
+        && let Some(PayloadValue::PopFloatLiteral(text)) = slot.get(ctx).node.as_constant()
+        && let Ok(value) = float_literal(text)
+    {
+        let name = LangItem::FloatLiteral.name();
+        return write!(f, "{name}[{}]", value.pop_attribute_spelling());
+    }
+    if let Some(reference) = pointer_struct(ctx, ty).and_then(|pointer| pointer.reference(ctx)) {
+        let referent = source(ctx, reference.referent);
+        write!(f, "{}[{referent}, ", LangItem::Pointer.name())?;
+        write_held_origin(f, ctx, &reference.origin)?;
+        if known_space(ctx, &reference.address_space) != Some(0) {
+            let space = source(ctx, &reference.address_space);
+            write!(f, ", address_space={space}")?;
+        }
+        return f.write_str("]");
+    }
+    if is_string(ctx, ty) {
+        return f.write_str(LangItem::String.name());
+    }
+    f.write_str(&applied.symbol)?;
+    let shown = displayed_arguments(ctx, &applied.args)
+        .into_iter()
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
+    write_brackets(f, shown.map(|argument| source(ctx, argument)))
+}
+
+/// A struct's arguments as its source spells them: a pack's list in the place
+/// of its visible parameter's value, and the list's own slot dropped.
+fn displayed_arguments<'a>(ctx: &Context, arguments: &'a [PayloadTyArg]) -> Vec<&'a PayloadTyArg> {
+    let is_list = |argument: &PayloadTyArg| match argument {
+        PayloadTyArg::Val(key) => {
+            let payload = key.get(ctx);
+            match payload.node.as_constant() {
+                Some(value) => matches!(value, PayloadValue::Tuple(_)),
+                None => {
+                    isa::<kgen::ParamListType>(ctx, payload.ty)
+                        || matches!(payload.node, PayloadNode::ListLiteral { .. })
+                }
+            }
+        }
+        PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
+        PayloadTyArg::Origin { .. } => false,
+    };
+    let pack = arguments
+        .iter()
+        .position(|argument| is_pack_value(ctx, argument));
+    let list = pack.and_then(|_| arguments.iter().position(is_list));
+    arguments
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != list)
+        .map(|(index, argument)| match list {
+            Some(list) if Some(index) == pack => &arguments[list],
+            _ => argument,
+        })
+        .collect()
+}
+
+fn write_parameter_type(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    body: &kgen::ParamTypeBody,
+) -> fmt::Result {
+    match body {
+        kgen::ParamTypeBody::Binder { binder, .. } => f.write_str(&binder.name),
+        kgen::ParamTypeBody::SelfType => f.write_str("Self"),
+        kgen::ParamTypeBody::Assoc { base, name, args } => {
+            write!(f, "{}.{name}", source(ctx, *base))?;
+            write_brackets(f, args.iter().map(|argument| source(ctx, argument)))
+        }
+        kgen::ParamTypeBody::Expr(key) => write!(f, "{}", source(ctx, *key)),
+    }
+}
+
+/// A callable's signature, a generic one's with its parameters and its
+/// `where` constraints.
+fn write_callable(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    generator: Option<&kgen::GeneratorType>,
+    func: &kgen::FuncType,
+) -> fmt::Result {
+    let (inputs, results) = dyn_cast::<FunctionType>(ctx, func.values)
+        .map_or_else(Default::default, |values| {
+            (values.arg_types(), values.res_types())
+        });
+    f.write_str("def")?;
+    if let Some(generator) = generator {
+        write_declarations(f, ctx, generator)?;
+    }
+    f.write_str("(")?;
+    let arguments = inputs
+        .iter()
+        .zip(&func.args.pogs)
+        .zip(&func.metadata.conventions)
+        .filter(|((_, pog), _)| pog.passing != PassingKind::Implicit);
+    for (position, ((ty, pog), convention)) in arguments.enumerate() {
+        if position > 0 {
+            f.write_str(", ")?;
+        }
+        let ty = source(ctx, *ty);
+        match pog.variadic {
+            VariadicKind::NotVararg => write!(f, "{ty}")?,
+            VariadicKind::PosVararg | VariadicKind::PackVararg => {
+                if *convention == PayloadConvention::OwnedInMem {
+                    f.write_str("var ")?;
+                }
+                write!(f, "*{}", ty.to_string().trim_start_matches('*'))?;
+            }
+            VariadicKind::KwVararg => {
+                write!(f, "**{}", ty.to_string().trim_start_matches('*'))?;
+            }
+        }
+    }
+    f.write_str(")")?;
+    match &func.metadata.origins.environment {
+        PayloadEnvironment::Default => {}
+        PayloadEnvironment::Thin => f.write_str(" thin")?,
+        PayloadEnvironment::Capturing(captures) => {
+            f.write_str(" capturing[")?;
+            for (position, capture) in captures.iter().enumerate() {
+                if position > 0 {
+                    f.write_str(", ")?;
+                }
+                if capture.write {
+                    f.write_str("mut ")?;
+                }
+                write_captured_origin(f, ctx, capture.origin)?;
+            }
+            f.write_str("]")?;
+        }
+    }
+    if func.metadata.effects.throws {
+        f.write_str(" raises")?;
+    }
+    f.write_str(" -> ")?;
+    write_types(f, ctx, &results)?;
+    for constraint in generator
+        .iter()
+        .flat_map(|generator| &generator.params.body_constraints)
+        .filter(|constraint| matches!(constraint.decl, ConstraintOwner::Decl(_)))
+    {
+        write!(f, " where {}", source(ctx, constraint.constraint))?;
+    }
+    Ok(())
+}
+
+/// A captured origin, named by its root alone.
+fn write_captured_origin(f: &mut Formatter<'_>, ctx: &Context, origin: OriginKey) -> fmt::Result {
+    let (root, path) = root_and_path(ctx, origin);
+    let mutable =
+        |ty| origin_mutability(ctx, ty).and_then(|mutability| mutability.known()) == Some(true);
+    let access = |ty| if mutable(ty) { "mut" } else { "immut" };
+    match root.get(ctx) {
+        OriginPayload::Local(owner) => write!(f, "origin@{owner}"),
+        _ if !path.is_empty() => f.write_str("origin-projected"),
+        OriginPayload::Untracked(ty) => write!(f, "{}-untracked", access(*ty)),
+        OriginPayload::Any(ty) => write!(f, "{}-unsafe-any", access(*ty)),
+        OriginPayload::Union(_) => f.write_str("origin-union"),
+        OriginPayload::MutCast { ty, .. } => {
+            let immutable = origin_mutability(ctx, *ty) == Some(OriginMutSlot::Known(false));
+            f.write_str(if immutable { "imm-cast" } else { "mut-cast" })
+        }
+        _ if is_static(ctx, root) => f.write_str("static"),
+        _ => write!(f, "{}", source(ctx, root)),
+    }
+}
+
+/// A generator's parameters as its source declares them, `[a: Int, T:
+/// Copyable]`, a pack's list aside.
+fn write_declarations(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    generator: &kgen::GeneratorType,
+) -> fmt::Result {
+    let declared = DeclaredParams::new(ctx, generator);
+    let shown = declared
+        .params()
+        .iter()
+        .filter(|param| !param.pog.name.contains('.'));
+    f.write_str("[")?;
+    for (position, param) in shown.enumerate() {
+        if position > 0 {
+            f.write_str(", ")?;
+        }
+        write_declaration(f, ctx, &declared, param)?;
+    }
+    f.write_str("]")
+}
+
+fn write_declaration(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    declared: &DeclaredParams<'_>,
+    param: &DeclaredParam<'_>,
+) -> fmt::Result {
+    f.write_str(&param.pog.name)?;
+    // A type pack's bounds are its list's.
+    let list = param.pack_list(ctx).and_then(|list| {
+        declared
+            .params()
+            .iter()
+            .find(|param| param.is(&list) && matches!(param.decl, DeclExtra::Type { .. }))
+    });
+    let bounded = match param.decl {
+        DeclExtra::Type { .. } => Some(param),
+        _ => list,
+    };
+    if let Some(bounded) = bounded {
+        return match dyn_cast::<lit::TraitType>(ctx, bounded.input) {
+            Some(bounds) if !bounds.0.is_empty() => write!(f, ": {}", bounds.0.join(" & ")),
+            _ => Ok(()),
+        };
+    }
+    let DeclExtra::Origin { lit, .. } = param.decl else {
+        return write!(f, ": {}", source(ctx, declared_value_type(ctx, param)));
+    };
+    let origin = LangItem::Origin.name();
+    match (origin_mutability(ctx, param.input), lit) {
+        (Some(OriginMutSlot::Known(mutable)), true) => {
+            write!(f, ": {}", raw_origin_spelling(mutable))
+        }
+        (Some(OriginMutSlot::Known(mutable)), false) => {
+            write!(f, ": {origin}[mut={}]", truth_spelling(mutable))
+        }
+        (Some(OriginMutSlot::Expr(read)), lit) => {
+            let binder = read_binder(ctx, read).map_or("_", |binder| binder.name.as_str());
+            if *lit {
+                write!(f, ": LITOrigin[{binder}]")
+            } else {
+                write!(f, ": {origin}[mut={binder}]")
+            }
+        }
+        (None, _) => write!(f, ": {}", LangItem::OriginSet.name()),
+    }
+}
+
+/// The type each value the value parameter `param` takes has: a pack's
+/// element, or the declared type.
+fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
+    if !param.is_variadic() {
+        return param.input;
+    }
+    if let Some(list) = dyn_cast::<kgen::ParamListType>(ctx, param.input) {
+        return list.0;
+    }
+    dyn_cast::<lit::StructType>(ctx, param.input)
+        .filter(|list| list.symbol == LangItem::ParameterList.linked())
+        .and_then(|list| match list.args.first() {
+            Some(PayloadTyArg::Ty(element)) => Some(*element),
+            _ => None,
+        })
+        .unwrap_or(param.input)
+}
+
+/// A pointer's or a reference's origin, spelled through its canonical parts
+/// ([`pointer_parts`]) when a pointer holds them other than as a union, and
+/// otherwise as the bare origin.
+fn write_held_origin(f: &mut Formatter<'_>, ctx: &Context, held: &TypedOrigin) -> fmt::Result {
+    let mutability = held.mutability(ctx);
+    let immutable = Some(OriginMutSlot::Known(false));
+    let imm = LangItem::ImmOrigin.name();
+    let parts = mutability
+        .clone()
+        .and_then(|mutability| pointer_parts(ctx, held.origin, mutability))
+        .filter(|(origin, _)| !matches!(origin.get(ctx), OriginPayload::Union(_)));
+    let Some((origin, canonical)) = parts else {
+        let origin = source(ctx, held.origin);
+        return if mutability == immutable {
+            write!(f, "{imm}({origin})")
+        } else {
+            write!(f, "{origin}")
+        };
+    };
+    let (root, path) = root_and_path(ctx, origin);
+    let tracked = matches!(
+        root.get(ctx),
+        OriginPayload::Local(_) | OriginPayload::Binder(_) | OriginPayload::SelfRef
+    );
+    let cast = tracked && Some(canonical) == immutable;
+    if cast {
+        write!(f, "{imm}(")?;
+    }
+    if let OriginPayload::Local(owner) = root.get(ctx) {
+        write!(f, "origin@{owner}")?;
+    } else {
+        write!(f, "{}", source(ctx, root))?;
+        for segment in &path {
+            write_projection(f, ctx, segment)?;
+        }
+    }
+    if cast {
+        f.write_str(")")?;
+    }
+    Ok(())
+}
+
+/// One projection of an origin that is no place.
+fn write_projection(f: &mut Formatter<'_>, ctx: &Context, segment: &PayloadSeg) -> fmt::Result {
+    match segment {
+        PayloadSeg::Interior(tag) => write!(f, "._get_owned_interior[{}]", source(ctx, tag)),
+        PayloadSeg::Element(index) => write!(f, "._get_element[{}]", source(ctx, index)),
+        PayloadSeg::Subtree => f.write_str("._subtree"),
+        PayloadSeg::Field(name) => write!(f, ".{name}"),
+        PayloadSeg::AnyIndex => f.write_str("[_]"),
+    }
+}
+
+/// `.any[P]()` or `.all[P]()`.
+fn write_reduction(
+    f: &mut Formatter<'_>,
+    predicate: &PayloadPackPredicate,
+    all: bool,
+) -> fmt::Result {
+    let reduction = if all { "all" } else { "any" };
+    match predicate.export() {
+        PackPredicateRef::Trivial(kind) => {
+            write!(f, ".{reduction}[{}]()", trivial_predicate_spelling(kind))
+        }
+        PackPredicateRef::Alias(name) => write!(f, ".{reduction}[{name}]()"),
+    }
+}
+
+/// The parameter `key` where an operator of precedence `parent` holds it.
+fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: u8) -> fmt::Result {
+    let payload = key.get(ctx);
+    let show = |key: &ParamKey| source(ctx, *key);
+    match &payload.node {
+        PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
+        PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
+            write_list(f, referent.iter().map(|value| source(ctx, value)))
+        }
+        PayloadNode::Constant(value) => write!(f, "{}", source(ctx, value)),
+        PayloadNode::DeclRef(binder) => f.write_str(&binder.name),
+        PayloadNode::IndexRef { depth, index } => write!(f, "${depth}.{index}"),
+        // A `SIMDLength`'s lane count shows as the length, as the pin spells a
+        // width (`SIMD[DType.int32, w]`).
+        _ if let Some(length) = counted_length(ctx, key) => write_parameter(f, ctx, length, parent),
+        PayloadNode::Op { op, operands } => write_operator(f, ctx, key, (op.0, operands), parent),
+        PayloadNode::Identical(left, right) => write!(f, "{} == {}", show(left), show(right)),
+        PayloadNode::Conforms {
+            subject,
+            trait_name,
+        } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
+        PayloadNode::Trivial { lifecycle, subject } => {
+            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            write!(f, "{predicate}[{}]", show(subject))
+        }
+        PayloadNode::TypeShape(ty) => write!(f, "{}", source(ctx, *ty)),
+        PayloadNode::Origin(origin) => write!(f, "{}", source(ctx, *origin)),
+        PayloadNode::Select { elements, index } => {
+            write_applied(f, ctx, "type_sequence", elements)?;
+            write!(f, "[{}]", show(index))
+        }
+        PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
+        PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
+        PayloadNode::Reflect { subject, query } => {
+            write!(f, "reflect[{}].{}", show(subject), query.query())
+        }
+        PayloadNode::TypeMember {
+            subject,
+            name,
+            args,
+        } => {
+            write!(f, "{}.{name}", show(subject))?;
+            write_brackets(f, args.iter().map(show))
+        }
+        PayloadNode::PackQuery { pack, query } => write_pack_query(f, ctx, *pack, query),
+        PayloadNode::Apply { function, args } => write_application(f, ctx, function, args),
+        // A scalar created from a storage atom shows as the `__init__` that
+        // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
+        PayloadNode::StructValue { fields, spelling } => {
+            let created = matches!(&spelling.get(ctx).node, PayloadNode::Apply { function, .. }
+                if function == SCALAR_FROM_STORAGE_FUNCTION);
+            let scalar = matches!(
+                int_domain(ctx, payload.ty),
+                Some(IntDomain::Int | IntDomain::UInt)
+            ) || bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool);
+            let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
+                return write!(f, "{}", show(spelling));
+            };
+            let read = match &storage.get(ctx).node {
+                PayloadNode::Op { op, operands } if op.0 == ParamOp::CastFromBuiltin => {
+                    operands.first().copied().unwrap_or(storage)
+                }
+                _ => storage,
+            };
+            let ty = source(ctx, ParameterType(payload.ty));
+            write!(f, "{ty}(mlir_value={})", show(&read))
+        }
+        PayloadNode::Unsolved => f.write_str("?"),
+        PayloadNode::Hole { kind, token } => match kind {
+            PayloadHole::Unknown => write!(f, "?unknown{token}"),
+            PayloadHole::Unbound => write!(f, "?unbound{token}"),
+        },
+        PayloadNode::ListTabulate { count, element } => {
+            let (count, element) = (show(count), show(element));
+            write!(f, "param_list.tabulate({count}, [idx] {element})")
+        }
+        PayloadNode::ListConcat { lists } => {
+            f.write_str("param_list.concat(")?;
+            write_parameters(f, ctx, lists)?;
+            f.write_str(")")
+        }
+        // A list shows as the tuple of its elements, as a constant one does.
+        PayloadNode::ListLiteral { elements } => {
+            f.write_str("(")?;
+            write_parameters(f, ctx, elements)?;
+            f.write_str(")")
+        }
+        PayloadNode::BindParams { generator, args } => {
+            write!(f, "{}[", show(generator))?;
+            for (position, slot) in args.iter().enumerate() {
+                if position > 0 {
+                    f.write_str(", ")?;
+                }
+                match slot {
+                    PayloadSlot::Bound(arg) => write!(f, "{}", show(arg))?,
+                    PayloadSlot::Unbound => f.write_str("_")?,
+                }
+            }
+            f.write_str("]")
+        }
+    }
+}
+
+/// The `SIMDLength` whose lane count the parameter `key` is: the `Int` created
+/// from the storage cast from its field ([`lane_count`]).
+fn counted_length(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    let payload = key.get(ctx);
+    let PayloadNode::StructValue { fields, .. } = &payload.node else {
+        return None;
+    };
+    let PayloadNode::Op { op, operands } = &one_field(fields)?.get(ctx).node else {
+        return None;
+    };
+    if op.0 != ParamOp::CastFromBuiltin || int_domain(ctx, payload.ty) != Some(IntDomain::Int) {
+        return None;
+    }
+    stored(ctx, *operands.first()?).filter(|base| is_simd_length(ctx, base.get(ctx).ty))
+}
+
+/// The value whose `_mlir_value` the parameter `key` reads.
+fn stored(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    match &key.get(ctx).node {
+        PayloadNode::Field { base, name } if name == MLIR_VALUE_FIELD => Some(*base),
+        _ => None,
+    }
+}
+
+/// The operator `op` over `operands`, which `key` is.
+fn write_operator(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    key: ParamKey,
+    (op, operands): (ParamOp, &[ParamKey]),
+    parent: u8,
+) -> fmt::Result {
+    // A short-circuit selection shows as the `and` or `or` it folded from, as
+    // the pin spells it: `Cond [x, y, x]` is `x and y`, and `Cond [x, x, y]`
+    // is `x or y`.
+    let short_circuit = match operands {
+        [condition, then_value, else_value] if op == ParamOp::Cond => {
+            if order::same(ctx, *condition, *else_value) {
+                Some((*condition, ParamOp::BoolAnd, *then_value))
+            } else if order::same(ctx, *condition, *then_value) {
+                Some((*condition, ParamOp::BoolOr, *else_value))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let level = short_circuit.map_or(op, |(_, op, _)| op).precedence();
+    if level < parent {
+        f.write_str("(")?;
+    }
+    if let Some((left, connective, right)) = short_circuit {
+        write_parameter(f, ctx, left, level)?;
+        write!(f, " {} ", connective.source_operator())?;
+        write_parameter(f, ctx, right, level + 1)?;
+    } else {
+        write_operands(f, ctx, key, (op, operands), (level, parent))?;
+    }
+    if level < parent {
+        f.write_str(")")?;
+    }
+    Ok(())
+}
+
+/// The operands of `op`, of precedence `level`, with the spelling between
+/// them.
+fn write_operands(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    key: ParamKey,
+    (op, operands): (ParamOp, &[ParamKey]),
+    (level, parent): (u8, u8),
+) -> fmt::Result {
+    let show = |key: ParamKey| source(ctx, key);
+    let ty = |key: ParamKey| key.get(ctx).ty;
+    let owner = |key: ParamKey| stored(ctx, key).unwrap_or(key);
+    match (op, operands) {
+        (ParamOp::Neg, [operand]) => {
+            f.write_str("-")?;
+            write_parameter(f, ctx, *operand, level)
+        }
+        (ParamOp::CastToBuiltin, [operand])
+            if bool_domain(ctx, ty(*operand)) == Some(BoolDomain::Storage) =>
+        {
+            let read = stored(ctx, *operand)
+                .filter(|base| bool_domain(ctx, ty(*base)) == Some(BoolDomain::Bool));
+            write_parameter(f, ctx, read.unwrap_or(*operand), level)?;
+            f.write_str(".__mlir_i1__()")
+        }
+        // A `ui8` cast has no sugar: it shows as the op.
+        (ParamOp::CastToBuiltin | ParamOp::CastFromBuiltin, [operand])
+            if is_byte(ctx, ty(*operand)) =>
+        {
+            let name = if op == ParamOp::CastToBuiltin {
+                "pop.cast_to_builtin"
+            } else {
+                "pop.cast_from_builtin"
+            };
+            write!(f, "__mlir_op.`{name}`({})", show(*operand))
+        }
+        // An `Int`'s storage cast shows as `Int.__mlir_index__()`, which reads
+        // it.
+        (ParamOp::CastToBuiltin, [operand]) => {
+            let read = stored(ctx, *operand).filter(|base| {
+                matches!(
+                    int_domain(ctx, ty(*base)),
+                    Some(IntDomain::Int | IntDomain::UInt)
+                )
+            });
+            write_parameter(f, ctx, read.unwrap_or(*operand), level)?;
+            f.write_str(".__mlir_index__()")
+        }
+        (ParamOp::CastFromBuiltin, [operand]) => {
+            let bit = dyn_cast::<IntegerType>(ctx, ty(*operand)).is_some_and(|ty| ty.width() == 1);
+            let (scalar, keyword) = if bit {
+                (LangItem::Bool, "value")
+            } else {
+                (LangItem::Int, "mlir_value")
+            };
+            let scalar = scalar.name();
+            write!(f, "{scalar}({keyword}={})._mlir_value", show(*operand))
+        }
+        (ParamOp::DtypeToUi8, [operand]) => {
+            write_parameter(f, ctx, *operand, level)?;
+            f.write_str("._as_ui8()")
+        }
+        (ParamOp::DtypeFromUi8, [operand]) => {
+            write!(
+                f,
+                "{}._from_ui8({})",
+                LangItem::DType.name(),
+                show(*operand)
+            )
+        }
+        // A reference shows as its referent, as the pin spells the call that
+        // passes it (`bc(String("ab"))`).
+        (ParamOp::StoreToMem, [operand]) => write_parameter(f, ctx, *operand, parent),
+        (ParamOp::LoadFromMem, [operand]) => write!(f, "(load_from_mem {})", show(*operand)),
+        // An `index` sum or product of casts shows the cast pulled outward, as
+        // the pin does: `(k + 1).__mlir_index__()`.
+        (ParamOp::Add | ParamOp::Mul, _) if let Some(pulled) = pulled_cast(ctx, key) => {
+            write_parameter(f, ctx, pulled, ParamOp::CastToBuiltin.precedence())?;
+            f.write_str(".__mlir_index__()")
+        }
+        // `x ^ True` is the canonical negation.
+        (ParamOp::BoolXor, [operand, constant])
+            if matches!(
+                constant.get(ctx).node.as_constant(),
+                Some(PayloadValue::Bool(true))
+            ) =>
+        {
+            f.write_str("not ")?;
+            write_parameter(f, ctx, *operand, level + 1)
+        }
+        // A lane compare shows as the `SIMD` member computing it (`v.lt(w)`).
+        (
+            ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
+            [left, right],
+        ) => {
+            write_parameter(f, ctx, owner(*left), level)?;
+            write!(f, ".{}({})", op.source_operator(), show(owner(*right)))
+        }
+        // A mask reduction shows as a call (`reduce_and(v.eq(w))`), and a
+        // rebind as the library call spelling it (`rebind[Int](v)`).
+        (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [mask]) => {
+            write!(f, "{}({})", op.source_operator(), show(owner(*mask)))
+        }
+        (ParamOp::Rebind, [result, value]) => {
+            let (result, value) = (show(*result), show(*value));
+            write!(f, "{}[{result}]({value})", op.source_operator())
+        }
+        (ParamOp::Cond, [condition, then_value, else_value]) => {
+            write_parameter(f, ctx, *then_value, level + 1)?;
+            f.write_str(" if ")?;
+            write_parameter(f, ctx, *condition, level + 1)?;
+            f.write_str(" else ")?;
+            write_parameter(f, ctx, *else_value, level)
+        }
+        _ => {
+            for (position, operand) in operands.iter().enumerate() {
+                if position > 0 {
+                    write!(f, " {} ", op.source_operator())?;
+                }
+                write_parameter(f, ctx, *operand, level + u8::from(position > 0))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `ty` is a builtin `ui8` or a `ui8` scalar storage.
+fn is_byte(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8)
+        || storage(ctx, ty).and_then(|storage| known(ctx, &storage)) == Some((Dtype::UInt8, 1))
+}
+
+/// The `Int` an `index` sum or product is the cast of, when every atom it
+/// holds is a cast.
+fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    if int_domain(ctx, key.get(ctx).ty) != Some(IntDomain::Index) {
+        return None;
+    }
+    let polynomial = Polynomial::of(ctx, IntDomain::Index, key, ZeroTerms::Drop).ok()?;
+    let is_cast = |atom: &ParamKey| match &atom.get(ctx).node {
+        PayloadNode::Op { op, operands } if op.0 == ParamOp::CastToBuiltin => {
+            operands.first().is_some_and(|operand| {
+                int_domain(ctx, operand.get(ctx).ty) == Some(IntDomain::IntStorage)
+            })
+        }
+        _ => false,
+    };
+    polynomial
+        .terms
+        .iter()
+        .flat_map(|(monomial, _)| monomial)
+        .all(is_cast)
+        .then(|| int_of_index(ctx, key).ok())
+        .flatten()
+}
+
+fn write_pack_query(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    pack: ParamKey,
+    query: &PayloadPackQuery,
+) -> fmt::Result {
+    let name = LangItem::TypeList.name();
+    let list = PackList(ctx, pack);
+    match query {
+        PayloadPackQuery::Length => write!(f, "{name}[{list}]().length"),
+        PayloadPackQuery::Conforms(trait_name) => write!(f, "conforms_to({list}, {trait_name})"),
+        PayloadPackQuery::Predicate { predicate, all } => {
+            write!(f, "{name}[{list}]()")?;
+            write_reduction(f, predicate, *all)
+        }
+        PayloadPackQuery::Contains(element) => {
+            write!(f, "{name}[{list}]().contains[{}]()", source(ctx, *element))
+        }
+        PayloadPackQuery::IndexOf(element) => {
+            write!(f, "_get_type_index[{}, ", source(ctx, *element))?;
+            match &pack.get(ctx).node {
+                PayloadNode::DeclRef(binder) => write!(f, "*{}", binder.name)?,
+                _ => write_pack_elements(f, ctx, pack)?,
+            }
+            f.write_str("]()")
+        }
+    }
+}
+
+/// A list operand's elements, or the operand itself when it is no constant
+/// list.
+fn write_pack_elements(f: &mut Formatter<'_>, ctx: &Context, pack: ParamKey) -> fmt::Result {
+    match pack
+        .get(ctx)
+        .node
+        .as_constant()
+        .and_then(PayloadValue::iteration_elements)
+    {
+        Some(elements) => write_list(f, elements.into_iter().map(|value| source(ctx, value))),
+        None => write!(f, "{}", source(ctx, pack)),
+    }
+}
+
+/// A compile-time application, a type argument in brackets and a value in
+/// parentheses.
+///
+/// A construction spells its struct, or the generic instance it constructs,
+/// its leading type argument (`Extent(2, 3)`, `G[2](n)`). A function lifted
+/// from a constructor (`$comptime$S.__init__$c0`) constructs nothing.
+fn write_application(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    function: &str,
+    args: &[ParamKey],
+) -> fmt::Result {
+    // A pack's visible parameter is its zero-sized `ParameterList` or
+    // `TypeList`, which its list beside it spells.
+    let (types, values): (Vec<ParamKey>, Vec<ParamKey>) = args
+        .iter()
+        .filter(|arg| !is_pack_value(ctx, &PayloadTyArg::Val(**arg)))
+        .partition(|arg| is_type(ctx, arg.get(ctx).ty));
+    if write_operator_application(f, ctx, function, &values)? {
+        return Ok(());
+    }
+    let constructed = member_owner(function, "__init__").filter(|_| !function.starts_with('$'));
+    let types = match (constructed, types.split_first()) {
+        (Some(_), Some((constructed, rest))) => {
+            write!(f, "{}", source(ctx, *constructed))?;
+            rest
+        }
+        (constructed, _) => {
+            f.write_str(constructed.unwrap_or(function))?;
+            &types
+        }
+    };
+    write_brackets(f, types.iter().map(|key| source(ctx, *key)))?;
+    f.write_str("(")?;
+    write_parameters(f, ctx, &values)?;
+    f.write_str(")")
+}
+
+/// The application of an operator method over `values`, as the pin shows it:
+/// `__add__` over `a` and `b` as `(a + b)`, its reflected `__radd__` over
+/// `self` and `lhs` as `(lhs + self)`, `__neg__` over `a` as `-a`, a subscript
+/// getter `__getitem__` over `l` and `i` as `l[i]`, and `__getitem_param__` at
+/// `i` over `t` as `t.__getitem_param__[i]()`. `false`, writing nothing, for
+/// any other application.
+fn write_operator_application(
+    f: &mut Formatter<'_>,
+    ctx: &Context,
+    function: &str,
+    values: &[ParamKey],
+) -> Result<bool, fmt::Error> {
+    let Some((_, method)) = function
+        .split('$')
+        .next()
+        .and_then(|symbol| symbol.rsplit_once('.'))
+    else {
+        return Ok(false);
+    };
+    let postfix = ParamOp::CastToBuiltin.precedence();
+    let mut subscript = values;
+    if matches!(method, "__getitem__" | "__getitem_param__") {
+        while let [first, _, _, ..] = subscript
+            && is_implicit_argument(ctx, *first)
+        {
+            subscript = &subscript[1..];
+        }
+    }
+    match (method, subscript) {
+        ("__getitem__", [receiver, indices @ ..]) if !indices.is_empty() => {
+            write_parameter(f, ctx, *receiver, postfix)?;
+            f.write_str("[")?;
+            write_parameters(f, ctx, indices)?;
+            f.write_str("]")?;
+            return Ok(true);
+        }
+        ("__getitem_param__", [indices @ .., receiver]) if !indices.is_empty() => {
+            write_parameter(f, ctx, *receiver, postfix)?;
+            f.write_str(".__getitem_param__[")?;
+            write_parameters(f, ctx, indices)?;
+            f.write_str("]()")?;
+            return Ok(true);
+        }
+        _ => {}
+    }
+    match (InfixOp::of_dunder(method), values) {
+        (Some((op, reflected)), [first, second]) => {
+            let (left, right) = if reflected {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let (left, right) = (source(ctx, *left), source(ctx, *right));
+            write!(f, "({left} {} {right})", op.symbol())?;
+            Ok(true)
+        }
+        (None, [operand]) => {
+            let prefix = [PrefixOp::Neg, PrefixOp::Invert]
+                .into_iter()
+                .find(|op| op.dunder() == method);
+            let Some(op) = prefix else {
+                return Ok(false);
+            };
+            f.write_str(op.symbol())?;
+            write_parameter(f, ctx, *operand, ParamOp::Neg.precedence())?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether `key` is an argument the pin's subscript spelling leaves out: a
+/// `ref self` accessor's implicit mutability, or its implicit address space.
+fn is_implicit_argument(ctx: &Context, key: ParamKey) -> bool {
+    match &key.get(ctx).node {
+        PayloadNode::DeclRef(binder) => ref_binder_display(&binder.name).is_some(),
+        PayloadNode::Constant(value) => value.as_bool().is_some() || is_address_space_value(value),
+        _ => false,
+    }
+}
+
+/// Whether `value` is a known `AddressSpace`.
+fn is_address_space_value(value: &PayloadValue) -> bool {
+    let PayloadValue::Struct { name, fields } = value else {
+        return false;
+    };
+    let [field] = fields.as_slice() else {
+        return false;
+    };
+    let space = match &field.value {
+        PayloadValue::Int(space) | PayloadValue::Index(space) => Some(*space),
+        length => length_value(length),
+    };
+    name == LangItem::AddressSpace.linked()
+        && space.is_some_and(|space| u32::try_from(space).is_ok())
+}
+
+#[cfg(test)]
+mod tests;

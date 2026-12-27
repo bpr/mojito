@@ -5472,6 +5472,111 @@ impl ParamOp {
         }
     }
 
+    /// How tightly source binds the operator; an operand binding less is
+    /// parenthesized.
+    pub const fn precedence(self) -> u8 {
+        match self {
+            Self::Cond => 1,
+            Self::BoolOr => 2,
+            Self::BoolAnd => 3,
+            Self::BoolXor => 4,
+            Self::Eq | Self::Lt | Self::Le => 5,
+            Self::BitOr => 6,
+            Self::BitXor => 7,
+            Self::BitAnd => 8,
+            Self::Shl | Self::Shr => 9,
+            Self::Add | Self::Sub => 10,
+            Self::Mul | Self::Div | Self::FloorDiv | Self::Mod => 11,
+            Self::Neg => 12,
+            Self::Pow => 13,
+            Self::CastToBuiltin
+            | Self::CastFromBuiltin
+            | Self::DataToStr
+            | Self::StringConcat
+            | Self::StringSize
+            | Self::StringAddress
+            | Self::SimdSplat
+            | Self::Cast
+            | Self::TargetGetField
+            | Self::TargetHasFeature
+            | Self::GetEnv
+            | Self::DtypeToUi8
+            | Self::DtypeFromUi8
+            | Self::StoreToMem
+            | Self::LoadFromMem
+            | Self::IntLiteralConvert
+            | Self::FloatLiteralConvert
+            | Self::IntToFloatLiteral
+            | Self::FloatToIntLiteral
+            | Self::FloatLiteralIsNan
+            | Self::FloatLiteralIsNegZero
+            | Self::FloatLiteralIsNormal
+            | Self::SimdCmpEq
+            | Self::SimdCmpNe
+            | Self::SimdCmpLt
+            | Self::SimdCmpLe
+            | Self::SimdReduceAnd
+            | Self::SimdReduceOr
+            | Self::Rebind
+            | Self::VariadicToArray => 14,
+        }
+    }
+
+    /// The operator, or the name of the call, source spells it with.
+    pub const fn source_operator(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::FloorDiv => "//",
+            Self::Mod => "%",
+            Self::Pow => "**",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor | Self::BoolXor => "^",
+            Self::Eq => "==",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::BoolAnd => "and",
+            Self::BoolOr => "or",
+            Self::Neg => "-",
+            Self::Cond => "if",
+            Self::CastToBuiltin => ".__mlir_index__()",
+            Self::CastFromBuiltin => Self::CastFromBuiltin.name(),
+            Self::DataToStr => "data_to_str",
+            Self::StringConcat => "pop.string_concat",
+            Self::StringSize => "pop.string.size",
+            Self::StringAddress => "pop.string.address",
+            Self::SimdSplat => "pop.simd.splat",
+            Self::Cast => "pop.cast",
+            Self::TargetGetField => "target_get_field",
+            Self::TargetHasFeature => "target_has_feature",
+            Self::GetEnv => "get_env",
+            Self::DtypeToUi8 => "pop.dtype.to_ui8",
+            Self::DtypeFromUi8 => "pop.dtype.from_ui8",
+            Self::StoreToMem => "store_to_mem",
+            Self::LoadFromMem => "load_from_mem",
+            Self::IntLiteralConvert => "pop.int_literal_convert",
+            Self::FloatLiteralConvert => "pop.float_literal_convert",
+            Self::IntToFloatLiteral => "pop.int_to_float_literal",
+            Self::FloatToIntLiteral => "pop.float_to_int_literal",
+            Self::FloatLiteralIsNan => "pop.float_literal_isa<nan>",
+            Self::FloatLiteralIsNegZero => "pop.float_literal_isa<neg_zero>",
+            Self::FloatLiteralIsNormal => "pop.float_literal_isa<normal>",
+            Self::SimdCmpEq => "eq",
+            Self::SimdCmpNe => "ne",
+            Self::SimdCmpLt => "lt",
+            Self::SimdCmpLe => "le",
+            Self::SimdReduceAnd => "reduce_and",
+            Self::SimdReduceOr => "reduce_or",
+            Self::Rebind => "rebind",
+            Self::VariadicToArray => "pop.variadic_to_array",
+        }
+    }
+
     /// The inverse of [`Self::name`].
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|op| op.name() == name)
@@ -5536,7 +5641,8 @@ impl ParamOp {
         )
     }
 
-    const ALL: [Self; 50] = [
+    /// Every operator.
+    pub const ALL: [Self; 50] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -7291,108 +7397,6 @@ fn ordered(left: ParamExpr, right: ParamExpr) -> (ParamExpr, ParamExpr) {
     }
 }
 
-const fn precedence(op: ParamOp) -> u8 {
-    match op {
-        ParamOp::Cond => 1,
-        ParamOp::BoolOr => 2,
-        ParamOp::BoolAnd => 3,
-        ParamOp::BoolXor => 4,
-        ParamOp::Eq | ParamOp::Lt | ParamOp::Le => 5,
-        ParamOp::BitOr => 6,
-        ParamOp::BitXor => 7,
-        ParamOp::BitAnd => 8,
-        ParamOp::Shl | ParamOp::Shr => 9,
-        ParamOp::Add | ParamOp::Sub => 10,
-        ParamOp::Mul | ParamOp::Div | ParamOp::FloorDiv | ParamOp::Mod => 11,
-        ParamOp::Neg => 12,
-        ParamOp::Pow => 13,
-        ParamOp::CastToBuiltin
-        | ParamOp::CastFromBuiltin
-        | ParamOp::DataToStr
-        | ParamOp::StringConcat
-        | ParamOp::StringSize
-        | ParamOp::StringAddress
-        | ParamOp::SimdSplat
-        | ParamOp::Cast
-        | ParamOp::TargetGetField
-        | ParamOp::TargetHasFeature
-        | ParamOp::GetEnv
-        | ParamOp::DtypeToUi8
-        | ParamOp::DtypeFromUi8
-        | ParamOp::StoreToMem
-        | ParamOp::LoadFromMem
-        | ParamOp::IntLiteralConvert
-        | ParamOp::FloatLiteralConvert
-        | ParamOp::IntToFloatLiteral
-        | ParamOp::FloatToIntLiteral
-        | ParamOp::FloatLiteralIsNan
-        | ParamOp::FloatLiteralIsNegZero
-        | ParamOp::FloatLiteralIsNormal
-        | ParamOp::SimdCmpEq
-        | ParamOp::SimdCmpNe
-        | ParamOp::SimdCmpLt
-        | ParamOp::SimdCmpLe
-        | ParamOp::SimdReduceAnd
-        | ParamOp::SimdReduceOr
-        | ParamOp::Rebind
-        | ParamOp::VariadicToArray => 14,
-    }
-}
-
-const fn source_operator(op: ParamOp) -> &'static str {
-    match op {
-        ParamOp::Add => "+",
-        ParamOp::Sub => "-",
-        ParamOp::Mul => "*",
-        ParamOp::Div => "/",
-        ParamOp::FloorDiv => "//",
-        ParamOp::Mod => "%",
-        ParamOp::Pow => "**",
-        ParamOp::Shl => "<<",
-        ParamOp::Shr => ">>",
-        ParamOp::BitAnd => "&",
-        ParamOp::BitOr => "|",
-        ParamOp::BitXor | ParamOp::BoolXor => "^",
-        ParamOp::Eq => "==",
-        ParamOp::Lt => "<",
-        ParamOp::Le => "<=",
-        ParamOp::BoolAnd => "and",
-        ParamOp::BoolOr => "or",
-        ParamOp::Neg => "-",
-        ParamOp::Cond => "if",
-        ParamOp::CastToBuiltin => ".__mlir_index__()",
-        ParamOp::CastFromBuiltin => ParamOp::CastFromBuiltin.name(),
-        ParamOp::DataToStr => "data_to_str",
-        ParamOp::StringConcat => "pop.string_concat",
-        ParamOp::StringSize => "pop.string.size",
-        ParamOp::StringAddress => "pop.string.address",
-        ParamOp::SimdSplat => "pop.simd.splat",
-        ParamOp::Cast => "pop.cast",
-        ParamOp::TargetGetField => "target_get_field",
-        ParamOp::TargetHasFeature => "target_has_feature",
-        ParamOp::GetEnv => "get_env",
-        ParamOp::DtypeToUi8 => "pop.dtype.to_ui8",
-        ParamOp::DtypeFromUi8 => "pop.dtype.from_ui8",
-        ParamOp::StoreToMem => "store_to_mem",
-        ParamOp::LoadFromMem => "load_from_mem",
-        ParamOp::IntLiteralConvert => "pop.int_literal_convert",
-        ParamOp::FloatLiteralConvert => "pop.float_literal_convert",
-        ParamOp::IntToFloatLiteral => "pop.int_to_float_literal",
-        ParamOp::FloatToIntLiteral => "pop.float_to_int_literal",
-        ParamOp::FloatLiteralIsNan => "pop.float_literal_isa<nan>",
-        ParamOp::FloatLiteralIsNegZero => "pop.float_literal_isa<neg_zero>",
-        ParamOp::FloatLiteralIsNormal => "pop.float_literal_isa<normal>",
-        ParamOp::SimdCmpEq => "eq",
-        ParamOp::SimdCmpNe => "ne",
-        ParamOp::SimdCmpLt => "lt",
-        ParamOp::SimdCmpLe => "le",
-        ParamOp::SimdReduceAnd => "reduce_and",
-        ParamOp::SimdReduceOr => "reduce_or",
-        ParamOp::Rebind => "rebind",
-        ParamOp::VariadicToArray => "pop.variadic_to_array",
-    }
-}
-
 /// Write the application of an operator method over its operands, as the
 /// pin shows it: `__add__` over `a` and `b` as `(a + b)`, its reflected
 /// `__radd__` over `self` and `lhs` as `(lhs + self)`, `__neg__` over `a`
@@ -7411,7 +7415,7 @@ fn write_operator_application(
     else {
         return Ok(false);
     };
-    let postfix = precedence(ParamOp::CastToBuiltin);
+    let postfix = ParamOp::CastToBuiltin.precedence();
     // A `ref self` accessor's application leads with its implicit
     // `self_is_mut`, which the pin's subscript spelling leaves out.
     let implicit_mutability = |value: &&ParamExpr| {
@@ -7474,7 +7478,7 @@ fn write_operator_application(
             for op in [PrefixOp::Neg, PrefixOp::Invert] {
                 if op.dunder() == method {
                     write!(f, "{}", op.symbol())?;
-                    write_expr(f, operand, precedence(ParamOp::Neg))?;
+                    write_expr(f, operand, ParamOp::Neg.precedence())?;
                     return Ok(true);
                 }
             }
@@ -7512,12 +7516,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
             } else {
                 (ParamOp::BoolOr, else_value)
             };
-            let level = precedence(connective);
+            let level = connective.precedence();
             if level < parent {
                 write!(f, "(")?;
             }
             write_expr(f, condition, level)?;
-            write!(f, " {} ", source_operator(connective))?;
+            write!(f, " {} ", connective.source_operator())?;
             write_expr(f, right, level + 1)?;
             if level < parent {
                 write!(f, ")")?;
@@ -7525,7 +7529,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
             Ok(())
         }
         ParamKind::Op { op, operands } => {
-            let level = precedence(*op);
+            let level = op.precedence();
             if level < parent {
                 write!(f, "(")?;
             }
@@ -7591,7 +7595,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 // An `index` sum or product of casts shows the cast pulled
                 // outward, as the pin does: `(k + 1).__mlir_index__()`.
                 (ParamOp::Add | ParamOp::Mul, _) if let Some(pulled) = pulled_cast(expr) => {
-                    write_expr(f, &pulled, precedence(ParamOp::CastToBuiltin))?;
+                    write_expr(f, &pulled, ParamOp::CastToBuiltin.precedence())?;
                     write!(f, ".__mlir_index__()")?;
                 }
                 // `x ^ True` is the canonical negation.
@@ -7609,7 +7613,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                     [left, right],
                 ) => {
                     write_expr(f, storage_owner_shown(left), level)?;
-                    write!(f, ".{}(", source_operator(*op))?;
+                    write!(f, ".{}(", op.source_operator())?;
                     write_expr(f, storage_owner_shown(right), 0)?;
                     write!(f, ")")?;
                 }
@@ -7625,7 +7629,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 _ => {
                     for (index, operand) in operands.iter().enumerate() {
                         if index > 0 {
-                            write!(f, " {} ", source_operator(*op))?;
+                            write!(f, " {} ", op.source_operator())?;
                         }
                         write_expr(f, operand, level + u8::from(index > 0))?;
                     }
@@ -7937,7 +7941,7 @@ fn write_call_shaped(
     op: ParamOp,
     operands: &[ParamExpr],
 ) -> fmt::Result {
-    write!(f, "{}", source_operator(op))?;
+    write!(f, "{}", op.source_operator())?;
     if let [result, value] = operands {
         write!(f, "[")?;
         write_expr(f, result, 0)?;

@@ -20,8 +20,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::SlotParameter;
 use mojito_symbol::symbol::{
-    callable_contract_target, callable_requirement_target, is_callable_contract_dispatch,
-    is_inflated_function_name, is_trait_dispatch_symbol,
+    is_callable_contract_dispatch, is_inflated_function_name, is_trait_dispatch_symbol,
 };
 
 use crate::kgen::func::PayloadConvention;
@@ -36,8 +35,9 @@ use crate::lit::origin::{OriginPayload, static_at};
 use crate::lit::signature::{PayloadRefArg, PayloadRefSig, PayloadSigMutability, SigPayload};
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
+use crate::mangling::requirement_target;
 use crate::mojito::slot::{peeled, referent};
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// What a callee's signature says of the operands a call passes it, read
 /// from the inputs of its `!kgen.func`.
@@ -417,25 +417,8 @@ pub fn bound_callee(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 /// The `__call__` requirement a call through a value of type `ty` calls: that
 /// of the `def(...)` bound of the type parameter `ty` is, through any
 /// references, as the witness tables of a conforming struct name it.
-///
-/// # Errors
-///
-/// A bound that does not export, whose spelling the name takes.
-pub fn bound_requirement(ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
-    bound_callee(ctx, ty)
-        .map(|bound| export_type(ctx, &ExportContext::default(), bound))
-        .transpose()
-        .map(|bound| callable_requirement_target(&bound?))
-}
-
-/// The `__call__` a call through a value of the function type `ty` names;
-/// `None` for a type whose contract is generic or no function's.
-///
-/// # Errors
-///
-/// A type that does not export, whose spelling the name takes.
-pub fn contract_target(ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
-    export_type(ctx, &ExportContext::default(), ty).map(|ty| callable_contract_target(&ty))
+pub fn bound_requirement(ctx: &Context, ty: TypeHandle) -> Option<String> {
+    bound_callee(ctx, ty).and_then(|bound| requirement_target(ctx, bound))
 }
 
 /// The declared list of the generic callable `ty`, a reference to one, or a

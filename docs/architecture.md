@@ -74,7 +74,11 @@ signature read from its own `!kgen.generator` or `!kgen.func`
 `TypeDeclInfo` or the module's `KgenModule`. The verifiers of the ops and
 the symbol uses compare the handles themselves (R3552, R3553), as upstream's
 `verifyCallOp` does, and a fold reads its operands' types off their values
-(`fold::rules::Operand`, R3703), as upstream's reads its op's `getType()`. The
+(`fold::rules::Operand`, R3703), as upstream's reads its op's `getType()`. A
+symbol is spelled from the handles it names (`mangling`, R3556), as upstream's
+`mangleParameterValues` spells its parameter attributes, and a diagnostic prints
+one through `display`. The walk that spells a key is `mojito-symbol`'s, one for
+the check's types and for the handles (`type_key::KeyForm`). The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -6287,7 +6291,7 @@ does. A call through a `def(...)` bound (`F: def(Int) -> Int`, `f(x)`) is not a
 `kgen.call_indirect`: upstream reads the bound as a trait whose one requirement is
 `__call__`, so the emitter lowers the call as that requirement's `mojito.call_method`
 on a read receiver, its `resolved` the bound's dispatch symbol
-(`symbol::callable_requirement_target`, `bound_call_contract`), and the ops'
+(`mangling::requirement_target`, `bound_call_contract`), and the ops'
 verifiers reject a `kgen.call_indirect` through such a bound. A generic bound's
 requirement is generic (`F: def[n: Int](Int) -> Int`, `f[2](40)`): the call
 carries the bound's compile-time parameter declarations and the arguments it
@@ -9631,7 +9635,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`StringLiteral$mono$V$22hi$22`), field-less, declared for every literal type
   a discovered body holds (`Specializer::declare_string_literal_instance`), so
   each text's member instances fill its own table as upstream's
-  `StringLiteral[value]` instance holds them. `symbol::member_table_name` is
+  `StringLiteral[value]` instance holds them. `mangling::member_table_name` is
   the one mapping from a type to the declaration whose table a backend reads, a
   struct's own name or that `SIMD` or literal instance's, and
   `SymbolTable::type_uses` reads it too, so a register of a `SIMD` type, and a

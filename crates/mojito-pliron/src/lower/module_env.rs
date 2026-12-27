@@ -8,8 +8,8 @@ use super::*;
 use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
-use mojito_dialect::types::import_type;
-use mojito_symbol::symbol::InstanceArg;
+use mojito_dialect::mangling::instance_symbol;
+use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, TyArg, TyKind};
@@ -339,6 +339,7 @@ pub fn contract_abi(
     let mut lowered_params = Vec::with_capacity(params.len());
     let mut owned_params = Vec::with_capacity(params.len());
     let mut by_reference = Vec::with_capacity(params.len());
+    let unnamed = |error: pliron::result::Error| refuse(error.disp(ctx).to_string());
     // The operands in the order a call passes them (`FuncTy::call_layout`):
     // the regular parameters, each collector at its slot.
     let call_layout = signature.call_layout();
@@ -358,18 +359,21 @@ pub fn contract_abi(
                 let owned = *variadic_convention == Some(ArgConvention::Var);
                 let mutable = owned || *variadic_convention == Some(ArgConvention::Mut);
                 let ty = collector_instance(
+                    ctx,
                     LangItem::VariadicList,
                     [
                         TyArg::value(CtValue::Bool(mutable)),
                         TyArg::Ty(element.clone()),
                         TyArg::value(CtValue::Bool(owned)),
                     ],
-                );
+                )
+                .map_err(unnamed)?;
                 (ty, *variadic_convention, false)
             }
             LayoutSlot::KwVariadic => {
                 let Some(element) = kw_variadic else { continue };
-                let ty = collector_instance(LangItem::StringDict, [TyArg::Ty(element.clone())]);
+                let element = [TyArg::Ty(element.clone())];
+                let ty = collector_instance(ctx, LangItem::StringDict, element).map_err(unnamed)?;
                 (ty, Some(ArgConvention::Var), false)
             }
         };
@@ -694,14 +698,12 @@ fn byte_run(ctx: &Context, bytes: &[u8]) -> Option<(TypeHandle, Box<dyn TypedAtt
 
 /// The elaborated instance of the collector struct `item` at `arguments`,
 /// its origins erased as an instance's symbol erases them.
-fn collector_instance<const N: usize>(item: LangItem, arguments: [TyArg; N]) -> Ty {
-    let keys: Vec<InstanceArg> = arguments
-        .iter()
-        .filter_map(|argument| match argument {
-            TyArg::Ty(ty) => Some(InstanceArg::Ty(ty.clone())),
-            value => value.value_expr().map(InstanceArg::Value),
-        })
-        .collect();
-    let instance = mojito_symbol::symbol::instance_symbol(item.linked(), &keys);
-    Ty::new(TyKind::Struct(SymbolRef::new(instance), arguments.into()))
+fn collector_instance<const N: usize>(
+    ctx: &Context,
+    item: LangItem,
+    arguments: [TyArg; N],
+) -> pliron::result::Result<Ty> {
+    let instance = instance_symbol(ctx, item.linked(), &import_ty_args(ctx, &arguments)?);
+    let instance = SymbolRef::new(instance);
+    Ok(Ty::new(TyKind::Struct(instance, arguments.into())))
 }

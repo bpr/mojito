@@ -19,6 +19,7 @@ impl Specializer<'_> {
     /// unused arguments, whose call stops passing them.
     pub(super) fn region_reference(
         &mut self,
+        ctx: &Context,
         template: &str,
         target: &mut SymbolRef,
         call: bool,
@@ -38,8 +39,8 @@ impl Specializer<'_> {
             return Ok(None);
         };
         if generic {
-            let (bindings, arguments) = self.nested_bindings(target, iteration, false)?;
-            *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
+            let (bindings, arguments) = self.nested_bindings(ctx, target, iteration, false)?;
+            *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments)?);
             return Ok(Some(false));
         }
         let reduced = call
@@ -47,8 +48,8 @@ impl Specializer<'_> {
                 .functions
                 .get(target.as_str())
                 .is_some_and(|header| !header.removed_args.is_empty());
-        let (bindings, arguments) = self.nested_bindings(target, iteration, reduced)?;
-        *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
+        let (bindings, arguments) = self.nested_bindings(ctx, target, iteration, reduced)?;
+        *target = SymbolRef::new(self.enqueue(ctx, target, bindings, arguments)?);
         Ok(Some(reduced))
     }
 
@@ -80,19 +81,20 @@ impl Specializer<'_> {
     /// element is the body's own `paramfor_next_value` read.
     pub(super) fn trip_elements(
         &mut self,
+        ctx: &Context,
         template: &str,
         binder: &ParamRef,
         source: &ComptimeSequence,
         bindings: &Bindings,
     ) -> Result<Vec<CtValue>, MonoError> {
-        let mut iterator = self.evaluated(template, &source.initial, bindings)?;
+        let mut iterator = self.evaluated(ctx, template, &source.initial, bindings)?;
         let mut iterators = Vec::new();
         // One set of bindings serves every step, its binder rebound to the
         // step's iterator.
         let mut stepping = bindings.clone();
         loop {
             stepping.bind_constant(binder.clone(), iterator.clone());
-            match self.evaluated(template, &source.has_next, &stepping)? {
+            match self.evaluated(ctx, template, &source.has_next, &stepping)? {
                 CtValue::Bool(false) => {
                     iterators.push(iterator);
                     return Ok(iterators);
@@ -106,7 +108,7 @@ impl Specializer<'_> {
                 }
             }
             self.spend_unroll_fuel(template)?;
-            let next = self.evaluated(template, &source.next_iter, &stepping)?;
+            let next = self.evaluated(ctx, template, &source.next_iter, &stepping)?;
             iterators.push(std::mem::replace(&mut iterator, next));
         }
     }
@@ -117,14 +119,15 @@ impl Specializer<'_> {
     /// its answer without substituting the instance again.
     pub(super) fn answer_element(
         &mut self,
+        ctx: &Context,
         template: &str,
         element: &ParamExpr,
         iteration: &Bindings,
     ) -> Result<(), MonoError> {
         let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
         // Folding the element records its application as pending.
-        let _ = eval_ct(element, iteration);
-        let answered = self.answer_pending(template, iteration);
+        let _ = eval_ct(ctx, element, iteration);
+        let answered = self.answer_pending(ctx, template, iteration);
         self.applications.pending.borrow_mut().extend(outer);
         answered.map(drop)
     }
@@ -133,12 +136,13 @@ impl Specializer<'_> {
     /// application it is, demanded and run, or its fold.
     fn evaluated(
         &mut self,
+        ctx: &Context,
         template: &str,
         expression: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<CtValue, MonoError> {
-        self.resolve_application(template, expression, bindings)?
-            .map_or_else(|| eval_ct(expression, bindings).ok(), Some)
+        self.resolve_application(ctx, template, expression, bindings)?
+            .map_or_else(|| eval_ct(ctx, expression, bindings).ok(), Some)
             .ok_or_else(|| {
                 self.error(
                     Some(template),

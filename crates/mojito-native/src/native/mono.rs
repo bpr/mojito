@@ -11,6 +11,7 @@
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
 use mojito_types::symbol_ref::SymbolRef;
+use naming::{instance_name, table_name};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -603,8 +604,15 @@ struct LayoutOracle {
 impl LayoutOracle {
     /// `query`'s answer for the concrete `ty` under `target`, or the layout
     /// error naming why not.
-    fn answer(&self, query: LayoutQuery, ty: &Ty, target: &CtValue) -> Result<i64, MonoError> {
+    fn answer(
+        &self,
+        ctx: &Context,
+        query: LayoutQuery,
+        ty: &Ty,
+        target: &CtValue,
+    ) -> Result<i64, MonoError> {
         layout_query_answer(
+            ctx,
             &self.target,
             &self.catalog,
             &self.structs,
@@ -623,6 +631,7 @@ impl LayoutOracle {
 /// A layout under any target other than `native`'s is not supported yet:
 /// the elaborator lays out for its own.
 fn layout_query_answer(
+    ctx: &Context,
     native: &NativeTarget,
     catalog: &Rc<StructCatalog>,
     structs: &RefCell<StructFieldIndex>,
@@ -642,6 +651,7 @@ fn layout_query_answer(
         ));
     }
     let mut instances = InstanceLayouts {
+        ctx,
         catalog,
         structs,
         error: None,
@@ -674,6 +684,7 @@ fn layout_query_answer(
 /// field is rewritten the same way. A struct the index already names (an
 /// instance the elaboration declared) stays as it is.
 struct InstanceLayouts<'a> {
+    ctx: &'a Context,
     catalog: &'a Rc<StructCatalog>,
     structs: &'a RefCell<StructFieldIndex>,
     /// The first instance whose fields do not substitute.
@@ -688,7 +699,7 @@ impl InstanceLayouts<'_> {
             .fields
             .iter()
             .map(|(_, field)| {
-                let field = substitute_ty(field, &instance.bindings)?;
+                let field = substitute_ty(self.ctx, field, &instance.bindings)?;
                 mojito_types::types::rewrite_ty(&field, self).map_err(|error| MonoError {
                     kind: MonoErrorKind::Unsupported,
                     function: None,
@@ -712,7 +723,7 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
             structs: Rc::clone(self.catalog),
             ..Bindings::default()
         };
-        let instance = match declared_struct_instance(ty, &bindings) {
+        let instance = match declared_struct_instance(self.ctx, ty, &bindings) {
             Ok(instance) => instance?,
             Err(error) => {
                 self.error = Some(error);
@@ -767,6 +778,7 @@ mod indirect;
 mod infer;
 mod instances;
 mod method_call;
+mod naming;
 mod rebind;
 mod seam;
 mod select;

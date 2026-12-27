@@ -15,11 +15,10 @@ use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION
 
 use super::boolean::image;
 use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
-use super::operator::{arithmetic, machine_type, map_polynomial};
+use super::operator::{arithmetic, get, machine_type, map_polynomial};
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{PayloadValue, constant_of, spelled_value, typed_constant};
-use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, export_key, order};
-use crate::types::ExportContext;
+use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, order, spelled_param};
 
 /// The field `name` of the struct value `base`, of the declared type `ty`.
 ///
@@ -86,12 +85,7 @@ pub fn field(
             .iter()
             .find(|field| field.name == name)
             .map(|field| field.value)
-            .ok_or_else(|| {
-                missing(
-                    export_key(ctx, &ExportContext::default(), *spelling)
-                        .map_or_else(|_| spelled(ctx, payload.ty), |expr| expr.to_string()),
-                )
-            });
+            .ok_or_else(|| missing(spelled_param(ctx, *spelling)));
     }
     Ok(read(ctx, ty, base, name))
 }
@@ -242,6 +236,12 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
         spelling,
     };
     Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The `Int` whose `_mlir_value` is the storage cast from the `index` `operand`.
+pub fn int_of_index(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
+    let storage = get(ctx, ParamOp::CastFromBuiltin, &[operand])?;
+    create(ctx, IntDomain::Int, storage, None)
 }
 
 /// The compile-time application of `function` to `args`, which nothing

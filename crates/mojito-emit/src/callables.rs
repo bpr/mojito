@@ -540,7 +540,7 @@ impl Emitter<'_> {
             None => import_generator(ctx, &[], NoneType::get(ctx).into()).map_err(failed)?,
         };
         let spread = import_spread(call.spread).map_err(failed)?;
-        if let Some(requirement) = self.called_bound_requirement(ctx, callee_ty, call.resolved)? {
+        if let Some(requirement) = Self::called_bound_requirement(ctx, callee_ty, call.resolved) {
             return Ok(CallTarget::Bound(MethodCallAttr {
                 method: "__call__".to_string(),
                 resolved: optional_name(Some(&requirement)),
@@ -606,14 +606,12 @@ impl Emitter<'_> {
     /// `None` for a callee that is no such bound's, or a call resolved to
     /// another function, which calls the value itself.
     fn called_bound_requirement(
-        &self,
         ctx: &Context,
         callee: TypeHandle,
         resolved: Option<&str>,
-    ) -> Result<Option<String>, EmitError> {
-        Ok(bound_requirement(ctx, callee)
-            .map_err(|error| self.failed(&error))?
-            .filter(|requirement| resolved.is_none_or(|target| target == requirement)))
+    ) -> Option<String> {
+        bound_requirement(ctx, callee)
+            .filter(|requirement| resolved.is_none_or(|target| target == requirement))
     }
 
     /// Whether `ty`, through any references, is a type parameter with a

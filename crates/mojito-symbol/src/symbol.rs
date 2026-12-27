@@ -8,8 +8,9 @@
 //! symbol elsewhere in `src/` is a bug (`tests/symbol_test.rs` scans for it).
 //!
 //! An overload signature is represented as typed data (`SignatureKey`, a list of
-//! `TypeKey`s) before it is ever formatted. A `TypeKey` is built only from the
-//! checker's resolved `types::Ty` ([`TypeKey::from_ty`]): the declaration's
+//! `TypeKey`s) before it is ever formatted. A `TypeKey` is built only from a
+//! resolved type ([`TypeKey::of`]), the check's `Ty` or a dialect's handle, which
+//! [`type_key`](crate::type_key) spells alike: the declaration's
 //! registered signature names its definition, and the winning signature names
 //! the callee a call selects, so both spell one key. No key is spelled from an
 //! annotation's syntax.
@@ -19,16 +20,19 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 use mojito_ast::ast::{
     AnnotatedParam, ArgConvention, Dtype, FnParam, Method, ParamKind, Stmt, StmtKind,
 };
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue};
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr};
+use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::types::{FuncTy, SimdDtype, Ty, TyArg, canonical_simd_ty, default_literal};
 use sha2::{Digest, Sha256};
+
+use crate::type_key::{
+    KeyArg, KeyForm, KeyMode, KeyValue, TyForm, hex_digest, instance_name, sanitize, type_key,
+};
 
 /// The receiver of a method symbol selected through a trait bound, which the
 /// concrete type replaces at run time (`__trait_dispatch.copy$ov$`).
@@ -211,44 +215,21 @@ pub fn requirement_method(requirement: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Deterministic identity for a concrete generic instance. Origins have
-/// already been erased from `arguments` and therefore cannot split ABI
-/// identity.
-///
-/// An argument spelling longer than [`INSTANCE_SPELLING_LIMIT`] is replaced
-/// by its digest (`W$mono$H…`), so a nested instance — whose spelling holds
-/// the symbol of the level below — stays bounded at every nesting depth.
+/// Deterministic identity for a concrete generic instance
+/// ([`instance_name`]). Origins have already been erased from `arguments` and
+/// therefore cannot split ABI identity.
 pub fn instance_symbol(template: &str, arguments: &[InstanceArg]) -> String {
-    let mut spelling = String::new();
-    for argument in arguments {
-        spelling.push('$');
-        match argument {
-            InstanceArg::Ty(ty) => spelling.push_str(&sanitize(&format!(
-                "T{}",
-                ty_raw_in(ty, None, KeyMode::Instance)
-            ))),
-            // A value spells each byte of its display that `sanitize` would
-            // collapse, so two values of one parameter (`"("` and `")"`,
-            // `(String("["), 1)` and `(String("]"), 1)`) never name one
-            // instance, and an application keyed unevaluated spells apart
-            // from any value.
-            InstanceArg::Value(value) => {
-                let constant = value.as_constant();
-                spelling.push_str(&value_key_raw(
-                    constant,
-                    constant.is_none().then_some(value),
-                    KeyMode::Instance,
-                ));
-            }
-        }
-    }
-    if spelling.len() > INSTANCE_SPELLING_LIMIT {
-        // Every spelled argument opens with `$T`, `$V`, or `$A`, so the `$H` marker
-        // keeps a digest apart from any spelling short enough to stay.
-        let digest = Sha256::digest(spelling.as_bytes());
-        spelling = format!("$H{}", hex_digest(&digest[..16]));
-    }
-    format!("{template}$mono{spelling}")
+    let arguments: Vec<KeyArg<TyForm>> = arguments
+        .iter()
+        .map(|argument| match argument {
+            InstanceArg::Ty(ty) => KeyArg::Ty(ty.clone()),
+            InstanceArg::Value(value) => KeyArg::Value(value.as_constant().map_or_else(
+                || KeyValue::Residual(value.clone()),
+                |constant| KeyValue::Known(constant.clone()),
+            )),
+        })
+        .collect();
+    instance_name(&TyForm, template, &arguments)
 }
 
 /// The concrete struct declaration whose member table a backend or pass
@@ -325,19 +306,25 @@ impl TypeKey {
         &self.0
     }
 
+    /// Mangle the type `ty` of the form `form`. The enclosing struct's type
+    /// `receiver`, however spelled, keys as `Self`, so a method's same-arity
+    /// `self`-typed overload keys as `$ov$Self`, as the bare `Self` annotation
+    /// does.
+    pub fn of<F: KeyForm>(form: &F, ty: &F::Ty, receiver: Option<&F::Ty>) -> Self {
+        Self(sanitize(&type_key(form, ty, receiver, KeyMode::Overload)))
+    }
+
     /// Mangle a checker-resolved type, a declaration's registered parameter or
     /// the one a call selected, so checker-recorded callees name real
     /// functions.
     pub fn from_ty(ty: &Ty) -> Self {
-        Self(sanitize(&ty_raw(ty, None)))
+        Self::of(&TyForm, ty, None)
     }
 
     /// Like [`TypeKey::from_ty`], but canonicalizes the enclosing struct type
-    /// (however spelled) to `Self`. Use this for a method's own parameter types
-    /// so a same-arity `self`-typed overload keys as `$ov$Self` — matching the
-    /// declaration side, which mangles the bare `Self` annotation identically.
+    /// (however spelled) to `Self` ([`TypeKey::of`]).
     pub fn from_ty_with_self(ty: &Ty, self_ty: &Ty) -> Self {
-        Self(sanitize(&ty_raw(ty, Some(self_ty))))
+        Self::of(&TyForm, ty, Some(self_ty))
     }
 }
 
@@ -388,10 +375,24 @@ pub struct SignatureKey {
 }
 
 impl SignatureKey {
-    /// The signature of a checker-resolved parameter-type list.
-    pub fn from_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Self {
+    /// The signature of the parameter types `tys` of the form `form`, the
+    /// enclosing struct's type `receiver` keyed as `Self` ([`TypeKey::of`]).
+    /// A callable without an enclosing struct has no `receiver`: a free
+    /// function, and an abstract trait dispatch, whose parameters already
+    /// carry the abstract `Self`.
+    pub fn of<'a, F: KeyForm>(
+        form: &F,
+        tys: impl IntoIterator<Item = &'a F::Ty>,
+        receiver: Option<&F::Ty>,
+    ) -> Self
+    where
+        F::Ty: 'a,
+    {
         Self {
-            types: tys.into_iter().map(TypeKey::from_ty).collect(),
+            types: tys
+                .into_iter()
+                .map(|ty| TypeKey::of(form, ty, receiver))
+                .collect(),
             kw_variadic: None,
             keywords: Vec::new(),
             owned: Vec::new(),
@@ -402,31 +403,18 @@ impl SignatureKey {
         }
     }
 
+    /// The signature of a checker-resolved parameter-type list.
+    pub fn from_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Self {
+        Self::of(&TyForm, tys, None)
+    }
+
     /// Like [`SignatureKey::from_tys`], but canonicalizes the enclosing struct
-    /// type to `Self` in every parameter (see [`TypeKey::from_ty_with_self`]).
-    /// `self_ty` is `None` for callables without an enclosing struct (free
-    /// functions and abstract trait dispatch, whose parameters already carry
-    /// `TyKind::SelfType` and so spell `Self` regardless).
+    /// type to `Self` in every parameter ([`SignatureKey::of`]).
     pub fn from_tys_with_self<'a>(
         tys: impl IntoIterator<Item = &'a Ty>,
         self_ty: Option<&Ty>,
     ) -> Self {
-        Self {
-            types: tys
-                .into_iter()
-                .map(|ty| match self_ty {
-                    Some(self_ty) => TypeKey::from_ty_with_self(ty, self_ty),
-                    None => TypeKey::from_ty(ty),
-                })
-                .collect(),
-            kw_variadic: None,
-            keywords: Vec::new(),
-            owned: Vec::new(),
-            parameters: Vec::new(),
-            packs: Vec::new(),
-            receiver: None,
-            generated: false,
-        }
+        Self::of(&TyForm, tys, self_ty)
     }
 
     /// Attach which regular parameters are owned (`var`) to a free function's
@@ -1294,388 +1282,12 @@ pub fn is_initializer_symbol(symbol: &str) -> bool {
     lifted_owner(symbol).is_none() && lifecycle_constructor(symbol).is_some()
 }
 
-/// Which identity a mangled type spelling serves: an overload key, or a
-/// generic instance name, which spells a minted instance (`W$mono$TInt`) as
-/// its own symbol.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyMode {
-    Overload,
-    Instance,
-}
-
-fn ty_raw(ty: &Ty, self_ty: Option<&Ty>) -> String {
-    ty_raw_in(ty, self_ty, KeyMode::Overload)
-}
-
-#[allow(
-    clippy::format_push_string,
-    reason = "TODO: write! into the buffer instead"
-)]
-/// The key suffix of a pointer's address space: empty for the generic one.
-fn address_space_raw(address_space: &mojito_types::types::AddressSpaceSlot) -> String {
-    match address_space.known() {
-        Some(0) => String::new(),
-        Some(space) => format!("$as{space}"),
-        None => format!("$as{}", encode_identifier(&address_space.to_string())),
-    }
-}
-
-fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
-    // Canonicalize the enclosing struct type to `Self` however it is spelled
-    // (`Self`, `Pair`, or `List[Self.T]` inside `List`), so a same-arity
-    // overload's self-typed parameter has one key and the checker-recorded
-    // callee names the real function. Origins erase from callable identity, so
-    // a `sep: StringSpan` parameter inside `StringSpan` is `Self` whatever
-    // origin tail the receiver carries.
-    if self_ty.is_some_and(|self_ty| {
-        self_ty == ty
-            || mojito_types::types::erase_origin_arguments(self_ty)
-                == mojito_types::types::erase_origin_arguments(ty)
-    }) {
-        return "Self".to_string();
-    }
-    match ty.kind() {
-        // An `IntLiteral` (`FloatLiteral`) parameter is an overload of its
-        // own beside an `Int` (`Float64`) one, as upstream's `IntLiteral[_]`
-        // is; an instance argument materializes the literal.
-        kind if kind.is_int_literal() && mode == KeyMode::Overload => {
-            LangItem::IntLiteral.name().to_string()
-        }
-        kind if kind.is_float_literal() && mode == KeyMode::Overload => {
-            LangItem::FloatLiteral.name().to_string()
-        }
-        // A literal application `IntLiteral[value]` (`FloatLiteral[value]`)
-        // spells its value as an instance argument.
-        kind if let Some(value) = kind.int_literal_slot() => format!(
-            "{}$V{value}",
-            encode_identifier(LangItem::IntLiteral.linked())
-        ),
-        kind if let Some(value) = kind.float_literal_slot() => format!(
-            "{}$V{value}",
-            encode_identifier(LangItem::FloatLiteral.linked())
-        ),
-        kind if kind.is_int() => LangItem::Int.name().to_string(),
-        kind if kind.is_uint() => LangItem::UInt.name().to_string(),
-        kind if kind.is_float64() => LangItem::Float64.name().to_string(),
-        // A `SIMD` application spells as its display (`Int32`,
-        // `SIMD[DType.int32, 4]`), not as a struct's arguments.
-        kind if kind.is_simd() => kind.to_string(),
-        kind if kind.is_bool() => LangItem::Bool.name().to_string(),
-        // A literal's application spells its text as an instance argument,
-        // each byte an instance spelling would collapse escaped, so two
-        // texts (`"a\nb"`, `"a b"`) never name one instance.
-        kind if let Some(value) = kind.string_literal_value() => {
-            let text = value.to_string();
-            format!(
-                "{}$V{}",
-                encode_identifier(LangItem::StringLiteral.linked()),
-                match mode {
-                    KeyMode::Instance => escape_bytes(&text),
-                    KeyMode::Overload => text,
-                }
-            )
-        }
-        TyKind::None => "None".to_string(),
-        TyKind::ComptimeList(elem) => format!("__ComptimeList${}", ty_raw_in(elem, self_ty, mode)),
-        TyKind::ParamList(elem) => format!("__ParamList${}", ty_raw_in(elem, self_ty, mode)),
-        TyKind::AnyTrait(traits) => format!("__AnyTrait${}", traits.join("$")),
-        TyKind::AnyStruct(ty) => format!("__AnyStruct${}", ty_raw_in(ty, self_ty, mode)),
-        TyKind::Trait(traits) => format!("__Trait${}", traits.join("$")),
-        TyKind::TypeType => mojito_types::types::TYPE_OF_ALL_TYPES.to_string(),
-        TyKind::KgenString => "__KgenString".to_string(),
-        TyKind::KgenDeferred => "__KgenDeferred".to_string(),
-        TyKind::KgenTarget => "__KgenTarget".to_string(),
-        // A vector's storage keys as the vector it stores, marked apart.
-        TyKind::KgenSimd { .. } => format!(
-            "__KgenSimd${}",
-            mojito_types::types::storage_simd(ty)
-                .map_or_else(|| ty.to_string(), |vector| ty_raw_in(&vector, None, mode))
-        ),
-        TyKind::Tuple(elems) => format!(
-            "{}${}",
-            LangItem::Tuple.name(),
-            elems
-                .iter()
-                .map(|elem| ty_raw_in(elem, self_ty, mode))
-                .collect::<Vec<_>>()
-                .join("$")
-        ),
-        TyKind::RuntimePack(elems) => format!(
-            "$pack${}",
-            elems
-                .iter()
-                .map(|elem| ty_raw_in(elem, self_ty, mode))
-                .collect::<Vec<_>>()
-                .join("$")
-        ),
-        TyKind::VariadicPack(element) => format!("$variadic${}", ty_raw_in(element, self_ty, mode)),
-        TyKind::Variant(alternatives) => format!(
-            "{}${}",
-            LangItem::Variant.name(),
-            alternatives
-                .iter()
-                .map(|alt| ty_raw_in(alt, self_ty, mode))
-                .collect::<Vec<_>>()
-                .join("$")
-        ),
-        // The nominal stdlib String keeps the historical `String` symbol
-        // spelling while the compile-time literal spells `StringLiteral`, so
-        // the two are distinct overload keys (as upstream: a literal argument
-        // selects the exact `StringLiteral` overload beside a `String` one).
-        struct_ty
-            if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                && args.is_empty()
-                && is_stdlib_string_struct(name) =>
-        {
-            LangItem::String.name().to_string()
-        }
-        // A minted generic instance (`W$mono$TInt`) spells as its own symbol:
-        // that symbol already carries every argument, so re-encoding it and
-        // appending the arguments again would make a nested instance's name
-        // grow with its nesting depth.
-        struct_ty
-            if let Some((name, _)) = struct_ty.as_non_pointer_struct()
-                && mode == KeyMode::Instance
-                && is_instance_struct_symbol(name) =>
-        {
-            name.to_string()
-        }
-        // A struct type spells as its annotation does (`Point`, `Pair$Int`) —
-        // no `Struct$` marker, so the definition name matches.
-        struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-            let mut s = encode_identifier(name);
-            for arg in args {
-                match arg {
-                    TyArg::Ty(t) => {
-                        s.push('$');
-                        s.push_str(&ty_raw_in(t, self_ty, mode));
-                    }
-                    value @ TyArg::Val(_) => {
-                        s.push('$');
-                        s.push_str(&value_argument_raw(value, mode));
-                    }
-                    // The origin tail erases from the runtime ABI:
-                    // origin-differing types share a specialization and a
-                    // lowering, like a `Pointer`'s origin.
-                    TyArg::Origin(..) => {}
-                }
-            }
-            s
-        }
-        // A type parameter spells as the bare annotation `T` does.
-        TyKind::Param {
-            binder,
-            bounds,
-            callable_bound,
-            trait_param,
-        } => {
-            let mut result = encode_identifier(&binder.name);
-            for bound in bounds {
-                result.push('$');
-                result.push_str(&encode_identifier(bound));
-            }
-            if let Some(callable) = callable_bound {
-                result.push_str("$Callable$");
-                result.push_str(&ty_raw_in(callable, self_ty, mode));
-            }
-            if let Some(trait_param) = trait_param {
-                result.push_str("$TraitParam$");
-                result.push_str(&encode_identifier(&trait_param.name));
-            }
-            result
-        }
-        // A pointer's key is its declared struct's name over its element.
-        // Pointer origins affect checking/lifetimes but erase from the runtime
-        // callable ABI, just like origin parameters on `ref` arguments.
-        // A non-generic address space is part of the pointer's identity; the
-        // generic one spells nothing, so a generic pointer's key is unchanged.
-        // An instance symbol spells the closed mutability the origin carries,
-        // the struct's `mut` parameter, as an instance struct spells its
-        // value arguments; an overload key does not.
-        kind if let Some(reference) = kind.pointer_lit_ref() => format!(
-            "{}${}{}{}",
-            LangItem::Pointer.name(),
-            instance_mutability_raw(&reference.mutability, mode),
-            ty_raw_in(&reference.referent, self_ty, mode),
-            address_space_raw(&reference.address_space)
-        ),
-        TyKind::KgenPointer {
-            element,
-            address_space,
-        } => format!(
-            "KgenPointer${}{}",
-            ty_raw_in(element, self_ty, mode),
-            address_space_raw(address_space)
-        ),
-        // A reference's origin erases from the runtime ABI, as a
-        // `Pointer`'s origin does; an instance symbol spells the closed
-        // mutability it keeps, as upstream's `!lit.ref` keeps the mutability
-        // of its erased origin, so `T = ref M` and `T = mut ref M` name two
-        // instances.
-        TyKind::Ref(reference) => format!(
-            "Ref${}{}{}",
-            instance_mutability_raw(&reference.mutability, mode),
-            ty_raw_in(&reference.referent, self_ty, mode),
-            address_space_raw(&reference.address_space)
-        ),
-        TyKind::LitRefPack { elements, .. } => format!(
-            "LitRefPack${}",
-            elements
-                .iter()
-                .map(|element| ty_raw_in(element, self_ty, mode))
-                .collect::<Vec<_>>()
-                .join("$")
-        ),
-        // Application arguments participate in the mangled identity (so
-        // `IteratorType[a]` and `IteratorType[b]` are distinct), except origins,
-        // which erase from the runtime ABI like a `Pointer`'s origin above.
-        TyKind::Assoc { base, name, args } => {
-            let mut s = format!(
-                "Assoc${}${}",
-                ty_raw_in(base, self_ty, mode),
-                encode_identifier(name)
-            );
-            for arg in args {
-                s.push('$');
-                match arg {
-                    TyArg::Ty(t) => s.push_str(&ty_raw_in(t, self_ty, mode)),
-                    value @ TyArg::Val(_) => s.push_str(&value_argument_raw(value, mode)),
-                    // Origins erase from the runtime ABI: every origin argument
-                    // mangles to one marker so origin-differing types share a
-                    // specialization and a lowering, like a `Pointer`'s origin.
-                    TyArg::Origin(..) => s.push('O'),
-                }
-            }
-            s
-        }
-        TyKind::SelfType => "Self".to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// A value argument of a struct or associated type: an overload key spells
-/// a bare reference to a value binder (`Array[Int, n]`, the auto-parameterized
-/// `Array[T, _]`) as the declaration's annotation does, the binder followed by
-/// its value type (`n$Int`), and any other value as `V` and its display. An
-/// instance key escapes that display's bytes, as [`instance_symbol`] spells a
-/// value argument, so two values of one type argument never name one instance.
-fn value_argument_raw(argument: &TyArg, mode: KeyMode) -> String {
-    // An open type list keys by its elements, as its closed tuple does.
-    if argument.as_residual().is_some()
-        && let Some(types) = argument.type_list_elements()
-    {
-        let list = CtValue::Tuple(types.into_iter().map(CtValue::Type).collect());
-        return value_key_raw(Some(&list), None, mode);
-    }
-    // A type node keys by its type, closed or not.
-    match argument.spelled_value() {
-        Some(value) => value_key_raw(Some(&value), None, mode),
-        None => value_key_raw(None, argument.as_residual(), mode),
-    }
-}
-
-/// The spelling of a value argument holding the closed value or
-/// placeholder `value`, or the residual expression `residual`, which both
-/// [`value_argument_raw`] and [`instance_symbol`] spell, so a type's key
-/// and an instance's spell one value alike. A constant spells through its
-/// value's display, never the expression's.
-/// The key prefix an instance symbol spells for the closed mutability a
-/// `Pointer` or a reference keeps after its origin erases (`Vtrue$`); an
-/// overload key, and a mutability still symbolic, spell nothing.
-fn instance_mutability_raw(mutability: &mojito_types::origin::Mutability, mode: KeyMode) -> String {
-    match (mode, mutability) {
-        (KeyMode::Instance, mojito_types::origin::Mutability::Mutable) => {
-            format!("{}$", value_key_raw(Some(&CtValue::Bool(true)), None, mode))
-        }
-        (KeyMode::Instance, mojito_types::origin::Mutability::Immutable) => {
-            format!(
-                "{}$",
-                value_key_raw(Some(&CtValue::Bool(false)), None, mode)
-            )
-        }
-        _ => String::new(),
-    }
-}
-
-fn value_key_raw(value: Option<&CtValue>, residual: Option<&ParamExpr>, mode: KeyMode) -> String {
-    match (mode, value, residual) {
-        (KeyMode::Overload, _, Some(expression))
-            if let Some(binder) = expression.as_decl_ref()
-                && let MetaTy::Value(ty) = expression.meta() =>
-        {
-            format!(
-                "{}${}",
-                encode_identifier(&binder.name),
-                ty_raw_in(ty, None, mode)
-            )
-        }
-        (KeyMode::Overload, Some(value), _) => format!("V{value}"),
-        (KeyMode::Overload, None, residual) => format!("V{}", spell_residual(residual)),
-        // An application the instance is keyed by unevaluated spells apart
-        // from any value whose display it shares.
-        (KeyMode::Instance, _, Some(expression)) if expression.is_closed_application() => {
-            format!("A{}", escape_bytes(&expression.to_string()))
-        }
-        // Origins erase from the instance symbol, inside a value's types
-        // (a `VariadicPack`'s bound element list) as in a type argument.
-        (KeyMode::Instance, Some(value), _) => format!(
-            "V{}",
-            escape_bytes(&mojito_types::types::erase_value_origins(value).to_string())
-        ),
-        (KeyMode::Instance, None, residual) => {
-            format!("V{}", escape_bytes(&spell_residual(residual)))
-        }
-    }
-}
-
-/// The display of a residual argument, empty for none.
-fn spell_residual(residual: Option<&ParamExpr>) -> String {
-    residual.map_or_default(ToString::to_string)
-}
-
-/// The longest argument spelling [`instance_symbol`] keeps verbatim.
-const INSTANCE_SPELLING_LIMIT: usize = 96;
-
 /// What precedes the element type of a `**kwargs` collector in a signature
 /// suffix.
 const KEYWORD_COLLECTOR_TAG: &str = "$kwv$";
 
 /// The suffix [`removed_argument_symbol`] spells.
 const REMOVED_ARG_SUFFIX: &str = "$REMOVED$ARG";
-
-/// Lowercase hexadecimal of `bytes`.
-fn hex_digest(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    })
-}
-
-/// Whether `name` is a struct instance symbol [`instance_symbol`] minted.
-/// No source identifier contains `$`, so the `$mono` marker cannot be
-/// spelled by a user type.
-fn is_instance_struct_symbol(name: &str) -> bool {
-    name.contains("$mono")
-}
-
-/// Encode source-controlled identifier text injectively while leaving ordinary
-/// ASCII identifiers unchanged. Structural `$` separators are added only after
-/// this encoding, so stropped names such as `A-B` and `A_B` cannot collide.
-#[allow(
-    clippy::format_push_string,
-    reason = "TODO: write! into the buffer instead"
-)]
-fn encode_identifier(name: &str) -> String {
-    let mut encoded = String::new();
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            encoded.push(ch);
-        } else {
-            encoded.push_str(&format!("$u{:X}$", ch as u32));
-        }
-    }
-    encoded
-}
 
 /// The separator that marks a signature-qualified overload symbol.
 ///
@@ -1686,26 +1298,6 @@ pub const OV_SEP: &str = "$ov$";
 /// The separator between a [`declaration_owner`]'s declaration name and
 /// its ordinal: `pick@decl1`, `Box.get@decl0`.
 pub const DECLARATION_OWNER_SEP: &str = "@decl";
-
-/// `text` with its alphanumerics kept and every other byte spelled `$` and
-/// two hex digits, which `sanitize` keeps and no two texts share.
-fn escape_bytes(text: &str) -> String {
-    text.bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() {
-                char::from(byte).to_string()
-            } else {
-                format!("${byte:02x}")
-            }
-        })
-        .collect()
-}
-
-fn sanitize(raw: &str) -> String {
-    raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '$' })
-        .collect()
-}
 
 /// A callable-typed instantiation argument with its capture environment
 /// erased. A callable-bounded parameter contributes nothing to a clone's
@@ -1802,24 +1394,36 @@ fn is_mojo_copy_constructor<P: AnnotatedParam>(m: &LifecycleShape<'_, P>) -> boo
         && !m.returns
 }
 
-/// A signature-qualified abstract `__call__` symbol for an indirect callable
-/// contract.
+/// The abstract `__call__` symbol of a callable contract of the form `form`
+/// over the positional types `parameters`, a collector's last, and the
+/// `**kwargs` collector's `keywords`.
 ///
 /// The VM retargets this symbol to a nominal receiver's runtime type; ordinary
 /// function and closure values ignore it. Keeping the signature here avoids
 /// falling back to arity when a callable struct overloads `__call__` on
 /// parameter type.
+pub fn contract_symbol<'a, F: KeyForm>(
+    form: &F,
+    parameters: impl IntoIterator<Item = &'a F::Ty>,
+    keywords: Option<&F::Ty>,
+) -> String
+where
+    F::Ty: 'a,
+{
+    let mut signature = SignatureKey::of(form, parameters, None);
+    signature.kw_variadic = keywords.map(|ty| TypeKey::of(form, ty, None));
+    method_symbol(TRAIT_DISPATCH, "__call__", &signature)
+}
+
+/// The [`contract_symbol`] of the monomorphic callable contract `ty` carries.
 pub fn callable_contract_target(ty: &Ty) -> Option<String> {
-    let contract = mojito_types::types::callable_contract_ty(ty)?;
-    let FuncTy {
-        params,
-        variadic,
-        kw_variadic,
-        ..
-    } = contract.as_func()?;
-    let signature_types = params.iter().chain(variadic.iter());
-    let signature = SignatureKey::from_tys(signature_types).with_kw_variadic(kw_variadic.as_ref());
-    Some(method_symbol(TRAIT_DISPATCH, "__call__", &signature))
+    let contract = mojito_types::types::callable_contract_ty(ty)?.as_func()?;
+    let parameters = contract.params.iter().chain(&contract.variadic);
+    Some(contract_symbol(
+        &TyForm,
+        parameters,
+        contract.kw_variadic.as_ref(),
+    ))
 }
 
 /// The `__call__` requirement symbol of the function-type trait `ty`
@@ -2812,6 +2416,7 @@ fn respell_reference(reference: &mojito_types::origin::RefTy) -> mojito_types::o
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_types::param_expr::MetaTy;
     use mojito_types::symbol_ref::SymbolRef;
 
     fn constant(value: CtValue) -> ParamExpr {

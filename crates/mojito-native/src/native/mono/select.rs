@@ -10,12 +10,13 @@ impl Specializer<'_> {
     /// `StaticString` the expression's applications compute.
     pub(super) fn assertion_message(
         &mut self,
+        ctx: &Context,
         template: &str,
         expression: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<String, MonoError> {
-        let applied = self.applied(template, expression, bindings)?;
-        let value = symbolic::eval_reached_ct(&applied, bindings)?;
+        let applied = self.applied(ctx, template, expression, bindings)?;
+        let value = symbolic::eval_reached_ct(ctx, &applied, bindings)?;
         message_text(&value).ok_or_else(|| {
             self.error(
                 Some(template),

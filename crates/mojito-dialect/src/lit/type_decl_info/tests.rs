@@ -371,9 +371,9 @@ fn an_origin_and_its_mutability_are_the_application_s() {
 #[test]
 fn a_vector_is_its_instance_or_its_template() {
     let name = LangItem::Simd.linked();
-    let instance = mojito_symbol::symbol::member_table_name(&Ty::int())
-        .expect("an instance")
-        .into_owned();
+    let ctx = Context::new();
+    let int = import_type(&ctx, &Ty::int()).expect("imports");
+    let instance = member_table_name(&ctx, int).expect("an instance");
     let field = Ty::index();
     let mut template = structure(
         name,

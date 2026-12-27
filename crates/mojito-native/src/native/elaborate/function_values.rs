@@ -28,6 +28,7 @@ use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::pliron::builtin::op_interfaces::OneResultInterface;
+use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::Typed;
@@ -56,7 +57,9 @@ impl Instantiation<'_, '_, '_, '_> {
         let Some(k) = self.name_function_values(
             Some(result),
             "kgen.param_constant",
-            |specializer, template| specializer.name_constant(template, k, ty.as_ref(), bindings),
+            |ctx, specializer, template| {
+                specializer.name_constant(ctx, template, k, ty.as_ref(), bindings)
+            },
         )?
         else {
             return Ok(false);
@@ -87,8 +90,8 @@ impl Instantiation<'_, '_, '_, '_> {
         k: &Const,
         bindings: &Bindings,
     ) -> Result<Option<Const>, MonoError> {
-        self.name_function_values(None, "pop.global_constant", |specializer, template| {
-            specializer.name_constant(template, k, None, bindings)
+        self.name_function_values(None, "pop.global_constant", |ctx, specializer, template| {
+            specializer.name_constant(ctx, template, k, None, bindings)
         })
     }
 
@@ -154,7 +157,7 @@ impl Instantiation<'_, '_, '_, '_> {
         if let Some(named) = self.name_function_values(
             Some(result),
             "mojito.closure_make",
-            |specializer, template| specializer.name_callee(template, &named, bindings),
+            |ctx, specializer, template| specializer.name_callee(ctx, template, &named, bindings),
         )? {
             closure.set_callee(
                 self.ctx,
@@ -181,10 +184,10 @@ impl Instantiation<'_, '_, '_, '_> {
         &mut self,
         result: Option<Value>,
         op: &str,
-        name: impl Fn(&mut Specializer<'_>, &str) -> Result<Closed<NamedValue<T>>, MonoError>,
+        name: impl Fn(&Context, &mut Specializer<'_>, &str) -> Result<Closed<NamedValue<T>>, MonoError>,
     ) -> Result<Option<T>, MonoError> {
         let template = self.template.clone();
-        match self.answered(|specializer| name(specializer, &template))? {
+        match self.answered(|ctx, specializer| name(ctx, specializer, &template))? {
             Ok(NamedValue {
                 value,
                 instances,

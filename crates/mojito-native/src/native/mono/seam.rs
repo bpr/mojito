@@ -338,11 +338,12 @@ impl<'a> Specializer<'a> {
     /// A struct instance whose layout fails.
     pub(in crate::native) fn discover_instance_structs(
         &mut self,
+        ctx: &Context,
         owner: &str,
         name: &str,
         types: &[Ty],
     ) -> Result<Closed<()>, MonoError> {
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let signature = this.instance_signature(name);
             let listed: Vec<Ty> = (0..signature.slot_count())
                 .filter_map(|slot| signature.param_ty_with(slot, |_| None))
@@ -355,7 +356,7 @@ impl<'a> Specializer<'a> {
                 .remove(name)
                 .unwrap_or_else(|| listed.iter().map(|ty| (ty.clone(), true)).collect());
             this.instance_types.insert(name.to_string(), listed);
-            this.discover_struct_stack(owner, work)
+            this.discover_struct_stack(ctx, owner, work)
                 .map_err(|(error, left)| {
                     // The type the blocker stopped is discovered again.
                     if this.blocked.is_some() {
@@ -387,9 +388,9 @@ impl<'a> Specializer<'a> {
         runs: [&Vec<TypeHandle>; 3],
         types: &[Ty],
     ) -> Result<Closed<()>, MonoError> {
-        self.closing(|this| {
+        self.closing(held.0, |this| {
             let demands = this.lifecycle_demands(held, runs.map(Clone::clone));
-            this.enqueue_lifecycle_demands(owner, demands, types.to_vec())
+            this.enqueue_lifecycle_demands(held.0, owner, demands, types.to_vec())
         })
     }
 
@@ -433,11 +434,12 @@ impl<'a> Specializer<'a> {
     /// The member's binding failure.
     pub(in crate::native) fn lifecycle_member(
         &mut self,
+        ctx: &Context,
         owner: &str,
         ty: &Ty,
         member: &'static str,
     ) -> Result<Closed<Option<String>>, MonoError> {
-        self.closing(|this| this.lifecycle_instance(owner, ty, member))
+        self.closing(ctx, |this| this.lifecycle_instance(ctx, owner, ty, member))
     }
 
     /// Whether copying a value of `ty` runs no code in an instance, so a
@@ -533,6 +535,7 @@ impl<'a> Specializer<'a> {
     /// ([`DirectBinding::Blocked`]); every other failure is an error.
     pub(in crate::native) fn bind_direct_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callee: &str,
         facts: &CallFacts,
@@ -544,9 +547,10 @@ impl<'a> Specializer<'a> {
             Some((template, bindings)) => (template.clone(), bindings.clone()),
             None => (callee.to_string(), self.enclosing.clone()),
         };
-        let closed = self.closing(|this| {
-            let (target, bindings, arguments) = this.answering(owner, |this| {
+        let closed = self.closing(ctx, |this| {
+            let (target, bindings, arguments) = this.answering(ctx, owner, |this| {
                 this.infer_call(
+                    ctx,
                     owner,
                     &callee,
                     facts.receiver.as_ref(),
@@ -557,7 +561,7 @@ impl<'a> Specializer<'a> {
                 )
             })?;
             let reduced = bindings.reduced;
-            let instance = this.enqueue(&target, bindings, arguments)?;
+            let instance = this.enqueue(ctx, &target, bindings, arguments)?;
             Ok(DirectBinding::Bound {
                 target,
                 instance,
@@ -580,14 +584,15 @@ impl<'a> Specializer<'a> {
     /// or `iteration` leaves its region's binders open.
     pub(in crate::native) fn bind_region_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callee: &str,
         facts: &CallFacts,
         iteration: &Bindings,
     ) -> Result<Option<DirectBinding>, MonoError> {
-        let named = self.closing(|this| {
+        let named = self.closing(ctx, |this| {
             let mut target = SymbolRef::new(callee);
-            let reduced = this.region_reference(owner, &mut target, true, iteration)?;
+            let reduced = this.region_reference(ctx, owner, &mut target, true, iteration)?;
             Ok(reduced.map(|reduced| (target.to_string(), reduced)))
         })?;
         match named {
@@ -596,7 +601,8 @@ impl<'a> Specializer<'a> {
             Closed::Value(Some((generator, _)))
                 if self.nested_generators.contains_key(&generator) =>
             {
-                self.bind_direct_call(owner, &generator, facts).map(Some)
+                self.bind_direct_call(ctx, owner, &generator, facts)
+                    .map(Some)
             }
             Closed::Value(Some((instance, reduced))) => Ok(Some(DirectBinding::Bound {
                 target: callee.to_string(),
@@ -620,23 +626,25 @@ impl<'a> Specializer<'a> {
     /// binding that fails.
     pub(in crate::native) fn bind_nested_bound_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callee: &str,
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
-        let applied = self.closing(|this| {
+        let applied = self.closing(ctx, |this| {
             let mut instantiated = facts.instantiated.clone();
             if let Some(declaration) = this.declarations.get(callee) {
                 instantiated =
                     ParamDecl::argument_view_arguments(&declaration.param_decls, &instantiated);
             }
             let mut generator = SymbolRef::new(callee);
-            this.apply_nested_generator(owner, &mut generator, &mut instantiated)?;
+            this.apply_nested_generator(ctx, owner, &mut generator, &mut instantiated)?;
             Ok((generator.to_string(), instantiated))
         })?;
         match applied {
             Closed::Blocked(blocker) => Ok(DirectBinding::Blocked(blocker)),
             Closed::Value((generator, instantiated)) => self.bind_direct_call(
+                ctx,
                 owner,
                 &generator,
                 &CallFacts {
@@ -662,28 +670,29 @@ impl<'a> Specializer<'a> {
     /// A binding that fails.
     pub(in crate::native) fn name_constant(
         &mut self,
+        ctx: &Context,
         owner: &str,
         k: &Const,
         ty: Option<&Ty>,
         iteration: &Bindings,
     ) -> Result<Closed<NamedValue<Const>>, MonoError> {
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let mut named = k.clone();
             if let Const::Function(target) = &mut named {
-                this.region_reference(owner, target, false, iteration)?;
+                this.region_reference(ctx, owner, target, false, iteration)?;
             }
-            this.name_nested_constant(owner, ty, &mut named)?;
-            this.name_function_value(owner, &mut named)?;
+            this.name_nested_constant(ctx, owner, ty, &mut named)?;
+            this.name_function_value(ctx, owner, &mut named)?;
             let mut callable = None;
             let mut symbols = Vec::new();
             match &mut named {
                 Const::Function(function) => {
                     callable = Some(function.to_string());
-                    this.name_reached_body(function)?;
+                    this.name_reached_body(ctx, function)?;
                     symbols.push(function.to_string());
                 }
                 Const::Value(value) => {
-                    this.name_value_symbols(owner, value)?;
+                    this.name_value_symbols(ctx, owner, value)?;
                     symbols.extend(
                         value
                             .func_symbols()
@@ -708,16 +717,17 @@ impl<'a> Specializer<'a> {
     /// A binding that fails.
     pub(in crate::native) fn name_callee(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callee: &FuncSymbolRef,
         iteration: &Bindings,
     ) -> Result<Closed<NamedValue<FuncSymbolRef>>, MonoError> {
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let mut named = callee.clone();
-            this.region_reference(owner, &mut named.symbol, false, iteration)?;
-            this.name_nested_callee(owner, &mut named)?;
+            this.region_reference(ctx, owner, &mut named.symbol, false, iteration)?;
+            this.name_nested_callee(ctx, owner, &mut named)?;
             let callable = named.symbol.to_string();
-            this.name_reached_body(&mut named.symbol)?;
+            this.name_reached_body(ctx, &mut named.symbol)?;
             let symbols = vec![named.symbol.to_string()];
             Ok(this.named_value(named, symbols, Some(callable)))
         })
@@ -734,14 +744,16 @@ impl<'a> Specializer<'a> {
     /// A binding that fails.
     pub(in crate::native) fn bind_indirect_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         callable: &str,
         contract: &[ParamDecl],
         facts: &CallFacts,
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<Closed<KnownCallee>, MonoError> {
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             this.bind_known_callee(
+                ctx,
                 owner,
                 callable,
                 contract,
@@ -768,6 +780,7 @@ impl<'a> Specializer<'a> {
     /// a binding that fails.
     pub(in crate::native) fn bind_method_call(
         &mut self,
+        ctx: &Context,
         owner: &str,
         site: MethodCallSite<'_>,
         facts: &CallFacts,
@@ -775,9 +788,16 @@ impl<'a> Specializer<'a> {
         let Some(receiver) = facts.receiver.clone() else {
             return Ok(Closed::Value(None));
         };
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let mut param_args = facts.param_args.clone();
-            this.resolve_method_call(owner, &receiver, site, &mut param_args, &facts.instantiated)
+            this.resolve_method_call(
+                ctx,
+                owner,
+                &receiver,
+                site,
+                &mut param_args,
+                &facts.instantiated,
+            )
         })
     }
 
@@ -789,14 +809,15 @@ impl<'a> Specializer<'a> {
     /// The substitution's failure.
     pub(in crate::native) fn close_type(
         &mut self,
+        ctx: &Context,
         template: &str,
         ty: &Ty,
         bindings: &Bindings,
     ) -> Result<Closed<Ty>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.substituting(template, &bindings, |this| {
-            close_ty(ty, &bindings, &|subject, trait_name| {
-                this.subject_conforms(subject, trait_name, &bindings)
+        self.substituting(ctx, template, &bindings, |this| {
+            close_ty(ctx, ty, &bindings, &|subject, trait_name| {
+                this.subject_conforms(ctx, subject, trait_name, &bindings)
             })
         })
     }
@@ -820,7 +841,7 @@ impl<'a> Specializer<'a> {
         // The type is the register's, closed answering what it applies;
         // the value is closed past it.
         let ty = match ty
-            .map(|ty| self.close_type(template, ty, bindings))
+            .map(|ty| self.close_type(held.0, template, ty, bindings))
             .transpose()?
         {
             Some(Closed::Blocked(blocker)) => return Ok(Closed::Blocked(blocker)),
@@ -828,11 +849,11 @@ impl<'a> Specializer<'a> {
             None => None,
         };
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
-            this.answer_conformance_subjects(template, value, &bindings)?;
+        self.closing(held.0, |this| {
+            this.answer_conformance_subjects(held.0, template, value, &bindings)?;
             this.judge_param_rebinds(held, template, value, &bindings)?;
-            let value = this.applied(template, value, &bindings)?;
-            this.param_constant(&value, &bindings, ty.as_ref())
+            let value = this.applied(held.0, template, value, &bindings)?;
+            this.param_constant(held.0, &value, &bindings, ty.as_ref())
         })
     }
 
@@ -844,14 +865,15 @@ impl<'a> Specializer<'a> {
     /// The substitution's failure.
     pub(in crate::native) fn close_declaration(
         &mut self,
+        ctx: &Context,
         template: &str,
         declaration: &FunctionDeclaration,
         bindings: &Bindings,
         name: &str,
     ) -> Result<Closed<FunctionDeclaration>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
-            this.function_instance_declaration(template, declaration.clone(), &bindings, name)
+        self.closing(ctx, |this| {
+            this.function_instance_declaration(ctx, template, declaration.clone(), &bindings, name)
         })
     }
 
@@ -864,14 +886,15 @@ impl<'a> Specializer<'a> {
     /// The instance's failure: a value it cannot compute.
     pub(in crate::native) fn close_attribute(
         &mut self,
+        ctx: &Context,
         template: &str,
         constant: &Const,
         bindings: &Bindings,
     ) -> Result<Closed<Const>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let mut closed = constant.clone();
-            this.close_property(template, &mut closed, &bindings)?;
+            this.close_property(ctx, template, &mut closed, &bindings)?;
             Ok(closed)
         })
     }
@@ -886,14 +909,15 @@ impl<'a> Specializer<'a> {
     /// A compile-time application the index runs that fails.
     pub(in crate::native) fn close_index(
         &mut self,
+        ctx: &Context,
         template: &str,
         index: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.substituting(template, &bindings, |_| {
+        self.substituting(ctx, template, &bindings, |_| {
             let mut closed = FieldIndex::Expr(index.clone());
-            close_field_index(&mut closed, &bindings);
+            close_field_index(ctx, &mut closed, &bindings);
             Ok(match closed {
                 FieldIndex::Known(index) => Some(index),
                 FieldIndex::Expr(_) => None,
@@ -912,14 +936,15 @@ impl<'a> Specializer<'a> {
     /// A `T` the pack lacks, `constraint failed`.
     pub(in crate::native) fn close_variant_index(
         &mut self,
+        ctx: &Context,
         template: &str,
         index: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.substituting(template, &bindings, |_| {
+        self.substituting(ctx, template, &bindings, |_| {
             let mut closed = VariantIndex::Expr(index.clone());
-            close_variant_index(&mut closed, &bindings)?;
+            close_variant_index(ctx, &mut closed, &bindings)?;
             Ok(match closed {
                 VariantIndex::Known(index) => Some(index),
                 VariantIndex::Expr(_) => None,
@@ -962,14 +987,15 @@ impl<'a> Specializer<'a> {
     /// A mask that closes to no list of indices.
     pub(in crate::native) fn close_mask(
         &mut self,
+        ctx: &Context,
         template: &str,
         mask: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<Closed<Option<Vec<usize>>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let closed = self.substituting(template, &bindings, |_| {
+        let closed = self.substituting(ctx, template, &bindings, |_| {
             let mut closed = LaneMask::Attribute(mask.clone());
-            close_lane_mask(&mut closed, &bindings);
+            close_lane_mask(ctx, &mut closed, &bindings);
             Ok(closed)
         })?;
         let closed = match closed {
@@ -1079,8 +1105,8 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<Closed<Option<InitializerConstruction>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.substituting(template, &bindings, |_| {
-            let Ok(ty) = substitute_ty(&witness.ty, &bindings) else {
+        self.substituting(ctx, template, &bindings, |_| {
+            let Ok(ty) = substitute_ty(ctx, &witness.ty, &bindings) else {
                 return Ok(None);
             };
             let ty = import_type(ctx, &ty).map_err(|error| MonoError {
@@ -1111,7 +1137,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         element: TypeHandle,
     ) -> Result<Closed<Option<Destruction>>, MonoError> {
-        self.closing(|this| {
+        self.closing(held.0, |this| {
             let mut parts = InstanceParts::new(this, held, owner);
             let destruction = destruction(held.0, element, &mut parts);
             parts.finish(destruction)
@@ -1132,7 +1158,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         ty: TypeHandle,
     ) -> Result<Closed<Option<Vec<Option<SymbolRef>>>>, MonoError> {
-        self.closing(|this| {
+        self.closing(held.0, |this| {
             let mut parts = InstanceParts::new(this, held, owner);
             let constructors = payload_constructors(held.0, ty, &mut parts);
             parts.finish(constructors)
@@ -1174,19 +1200,20 @@ impl<'a> Specializer<'a> {
     /// closed; a condition the instance does not decide.
     pub(in crate::native) fn decide_assertion(
         &mut self,
+        ctx: &Context,
         template: &str,
         cond: &Const,
         message: Option<&Const>,
         bindings: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let holds = self.closing(|this| {
-            if this.decide_comptime_test(template, cond, &bindings)? {
+        let holds = self.closing(ctx, |this| {
+            if this.decide_comptime_test(ctx, template, cond, &bindings)? {
                 return Ok(None);
             }
             let message = match message {
                 Some(Const::Param(expression)) => {
-                    this.assertion_message(template, expression, &bindings)?
+                    this.assertion_message(ctx, template, expression, &bindings)?
                 }
                 Some(Const::Str(message)) => message.clone(),
                 _ => String::new(),
@@ -1214,14 +1241,15 @@ impl<'a> Specializer<'a> {
     /// A condition the instance does not decide.
     pub(in crate::native) fn decide_comptime_if(
         &mut self,
+        ctx: &Context,
         template: &str,
         conds: &[Const],
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             for (arm, cond) in conds.iter().enumerate() {
-                if this.decide_comptime_test(template, cond, &bindings)? {
+                if this.decide_comptime_test(ctx, template, cond, &bindings)? {
                     return Ok(Some(arm));
                 }
             }
@@ -1244,6 +1272,7 @@ impl<'a> Specializer<'a> {
     /// `Bool`, or an unroll past the compile-time fuel.
     pub(in crate::native) fn comptime_for_iterators(
         &mut self,
+        ctx: &Context,
         template: &str,
         binder: &ParamRef,
         source: &ComptimeSequence,
@@ -1251,8 +1280,9 @@ impl<'a> Specializer<'a> {
     ) -> Result<Closed<Vec<CtValue>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         let spent = self.unroll_spent;
-        let iterators =
-            self.closing(|this| this.trip_elements(template, binder, source, &bindings))?;
+        let iterators = self.closing(ctx, |this| {
+            this.trip_elements(ctx, template, binder, source, &bindings)
+        })?;
         if matches!(iterators, Closed::Blocked(_)) {
             self.fuel += self.unroll_spent - spent;
             self.unroll_spent = spent;
@@ -1283,12 +1313,15 @@ impl<'a> Specializer<'a> {
     /// The application's failure.
     pub(in crate::native) fn answer_comptime_for_element(
         &mut self,
+        ctx: &Context,
         template: &str,
         element: &ParamExpr,
         iteration: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let iteration = self.instance_bindings(iteration);
-        self.closing(|this| this.answer_element(template, element, &iteration))
+        self.closing(ctx, |this| {
+            this.answer_element(ctx, template, element, &iteration)
+        })
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
@@ -1302,6 +1335,7 @@ impl<'a> Specializer<'a> {
     /// The substitution's failure.
     pub(in crate::native) fn close_call_facts(
         &mut self,
+        ctx: &Context,
         template: &str,
         callee: &str,
         mut facts: CallFacts,
@@ -1310,6 +1344,7 @@ impl<'a> Specializer<'a> {
         let bindings = self.instance_bindings(bindings);
         if let Some(declaration) = self.declarations.get(callee) {
             self.erase_valueless_call_arguments(
+                ctx,
                 callee,
                 &declaration.param_decls,
                 &mut facts.instantiated,
@@ -1317,7 +1352,7 @@ impl<'a> Specializer<'a> {
                 &bindings,
             );
         }
-        self.close_erased_facts(template, &facts, &bindings)
+        self.close_erased_facts(ctx, template, &facts, &bindings)
     }
 
     /// The facts of a call through a function value in `template` closed
@@ -1330,12 +1365,13 @@ impl<'a> Specializer<'a> {
     /// The substitution's failure.
     pub(in crate::native) fn close_indirect_facts(
         &mut self,
+        ctx: &Context,
         template: &str,
         facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.close_erased_facts(template, facts, &bindings)
+        self.close_erased_facts(ctx, template, facts, &bindings)
     }
 
     /// The facts of the method call `site` in `template` closed under the
@@ -1349,6 +1385,7 @@ impl<'a> Specializer<'a> {
     /// The substitution's failure.
     pub(in crate::native) fn close_method_facts(
         &mut self,
+        ctx: &Context,
         template: &str,
         site: MethodCallSite<'_>,
         mut facts: CallFacts,
@@ -1357,6 +1394,7 @@ impl<'a> Specializer<'a> {
         let bindings = self.instance_bindings(bindings);
         if let Some(target) = site.resolved {
             self.erase_valueless_call_arguments(
+                ctx,
                 target,
                 site.param_decls,
                 &mut facts.instantiated,
@@ -1364,7 +1402,7 @@ impl<'a> Specializer<'a> {
                 &bindings,
             );
         }
-        self.close_erased_facts(template, &facts, &bindings)
+        self.close_erased_facts(ctx, template, &facts, &bindings)
     }
 
     /// The blocker the member at `index` of the fragment of the application
@@ -1425,11 +1463,12 @@ impl<'a> Specializer<'a> {
     /// `close`'s failure, or a demanded application's.
     fn substituting<T>(
         &mut self,
+        ctx: &Context,
         template: &str,
         bindings: &Bindings,
         close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
-        self.closing_answering(Some((template, bindings)), close)
+        self.closing_answering(ctx, Some((template, bindings)), close)
     }
 
     /// `value`, a function value naming `symbols`, with the instances among
@@ -1460,15 +1499,17 @@ impl<'a> Specializer<'a> {
     /// `close`'s failure.
     fn closing<T>(
         &mut self,
+        ctx: &Context,
         close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
-        self.closing_answering(None, close)
+        self.closing_answering(ctx, None, close)
     }
 
     /// [`Self::substituting`] when `answer` names the template and the
     /// bindings to demand what is left under, [`Self::closing`] otherwise.
     fn closing_answering<T>(
         &mut self,
+        ctx: &Context,
         answer: Option<(&str, &Bindings)>,
         mut close: impl FnMut(&mut Self) -> Result<T, MonoError>,
     ) -> Result<Closed<T>, MonoError> {
@@ -1483,7 +1524,7 @@ impl<'a> Specializer<'a> {
             let Some((template, bindings)) = answer else {
                 break closed.map(Closed::Value);
             };
-            let answered = self.answer_pending(template, bindings);
+            let answered = self.answer_pending(ctx, template, bindings);
             if let Some(blocker) = self.blocked.take() {
                 break Ok(Closed::Blocked(blocker));
             }
@@ -1500,8 +1541,13 @@ impl<'a> Specializer<'a> {
 
 /// `ty` with each conformance it asks answered by `conforms`, then
 /// substituted by `bindings`.
-fn close_ty(ty: &Ty, bindings: &Bindings, conforms: &ConformsAnswer<'_>) -> Result<Ty, MonoError> {
-    substitute_ty(&answer_type_conformances(ty, conforms)?, bindings)
+fn close_ty(
+    ctx: &Context,
+    ty: &Ty,
+    bindings: &Bindings,
+    conforms: &ConformsAnswer<'_>,
+) -> Result<Ty, MonoError> {
+    substitute_ty(ctx, &answer_type_conformances(ty, conforms)?, bindings)
 }
 
 impl Specializer<'_> {
@@ -1512,33 +1558,38 @@ impl Specializer<'_> {
     /// queries answered.
     fn close_erased_facts(
         &mut self,
+        ctx: &Context,
         template: &str,
         facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
         let bindings = bindings.clone();
-        let substituted = self.substituting(template, &bindings, |this| {
+        let substituted = self.substituting(ctx, template, &bindings, |this| {
             let conforms = |subject: &ParamExpr, trait_name: &str| {
-                this.subject_conforms(subject, trait_name, &bindings)
+                this.subject_conforms(ctx, subject, trait_name, &bindings)
             };
             let receiver = facts
                 .receiver
                 .clone()
                 .map(|receiver| {
-                    close_ty(&receiver.ty, &bindings, &conforms)
+                    close_ty(ctx, &receiver.ty, &bindings, &conforms)
                         .map(|ty| CallReceiver { ty, ..receiver })
                 })
                 .transpose()?;
             let spelled = facts
                 .spelled
                 .as_ref()
-                .map(|ty| close_ty(ty, &bindings, &conforms))
+                .map(|ty| close_ty(ctx, ty, &bindings, &conforms))
                 .transpose()?;
             let instantiated = facts
                 .instantiated
                 .iter()
                 .map(|argument| {
-                    substitute_arg(&answer_arg_conformances(argument, &conforms)?, &bindings)
+                    substitute_arg(
+                        ctx,
+                        &answer_arg_conformances(argument, &conforms)?,
+                        &bindings,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((receiver, spelled, instantiated))
@@ -1549,18 +1600,18 @@ impl Specializer<'_> {
         };
         // A call's compile-time arguments are closed past the body's
         // substitution, as `answer_param_constants` closes them.
-        self.closing(|this| {
+        self.closing(ctx, |this| {
             let mut param_args = facts.param_args.clone();
             for argument in &mut param_args {
                 if let Some(expr) = &argument.expr {
                     let expr = ParamContext::detached()
                         .answer_conformances(expr, &mut |subject, trait_name| {
-                            this.subject_conforms(subject, trait_name, &bindings)
+                            this.subject_conforms(ctx, subject, trait_name, &bindings)
                         })
                         .unwrap_or_else(|_| expr.clone());
-                    argument.expr = Some(match symbolic::closed_argument(&expr, &bindings) {
+                    argument.expr = Some(match symbolic::closed_argument(ctx, &expr, &bindings) {
                         Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
-                        _ => this.applied(template, &expr, &bindings)?,
+                        _ => this.applied(ctx, template, &expr, &bindings)?,
                     });
                 }
             }
@@ -1626,7 +1677,7 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
     fn member(&mut self, ty: TypeHandle, member: &str) -> Option<SymbolRef> {
         let ty = self.exported(ty)?;
         self.specializer
-            .lifecycle_instance(self.owner, &ty, member)
+            .lifecycle_instance(self.held.0, self.owner, &ty, member)
             .unwrap_or_else(|error| {
                 self.error.get_or_insert(error);
                 None

@@ -47,7 +47,7 @@ use crate::call_bindings::{
 use crate::call_contract::{
     CalleeResults, CalleeSignature, bound_requirement, callable_binders,
     callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
-    contract_target, declared_binders, owned_convention,
+    declared_binders, owned_convention,
 };
 use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
 use crate::hlcf::interfaces::op_name;
@@ -68,6 +68,7 @@ use crate::lit::signature::PayloadRefArg;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
+use crate::mangling::contract_target;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -132,7 +133,7 @@ pub(super) fn verify_call_indirect(
                 "names the target `{target}`, no `__call__` method"
             ));
         }
-        if let Some(expected) = contract_target(ctx, contract)?
+        if let Some(expected) = contract_target(ctx, contract)
             && expected != *target
         {
             return call.refuse(&format!(
@@ -228,7 +229,7 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
     else {
         return Ok(());
     };
-    if bound_requirement(ctx, receiver)?.as_deref() != Some(target) {
+    if bound_requirement(ctx, receiver).as_deref() != Some(target) {
         return call.refuse("names a target that does not match its callable contract");
     }
     call.verify_read_receiver(receiver, gap)?;

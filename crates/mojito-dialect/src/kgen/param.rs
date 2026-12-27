@@ -46,6 +46,7 @@ use mojito_types::param_expr::{
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
+use crate::display::source;
 use crate::kgen::types::{ParamListType, TypeType};
 use crate::lit::origin::{OriginKey, export_origin, import_origin};
 use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
@@ -429,7 +430,7 @@ impl PayloadReflect {
         }
     }
 
-    fn query(&self) -> ReflectQuery {
+    pub(crate) fn query(&self) -> ReflectQuery {
         match self {
             Self::IsStruct => ReflectQuery::IsStruct,
             Self::FieldCount => ReflectQuery::FieldCount,
@@ -588,10 +589,7 @@ pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> 
 
 /// `key` as a diagnostic spells it.
 pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
-    export_key(ctx, &ExportContext::default(), key).map_or_else(
-        |_| ParamAttr(key).disp(ctx).to_string(),
-        |key| key.to_string(),
-    )
+    source(ctx, key).to_string()
 }
 
 pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
@@ -936,4 +934,4 @@ pub(crate) fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

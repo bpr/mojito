@@ -33,6 +33,7 @@ use mojito_types::origin::{
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
+use crate::display::source;
 use crate::kgen::param::boolean::{as_bool, mutability_read, read_binder, truth};
 use crate::kgen::param::{ParamKey, export_key, import_key, order};
 use crate::types::{ExportContext, dyn_cast};
@@ -651,31 +652,16 @@ pub fn is_binder_projection(ctx: &Context, origin: OriginKey) -> bool {
 /// `path` as a diagnostic names the storage below `root`:
 /// `values["element"]`, `p.items[…]`, `origin_of(t).subtree`.
 pub fn path_display(ctx: &Context, root: &str, path: &[PayloadSeg]) -> String {
-    let mut display = root.to_string();
-    for segment in path {
-        match segment {
-            PayloadSeg::Field(field) => {
-                display.push('.');
-                display.push_str(field);
-            }
-            PayloadSeg::AnyIndex => display.push_str("[…]"),
-            PayloadSeg::Interior(_) => {
-                display.push('[');
-                display.push_str(&subscript(ctx, segment));
-                display.push(']');
-            }
-            PayloadSeg::Element(_) => {
-                display.push_str(".[");
-                display.push_str(&subscript(ctx, segment));
-                display.push(']');
-            }
+    path.iter()
+        .fold(root.to_string(), |base, segment| match segment {
+            PayloadSeg::Field(field) => format!("{base}.{field}"),
+            PayloadSeg::AnyIndex => format!("{base}[…]"),
+            PayloadSeg::Interior(PayloadTag::Known(tag)) => format!("{base}[\"{tag}\"]"),
+            PayloadSeg::Interior(tag) => format!("{base}[{}]", source(ctx, tag)),
+            PayloadSeg::Element(index) => format!("{base}.[{}]", source(ctx, index)),
             // Upstream names a subtree origin `origin_of(base).subtree`.
-            PayloadSeg::Subtree => {
-                display = format!("origin_of({display}).subtree");
-            }
-        }
-    }
-    display
+            PayloadSeg::Subtree => format!("origin_of({base}).subtree"),
+        })
 }
 
 /// Save `origin` in `ctx`, children first, as it is. A projection export
@@ -812,14 +798,14 @@ pub(crate) fn binder_slot(slot: u64) -> Result<usize> {
 
 /// Whether `origin` is `StaticConstantOrigin`, the one field of the static
 /// root.
-fn is_static(ctx: &Context, origin: OriginKey) -> bool {
+pub(crate) fn is_static(ctx: &Context, origin: OriginKey) -> bool {
     matches!(origin.get(ctx), OriginPayload::Field { base, .. }
         if matches!(base.get(ctx), OriginPayload::StaticRoot))
 }
 
 /// `origin` as its root and the steps below it, the static origin being a
 /// root.
-fn root_and_path(ctx: &Context, origin: OriginKey) -> (OriginKey, Vec<PayloadSeg>) {
+pub(crate) fn root_and_path(ctx: &Context, origin: OriginKey) -> (OriginKey, Vec<PayloadSeg>) {
     let mut path = Vec::new();
     let mut root = origin;
     while !is_static(ctx, root) {
@@ -887,16 +873,6 @@ fn is_closed(ctx: &Context, member: OriginKey) -> bool {
             | OriginPayload::AnyIndex(base) => *base,
             _ => return false,
         };
-    }
-}
-
-/// The operand of the interior or element projection `segment` as its
-/// member's subscript spells it; nothing for any other step.
-fn subscript(ctx: &Context, segment: &PayloadSeg) -> String {
-    match segment.export(ctx, &ExportContext::default()) {
-        Ok(OriginSeg::Interior(tag)) => tag.subscript(),
-        Ok(OriginSeg::Element(index)) => index.subscript(),
-        _ => String::new(),
     }
 }
 

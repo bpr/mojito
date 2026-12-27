@@ -73,8 +73,8 @@ impl Instantiation<'_, '_, '_, '_> {
             return Ok(undecided(self));
         };
         let template = self.template.clone();
-        let iterators = match self.answered(|specializer| {
-            specializer.comptime_for_iterators(&template, &binder, &source, bindings)
+        let iterators = match self.answered(|ctx, specializer| {
+            specializer.comptime_for_iterators(ctx, &template, &binder, &source, bindings)
         })? {
             Ok(iterators) => iterators,
             Err((construct, detail)) => {
@@ -249,9 +249,9 @@ impl Instantiation<'_, '_, '_, '_> {
             return Ok(false);
         };
         let template = self.template.clone();
-        let suite = match self
-            .answered(|specializer| specializer.decide_comptime_if(&template, &conds, iteration))?
-        {
+        let suite = match self.answered(|ctx, specializer| {
+            specializer.decide_comptime_if(ctx, &template, &conds, iteration)
+        })? {
             Ok(arm) => arm.is_some(),
             Err((construct, detail)) => {
                 self.refuse(construct, format!("`hlcf.comptime_for`'s test: {detail}"));
@@ -259,8 +259,8 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         };
         if suite
-            && let Err((construct, detail)) = self.answered(|specializer| {
-                specializer.answer_comptime_for_element(&template, element, iteration)
+            && let Err((construct, detail)) = self.answered(|ctx, specializer| {
+                specializer.answer_comptime_for_element(ctx, &template, element, iteration)
             })?
         {
             self.refuse(
